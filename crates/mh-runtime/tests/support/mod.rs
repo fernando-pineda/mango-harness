@@ -1,0 +1,366 @@
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use mh_client::Endpoint;
+use mh_core::{Ctx, Domain, Hub, Presence};
+use mh_protocol::agents::{self, Agent};
+use mh_protocol::chat::{self, Message, Role};
+use mh_protocol::connectors::{self, GatewayStatus};
+use mh_protocol::envelope::ClientKind;
+use mh_protocol::settings::{self, Project, ProviderConfig};
+use mh_protocol::{Event, WorkspaceState, browser, learning};
+use mh_runtime::{Agents, Chat, Options, Providers, Runtime};
+use mh_store::Store;
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+pub const LIMIT: Duration = Duration::from_secs(20);
+const TICK: Duration = Duration::from_millis(20);
+pub const GATEWAY: &str = "http://127.0.0.1:8080/mcp";
+
+pub struct OwnerHub {
+    store: Store,
+    active: AtomicBool,
+    looks: AtomicUsize,
+}
+
+impl OwnerHub {
+    fn new() -> Self {
+        Self {
+            store: Store::in_memory().unwrap(),
+            active: AtomicBool::new(false),
+            looks: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn set_active(&self) {
+        self.active.store(true, Ordering::SeqCst);
+    }
+
+    pub fn looks(&self) -> usize {
+        self.looks.load(Ordering::SeqCst)
+    }
+}
+
+impl Hub for OwnerHub {
+    fn emit(&self, event: Event) {
+        self.store.emit(event);
+    }
+
+    fn snapshot(&self) -> WorkspaceState {
+        self.store.snapshot()
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>> {
+        self.store.subscribe()
+    }
+
+    fn presence(&self) -> Vec<Presence> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        vec![Presence {
+            client_id: "desktop".to_owned(),
+            client: ClientKind::Desktop,
+            device: None,
+            active: self.active.load(Ordering::SeqCst),
+        }]
+    }
+}
+
+pub struct World {
+    pub dir: tempfile::TempDir,
+    pub hub: Arc<OwnerHub>,
+    pub options: Options,
+    pub runtime: Arc<Runtime>,
+}
+
+pub fn options() -> Options {
+    Options {
+        env: Some(
+            std::env::vars()
+                .filter(|(key, _)| key != "FIREWORKS_API_KEY")
+                .collect(),
+        ),
+        daemon: Some(Endpoint {
+            url: "http://127.0.0.1:4871".to_owned(),
+            token: "secret".to_owned(),
+        }),
+        gateway_wait: Duration::ZERO,
+        usage_every: None,
+        ..Options::default()
+    }
+}
+
+pub fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn state(dir: &Path, caps: &str) -> WorkspaceState {
+    let repo = dir.join("shield");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(dir.join("fake")).unwrap();
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("policy.sql"), "using (true);\nkeep\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+
+    let mut state = WorkspaceState::default();
+    let fake = env!("CARGO_BIN_EXE_mh-fake-agent");
+    let home = dir.join("fake");
+    state.settings.chief.name = "Chief".to_owned();
+    state.settings.chief.provider = "anthropic".to_owned();
+    state.settings.providers = ["anthropic", "google", "openai", "fireworks"]
+        .map(|id| ProviderConfig {
+            id: id.to_owned(),
+            enabled: matches!(id, "anthropic" | "google"),
+            command: format!("'{fake}' '{}' {caps}", home.display()),
+            default_model: String::new(),
+        })
+        .to_vec();
+    state.settings.projects = vec![Project {
+        id: "shield".to_owned(),
+        name: "Shield".to_owned(),
+        path: repo.display().to_string(),
+        instructions: "Usa RLS en cada tabla.".to_owned(),
+    }];
+    state.settings.rules.auto_compact = true;
+    state.settings.rules.compact_threshold_pct = 80;
+    state.connectors.gateway_url = GATEWAY.to_owned();
+    state.connectors.status = GatewayStatus::Ready;
+    state
+}
+
+fn seed(hub: &OwnerHub, state: WorkspaceState) {
+    let settings = state.settings;
+    let mut events = vec![
+        Event::Settings(settings::Event::Chief(settings.chief)),
+        Event::Settings(settings::Event::Rules(settings.rules)),
+        Event::Connectors(connectors::Event::Gateway {
+            url: state.connectors.gateway_url,
+            status: state.connectors.status,
+        }),
+        Event::Browser(browser::Event::McpPublished {
+            path: state.browser.mcp,
+        }),
+    ];
+    let providers = settings.providers.into_iter();
+    events.extend(providers.map(|config| Event::Settings(settings::Event::Provider(config))));
+    let projects = settings.projects.into_iter();
+    events.extend(projects.map(|it| Event::Settings(settings::Event::ProjectUpserted(it))));
+    events.extend(state.learning.active_tasks.into_iter().map(|agent| {
+        Event::Learning(learning::Event::ReviewStarted {
+            agent,
+            provider: String::new(),
+            model: String::new(),
+        })
+    }));
+    for event in events {
+        hub.emit(event);
+    }
+}
+
+impl World {
+    pub async fn new(caps: &str) -> Self {
+        Self::with(caps, options(), |_| {}).await
+    }
+
+    pub async fn with(
+        caps: &str,
+        options: Options,
+        change: impl FnOnce(&mut WorkspaceState),
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state(dir.path(), caps);
+        change(&mut state);
+        let hub = Arc::new(OwnerHub::new());
+        seed(&hub, state);
+        Self::start(dir, hub, options).await
+    }
+
+    async fn start(dir: tempfile::TempDir, hub: Arc<OwnerHub>, options: Options) -> Self {
+        let ctx = Ctx {
+            data_dir: dir.path().join("data"),
+            hub: hub.clone(),
+        };
+        let runtime = Arc::new(Runtime::with_options(ctx, options.clone()));
+        Chat(runtime.clone()).start().await.unwrap();
+        Agents(runtime.clone()).start().await.unwrap();
+        Providers(runtime.clone()).start().await.unwrap();
+        Self {
+            dir,
+            hub,
+            options,
+            runtime,
+        }
+    }
+
+    pub async fn stop(&self) {
+        Chat(self.runtime.clone()).stop().await;
+    }
+
+    pub async fn restart(self, change: impl FnOnce(&mut WorkspaceState)) -> Self {
+        self.stop().await;
+        let Self {
+            dir,
+            hub,
+            options,
+            runtime,
+        } = self;
+        drop(runtime);
+        assert_eq!(Arc::strong_count(&hub), 1, "stop left work running");
+        let mut state = hub.snapshot();
+        change(&mut state);
+        seed(&hub, state);
+        Self::start(dir, hub, options).await
+    }
+
+    pub fn ctx(&self) -> Ctx {
+        Ctx {
+            data_dir: self.data(),
+            hub: self.hub.clone(),
+        }
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.dir.path().join("shield")
+    }
+
+    pub fn state(&self) -> WorkspaceState {
+        self.hub.snapshot()
+    }
+
+    pub async fn asked(&self, method: &str) {
+        self.until(method, |_| {
+            (!self.requests(method).is_empty()).then_some(())
+        })
+        .await;
+    }
+
+    pub fn open_the_provider(&self) {
+        std::fs::write(self.dir.path().join("fake/open"), "").unwrap();
+    }
+
+    pub fn hold_the_provider(&self) {
+        std::fs::remove_file(self.dir.path().join("fake/open")).unwrap();
+    }
+
+    pub fn script(&self, text: &str) {
+        std::fs::write(self.dir.path().join("fake/script"), text).unwrap();
+    }
+
+    pub async fn chat(&self, command: chat::Command) {
+        Chat(self.runtime.clone()).handle(command).await.unwrap();
+    }
+
+    pub async fn send(&self, text: &str) {
+        self.chat(chat::Command::Send {
+            text: text.to_owned(),
+            reply_to: None,
+        })
+        .await;
+    }
+
+    pub async fn ask(&self, text: &str) -> Message {
+        self.send(text).await;
+        self.idle().await
+    }
+
+    pub async fn idle(&self) -> Message {
+        self.until("the Chief to finish", |state| {
+            (!state.chat.chief_busy).then(|| state.chat.messages.last().cloned())
+        })
+        .await
+        .filter(|message| message.role == Role::Chief)
+        .expect("the Chief answered")
+    }
+
+    pub async fn agents(&self, command: agents::Command) -> Result<(), mh_core::DomainError> {
+        Agents(self.runtime.clone()).handle(command).await
+    }
+
+    pub async fn dispatch(&self, task: &str) -> Agent {
+        self.agents(agents::Command::Dispatch {
+            project: "#shield".to_owned(),
+            task: task.to_owned(),
+            provider: None,
+            parent: None,
+        })
+        .await
+        .unwrap();
+        self.state().agents.agents.last().unwrap().clone()
+    }
+
+    pub async fn agent(&self, id: &str, status: agents::Status) -> Agent {
+        let what = format!("{id} to be {status:?}");
+        self.until(&what, |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|agent| agent.id == id && agent.status == status)
+                .cloned()
+        })
+        .await
+    }
+
+    pub async fn until<T>(
+        &self,
+        what: &str,
+        mut check: impl FnMut(&WorkspaceState) -> Option<T>,
+    ) -> T {
+        let mut events = self.hub.subscribe();
+        let wait = async {
+            loop {
+                if let Some(found) = check(&self.state()) {
+                    return found;
+                }
+                tokio::select! {
+                    event = events.recv() => drop(event.expect("the hub is alive")),
+                    () = tokio::time::sleep(TICK) => {}
+                }
+            }
+        };
+        match tokio::time::timeout(LIMIT, wait).await {
+            Ok(found) => found,
+            Err(_) => panic!("timed out waiting for {what}: {:#?}", self.state().agents),
+        }
+    }
+
+    pub fn requests(&self, method: &str) -> Vec<Value> {
+        let log = self.dir.path().join("fake/requests.jsonl");
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|message| message["method"] == method)
+            .map(|message| message["params"].clone())
+            .collect()
+    }
+
+    pub fn prompts(&self) -> Vec<String> {
+        self.requests("session/prompt")
+            .iter()
+            .map(|params| {
+                params["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect()
+    }
+}

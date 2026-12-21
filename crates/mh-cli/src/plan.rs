@@ -1,0 +1,495 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use mh_protocol::agents::{
+    Agent, Command, EvidenceRequest, GateFact, GateRequest, Inspector, ShotFile, Status,
+    find_project,
+};
+use mh_protocol::learning::Store;
+use mh_protocol::{Command as AnyCommand, WorkspaceState};
+
+use crate::args::{EvidenceArgs, GateArgs, Verb};
+
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    Print(String),
+    Send { command: AnyCommand, done: String },
+    Dispatch { command: AnyCommand, task: String },
+}
+
+fn send(command: Command, done: impl Into<String>) -> Plan {
+    Plan::Send {
+        command: AnyCommand::Agents(command),
+        done: done.into(),
+    }
+}
+
+pub fn plan(
+    verb: Verb,
+    state: &WorkspaceState,
+    me: Option<&str>,
+    now: i64,
+) -> anyhow::Result<Plan> {
+    let owner_only = matches!(
+        verb,
+        Verb::Approve { .. } | Verb::Changes { .. } | Verb::Stop { .. } | Verb::Dismiss { .. }
+    );
+    if owner_only && me.is_some_and(|me| me != "chief") {
+        bail!("solo el owner decide esto; termina tu turno y espera su decisión");
+    }
+    let own = || {
+        me.filter(|me| *me != "chief")
+            .map(str::to_owned)
+            .context("este comando solo funciona dentro de un agente desplegado")
+    };
+    Ok(match verb {
+        Verb::Projects => Plan::Print(projects(state)),
+        Verb::Status => Plan::Print(status(state, now)),
+        Verb::Memorias { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
+        Verb::Wiki { folder } => Plan::Print(entries(state, &folder, Store::Wiki)?),
+        Verb::Dispatch {
+            folder,
+            task,
+            provider,
+        } => Plan::Dispatch {
+            task: task.clone(),
+            command: AnyCommand::Agents(Command::Dispatch {
+                project: folder,
+                task,
+                provider,
+                parent: me.map(str::to_owned),
+            }),
+        },
+        Verb::Report { text, progress } => {
+            if text.is_none() && progress.is_none() {
+                bail!("falta el texto o --progress");
+            }
+            let command = Command::Report {
+                agent: own()?,
+                progress,
+                output: text,
+            };
+            send(command, "Avance publicado.")
+        }
+        Verb::Gate(gate) => send(
+            open_gate(own()?, gate),
+            "Gate abierto. Termina tu turno; la decisión del owner llega como tu próximo mensaje.",
+        ),
+        Verb::Pr => send(
+            Command::AttachPr { agent: own()? },
+            "Pull request publicado.",
+        ),
+        Verb::Evidence(evidence) => send(attach(own()?, evidence)?, "Evidencia publicada."),
+        Verb::Approve { agent, gate } => {
+            let agent = decided(state, &agent, gate.as_deref())?;
+            let done = format!("Aprobado. {} continúa.", agent.name);
+            send(
+                Command::ApproveGate {
+                    agent: agent.id.clone(),
+                    gate,
+                },
+                done,
+            )
+        }
+        Verb::Changes { agent, note, gate } => {
+            let agent = decided(state, &agent, gate.as_deref())?;
+            let done = format!("Nota enviada a {}.", agent.name);
+            send(
+                Command::RequestChanges {
+                    agent: agent.id.clone(),
+                    gate,
+                    note,
+                },
+                done,
+            )
+        }
+        Verb::Stop { agent } => send(Command::Stop { agent }, "Agente detenido."),
+        Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agente fuera del panel."),
+    })
+}
+
+fn open_gate(agent: String, gate: GateArgs) -> Command {
+    let facts =
+        |texts: Vec<String>, warn| texts.into_iter().map(move |text| GateFact { text, warn });
+    Command::OpenGate(Box::new(GateRequest {
+        agent,
+        title: gate.title,
+        summary: gate.summary,
+        facts: facts(gate.fact, false)
+            .chain(facts(gate.warn, true))
+            .collect(),
+        paths: gate.path,
+    }))
+}
+
+fn attach(agent: String, evidence: EvidenceArgs) -> anyhow::Result<Command> {
+    let shot = |file: &Path, label, caption| -> anyhow::Result<ShotFile> {
+        let file: PathBuf = file
+            .canonicalize()
+            .with_context(|| format!("no existe {}", file.display()))?;
+        Ok(ShotFile {
+            file: file.display().to_string(),
+            label,
+            caption,
+        })
+    };
+    Ok(Command::AttachEvidence(Box::new(EvidenceRequest {
+        agent,
+        title: evidence.title,
+        summary: evidence.summary,
+        before: evidence
+            .before
+            .map(|file| shot(&file, evidence.before_label, evidence.before_caption))
+            .transpose()?,
+        after: shot(
+            &evidence.after,
+            evidence.after_label,
+            evidence.after_caption,
+        )?,
+        notes: evidence.note,
+    })))
+}
+
+fn decided<'a>(
+    state: &'a WorkspaceState,
+    wanted: &str,
+    gate: Option<&str>,
+) -> anyhow::Result<&'a Agent> {
+    let agents = &state.agents.agents;
+    let agent = agents
+        .iter()
+        .find(|agent| agent.id == wanted)
+        .or_else(|| {
+            agents
+                .iter()
+                .find(|agent| agent.name.to_lowercase() == wanted.to_lowercase())
+        })
+        .with_context(|| format!("no hay un agente {wanted}"))?;
+    if let (Some(Inspector::Gate(open)), None) = (&agent.inspector, gate) {
+        bail!(
+            "{} tiene abierto \"{}\". Si es el que decidió el owner, repite con --gate {}",
+            agent.name,
+            open.title,
+            open.id
+        );
+    }
+    Ok(agent)
+}
+
+fn projects(state: &WorkspaceState) -> String {
+    let projects = &state.settings.projects;
+    if projects.is_empty() {
+        return "No hay carpetas; se agregan en Settings > Proyectos.".to_owned();
+    }
+    let line = |p: &mh_protocol::settings::Project| format!("#{}  {}  {}", p.id, p.name, p.path);
+    projects.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn status(state: &WorkspaceState, now: i64) -> String {
+    let agents = &state.agents;
+    if agents.agents.is_empty() {
+        return "No hay agentes desplegados.".to_owned();
+    }
+    let mut lines = Vec::new();
+    for agent in agents.top_level() {
+        lines.push(row(agent, now));
+        for nested in agents.subagents(&agent.id) {
+            lines.push(format!("  {}", row(nested, now)));
+        }
+    }
+    lines.join("\n")
+}
+
+fn row(agent: &Agent, now: i64) -> String {
+    let status = match agent.status {
+        Status::Planning => "planning",
+        Status::Running => "running",
+        Status::Gate => "gate",
+        Status::Done => "done",
+        Status::Failed => "failed",
+    };
+    let took = elapsed(agent.finished_at.unwrap_or(now) - agent.started_at);
+    let mut parts = vec![
+        agent.name.clone(),
+        format!("#{}", agent.folder),
+        status.to_owned(),
+        took,
+    ];
+    if !agent.output.is_empty() {
+        parts.push(agent.output.clone());
+    }
+    if let Some(gate) = agent.gate_id() {
+        parts.push(format!("--gate {gate}"));
+    }
+    let task = agent.task.lines().next().unwrap_or("");
+    parts.push(task.chars().take(80).collect());
+    parts.join("  ")
+}
+
+fn elapsed(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes => format!("{minutes}m {:02}s", seconds % 60),
+    }
+}
+
+fn entries(state: &WorkspaceState, folder: &str, store: Store) -> anyhow::Result<String> {
+    let project = find_project(&state.settings.projects, folder)
+        .with_context(|| format!("no existe la carpeta {folder}; mira mh projects"))?;
+    let folder = &project.id;
+    let found: Vec<_> = state
+        .learning
+        .entries
+        .iter()
+        .filter(|entry| entry.store == store && entry.folder == *folder)
+        .map(|entry| format!("- {}: {}", entry.category, entry.text))
+        .collect();
+    Ok(if found.is_empty() {
+        format!("#{folder} todavía no tiene entradas.")
+    } else {
+        found.join("\n")
+    })
+}
+
+pub fn deployed<'a>(state: &'a WorkspaceState, before: &[String], task: &str) -> Option<&'a Agent> {
+    let agents = state.agents.agents.iter();
+    agents
+        .filter(|agent| !before.contains(&agent.id))
+        .find(|agent| {
+            task.trim_start()
+                .starts_with(agent.task.trim_end_matches("..."))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use mh_protocol::agents::{AgentAvatar, Gate};
+    use mh_protocol::learning::{Entry, EntryStatus};
+    use mh_protocol::settings::Project;
+
+    use super::*;
+    use crate::args::Cli;
+
+    fn state() -> WorkspaceState {
+        let mut state = WorkspaceState::default();
+        state.settings.projects.push(Project {
+            id: "shield".to_owned(),
+            name: "Shield".to_owned(),
+            path: "~/code/shield".to_owned(),
+            instructions: String::new(),
+        });
+        state.agents.agents.push(Agent {
+            id: "nori-1".to_owned(),
+            name: "Nori".to_owned(),
+            folder: "shield".to_owned(),
+            provider: "openai".to_owned(),
+            model: None,
+            task: "RLS migration policies\nmore".to_owned(),
+            status: Status::Gate,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: "SQL review".to_owned(),
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "bean".to_owned(),
+                color: "menta".to_owned(),
+            },
+            browser_active: false,
+            inspector: Some(Inspector::Gate(Gate {
+                id: "g-7".to_owned(),
+                title: "Políticas RLS".to_owned(),
+                summary: String::new(),
+                facts: Vec::new(),
+                files: Vec::new(),
+                requested_at: 0,
+            })),
+        });
+        state.learning.entries.push(Entry {
+            id: "e".to_owned(),
+            store: Store::Memorias,
+            folder: "shield".to_owned(),
+            category: "Error evitado".to_owned(),
+            text: "Agregar política DELETE".to_owned(),
+            agent: None,
+            at: 0,
+            status: EntryStatus::Saved,
+        });
+        state
+    }
+
+    fn run(me: Option<&str>, args: &[&str]) -> anyhow::Result<Plan> {
+        let cli = Cli::try_parse_from(std::iter::once(&"mh").chain(args))?;
+        plan(cli.verb, &state(), me, 165_000)
+    }
+
+    fn agents_command(plan: Plan) -> Command {
+        match plan {
+            Plan::Send {
+                command: AnyCommand::Agents(command),
+                ..
+            }
+            | Plan::Dispatch {
+                command: AnyCommand::Agents(command),
+                ..
+            } => command,
+            other => panic!("no command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_dispatch_carries_the_folder_the_task_and_who_asked() {
+        let plan = run(
+            Some("chief"),
+            &["dispatch", "#shield", "arregla RLS", "--provider", "google"],
+        );
+        assert_eq!(
+            agents_command(plan.unwrap()),
+            Command::Dispatch {
+                project: "#shield".to_owned(),
+                task: "arregla RLS".to_owned(),
+                provider: Some("google".to_owned()),
+                parent: Some("chief".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_dispatch_names_its_own_agent_among_the_new_ones() {
+        let mut state = state();
+        let mut add = |id: &str, task: &str| {
+            let agent = Agent {
+                id: id.to_owned(),
+                task: task.to_owned(),
+                ..state.agents.agents[0].clone()
+            };
+            state.agents.agents.push(agent);
+        };
+        add("other-2", "another task");
+        add("mine-3", "arregla RLS");
+        let before = ["nori-1".to_owned()];
+        assert_eq!(
+            deployed(&state, &before, " arregla RLS\n").unwrap().id,
+            "mine-3"
+        );
+        assert!(deployed(&state, &before, "RLS migration policies\nmore").is_none());
+    }
+
+    #[test]
+    fn only_a_deployed_agent_reports() {
+        for me in [None, Some("chief")] {
+            for args in [&["pr"][..], &["report", "x"], &["gate", "x"]] {
+                assert!(run(me, args).is_err(), "{me:?} {args:?}");
+            }
+        }
+        let command = agents_command(run(Some("tito-1"), &["report", "--progress", "40"]).unwrap());
+        assert_eq!(
+            command,
+            Command::Report {
+                agent: "tito-1".to_owned(),
+                progress: Some(40),
+                output: None
+            }
+        );
+        assert!(run(Some("tito-1"), &["report"]).is_err());
+    }
+
+    #[test]
+    fn a_gate_keeps_plain_facts_and_warnings_apart() {
+        let args = [
+            "gate",
+            "RLS",
+            "--fact",
+            "2 tablas",
+            "--warn",
+            "1 eliminada",
+            "--path",
+            "a.sql",
+        ];
+        let Command::OpenGate(gate) = agents_command(run(Some("nori-1"), &args).unwrap()) else {
+            panic!("no gate");
+        };
+        let shown: Vec<_> = gate
+            .facts
+            .iter()
+            .map(|f| (f.text.as_str(), f.warn))
+            .collect();
+        assert_eq!(shown, [("2 tablas", false), ("1 eliminada", true)]);
+        assert_eq!(gate.paths, ["a.sql"]);
+    }
+
+    #[test]
+    fn a_decision_needs_the_gate_the_owner_saw() {
+        let refused = run(Some("chief"), &["approve", "nori"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("Políticas RLS") && refused.contains("--gate g-7"),
+            "{refused}"
+        );
+        let approved = run(Some("chief"), &["approve", "nori", "--gate", "g-7"]).unwrap();
+        assert_eq!(
+            agents_command(approved),
+            Command::ApproveGate {
+                agent: "nori-1".to_owned(),
+                gate: Some("g-7".to_owned())
+            }
+        );
+        assert!(run(None, &["changes", "nobody", "x"]).is_err());
+    }
+
+    #[test]
+    fn a_deployed_agent_never_decides_for_the_owner() {
+        for args in [
+            &["approve", "nori", "--gate", "g-7"][..],
+            &["changes", "nori", "x", "--gate", "g-7"],
+            &["stop", "nori"],
+            &["dismiss", "nori"],
+        ] {
+            let refused = run(Some("nori-1"), args).unwrap_err().to_string();
+            assert!(refused.contains("solo el owner"), "{refused}");
+            assert!(run(Some("chief"), args).is_ok() && run(None, args).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_lists_are_short_and_readable() {
+        let shown = |args: &[&str]| match run(None, args).unwrap() {
+            Plan::Print(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(&["projects"]), "#shield  Shield  ~/code/shield");
+        assert_eq!(
+            shown(&["status"]),
+            "Nori  #shield  gate  2m 45s  SQL review  --gate g-7  RLS migration policies"
+        );
+        assert_eq!(
+            shown(&["memorias", "#shield"]),
+            "- Error evitado: Agregar política DELETE"
+        );
+        assert_eq!(
+            shown(&["wiki", "Shield"]),
+            "#shield todavía no tiene entradas."
+        );
+        assert!(run(None, &["memorias", "#shild"]).is_err());
+    }
+
+    #[test]
+    fn evidence_must_exist_and_travels_with_an_absolute_path() {
+        assert!(
+            run(
+                Some("tito-1"),
+                &["evidence", "x", "--after", "/nonexistent.png"]
+            )
+            .is_err()
+        );
+        let Command::AttachEvidence(evidence) = agents_command(
+            run(Some("tito-1"), &["evidence", "x", "--after", "Cargo.toml"]).unwrap(),
+        ) else {
+            panic!("no evidence");
+        };
+        assert!(Path::new(&evidence.after.file).is_absolute());
+    }
+}

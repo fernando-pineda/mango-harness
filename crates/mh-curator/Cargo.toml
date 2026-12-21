@@ -8,6 +8,11 @@ publish.workspace = true
 [dependencies]
 mh-core.workspace = true
 mh-protocol.workspace = true
+mh-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

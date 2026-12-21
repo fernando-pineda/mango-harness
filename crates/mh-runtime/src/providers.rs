@@ -1,0 +1,183 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use mh_protocol::Event as AnyEvent;
+use mh_protocol::providers::{Event, Provider, Usage};
+use mh_protocol::settings::Event as SettingsEvent;
+use serde_json::Value;
+use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::time::{Instant, MissedTickBehavior, interval};
+
+use crate::acp::ProviderError;
+use crate::host::{KINDS, kind};
+use crate::oneshot::OneShots;
+use crate::session::Wish;
+use crate::{Runtime, lock, usage};
+
+#[derive(Default)]
+pub(crate) struct Providers {
+    hears: Mutex<HashMap<String, bool>>,
+    wake: Notify,
+}
+
+impl Providers {
+    pub(crate) fn refresh(&self) {
+        self.wake.notify_one();
+    }
+}
+
+struct Reading {
+    models: Vec<String>,
+    usage: Option<Usage>,
+}
+
+impl Runtime {
+    fn shown_provider(&self, id: &str) -> Option<Provider> {
+        let state = self.host.ctx.hub.snapshot().providers;
+        state.providers.into_iter().find(|p| p.id == id)
+    }
+
+    fn show_provider(&self, provider: Provider) {
+        if self.shown_provider(&provider.id).as_ref() != Some(&provider) {
+            let event = Event::ProviderUpserted(provider);
+            self.host.ctx.hub.emit(AnyEvent::Providers(event));
+        }
+    }
+
+    pub(crate) fn observe_quota(&self, id: &str, status: &Value) {
+        if let (Some(shown), Some(usage)) = (self.shown_provider(id), usage::from_quota(status)) {
+            self.show_provider(Provider {
+                usage: Some(usage),
+                ..shown
+            });
+        }
+    }
+
+    fn provider_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = KINDS.iter().map(|kind| kind.id.to_owned()).collect();
+        for config in self.host.settings().providers {
+            if !ids.contains(&config.id) {
+                ids.push(config.id);
+            }
+        }
+        ids
+    }
+
+    pub(crate) async fn listeners(&self) -> Vec<String> {
+        let hears = lock(&self.providers.hears).clone();
+        let chief = self.host.default_provider();
+        let mut ids = Vec::new();
+        for id in self.provider_ids() {
+            if hears.get(&id) != Some(&false) && self.host.command(&id).await.is_ok() {
+                ids.push(id);
+            }
+        }
+        ids.sort_by_key(|id| (hears.get(id) != Some(&true), *id != chief));
+        ids
+    }
+
+    async fn read_provider(&self, id: &str, command: &[String]) -> Result<Reading, ProviderError> {
+        let probe = OneShots::on(self.host.clone())
+            .open(id, Wish::Model(""))
+            .await?;
+        let session = probe.session();
+        lock(&self.providers.hears).insert(id.to_owned(), session.audio);
+        let env = self.host.env().await;
+        let program = command.first().map_or("", String::as_str);
+        let read = if id == "fireworks" {
+            usage::fireworks(env).await
+        } else if program.rsplit('/').next() == Some("agy") {
+            usage::antigravity(program, env).await
+        } else if session.quota {
+            session
+                .quota()
+                .await
+                .map(|status| usage::from_quota(&status))
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(None)
+        };
+        let usage = read.unwrap_or_else(|error| {
+            tracing::warn!(%error, provider = id, "cannot read the usage of a provider");
+            None
+        });
+        let models = session.models.clone();
+        probe.close().await;
+        Ok(Reading { models, usage })
+    }
+
+    async fn check_provider(&self, id: &str) {
+        let shown = self.shown_provider(id);
+        let command = self.host.command(id).await;
+        let mut provider = Provider {
+            id: id.to_owned(),
+            label: kind(id).map_or(id, |kind| kind.label).to_owned(),
+            available: command.is_ok(),
+            models: shown.as_ref().map(|p| p.models.clone()).unwrap_or_default(),
+            usage: shown.and_then(|p| p.usage),
+        };
+        self.show_provider(provider.clone());
+        let Ok(command) = command else {
+            return;
+        };
+        match self.read_provider(id, &command).await {
+            Ok(reading) => {
+                provider.models = reading.models;
+                provider.usage = reading.usage;
+            }
+            Err(error) => {
+                tracing::warn!(%error, provider = id, "a provider does not answer");
+                provider.available = false;
+                provider.usage = None;
+            }
+        }
+        self.show_provider(provider);
+    }
+
+    async fn check_providers(&self) {
+        for id in self.provider_ids() {
+            self.check_provider(&id).await;
+        }
+    }
+
+    fn owner_is_active(&self) -> bool {
+        let presence = self.host.ctx.hub.presence();
+        presence.iter().any(|client| client.active)
+    }
+
+    pub(crate) async fn watch_providers(self: Arc<Self>) {
+        let mut events = self.host.ctx.hub.subscribe();
+        let every = self.host.options.usage_every;
+        let mut read: Option<Instant> = None;
+        let mut look = interval(self.host.options.presence_every);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let changed = tokio::select! {
+                () = self.providers.wake.notified() => None,
+                _ = look.tick(), if every.is_some() => {
+                    let fresh = read.is_some_and(|at| Some(at.elapsed()) < every);
+                    if fresh || !self.owner_is_active() {
+                        continue;
+                    }
+                    None
+                }
+                event = events.recv() => match event {
+                    Ok(event) => match &event.1 {
+                        AnyEvent::Settings(SettingsEvent::Provider(config)) => Some(config.id.clone()),
+                        _ => continue,
+                    },
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                },
+            };
+            match changed {
+                Some(id) => self.check_provider(&id).await,
+                None => {
+                    read = Some(Instant::now());
+                    self.check_providers().await;
+                }
+            }
+        }
+    }
+}

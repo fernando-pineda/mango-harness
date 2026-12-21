@@ -1,6 +1,21 @@
 use serde::{Deserialize, Serialize};
 
+use crate::settings::Project;
 use crate::{AgentId, ProjectId, UnixMs};
+
+pub fn find_project<'a>(projects: &'a [Project], folder: &str) -> Option<&'a Project> {
+    let wanted = folder.trim().trim_start_matches('#').trim_end_matches('/');
+    let same = |name: &str| name.eq_ignore_ascii_case(wanted);
+    let directory = |project: &Project| {
+        let path = project.path.trim_end_matches('/');
+        path.rsplit('/').next().is_some_and(same)
+    };
+    projects
+        .iter()
+        .find(|project| same(&project.id))
+        .or_else(|| projects.iter().find(|project| directory(project)))
+        .or_else(|| projects.iter().find(|project| same(&project.name)))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
