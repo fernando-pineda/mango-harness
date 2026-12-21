@@ -67,6 +67,10 @@ mobile, CLI) sees the same state.
 8. Push notifications are communication only: the daemon sends them through `mh-push`, never for
    app updates, and never to a device the owner is already using.
 9. Never send Slack messages by any means. Drafts only (`slack_send_message_draft`).
+   This holds on every path an agent has: the connectors endpoint, the MCP servers and commands of the
+   provider's own CLI, and the browser. The runtime starts each provider session with permission
+   rules for that session only, which is not a harness change under invariant 1: no prompt, no hook,
+   and the owner's files stay untouched. A provider that cannot take those rules does not start.
 
 ## Language
 
