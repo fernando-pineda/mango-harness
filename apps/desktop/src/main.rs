@@ -23,19 +23,35 @@ const FAMILIES: (&str, &str) = (
     "\"JetBrains Mono\", \"Cascadia Code\", \"Noto Sans Mono\", \"DejaVu Sans Mono\", monospace",
 );
 
-fn spec() -> AppSpec<app::AppState> {
+fn spec(init: fn() -> app::AppState) -> AppSpec<app::AppState> {
     AppSpec {
         scenes: scenes::SCENES,
         families: FAMILIES,
         min_size: Some((980.0, 640.0)),
         setup: Some(app::setup),
         poll: Some(app::poll),
-        ..AppSpec::new("Mango Harness", WINDOW, app::AppState::demo, app::view)
+        ..AppSpec::new("Mango Harness", WINDOW, init, app::view)
     }
 }
 
+fn app(init: fn() -> app::AppState) -> App<app::AppState> {
+    App::new(spec(init))
+        .on_focus(app::focus_changed)
+        .on_visibility(app::visibility_changed)
+}
+
+#[cfg(test)]
+fn app_with(state: app::AppState) -> App<app::AppState> {
+    app(app::AppState::demo).with_state(state)
+}
+
 fn main() {
-    App::new(spec())
+    let init = if std::env::args().any(|arg| arg == "--demo") {
+        app::AppState::demo
+    } else {
+        app::AppState::live
+    };
+    app(init)
         .titlebar(
             Titlebar::new(theme::TOPBAR_H)
                 .traffic_lights(20.0, 20.0)

@@ -5,7 +5,7 @@ use mh_protocol::{Command, WorkspaceState};
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
 
 use super::drafts::{Field, commit, edit, edit_mut};
-use super::{NAV, open, report, report_failures};
+use super::{NAV, open, poll};
 use crate::app::{self, AppState, SettingsSection};
 
 const STEP: f32 = 1.0 / 60.0;
@@ -264,7 +264,7 @@ fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState))
     let mut state = rt.state.client.state().clone();
     change(&mut state);
     rt.state.client = Client::offline(state);
-    rt.update(report_failures);
+    rt.update(|s, _| poll(s));
     rt.frame(STEP.into());
     rt.frame(STEP.into());
 }
@@ -364,9 +364,9 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
         }),
         error: "Linear no responde".into(),
     };
-    rt.update(|s, tx| report(s, &failure, tx));
+    rt.update(|s, tx| app::report_failure(s, failure, tx));
     rt.frame(STEP.into());
-    assert!(shows(&rt, "No se aplicó el cambio: Linear no responde"));
+    assert!(shows(&rt, "No se pudo completar: Linear no responde"));
     assert!(!shows(&rt, "Conectando"));
     assert!(rt.find_by_role("button", "Conectar Linear").is_ok());
 }
@@ -376,7 +376,7 @@ fn reject(rt: &mut Runtime<AppState>, command: Command) {
         command,
         error: "sin espacio".into(),
     };
-    rt.update(|s, tx| report(s, &failure, tx));
+    rt.update(|s, tx| app::report_failure(s, failure, tx));
     rt.frame(STEP.into());
 }
 

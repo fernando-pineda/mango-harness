@@ -1,0 +1,578 @@
+use mh_protocol::Command as Workspace;
+use mh_protocol::agents::{Agent, AgentAvatar, Status};
+use mh_protocol::chat::Command;
+use mh_protocol::settings::Project;
+use rune::{AudioInputFeeder, AudioInputStream, Env, Key, KeyEvent, Mods, Runtime};
+
+use super::{composer, recording, scenes};
+use crate::app::{AppState, Drawer};
+
+const FRAME: f64 = 1.0 / 60.0;
+
+fn demo(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
+    let mut state = AppState::demo();
+    state.edit_offline(|w| {
+        w.settings.projects = ["kinal-app", "kinal-web", "mango", "shield"]
+            .map(|id| Project {
+                id: id.into(),
+                ..Project::default()
+            })
+            .into();
+    });
+    prepare(&mut state);
+    let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut Runtime<AppState>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(FRAME);
+}
+
+fn type_in(rt: &mut Runtime<AppState>, key: &str, text: &str) {
+    rt.click(key);
+    press(rt, Key::Text(text.into()));
+}
+
+fn shown(rt: &Runtime<AppState>, key: &str) -> bool {
+    rt.find(key).is_some()
+}
+
+fn sent(rt: &Runtime<AppState>) -> Vec<Command> {
+    rt.state
+        .client
+        .sent()
+        .iter()
+        .filter_map(|command| match command {
+            Workspace::Chat(command) => Some(command.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hover(rt: &mut Runtime<AppState>, key: &str) {
+    let (x, y) = rt.find(key).expect("hover target");
+    rt.pointer_move(x, y);
+    rt.frame(FRAME);
+    rt.settle_all();
+    rt.frame(FRAME);
+}
+
+#[test]
+fn the_picker_filters_moves_and_inserts_a_folder() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "revisa #kin");
+    assert!(shown(&rt, "pick-kinal-app") && shown(&rt, "pick-kinal-web"));
+    assert!(!shown(&rt, "pick-shield"));
+    type_in(&mut rt, "picker-search", "web");
+    assert!(!shown(&rt, "pick-kinal-app"));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.shell.composer.text, "revisa #kinal-web ");
+    assert!(rt.state.shell.picker.is_none());
+}
+
+#[test]
+fn arrows_choose_in_the_picker_and_enter_does_not_send() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "#kinal");
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.shell.composer.text, "#kinal-web ");
+}
+
+#[test]
+fn the_picker_closes_with_escape_and_outside_press() {
+    let mut rt = demo(|_| {});
+    rt.click("composer-add");
+    assert!(shown(&rt, "picker"));
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.shell.picker.is_none());
+    rt.click("composer-add");
+    assert!(shown(&rt, "picker"));
+    rt.click("topbar");
+    assert!(rt.state.shell.picker.is_none());
+}
+
+#[test]
+fn enter_sends_and_clears_the_composer() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "hola");
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.shell.composer.text.is_empty());
+    assert_eq!(
+        sent(&rt),
+        [Command::Send {
+            text: "hola".into(),
+            reply_to: None
+        }]
+    );
+    press(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt).len(), 1);
+}
+
+#[test]
+fn hovering_a_message_shows_only_its_actions() {
+    let mut rt = demo(|_| {});
+    assert!(!shown(&rt, "msg-m1-copy"));
+    hover(&mut rt, "msg-m1");
+    for key in ["msg-m1-copy", "msg-m1-edit", "msg-m1-reply", "msg-m1-more"] {
+        assert!(shown(&rt, key), "{key}");
+    }
+    assert!(!shown(&rt, "msg-m2-copy"));
+    hover(&mut rt, "msg-m2");
+    for key in ["msg-m2-copy", "msg-m2-reply", "msg-m2-regen", "msg-m2-more"] {
+        assert!(shown(&rt, key), "{key}");
+    }
+    assert!(!shown(&rt, "msg-m2-edit") && !shown(&rt, "msg-m1-copy"));
+}
+
+#[test]
+fn replying_adds_a_removable_strip() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m2");
+    rt.click("msg-m2-reply");
+    assert_eq!(rt.state.shell.reply_to.as_deref(), Some("m2"));
+    assert!(shown(&rt, "reply-strip"));
+    rt.click("reply-close");
+    assert!(!shown(&rt, "reply-strip"));
+}
+
+#[test]
+fn typing_continues_after_sending() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "uno");
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Text("dos".into()));
+    assert_eq!(rt.state.shell.composer.text, "dos");
+    rt.click("composer-send");
+    rt.frame(FRAME);
+    press(&mut rt, Key::Text("tres".into()));
+    assert_eq!(rt.state.shell.composer.text, "tres");
+}
+
+#[test]
+fn a_reply_names_the_message_it_answers() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m2");
+    rt.click("msg-m2-reply");
+    type_in(&mut rt, composer::COMPOSER, "sigue");
+    rt.click("composer-send");
+    assert_eq!(
+        sent(&rt),
+        [Command::Send {
+            text: "sigue".into(),
+            reply_to: Some("m2".into())
+        }]
+    );
+    assert!(!shown(&rt, "reply-strip"));
+}
+
+#[test]
+fn saving_an_edit_and_regenerating_reach_the_daemon() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m5");
+    rt.click("msg-m5-edit");
+    type_in(&mut rt, "msg-edit-input", " Gracias.");
+    rt.click("msg-edit-save");
+    hover(&mut rt, "msg-m6");
+    rt.click("msg-m6-regen");
+    let commands = sent(&rt);
+    assert!(
+        matches!(&commands[0], Command::Edit { id, text } if id == "m5" && text.contains("Gracias."))
+    );
+    assert_eq!(commands[1], Command::Regenerate { id: "m6".into() });
+}
+
+fn rejected(text: &str) -> Workspace {
+    Workspace::Chat(Command::Send {
+        text: text.into(),
+        reply_to: Some("m2".into()),
+    })
+}
+
+#[test]
+fn a_rejected_message_returns_above_the_draft_and_keeps_focus() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "nuevo");
+    super::restore(&mut rt.state, rejected("anterior"));
+    rt.frame(FRAME);
+    assert_eq!(rt.state.shell.composer.text, "anterior\nnuevo");
+    assert_eq!(rt.state.shell.reply_to.as_deref(), Some("m2"));
+    press(&mut rt, Key::Text("!".into()));
+    assert_eq!(rt.state.shell.composer.text, "anterior\nnuevo!");
+}
+
+#[test]
+fn a_rejected_edit_reopens_its_editor() {
+    let mut rt = demo(|_| {});
+    let command = Command::Edit {
+        id: "m1".into(),
+        text: "corregido".into(),
+    };
+    super::restore(&mut rt.state, Workspace::Chat(command.clone()));
+    rt.frame(FRAME);
+    rt.click("msg-edit-save");
+    assert_eq!(sent(&rt), [command]);
+}
+
+#[test]
+fn a_rejected_voice_note_can_be_sent_again() {
+    let mut rt = demo(|_| {});
+    let feeder = record(&mut rt);
+    feeder.push_sine(440.0, 0.5, 16_000);
+    rt.click("rec-send");
+    let first = sent(&rt).remove(0);
+    super::restore(&mut rt.state, Workspace::Chat(first.clone()));
+    rt.frame(FRAME);
+    assert!(shown(&rt, "rec-strip"));
+    rt.click("rec-send");
+    let Command::SendAudio { duration_ms, .. } = &sent(&rt)[1] else {
+        panic!("no second note");
+    };
+    assert_eq!(*duration_ms, 1000);
+}
+
+#[test]
+fn text_stays_in_the_composer_while_nothing_can_receive_it() {
+    let mut rt = demo(|s| s.ready = false);
+    type_in(&mut rt, composer::COMPOSER, "hola");
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.shell.composer.text, "hola");
+    assert!(sent(&rt).is_empty() && rt.state.toast.is_some());
+}
+
+#[test]
+fn a_reply_to_a_removed_message_is_sent_without_it() {
+    let mut rt = demo(|s| s.shell.reply_to = Some("borrado".into()));
+    type_in(&mut rt, composer::COMPOSER, "hola");
+    press(&mut rt, Key::Enter);
+    assert!(matches!(
+        &sent(&rt)[0],
+        Command::Send { reply_to: None, .. }
+    ));
+}
+
+#[test]
+fn message_actions_are_reachable_from_the_keyboard() {
+    let mut rt = demo(|_| {});
+    rt.update(|_, tx| tx.focus("msg-m6", true));
+    rt.frame(FRAME);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "msg-m6-copy"));
+    press(&mut rt, Key::Up);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "msg-m5-copy") && !shown(&rt, "msg-m6-copy"));
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    assert!(shown(&rt, "toast"));
+}
+
+#[test]
+fn reusing_a_message_keeps_the_draft() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "borrador");
+    hover(&mut rt, "msg-m5");
+    rt.click("msg-m5-more");
+    rt.click("msg-more-reuse");
+    let text = &rt.state.shell.composer.text;
+    assert!(text.starts_with("borrador\nBien. Ahora"), "{text}");
+}
+
+#[test]
+fn an_unsaved_edit_is_not_replaced_by_another() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m1");
+    rt.click("msg-m1-edit");
+    type_in(&mut rt, "msg-edit-input", "cambio");
+    hover(&mut rt, "msg-m3");
+    rt.click("msg-m3-edit");
+    rt.click("msg-edit-save");
+    assert!(
+        matches!(&sent(&rt)[0], Command::Edit { id, text } if id == "m1" && text.contains("cambio"))
+    );
+}
+
+#[test]
+fn the_more_menu_survives_crossing_another_message() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m5");
+    rt.click("msg-m5-more");
+    hover(&mut rt, "msg-m3");
+    assert!(shown(&rt, "msg-more") && !shown(&rt, "msg-m3-more"));
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.shell.more.is_none() && rt.state.shell.active_message.is_none());
+}
+
+#[test]
+fn clicking_the_composer_closes_the_learning_popover_and_types_there() {
+    let mut rt = demo(scenes::chief_learning_bg);
+    rt.click("learning-indicator");
+    rt.click(composer::COMPOSER);
+    rt.frame(FRAME);
+    press(&mut rt, Key::Text("hola".into()));
+    assert!(!rt.state.shell.learning_open);
+    assert_eq!(rt.state.shell.composer.text, "hola");
+}
+
+#[test]
+fn the_learning_title_has_no_count_without_reviews() {
+    let rt = demo(|s| s.shell.learning_open = true);
+    let title = "Aprendiendo en segundo plano · gemini-3-flash · abrir memorias y wiki";
+    assert!(rt.find_by_role("button", title).is_ok());
+}
+
+#[test]
+fn a_new_search_starts_at_the_first_folder() {
+    let mut rt = demo(|_| {});
+    rt.click("composer-add");
+    for _ in 0..3 {
+        press(&mut rt, Key::Down);
+    }
+    type_in(&mut rt, "picker-search", "kin");
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.shell.composer.text, "#kinal-app ");
+}
+
+#[test]
+fn the_picker_works_where_the_caret_is() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "revisa el login");
+    rt.state.shell.composer.set_caret("revisa ".len());
+    press(&mut rt, Key::Text("#shi".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.shell.composer.text, "revisa #shield el login");
+    press(&mut rt, Key::Text("y ".into()));
+    assert_eq!(rt.state.shell.composer.text, "revisa #shield y el login");
+}
+
+#[test]
+fn starting_never_shows_the_empty_state() {
+    let mut state = AppState::with(mh_fixtures::empty());
+    state.ready = false;
+    let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(shown(&rt, "chat-starting") && !shown(&rt, "chat-welcome"));
+    assert!(rt.state.startup_notice.is_none());
+    rt.frame(1.0);
+    assert!(
+        rt.find_by_role("status", "Conectando con el daemon...")
+            .is_ok()
+    );
+}
+
+#[test]
+fn editing_a_message_can_be_cancelled_with_escape() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m1");
+    rt.click("msg-m1-edit");
+    assert!(shown(&rt, "msg-edit-input"));
+    rt.click("msg-edit-input");
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.shell.editing.is_none());
+}
+
+#[test]
+fn copying_shows_a_toast_that_expires() {
+    let mut rt = demo(|_| {});
+    hover(&mut rt, "msg-m1");
+    rt.click("msg-m1-copy");
+    assert!(shown(&rt, "toast"));
+    rt.frame(3.0);
+    rt.frame(FRAME);
+    assert!(rt.state.toast.is_none());
+}
+
+#[test]
+fn the_usage_popover_toggles_and_closes() {
+    let mut rt = demo(|_| {});
+    rt.click("usage-google");
+    assert!(shown(&rt, "usage-row-fireworks"));
+    rt.click("usage-openai");
+    assert!(rt.state.shell.usage.is_none());
+    rt.click("usage-google");
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.shell.usage.is_none());
+    rt.click("usage-google");
+    rt.click("msg-m5");
+    assert!(rt.state.shell.usage.is_none());
+}
+
+#[test]
+fn the_learning_popover_switches_tabs_and_closes() {
+    let mut rt = demo(scenes::chief_learning_bg);
+    rt.click("learning-indicator");
+    assert!(shown(&rt, "learning-mem-shield"));
+    rt.click("learning-wiki");
+    assert!(shown(&rt, "learning-wiki-shield") && !shown(&rt, "learning-mem-shield"));
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.shell.learning_open);
+    rt.click("learning-indicator");
+    rt.click("learning-close");
+    assert!(!rt.state.shell.learning_open);
+    rt.click("learning-indicator");
+    rt.click("msg-m5");
+    assert!(!rt.state.shell.learning_open);
+    rt.click("learning-indicator");
+    rt.click("learning-indicator");
+    assert!(!rt.state.shell.learning_open);
+}
+
+#[test]
+fn the_learning_indicator_hides_when_nothing_is_reviewed() {
+    let rt = demo(|_| {});
+    assert!(!shown(&rt, "learning-indicator"));
+}
+
+fn record(rt: &mut Runtime<AppState>) -> AudioInputFeeder {
+    let mut feeder = None;
+    rt.update(|s, tx| {
+        recording::start_with(s, tx, |config, opened| {
+            let (stream, feed) =
+                AudioInputStream::open_synthetic(config).expect("synthetic stream");
+            feeder = Some(feed);
+            opened.send(Ok(stream)).expect("a waiting recording");
+        });
+    });
+    rt.frame(FRAME);
+    feeder.expect("synthetic microphone")
+}
+
+#[test]
+fn recording_replaces_the_composer_and_cancel_restores_it() {
+    let mut rt = demo(|_| {});
+    let feeder = record(&mut rt);
+    feeder.push_sine(440.0, 0.5, 16_000);
+    rt.frame(1.0);
+    assert!(shown(&rt, "rec-strip") && !shown(&rt, composer::COMPOSER));
+    rt.click("rec-cancel");
+    assert!(shown(&rt, composer::COMPOSER) && !shown(&rt, "rec-strip"));
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn a_recording_is_sent_as_wav() {
+    let mut rt = demo(|_| {});
+    let feeder = record(&mut rt);
+    feeder.push_sine(440.0, 0.5, 16_000);
+    rt.click("rec-send");
+    let commands = sent(&rt);
+    let [
+        Command::SendAudio {
+            mime,
+            data_b64,
+            duration_ms,
+            reply_to: None,
+        },
+    ] = &commands[..]
+    else {
+        panic!("{commands:?}");
+    };
+    assert_eq!((mime.as_str(), *duration_ms), ("audio/wav", 1000));
+    assert!(data_b64.starts_with("UklGR"));
+}
+
+#[test]
+fn an_empty_recording_sends_nothing() {
+    let mut rt = demo(|_| {});
+    record(&mut rt);
+    rt.click("rec-send");
+    assert_eq!(
+        rt.state.toast.as_ref().map(|t| t.text.as_str()),
+        Some("No se grabó audio")
+    );
+    record(&mut rt).disconnect("unplugged");
+    rt.frame(FRAME);
+    assert!(rt.state.shell.recording.is_none());
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn a_disconnected_microphone_keeps_what_was_recorded() {
+    let mut rt = demo(|_| {});
+    let feeder = record(&mut rt);
+    feeder.push_sine(440.0, 0.5, 16_000);
+    feeder.disconnect("unplugged");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "rec-strip") && sent(&rt).is_empty());
+    press(&mut rt, Key::Enter);
+    assert!(matches!(
+        &sent(&rt)[..],
+        [Command::SendAudio {
+            duration_ms: 1000,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_recording_stops_at_the_limit_and_waits_for_the_owner() {
+    let mut rt = demo(|_| {});
+    let feeder = record(&mut rt);
+    feeder.push_sine(440.0, 0.5, 300 * 16_000);
+    rt.frame(FRAME);
+    feeder.push_sine(440.0, 0.5, 16_000);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "rec-strip") && sent(&rt).is_empty());
+    rt.click("rec-send");
+    assert!(matches!(
+        &sent(&rt)[..],
+        [Command::SendAudio {
+            duration_ms: 300_000,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn the_panel_toggle_and_settings_button_change_navigation() {
+    let mut rt = demo(|_| {});
+    rt.click("topbar-panel");
+    assert!(!rt.state.nav.panel_open);
+    rt.click("topbar-settings");
+    assert!(rt.state.nav.settings.is_some());
+}
+#[test]
+fn a_route_chip_opens_its_agent() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| {
+            w.agents.agents = vec![Agent {
+                id: "brisa".into(),
+                name: "Brisa".into(),
+                folder: "aspire-api".into(),
+                provider: "anthropic".into(),
+                model: None,
+                task: String::new(),
+                status: Status::Done,
+                started_at: 0,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                parent: None,
+                avatar: AgentAvatar {
+                    shape: "brisa".into(),
+                    color: String::new(),
+                },
+                browser_active: false,
+                inspector: None,
+            }];
+        });
+    });
+    assert!(!shown(&rt, "route-m2-tito"));
+    rt.click("route-m2-brisa");
+    assert_eq!(rt.state.nav.drawer, Some(Drawer::Inspector("brisa".into())));
+}
+
+#[test]
+fn a_failed_message_shows_its_error() {
+    let rt = demo(|s| {
+        s.edit_offline(|w| w.chat.messages[5].error = Some("El proveedor no respondió".into()));
+    });
+    assert!(
+        rt.find_by_role("alert", "El proveedor no respondió")
+            .is_ok()
+    );
+}

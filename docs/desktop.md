@@ -5,7 +5,8 @@ Native Rune client (`apps/desktop`, binary `mango-harness`). No webview.
 ## Run
 
 ```sh
-cargo run -p mango-harness-desktop
+cargo run -p mango-harness-desktop            # connects to the daemon, see docs/daemon.md
+cargo run -p mango-harness-desktop -- --demo  # prototype data, no daemon
 cargo run -p mango-harness-desktop -- --list-scenes
 cargo run -p mango-harness-desktop -- --snap main-chat.png --scene main-chat --settle
 cargo run -p mango-harness-desktop -- --snap main-chat-light.png --scene main-chat-light --settle
@@ -31,7 +32,8 @@ itself with `pin` relative to the window.
 ## State helpers
 
 - `s.tokens()` and `s.dark()` follow `settings.general.theme`; `System` follows the OS.
-- `s.notify("Copiado", tx)` shows a toast for 2.4 s.
+- `s.notify("Copiado", tx)` shows a toast for 2.4 s. A command the daemon rejects shows one too.
+- `s.ready` is false until a live client has the first snapshot. Do not draw an empty state before it.
 - `s.now_ms(cx)` is the time to use for ages and countdowns, and `s.local_time(ms)` its local date.
   Scenes freeze both at `mh_fixtures::NOW_MS` in UTC. With a live client the view rebuilds every
   minute; a view that shows seconds also calls `cx.wake_at_unix(next_second)`.

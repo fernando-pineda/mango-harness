@@ -18,7 +18,7 @@ mod tests;
 pub use button::{Button, ButtonKind, icon_button, text_button};
 pub use field::{search_field, text_area, text_field};
 pub use menu::{menu_item, menu_label};
-pub use popover::{POPOVERS, dismissable, popover_surface};
+pub use popover::{POPOVERS, dismissable, floating, popover_surface};
 pub use select::Select;
 pub use surface::{dot, hairline, scrim, toast, tooltip_look, vline};
 pub use switch::switch;

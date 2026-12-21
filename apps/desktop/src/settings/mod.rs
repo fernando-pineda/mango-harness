@@ -1,4 +1,3 @@
-use mh_client::Failure;
 use mh_protocol::{Command, ProjectId, settings};
 use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, col, el, icon, row};
 
@@ -104,20 +103,16 @@ pub fn close(s: &mut AppState) {
     s.nav.settings = None;
 }
 
-pub fn report_failures(s: &mut AppState, tx: &mut Tx) {
+pub fn poll(s: &mut AppState) {
     servers::forget_connected(s);
-    for failure in s.client.take_failures() {
-        report(s, &failure, tx);
-    }
 }
 
-fn report(s: &mut AppState, failure: &Failure, tx: &mut Tx) {
-    match &failure.command {
+pub fn restore(s: &mut AppState, command: &Command) {
+    match command {
         Command::Connectors(command) => servers::restore(s, command),
         Command::Settings(command) => drafts::restore(s, command),
         _ => {}
     }
-    s.notify(format!("No se aplicó el cambio: {}", failure.error), tx);
 }
 
 fn step_back(s: &mut AppState) {
