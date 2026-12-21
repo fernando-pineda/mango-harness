@@ -1,0 +1,1076 @@
+{
+  "client": [
+    {
+      "type": "hello",
+      "protocol": 1,
+      "build": "0.1.0",
+      "client": "mobile",
+      "client_id": "phone-1",
+      "last_seq": null
+    },
+    {
+      "type": "hello",
+      "protocol": 1,
+      "build": "0.1.0",
+      "client": "desktop",
+      "client_id": "phone-1",
+      "last_seq": 41
+    },
+    {
+      "type": "command",
+      "id": 1,
+      "command": {
+        "domain": "chat",
+        "command": {
+          "type": "send",
+          "data": {
+            "text": "#shield agrega la política",
+            "reply_to": null
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 2,
+      "command": {
+        "domain": "chat",
+        "command": {
+          "type": "send_audio",
+          "data": {
+            "mime": "audio/webm;codecs=opus",
+            "data_b64": "AAECAw==",
+            "duration_ms": 4200,
+            "reply_to": "m2"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 3,
+      "command": {
+        "domain": "chat",
+        "command": {
+          "type": "edit",
+          "data": {
+            "id": "m1",
+            "text": "mejor así"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 4,
+      "command": {
+        "domain": "chat",
+        "command": {
+          "type": "regenerate",
+          "data": {
+            "id": "m2"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 5,
+      "command": {
+        "domain": "chat",
+        "command": {
+          "type": "stop"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 6,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "dispatch",
+          "data": {
+            "project": "shield",
+            "task": "RLS",
+            "provider": "openai",
+            "parent": null
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 7,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "approve_gate",
+          "data": {
+            "agent": "nori",
+            "gate": "g-1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 8,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "request_changes",
+          "data": {
+            "agent": "nori",
+            "gate": "g-1",
+            "note": "Falta DELETE solo para admin"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 9,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "stop",
+          "data": {
+            "agent": "nori"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 10,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "dismiss",
+          "data": {
+            "agent": "nori"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 11,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "report",
+          "data": {
+            "agent": "nori",
+            "progress": 40,
+            "output": null
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 12,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "open_gate",
+          "data": {
+            "agent": "nori",
+            "title": "RLS",
+            "summary": "Revisar",
+            "facts": [],
+            "paths": [
+              "supabase/migrations"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 13,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "attach_pr",
+          "data": {
+            "agent": "nori"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 14,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "attach_evidence",
+          "data": {
+            "agent": "nori",
+            "title": "Checkout",
+            "summary": "CTA alineado",
+            "before": {
+              "file": "after.png",
+              "label": "Antes",
+              "caption": "Checkout a 390px"
+            },
+            "after": {
+              "file": "after.png",
+              "label": "Después",
+              "caption": "Checkout a 390px"
+            },
+            "notes": []
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 15,
+      "command": {
+        "domain": "providers",
+        "command": {
+          "type": "refresh_usage"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 16,
+      "command": {
+        "domain": "learning",
+        "command": {
+          "type": "forget",
+          "data": {
+            "id": "mem-1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 17,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "connect",
+          "data": {
+            "server": "linear"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 18,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "complete_authorization",
+          "data": {
+            "callback_url": "http://127.0.0.1:4870/callback?code=abc"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 19,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "disconnect",
+          "data": {
+            "server": "linear"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 20,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "add_server",
+          "data": {
+            "name": null,
+            "target": "https://mcp.example.test"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 21,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "set_exposed",
+          "data": {
+            "server": "slack",
+            "exposed": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 22,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "set_tool_enabled",
+          "data": {
+            "server": "slack",
+            "tool": "slack_read_channel",
+            "enabled": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 23,
+      "command": {
+        "domain": "browser",
+        "command": {
+          "type": "take_control",
+          "data": {
+            "agent": "nico"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 24,
+      "command": {
+        "domain": "browser",
+        "command": {
+          "type": "release_control",
+          "data": {
+            "agent": "nico"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 25,
+      "command": {
+        "domain": "browser",
+        "command": {
+          "type": "navigate",
+          "data": {
+            "agent": "nico",
+            "action": "back"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 26,
+      "command": {
+        "domain": "browser",
+        "command": {
+          "type": "close",
+          "data": {
+            "agent": "nico"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 27,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "set_general",
+          "data": {
+            "theme": "system",
+            "auto_update": true,
+            "unified_sync": true,
+            "language": "es"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 28,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "set_chief",
+          "data": {
+            "name": "Chief",
+            "avatar": {
+              "expression": "neutral",
+              "shape": "bean",
+              "color": "durazno"
+            },
+            "provider": "anthropic",
+            "instructions": "Eres el Chief de Mango Harness.",
+            "self_learning": {
+              "enabled": true,
+              "provider": "google",
+              "model": "gemini-3-flash"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 29,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "upsert_project",
+          "data": {
+            "id": "shield",
+            "name": "Shield",
+            "path": "~/code/shield",
+            "instructions": "# Shield"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 30,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "remove_project",
+          "data": {
+            "id": "shield"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 31,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "set_rules",
+          "data": {
+            "text": "# Reglas de trabajo",
+            "skill_path": "~/skills/chief/SKILL.md",
+            "skill_enabled": true,
+            "auto_compact": true,
+            "compact_threshold_pct": 80
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 32,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "set_provider",
+          "data": {
+            "id": "anthropic",
+            "enabled": true,
+            "command": "claude",
+            "default_model": "claude-haiku-4.5"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 33,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "set_browser",
+          "data": {
+            "shared_profile": true,
+            "home_url": "https://example.test"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 34,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "revoke_device",
+          "data": {
+            "id": "d-2"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 35,
+      "command": {
+        "domain": "journeys",
+        "command": {
+          "type": "add_comment",
+          "data": {
+            "journey": "kinal",
+            "screen": "cuenta",
+            "pin_x": 0.25,
+            "pin_y": 0.75,
+            "body": "Más corto"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 36,
+      "command": {
+        "domain": "journeys",
+        "command": {
+          "type": "reply",
+          "data": {
+            "journey": "kinal",
+            "comment": "kn-c1",
+            "body": "Va"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 37,
+      "command": {
+        "domain": "journeys",
+        "command": {
+          "type": "resolve",
+          "data": {
+            "journey": "kinal",
+            "comment": "kn-c1"
+          }
+        }
+      }
+    },
+    {
+      "type": "set_active",
+      "active": true
+    }
+  ],
+  "server": [
+    {
+      "type": "welcome",
+      "protocol": 1,
+      "build": "0.1.0"
+    },
+    {
+      "type": "update_required",
+      "build": "0.2.0"
+    },
+    {
+      "type": "snapshot",
+      "seq": 41,
+      "state": {
+        "chat": {
+          "messages": [
+            {
+              "id": "m2",
+              "role": "chief",
+              "text": "Van en marcha, cada uno en su worktree",
+              "at": 1798360920000,
+              "routed": [
+                "tito",
+                "nori"
+              ],
+              "reply_to": "m0",
+              "audio": {
+                "duration_ms": 4200,
+                "transcript": "hola"
+              },
+              "error": null
+            }
+          ],
+          "chief_busy": false
+        },
+        "agents": {
+          "agents": [
+            {
+              "id": "nori",
+              "name": "nori",
+              "folder": "shield",
+              "provider": "openai",
+              "model": null,
+              "task": "RLS migration policies",
+              "status": "running",
+              "started_at": 1798360800000,
+              "finished_at": null,
+              "progress": 78,
+              "output": "SQL review",
+              "parent": null,
+              "avatar": {
+                "shape": "shield",
+                "color": "teal"
+              },
+              "browser_active": true,
+              "inspector": null
+            },
+            {
+              "id": "brisa",
+              "name": "brisa",
+              "folder": "shield",
+              "provider": "openai",
+              "model": "gpt-5-mini",
+              "task": "RLS migration policies",
+              "status": "done",
+              "started_at": 1798360800000,
+              "finished_at": 1798360900000,
+              "progress": null,
+              "output": "SQL review",
+              "parent": null,
+              "avatar": {
+                "shape": "shield",
+                "color": "teal"
+              },
+              "browser_active": false,
+              "inspector": {
+                "kind": "pr",
+                "number": 219,
+                "title": "Idempotent webhook retry",
+                "url": "https://example.test/pr/219",
+                "branch": "feat/webhook",
+                "base": "main",
+                "additions": 84,
+                "deletions": 31,
+                "checks_passed": 9,
+                "checks_total": 9,
+                "mergeable": null,
+                "updated_at": 1798360900000,
+                "files": [
+                  {
+                    "path": "supabase/migrations/0042_audit.sql",
+                    "additions": 1,
+                    "deletions": 1,
+                    "lines": [
+                      {
+                        "kind": "hunk",
+                        "old_no": null,
+                        "new_no": null,
+                        "text": "@@ -1,2 +1,2 @@"
+                      },
+                      {
+                        "kind": "context",
+                        "old_no": 1,
+                        "new_no": 1,
+                        "text": "begin;"
+                      },
+                      {
+                        "kind": "del",
+                        "old_no": 2,
+                        "new_no": null,
+                        "text": "using (true)"
+                      },
+                      {
+                        "kind": "add",
+                        "old_no": null,
+                        "new_no": 2,
+                        "text": "using (org_id = auth.org())"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "tito",
+              "name": "tito",
+              "folder": "shield",
+              "provider": "openai",
+              "model": "gpt-5-mini",
+              "task": "RLS migration policies",
+              "status": "done",
+              "started_at": 1798360800000,
+              "finished_at": 1798360900000,
+              "progress": null,
+              "output": "SQL review",
+              "parent": null,
+              "avatar": {
+                "shape": "shield",
+                "color": "teal"
+              },
+              "browser_active": false,
+              "inspector": {
+                "kind": "visual",
+                "title": "Checkout móvil",
+                "summary": "CTA alineado",
+                "before": {
+                  "label": "Antes",
+                  "caption": "Checkout a 390px",
+                  "path": "/v1/agents/tito/shots/after.png",
+                  "width": 390,
+                  "height": 844
+                },
+                "after": {
+                  "label": "Después",
+                  "caption": "Checkout a 390px",
+                  "path": "/v1/agents/tito/shots/after.png",
+                  "width": 390,
+                  "height": 844
+                },
+                "notes": [
+                  "sin overflow horizontal"
+                ],
+                "pr": {
+                  "number": 219,
+                  "title": "Idempotent webhook retry",
+                  "url": "https://example.test/pr/219",
+                  "branch": "feat/webhook",
+                  "base": "main",
+                  "additions": 84,
+                  "deletions": 31,
+                  "checks_passed": 9,
+                  "checks_total": 9,
+                  "mergeable": true,
+                  "updated_at": 1798360900000,
+                  "files": [
+                    {
+                      "path": "supabase/migrations/0042_audit.sql",
+                      "additions": 1,
+                      "deletions": 1,
+                      "lines": [
+                        {
+                          "kind": "hunk",
+                          "old_no": null,
+                          "new_no": null,
+                          "text": "@@ -1,2 +1,2 @@"
+                        },
+                        {
+                          "kind": "context",
+                          "old_no": 1,
+                          "new_no": 1,
+                          "text": "begin;"
+                        },
+                        {
+                          "kind": "del",
+                          "old_no": 2,
+                          "new_no": null,
+                          "text": "using (true)"
+                        },
+                        {
+                          "kind": "add",
+                          "old_no": null,
+                          "new_no": 2,
+                          "text": "using (org_id = auth.org())"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "files_changed": 2,
+                "checks_passed": 14,
+                "checks_total": 14
+              }
+            },
+            {
+              "id": "kira",
+              "name": "kira",
+              "folder": "shield",
+              "provider": "openai",
+              "model": "gpt-5-mini",
+              "task": "RLS migration policies",
+              "status": "failed",
+              "started_at": 1798360800000,
+              "finished_at": null,
+              "progress": null,
+              "output": "SQL review",
+              "parent": null,
+              "avatar": {
+                "shape": "shield",
+                "color": "teal"
+              },
+              "browser_active": false,
+              "inspector": {
+                "kind": "visual",
+                "title": "Checkout móvil",
+                "summary": "CTA alineado",
+                "before": null,
+                "after": {
+                  "label": "Después",
+                  "caption": "Checkout a 390px",
+                  "path": "/v1/agents/tito/shots/after.png",
+                  "width": 390,
+                  "height": 844
+                },
+                "notes": [
+                  "sin overflow horizontal"
+                ],
+                "pr": null,
+                "files_changed": 2,
+                "checks_passed": 14,
+                "checks_total": 14
+              }
+            }
+          ]
+        },
+        "providers": {
+          "providers": [
+            {
+              "id": "anthropic",
+              "label": "anthropic",
+              "available": true,
+              "models": [
+                "claude-haiku-4.5"
+              ],
+              "usage": {
+                "used_pct": 69,
+                "window": "5 h",
+                "resets_at": null
+              }
+            },
+            {
+              "id": "google",
+              "label": "google",
+              "available": false,
+              "models": [
+                "claude-haiku-4.5"
+              ],
+              "usage": null
+            }
+          ]
+        },
+        "learning": {
+          "active_tasks": [
+            "nori"
+          ],
+          "provider": "google",
+          "model": "gemini-3-flash",
+          "entries": [
+            {
+              "id": "mem-1",
+              "store": "memorias",
+              "folder": "shield",
+              "category": "Lección",
+              "text": "Agregar política DELETE para admin en RLS",
+              "agent": "nori",
+              "at": 1798360880000,
+              "status": "saved"
+            }
+          ]
+        },
+        "connectors": {
+          "gateway_url": "http://127.0.0.1:8080/mcp",
+          "status": "ready",
+          "servers": [
+            {
+              "id": "slack",
+              "name": "Slack",
+              "endpoint": "mcp.slack.com/mcp",
+              "transport": "remote",
+              "connected": true,
+              "exposed": true,
+              "summary": "5 herramientas",
+              "tools": [
+                {
+                  "name": "slack_send_message_draft",
+                  "description": "Crear borrador para que el owner lo envíe",
+                  "enabled": true,
+                  "blocked": false
+                },
+                {
+                  "name": "slack_send_message",
+                  "description": "Bloqueada en gateway",
+                  "enabled": false,
+                  "blocked": true
+                }
+              ],
+              "authorization_url": null
+            }
+          ]
+        },
+        "browser": {
+          "sessions": [
+            {
+              "agent": "nico",
+              "url": "https://app.kinal.mx/onboarding",
+              "title": "Kinal",
+              "width": 1280,
+              "height": 800,
+              "controller": "owner",
+              "stream_path": "/v1/browser/nico/stream"
+            }
+          ],
+          "mcp": "/v1/browser/{agent}/mcp"
+        },
+        "settings": {
+          "general": {
+            "theme": "dark",
+            "auto_update": true,
+            "unified_sync": true,
+            "language": "es"
+          },
+          "chief": {
+            "name": "Chief",
+            "avatar": {
+              "expression": "neutral",
+              "shape": "bean",
+              "color": "durazno"
+            },
+            "provider": "anthropic",
+            "instructions": "Eres el Chief de Mango Harness.",
+            "self_learning": {
+              "enabled": true,
+              "provider": "google",
+              "model": "gemini-3-flash"
+            }
+          },
+          "projects": [
+            {
+              "id": "shield",
+              "name": "Shield RLS",
+              "path": "~/code/shield",
+              "instructions": "# Shield"
+            }
+          ],
+          "rules": {
+            "text": "# Reglas de trabajo",
+            "skill_path": "~/skills/chief/SKILL.md",
+            "skill_enabled": true,
+            "auto_compact": true,
+            "compact_threshold_pct": 80
+          },
+          "providers": [
+            {
+              "id": "anthropic",
+              "enabled": true,
+              "command": "claude",
+              "default_model": "claude-sonnet-5.6"
+            }
+          ],
+          "browser": {
+            "shared_profile": true,
+            "home_url": "https://example.test"
+          },
+          "shortcuts": [],
+          "devices": [
+            {
+              "id": "d-1",
+              "name": "iPhone de Fer",
+              "paired_at": 1798360100000
+            }
+          ]
+        },
+        "journeys": {
+          "journeys": [
+            {
+              "id": "kinal",
+              "title": "Kinal · Onboarding web",
+              "platform": "Desktop web",
+              "status": "approved",
+              "updated_at": 1798360200000,
+              "screens": [
+                {
+                  "id": "cuenta",
+                  "title": "Cuenta",
+                  "subtitle": "Correo o Google",
+                  "dark": "/v1/journeys/kinal/cuenta-dark.png",
+                  "light": null,
+                  "next_label": "Continuar"
+                }
+              ],
+              "comments": [
+                {
+                  "id": "kn-c1",
+                  "screen": "cuenta",
+                  "pin_x": 0.63,
+                  "pin_y": 0.5,
+                  "author": "Fernando",
+                  "body": "El paso de empresa sobra.",
+                  "at": 1798360100000,
+                  "resolved": true,
+                  "replies": [
+                    {
+                      "author": "Chief",
+                      "body": "Listo.",
+                      "at": 1798360150000
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "harness",
+              "title": "Kinal · Onboarding web",
+              "platform": "Desktop web",
+              "status": "published",
+              "updated_at": 1798360200000,
+              "screens": [
+                {
+                  "id": "cuenta",
+                  "title": "Cuenta",
+                  "subtitle": "Correo o Google",
+                  "dark": "/v1/journeys/kinal/cuenta-dark.png",
+                  "light": null,
+                  "next_label": "Continuar"
+                }
+              ],
+              "comments": [
+                {
+                  "id": "kn-c1",
+                  "screen": "cuenta",
+                  "pin_x": 0.63,
+                  "pin_y": 0.5,
+                  "author": "Fernando",
+                  "body": "El paso de empresa sobra.",
+                  "at": 1798360100000,
+                  "resolved": true,
+                  "replies": [
+                    {
+                      "author": "Chief",
+                      "body": "Listo.",
+                      "at": 1798360150000
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "event",
+      "seq": 42,
+      "event": {
+        "domain": "chat",
+        "event": {
+          "type": "chief_busy",
+          "data": true
+        }
+      }
+    },
+    {
+      "type": "reply",
+      "id": 1,
+      "error": null
+    },
+    {
+      "type": "reply",
+      "id": 2,
+      "error": "not found: nori"
+    },
+    {
+      "type": "pairing_link",
+      "id": 3,
+      "link": "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=abc",
+      "expires_at": 1798361500000
+    }
+  ]
+}

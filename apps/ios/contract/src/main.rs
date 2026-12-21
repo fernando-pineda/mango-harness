@@ -1,0 +1,762 @@
+use std::{env, fs, path::Path};
+
+use mh_protocol::{
+    ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, agents, browser, chat,
+    connectors, envelope::ClientKind, journeys, learning, providers, settings,
+};
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct Messages {
+    client: Vec<ClientMsg>,
+    server: Vec<ServerMsg>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DomainState {
+    Chat(chat::State),
+    Agents(agents::State),
+    Providers(providers::State),
+    Learning(learning::State),
+    Connectors(connectors::State),
+    Browser(browser::State),
+    Settings(Box<settings::State>),
+    Journeys(journeys::State),
+}
+
+impl DomainState {
+    fn touched(event: &Event, state: &WorkspaceState) -> Self {
+        let state = state.clone();
+        match event {
+            Event::Chat(_) => Self::Chat(state.chat),
+            Event::Agents(_) => Self::Agents(state.agents),
+            Event::Providers(_) => Self::Providers(state.providers),
+            Event::Learning(_) => Self::Learning(state.learning),
+            Event::Connectors(_) => Self::Connectors(state.connectors),
+            Event::Browser(_) => Self::Browser(state.browser),
+            Event::Settings(_) => Self::Settings(Box::new(state.settings)),
+            Event::Journeys(_) => Self::Journeys(state.journeys),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Step {
+    event: Event,
+    state: DomainState,
+}
+
+#[derive(Serialize)]
+struct Reducers {
+    start: WorkspaceState,
+    steps: Vec<Step>,
+}
+
+fn s(text: &str) -> String {
+    text.to_owned()
+}
+
+fn message(id: &str, role: chat::Role) -> chat::Message {
+    chat::Message {
+        id: s(id),
+        role,
+        text: s("Van en marcha"),
+        at: 1_798_360_920_000,
+        routed: vec![s("tito"), s("nori")],
+        reply_to: Some(s("m0")),
+        audio: Some(chat::Audio {
+            duration_ms: 4_200,
+            transcript: Some(s("hola")),
+        }),
+        error: None,
+    }
+}
+
+fn bare_message(id: &str) -> chat::Message {
+    chat::Message {
+        id: s(id),
+        role: chat::Role::Owner,
+        text: s("#shield agrega la política"),
+        at: 1_798_360_921_000,
+        routed: vec![],
+        reply_to: None,
+        audio: Some(chat::Audio {
+            duration_ms: 900,
+            transcript: None,
+        }),
+        error: Some(s("sin conexión")),
+    }
+}
+
+fn diff() -> agents::FileDiff {
+    let line = |kind, old_no, new_no, text: &str| agents::DiffLine {
+        kind,
+        old_no,
+        new_no,
+        text: s(text),
+    };
+    agents::FileDiff {
+        path: s("supabase/migrations/0042_audit.sql"),
+        additions: 1,
+        deletions: 1,
+        lines: vec![
+            line(agents::LineKind::Hunk, None, None, "@@ -1,2 +1,2 @@"),
+            line(agents::LineKind::Context, Some(1), Some(1), "begin;"),
+            line(agents::LineKind::Del, Some(2), None, "using (true)"),
+            line(
+                agents::LineKind::Add,
+                None,
+                Some(2),
+                "using (org_id = auth.org())",
+            ),
+        ],
+    }
+}
+
+fn pull_request(mergeable: Option<bool>) -> agents::PullRequest {
+    agents::PullRequest {
+        number: 219,
+        title: s("Idempotent webhook retry"),
+        url: s("https://example.test/pr/219"),
+        branch: s("feat/webhook"),
+        base: s("main"),
+        additions: 84,
+        deletions: 31,
+        checks_passed: 9,
+        checks_total: 9,
+        mergeable,
+        updated_at: 1_798_360_900_000,
+        files: vec![diff()],
+    }
+}
+
+fn shot(label: &str) -> agents::Shot {
+    agents::Shot {
+        label: s(label),
+        caption: s("Checkout a 390px"),
+        path: s("/v1/agents/tito/shots/after.png"),
+        width: 390,
+        height: 844,
+    }
+}
+
+fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>) -> Event {
+    Event::Agents(agents::Event::AgentUpserted(Box::new(agents::Agent {
+        id: s(id),
+        name: s(id),
+        folder: s("shield"),
+        provider: s("openai"),
+        model: inspector.is_some().then(|| s("gpt-5-mini")),
+        task: s("RLS migration policies"),
+        status,
+        started_at: 1_798_360_800_000,
+        finished_at: (status == agents::Status::Done).then_some(1_798_360_900_000),
+        progress: (status == agents::Status::Running).then_some(78),
+        output: s("SQL review"),
+        parent: id.strip_prefix("sub-").map(s),
+        avatar: agents::AgentAvatar {
+            shape: s("shield"),
+            color: s("teal"),
+        },
+        browser_active: status == agents::Status::Running,
+        inspector,
+    })))
+}
+
+fn agent_events() -> Vec<Event> {
+    use agents::{Inspector, Status};
+    let gate = agents::Gate {
+        id: s("g-1"),
+        title: s("Políticas RLS para auditoría"),
+        summary: s("Nori necesita tu aprobación"),
+        facts: vec![agents::GateFact {
+            text: s("1 política permisiva eliminada"),
+            warn: true,
+        }],
+        files: vec![diff()],
+        requested_at: 1_798_360_850_000,
+    };
+    let visual = |before, pr| agents::VisualEvidence {
+        title: s("Checkout móvil"),
+        summary: s("CTA alineado"),
+        before,
+        after: shot("Después"),
+        notes: vec![s("sin overflow horizontal")],
+        pr,
+        files_changed: 2,
+        checks_passed: 14,
+        checks_total: 14,
+    };
+    vec![
+        agent("nori", Status::Gate, Some(Inspector::Gate(gate))),
+        agent(
+            "brisa",
+            Status::Done,
+            Some(Inspector::Pr(pull_request(None))),
+        ),
+        agent(
+            "tito",
+            Status::Done,
+            Some(Inspector::Visual(Box::new(visual(
+                Some(shot("Antes")),
+                Some(pull_request(Some(true))),
+            )))),
+        ),
+        agent(
+            "kira",
+            Status::Failed,
+            Some(Inspector::Visual(Box::new(visual(None, None)))),
+        ),
+        agent(
+            "milo",
+            Status::Running,
+            Some(Inspector::Task {
+                note: s("Compilando"),
+            }),
+        ),
+        agent("sub-milo", Status::Planning, None),
+        Event::Agents(agents::Event::AgentProgress {
+            id: s("milo"),
+            status: Status::Running,
+            progress: Some(81),
+            output: s("81%"),
+        }),
+        agent("nori", Status::Running, None),
+        Event::Agents(agents::Event::AgentRemoved { id: s("milo") }),
+        Event::Agents(agents::Event::AgentRemoved { id: s("missing") }),
+    ]
+}
+
+fn chat_events() -> Vec<Event> {
+    use chat::Event as E;
+    [
+        E::ChiefBusy(true),
+        E::MessageUpserted(bare_message("m1")),
+        E::MessageUpserted(message("m2", chat::Role::Chief)),
+        E::TextAppended {
+            id: s("m2"),
+            text: s(", cada uno en su worktree"),
+        },
+        E::TextAppended {
+            id: s("missing"),
+            text: s("x"),
+        },
+        E::MessageUpserted(message("m1", chat::Role::Owner)),
+        E::MessageRemoved { id: s("m1") },
+        E::ChiefBusy(false),
+    ]
+    .map(Event::Chat)
+    .into()
+}
+
+fn provider_events() -> Vec<Event> {
+    let provider = |id: &str, usage: Option<providers::Usage>| {
+        Event::Providers(providers::Event::ProviderUpserted(providers::Provider {
+            id: s(id),
+            label: s(id),
+            available: usage.is_some(),
+            models: vec![s("claude-haiku-4.5")],
+            usage,
+        }))
+    };
+    let usage = |used_pct, resets_at| {
+        Some(providers::Usage {
+            used_pct,
+            window: s("5 h"),
+            resets_at,
+        })
+    };
+    vec![
+        provider("anthropic", usage(68, Some(1_798_372_920_000))),
+        provider("google", None),
+        provider("anthropic", usage(69, None)),
+    ]
+}
+
+fn learning_events() -> Vec<Event> {
+    use learning::Event as E;
+    let entry = |id: &str, store, status| {
+        E::EntryUpserted(learning::Entry {
+            id: s(id),
+            store,
+            folder: s("shield"),
+            category: s("Lección"),
+            text: s("Agregar política DELETE para admin en RLS"),
+            agent: (status == learning::EntryStatus::Saved).then(|| s("nori")),
+            at: 1_798_360_880_000,
+            status,
+        })
+    };
+    let started = |agent: &str| E::ReviewStarted {
+        agent: s(agent),
+        provider: s("google"),
+        model: s("gemini-3-flash"),
+    };
+    [
+        started("tito"),
+        started("nori"),
+        started("tito"),
+        entry(
+            "mem-1",
+            learning::Store::Memorias,
+            learning::EntryStatus::Reviewing,
+        ),
+        entry(
+            "wiki-1",
+            learning::Store::Wiki,
+            learning::EntryStatus::Saved,
+        ),
+        entry(
+            "mem-1",
+            learning::Store::Memorias,
+            learning::EntryStatus::Saved,
+        ),
+        E::EntryRemoved { id: s("wiki-1") },
+        E::ReviewFinished { agent: s("tito") },
+    ]
+    .map(Event::Learning)
+    .into()
+}
+
+fn connector_events() -> Vec<Event> {
+    use connectors::Event as E;
+    let server = |id: &str, transport, connected| {
+        E::ServerUpserted(connectors::Server {
+            id: s(id),
+            name: s("Slack"),
+            endpoint: s("mcp.slack.com/mcp"),
+            transport,
+            connected,
+            exposed: connected,
+            summary: s("5 herramientas"),
+            tools: vec![
+                connectors::Tool {
+                    name: s("slack_send_message_draft"),
+                    description: s("Crear borrador para que el owner lo envíe"),
+                    enabled: true,
+                    blocked: false,
+                },
+                connectors::Tool {
+                    name: s("slack_send_message"),
+                    description: s("Bloqueada en gateway"),
+                    enabled: false,
+                    blocked: true,
+                },
+            ],
+            authorization_url: (!connected).then(|| s("https://slack.com/oauth/v2/authorize")),
+        })
+    };
+    let gateway = |status| E::Gateway {
+        url: s("http://127.0.0.1:8080/mcp"),
+        status,
+    };
+    [
+        gateway(connectors::GatewayStatus::Down),
+        gateway(connectors::GatewayStatus::Ready),
+        server("slack", connectors::Transport::Remote, false),
+        server("postgres", connectors::Transport::Stdio, false),
+        server("slack", connectors::Transport::Remote, true),
+        E::ServerRemoved { id: s("postgres") },
+    ]
+    .map(Event::Connectors)
+    .into()
+}
+
+fn browser_events() -> Vec<Event> {
+    use browser::Event as E;
+    let session = |agent: &str, controller| {
+        E::SessionUpserted(browser::Session {
+            agent: s(agent),
+            url: s("https://app.kinal.mx/onboarding"),
+            title: s("Kinal"),
+            width: 1280,
+            height: 800,
+            controller,
+            stream_path: format!("/v1/browser/{agent}/stream"),
+        })
+    };
+    [
+        session("nico", browser::Controller::Agent),
+        session("milo", browser::Controller::Agent),
+        session("nico", browser::Controller::Owner),
+        E::SessionClosed { agent: s("milo") },
+        E::McpPublished {
+            path: Some(s("/v1/browser/{agent}/mcp")),
+        },
+    ]
+    .map(Event::Browser)
+    .into()
+}
+
+fn general(theme: settings::Theme) -> settings::General {
+    settings::General {
+        theme,
+        auto_update: true,
+        unified_sync: true,
+        language: s("es"),
+    }
+}
+
+fn chief() -> settings::Chief {
+    settings::Chief {
+        name: s("Chief"),
+        avatar: settings::Avatar {
+            expression: s("neutral"),
+            shape: s("bean"),
+            color: s("durazno"),
+        },
+        provider: s("anthropic"),
+        instructions: s("Eres el Chief de Mango Harness."),
+        self_learning: settings::SelfLearning {
+            enabled: true,
+            provider: s("google"),
+            model: s("gemini-3-flash"),
+        },
+    }
+}
+
+fn project(id: &str, name: &str) -> settings::Project {
+    settings::Project {
+        id: s(id),
+        name: s(name),
+        path: s("~/code/shield"),
+        instructions: s("# Shield"),
+    }
+}
+
+fn rules() -> settings::Rules {
+    settings::Rules {
+        text: s("# Reglas de trabajo"),
+        skill_path: s("~/skills/chief/SKILL.md"),
+        skill_enabled: true,
+        auto_compact: true,
+        compact_threshold_pct: 80,
+    }
+}
+
+fn provider_config(default_model: &str) -> settings::ProviderConfig {
+    settings::ProviderConfig {
+        id: s("anthropic"),
+        enabled: true,
+        command: s("claude"),
+        default_model: s(default_model),
+    }
+}
+
+fn browser_settings() -> settings::BrowserSettings {
+    settings::BrowserSettings {
+        shared_profile: true,
+        home_url: s("https://example.test"),
+    }
+}
+
+fn device(id: &str, name: &str) -> settings::Device {
+    settings::Device {
+        id: s(id),
+        name: s(name),
+        paired_at: 1_798_360_100_000,
+    }
+}
+
+fn settings_events() -> Vec<Event> {
+    use settings::Event as E;
+    [
+        E::General(general(settings::Theme::Light)),
+        E::General(general(settings::Theme::System)),
+        E::General(general(settings::Theme::Dark)),
+        E::Chief(chief()),
+        E::ProjectUpserted(project("shield", "Shield")),
+        E::ProjectUpserted(project("kinal-web", "Kinal web")),
+        E::ProjectUpserted(project("shield", "Shield RLS")),
+        E::ProjectRemoved { id: s("kinal-web") },
+        E::Rules(rules()),
+        E::Provider(provider_config("claude-haiku-4.5")),
+        E::Provider(provider_config("claude-sonnet-5.6")),
+        E::Browser(browser_settings()),
+        E::DevicePaired(device("d-1", "iPhone")),
+        E::DevicePaired(device("d-2", "iPhone viejo")),
+        E::DevicePaired(device("d-1", "iPhone de Fer")),
+        E::DeviceRevoked { id: s("d-2") },
+    ]
+    .map(Event::Settings)
+    .into()
+}
+
+fn journey_events() -> Vec<Event> {
+    use journeys::{Event as E, JourneyStatus};
+    let journey = |id: &str, status, resolved| {
+        E::JourneyUpserted(journeys::Journey {
+            id: s(id),
+            title: s("Kinal · Onboarding web"),
+            platform: s("Desktop web"),
+            status,
+            updated_at: 1_798_360_200_000,
+            screens: vec![journeys::Screen {
+                id: s("cuenta"),
+                title: s("Cuenta"),
+                subtitle: s("Correo o Google"),
+                dark: Some(s("/v1/journeys/kinal/cuenta-dark.png")),
+                light: None,
+                next_label: Some(s("Continuar")),
+            }],
+            comments: vec![journeys::Comment {
+                id: s("kn-c1"),
+                screen: s("cuenta"),
+                pin_x: 0.63,
+                pin_y: 0.5,
+                author: s("Fernando"),
+                body: s("El paso de empresa sobra."),
+                at: 1_798_360_100_000,
+                resolved,
+                replies: vec![journeys::Reply {
+                    author: s("Chief"),
+                    body: s("Listo."),
+                    at: 1_798_360_150_000,
+                }],
+            }],
+        })
+    };
+    [
+        journey("kinal", JourneyStatus::Review, false),
+        journey("shield", JourneyStatus::Changes, false),
+        journey("harness", JourneyStatus::Published, true),
+        journey("kinal", JourneyStatus::Approved, true),
+        E::JourneyRemoved { id: s("shield") },
+    ]
+    .map(Event::Journeys)
+    .into()
+}
+
+fn commands() -> Vec<Command> {
+    let agent = || s("nori");
+    let shot_file = |label: &str| agents::ShotFile {
+        file: s("after.png"),
+        label: s(label),
+        caption: s("Checkout a 390px"),
+    };
+    let mut all: Vec<Command> = Vec::new();
+    all.extend(
+        [
+            chat::Command::Send {
+                text: s("#shield agrega la política"),
+                reply_to: None,
+            },
+            chat::Command::SendAudio {
+                mime: s("audio/webm;codecs=opus"),
+                data_b64: s("AAECAw=="),
+                duration_ms: 4_200,
+                reply_to: Some(s("m2")),
+            },
+            chat::Command::Edit {
+                id: s("m1"),
+                text: s("mejor así"),
+            },
+            chat::Command::Regenerate { id: s("m2") },
+            chat::Command::Stop,
+        ]
+        .map(Command::Chat),
+    );
+    all.extend(
+        [
+            agents::Command::Dispatch {
+                project: s("shield"),
+                task: s("RLS"),
+                provider: Some(s("openai")),
+                parent: None,
+            },
+            agents::Command::ApproveGate {
+                agent: agent(),
+                gate: Some(s("g-1")),
+            },
+            agents::Command::RequestChanges {
+                agent: agent(),
+                gate: Some(s("g-1")),
+                note: s("Falta DELETE solo para admin"),
+            },
+            agents::Command::Stop { agent: agent() },
+            agents::Command::Dismiss { agent: agent() },
+            agents::Command::Report {
+                agent: agent(),
+                progress: Some(40),
+                output: None,
+            },
+            agents::Command::OpenGate(Box::new(agents::GateRequest {
+                agent: agent(),
+                title: s("RLS"),
+                summary: s("Revisar"),
+                facts: vec![],
+                paths: vec![s("supabase/migrations")],
+            })),
+            agents::Command::AttachPr { agent: agent() },
+            agents::Command::AttachEvidence(Box::new(agents::EvidenceRequest {
+                agent: agent(),
+                title: s("Checkout"),
+                summary: s("CTA alineado"),
+                before: Some(shot_file("Antes")),
+                after: shot_file("Después"),
+                notes: vec![],
+            })),
+        ]
+        .map(Command::Agents),
+    );
+    all.push(Command::Providers(providers::Command::RefreshUsage));
+    all.push(Command::Learning(learning::Command::Forget {
+        id: s("mem-1"),
+    }));
+    all.extend(
+        [
+            connectors::Command::Connect {
+                server: s("linear"),
+            },
+            connectors::Command::CompleteAuthorization {
+                callback_url: s("http://127.0.0.1:4870/callback?code=abc"),
+            },
+            connectors::Command::Disconnect {
+                server: s("linear"),
+            },
+            connectors::Command::AddServer {
+                name: None,
+                target: s("https://mcp.example.test"),
+            },
+            connectors::Command::SetExposed {
+                server: s("slack"),
+                exposed: true,
+            },
+            connectors::Command::SetToolEnabled {
+                server: s("slack"),
+                tool: s("slack_read_channel"),
+                enabled: false,
+            },
+        ]
+        .map(Command::Connectors),
+    );
+    all.extend(
+        [
+            browser::Command::TakeControl { agent: s("nico") },
+            browser::Command::ReleaseControl { agent: s("nico") },
+            browser::Command::Navigate {
+                agent: s("nico"),
+                action: browser::Navigation::Back,
+            },
+            browser::Command::Close { agent: s("nico") },
+        ]
+        .map(Command::Browser),
+    );
+    all.extend(
+        [
+            settings::Command::SetGeneral(general(settings::Theme::System)),
+            settings::Command::SetChief(chief()),
+            settings::Command::UpsertProject(project("shield", "Shield")),
+            settings::Command::RemoveProject { id: s("shield") },
+            settings::Command::SetRules(rules()),
+            settings::Command::SetProvider(provider_config("claude-haiku-4.5")),
+            settings::Command::SetBrowser(browser_settings()),
+            settings::Command::RevokeDevice { id: s("d-2") },
+        ]
+        .map(Command::Settings),
+    );
+    all.extend(
+        [
+            journeys::Command::AddComment {
+                journey: s("kinal"),
+                screen: s("cuenta"),
+                pin_x: 0.25,
+                pin_y: 0.75,
+                body: s("Más corto"),
+            },
+            journeys::Command::Reply {
+                journey: s("kinal"),
+                comment: s("kn-c1"),
+                body: s("Va"),
+            },
+            journeys::Command::Resolve {
+                journey: s("kinal"),
+                comment: s("kn-c1"),
+            },
+        ]
+        .map(Command::Journeys),
+    );
+    all
+}
+
+fn main() {
+    let events: Vec<Event> = [
+        chat_events(),
+        agent_events(),
+        provider_events(),
+        learning_events(),
+        connector_events(),
+        browser_events(),
+        settings_events(),
+        journey_events(),
+    ]
+    .concat();
+
+    let start = WorkspaceState::default();
+    let mut state = start.clone();
+    let steps: Vec<Step> = events
+        .into_iter()
+        .map(|event| {
+            state.apply(&event);
+            let state = DomainState::touched(&event, &state);
+            Step { event, state }
+        })
+        .collect();
+
+    let mut client: Vec<ClientMsg> = [None, Some(41)]
+        .into_iter()
+        .zip([ClientKind::Mobile, ClientKind::Desktop])
+        .map(|(last_seq, client)| ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            build: s("0.1.0"),
+            client,
+            client_id: s("phone-1"),
+            last_seq,
+        })
+        .collect();
+    client.extend(
+        (1..)
+            .zip(commands())
+            .map(|(id, command)| ClientMsg::Command { id, command }),
+    );
+    client.push(ClientMsg::SetActive { active: true });
+    let server = vec![
+        ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            build: s("0.1.0"),
+        },
+        ServerMsg::UpdateRequired { build: s("0.2.0") },
+        ServerMsg::Snapshot {
+            seq: 41,
+            state: Box::new(state),
+        },
+        ServerMsg::Event {
+            seq: 42,
+            event: steps[0].event.clone(),
+        },
+        ServerMsg::Reply { id: 1, error: None },
+        ServerMsg::Reply {
+            id: 2,
+            error: Some(s("not found: nori")),
+        },
+        ServerMsg::PairingLink {
+            id: 3,
+            link: s("mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=abc"),
+            expires_at: 1_798_361_500_000,
+        },
+    ];
+
+    let dir = env::args().nth(1).expect("usage: ios-contract <out dir>");
+    let save = |name: &str, json: String| {
+        fs::write(Path::new(&dir).join(name), json + "\n").expect("write contract file");
+    };
+    save(
+        "messages.json",
+        serde_json::to_string_pretty(&Messages { client, server }).expect("messages"),
+    );
+    save(
+        "reducers.json",
+        serde_json::to_string(&Reducers { start, steps }).expect("reducers"),
+    );
+}

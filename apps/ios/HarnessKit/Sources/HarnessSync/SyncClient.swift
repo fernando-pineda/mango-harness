@@ -1,0 +1,368 @@
+import Foundation
+import HarnessProtocol
+import Observation
+
+public enum CommandError: Error, Equatable {
+    case offline
+    case unconfirmed
+    case rejected(String)
+}
+
+@MainActor
+@Observable
+public final class SyncClient {
+    public enum Link: Equatable, Sendable {
+        case connecting, online, offline, unauthorized, incompatible
+    }
+
+    struct Timing {
+        var connect: Duration = .seconds(10)
+        var heartbeat: Duration = .seconds(10)
+        var pong: Duration = .seconds(30)
+        var probe: Duration = .milliseconds(1500)
+        var grace: Duration = .seconds(3)
+        var firstRetry: Duration = .milliseconds(250)
+        var lastRetry: Duration = .seconds(10)
+        var resync: Duration = .seconds(1)
+        var save: Duration = .seconds(2)
+    }
+
+    private enum Ending: Error {
+        case incompatible
+        case outdatedState
+    }
+
+    public let workspace = Workspace()
+    public private(set) var link = Link.connecting
+    public private(set) var hasState = false
+    public private(set) var outbox: [QueuedMessage] = []
+
+    @ObservationIgnored private let endpoint: Endpoint
+    @ObservationIgnored private let build: String
+    @ObservationIgnored private let store: LocalStore
+    @ObservationIgnored private let transport: any Transport
+    @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let timing: Timing
+    @ObservationIgnored private var journal: Journal
+    @ObservationIgnored private var lastSeq: UInt64?
+    @ObservationIgnored private var connection: (any Connection)?
+    @ObservationIgnored private var outgoing: AsyncStream<ClientMessage>.Continuation?
+    @ObservationIgnored private var replies: [UInt64: CheckedContinuation<Void, any Error>] = [:]
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var pause: Task<Void, any Error>?
+    @ObservationIgnored private var grace: Task<Void, any Error>?
+    @ObservationIgnored private var saving: Task<Void, any Error>?
+    @ObservationIgnored private var retry: Duration
+    @ObservationIgnored private var isActive = true
+
+    public convenience init(endpoint: Endpoint, build: String, store: LocalStore) throws {
+        try self.init(
+            endpoint: endpoint, build: build, store: store, transport: WebSocketTransport(),
+            clock: ContinuousClock(), timing: Timing())
+    }
+
+    init(
+        endpoint: Endpoint, build: String, store: LocalStore, transport: any Transport,
+        clock: any Clock<Duration>, timing: Timing
+    ) throws {
+        self.endpoint = endpoint
+        self.build = build
+        self.store = store
+        self.transport = transport
+        self.clock = clock
+        self.timing = timing
+        retry = timing.firstRetry
+        journal = try store.loadJournal()
+        outbox = journal.outbox
+        if let saved = store.loadWorkspace(), saved.clientID == journal.clientID {
+            workspace.replace(with: saved.state)
+            lastSeq = saved.seq
+            hasState = true
+        }
+    }
+
+    public var isReadOnly: Bool { link == .incompatible }
+
+    public func start() {
+        guard loop == nil else { return }
+        startGrace()
+        loop = Task { await run() }
+    }
+
+    public func stop() {
+        for task in [pause, grace, saving] { task?.cancel() }
+        saving = nil
+        loop?.cancel()
+        loop = nil
+        connection?.close()
+        disconnected()
+        if link == .online { link = .connecting }
+    }
+
+    public func enterBackground() async throws {
+        setActive(false)
+        grace?.cancel()
+        try await saveNow()
+    }
+
+    public func enterForeground() async {
+        setActive(true)
+        guard loop != nil else {
+            start()
+            return
+        }
+        if link != .online {
+            startGrace()
+            retryNow()
+            return
+        }
+        guard let connection else { return }
+        do {
+            try await within(timing.probe) { try await connection.ping() }
+        } catch {
+            connection.close()
+            retryNow()
+        }
+    }
+
+    public func perform(_ command: Command) async throws {
+        guard link == .online, let outgoing else { throw CommandError.offline }
+        let id = try nextID()
+        try await withCheckedThrowingContinuation { reply in
+            replies[id] = reply
+            outgoing.yield(.command(id: id, command))
+        }
+    }
+
+    public func say(_ content: QueuedMessage.Content, replyTo: String? = nil) throws {
+        try enqueue(content, replyTo: replyTo, replacing: nil)
+    }
+
+    public func retry(_ message: QueuedMessage) throws {
+        try enqueue(message.content, replyTo: message.replyTo, replacing: message.id)
+    }
+
+    public func discard(_ message: QueuedMessage) throws {
+        try update { $0.outbox.removeAll { $0.id == message.id } }
+    }
+
+    private func enqueue(
+        _ content: QueuedMessage.Content, replyTo: String?, replacing old: UInt64?
+    ) throws {
+        let message = QueuedMessage(
+            id: journal.lastID + 1, content: content, replyTo: replyTo, error: nil)
+        try update {
+            $0.lastID = message.id
+            $0.outbox.removeAll { $0.id == old }
+            $0.outbox.append(message)
+        }
+        transmit(message)
+    }
+
+    private func run() async {
+        while true {
+            let ending = await ending()
+            guard !Task.isCancelled else { return }
+            disconnected()
+            var delay = retry
+            switch ending {
+            case TransportError.unauthorized:
+                end(as: .unauthorized)
+                return
+            case Ending.incompatible:
+                end(as: .incompatible)
+                return
+            case Ending.outdatedState:
+                lastSeq = nil
+                delay = timing.resync
+            default:
+                retry = min(retry * 2, timing.lastRetry)
+            }
+            if link == .online { startGrace() }
+            await wait(delay)
+        }
+    }
+
+    private func ending() async -> any Error {
+        do { try await session() } catch { return error }
+    }
+
+    private func session() async throws -> Never {
+        let request = endpoint.request("/v1/ws")
+        let transport = transport
+        let connection = try await within(timing.connect) { try await transport.connect(request) }
+        defer { connection.close() }
+        try Task.checkCancellation()
+        let (messages, outgoing) = AsyncStream<ClientMessage>.makeStream()
+        self.connection = connection
+        self.outgoing = outgoing
+        outgoing.yield(.hello(build: build, clientID: journal.clientID, lastSeq: lastSeq))
+        async let _ = heartbeat(connection)
+        async let _ = send(messages, over: connection)
+        while true {
+            let message = try await Self.next(connection)
+            try Task.checkCancellation()
+            try receive(message)
+        }
+    }
+
+    @concurrent
+    private func send(
+        _ messages: AsyncStream<ClientMessage>, over connection: any Connection
+    ) async throws {
+        defer { connection.close() }
+        for await message in messages {
+            let data = try Wire.encoder().encode(message)
+            try await connection.send(String(decoding: data, as: UTF8.self))
+        }
+    }
+
+    private func heartbeat(_ connection: any Connection) async throws -> Never {
+        defer { connection.close() }
+        while true {
+            try await clock.sleep(for: timing.heartbeat)
+            try await within(timing.pong) { try await connection.ping() }
+            retry = timing.firstRetry
+        }
+    }
+
+    @concurrent
+    private static func next(_ connection: any Connection) async throws -> ServerMessage {
+        try await Wire.decoder().decode(ServerMessage.self, from: connection.receive())
+    }
+
+    private func receive(_ message: ServerMessage) throws {
+        switch message {
+        case .welcome:
+            grace?.cancel()
+            link = .online
+            setActive(isActive)
+            for message in outbox where message.error == nil { transmit(message) }
+        case .updateRequired:
+            throw Ending.incompatible
+        case .snapshot(let seq, let state):
+            lastSeq = seq
+            workspace.replace(with: state)
+            hasState = true
+            saveSoon()
+        case .event(let seq, let event):
+            guard let lastSeq, seq > lastSeq else { return }
+            self.lastSeq = seq
+            workspace.apply(event)
+            saveSoon()
+        case .unknownEvent:
+            throw Ending.outdatedState
+        case .reply(let id, let error):
+            try settle(id, rejection: error)
+        case .unknown:
+            break
+        }
+    }
+
+    private func settle(_ id: UInt64, rejection: String?) throws {
+        if let reply = replies.removeValue(forKey: id) {
+            reply.resume(
+                with: rejection.map { .failure(CommandError.rejected($0)) } ?? .success(()))
+        } else if let index = outbox.firstIndex(where: { $0.id == id }) {
+            try update { journal in
+                if let rejection {
+                    journal.outbox[index].error = rejection
+                } else {
+                    journal.outbox.remove(at: index)
+                }
+            }
+        }
+    }
+
+    private func disconnected() {
+        connection = nil
+        outgoing = nil
+        for reply in replies.values { reply.resume(throwing: CommandError.unconfirmed) }
+        replies = [:]
+    }
+
+    private func setActive(_ active: Bool) {
+        isActive = active
+        guard link == .online else { return }
+        outgoing?.yield(.setActive(active))
+    }
+
+    private func transmit(_ message: QueuedMessage) {
+        guard link == .online else { return }
+        outgoing?.yield(.command(id: message.id, message.command))
+    }
+
+    private func end(as link: Link) {
+        grace?.cancel()
+        self.link = link
+        loop = nil
+    }
+
+    private func startGrace() {
+        guard link != .incompatible else { return }
+        grace?.cancel()
+        link = .connecting
+        guard isActive else { return }
+        grace = Task {
+            try await clock.sleep(for: timing.grace)
+            try Task.checkCancellation()
+            if link == .connecting { link = .offline }
+        }
+    }
+
+    private func wait(_ delay: Duration) async {
+        let clock = clock
+        let pause = Task { try await clock.sleep(for: delay) }
+        self.pause = pause
+        _ = await pause.result
+    }
+
+    private func retryNow() {
+        retry = timing.firstRetry
+        pause?.cancel()
+    }
+
+    private func nextID() throws -> UInt64 {
+        try update { $0.lastID += 1 }
+        return journal.lastID
+    }
+
+    private func update(_ change: (inout Journal) -> Void) throws {
+        var next = journal
+        change(&next)
+        try store.save(next)
+        journal = next
+        outbox = next.outbox
+    }
+
+    private func saveSoon() {
+        guard saving == nil else { return }
+        saving = Task {
+            try await clock.sleep(for: timing.save)
+            try await saveNow()
+        }
+    }
+
+    private func saveNow() async throws {
+        saving = nil
+        guard let lastSeq else { return }
+        try await store.save(
+            SavedWorkspace(clientID: journal.clientID, seq: lastSeq, state: workspace.state))
+    }
+
+    private func within<Value: Sendable>(
+        _ limit: Duration, _ work: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let clock = clock
+        return try await withThrowingTaskGroup(of: Value.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await clock.sleep(for: limit)
+                throw TransportError.silent
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw TransportError.silent }
+            return first
+        }
+    }
+}

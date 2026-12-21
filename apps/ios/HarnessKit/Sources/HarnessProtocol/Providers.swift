@@ -1,0 +1,49 @@
+public enum Providers {
+    public struct Usage: Model {
+        @Default public var usedPct: Int
+        @Default public var window: String
+        public var resetsAt: Int?
+    }
+
+    public struct Provider: Model, Identifiable {
+        public var id: String
+        @Default public var label: String
+        @Default public var available: Bool
+        @Default public var models: [String]
+        public var usage: Usage?
+    }
+
+    public struct State: Model, DefaultValue {
+        @Default public var providers: [Provider]
+
+        public static let defaultValue = State()
+    }
+
+    public enum Command: Encodable, Sendable {
+        case refreshUsage
+
+        public func encode(to encoder: any Encoder) throws {
+            try TaggedCommand("refresh_usage").encode(to: encoder)
+        }
+    }
+
+    public enum Event: Decodable, Sendable {
+        case providerUpserted(Provider)
+
+        public init(from decoder: any Decoder) throws {
+            let tagged = try Tagged(from: decoder)
+            switch tagged.type {
+            case "provider_upserted": self = .providerUpserted(try tagged.data())
+            default: throw UnknownVariant(name: tagged.type)
+            }
+        }
+    }
+}
+
+extension Providers.State {
+    public mutating func apply(_ event: Providers.Event) {
+        switch event {
+        case .providerUpserted(let provider): providers.upsert(provider)
+        }
+    }
+}
