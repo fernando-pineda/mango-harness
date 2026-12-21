@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use mh_client::{Client, Config, ConfigError, Failure};
+use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::Theme;
 use mh_protocol::{AgentId, UnixMs};
@@ -128,7 +129,14 @@ impl AppState {
     }
 
     pub fn tokens(&self) -> theme::Tokens {
-        theme::tokens(self.dark())
+        theme::Tokens {
+            lang: self.lang(),
+            ..theme::tokens(self.dark())
+        }
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.client.state().settings.general.language)
     }
 
     pub fn dark(&self) -> bool {

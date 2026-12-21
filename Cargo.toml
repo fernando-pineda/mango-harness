@@ -21,6 +21,7 @@ mh-connectors = { path = "crates/mh-connectors" }
 mh-browser = { path = "crates/mh-browser" }
 mh-h264 = { path = "crates/mh-h264" }
 mh-journeys = { path = "crates/mh-journeys" }
+mh-i18n = { path = "crates/mh-i18n" }
 mh-fixtures = { path = "crates/mh-fixtures" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }

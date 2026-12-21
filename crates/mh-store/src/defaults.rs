@@ -1,3 +1,4 @@
+use mh_i18n::Lang;
 use mh_protocol::settings::{
     Avatar, BrowserSettings, Chief, General, ProviderConfig, Rules, SelfLearning, Shortcut, State,
     Theme,
@@ -35,7 +36,7 @@ pub fn settings() -> State {
             theme: Theme::Dark,
             auto_update: true,
             unified_sync: true,
-            language: "es".into(),
+            language: Lang::default().code().into(),
         },
         chief: Chief {
             name: "Chief".into(),
