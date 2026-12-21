@@ -214,5 +214,6 @@ pub fn demo() -> State {
                 keys: keys.into(),
             })
             .into(),
+        devices: Vec::new(),
     }
 }
