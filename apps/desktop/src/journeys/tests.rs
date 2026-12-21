@@ -1,0 +1,195 @@
+use mh_protocol::journeys::{Command as JourneyCommand, Event as JourneyEvent};
+use mh_protocol::{Command, Event};
+use rune::Color;
+
+use super::{list, restore, scenes, viewer};
+use crate::app::JourneysView;
+use crate::panel::testing::Harness;
+
+const COMMENT: &str = "kn-c1";
+
+#[test]
+fn the_list_filters_and_opens_a_journey() {
+    let mut ui = Harness::new(scenes::journeys_list);
+    ui.click("journeys-search");
+    ui.type_text("shield");
+    assert!(ui.shows(&list::card_key("shield-rls")));
+    assert!(!ui.shows(&list::card_key("kinal-onboarding")));
+    ui.click(&list::card_key("shield-rls"));
+    assert_eq!(
+        ui.state().nav.journeys,
+        Some(JourneysView::Viewer("shield-rls".into()))
+    );
+    assert_eq!(ui.focused().as_deref(), Some(viewer::BACK_KEY));
+}
+
+#[test]
+fn journeys_shield_the_workspace_behind_them() {
+    let mut ui = Harness::new(scenes::journeys_list);
+    ui.click_at(1200.0, 850.0);
+    assert_eq!(ui.state().nav.drawer, None);
+    assert_eq!(ui.state().nav.journeys, Some(JourneysView::List));
+}
+
+#[test]
+fn a_search_without_matches_says_so() {
+    let mut ui = Harness::new(scenes::journeys_list);
+    ui.click("journeys-search");
+    ui.type_text("nada");
+    assert!(ui.labels().contains("Sin journeys que coincidan"));
+}
+
+#[test]
+fn escape_unwinds_reply_viewer_and_list() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.click(&viewer::reply_button_key(COMMENT));
+    assert_eq!(ui.focused().as_deref(), Some(viewer::REPLY_KEY));
+    ui.escape();
+    assert_eq!(ui.state().journeys.replying, None);
+    assert!(ui.shows("journey-viewer"));
+    ui.escape();
+    assert_eq!(ui.state().nav.journeys, Some(JourneysView::List));
+    ui.escape();
+    assert_eq!(ui.state().nav.journeys, None);
+    assert!(!ui.shows("journeys"));
+}
+
+#[test]
+fn an_empty_list_stays_quiet_until_the_workspace_arrives() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| state.journeys.journeys.clear());
+        s.ready = false;
+        scenes::journeys_list(s);
+    });
+    assert!(!ui.labels().contains("Sin journeys"));
+    ui.update(|s| s.ready = true);
+    assert!(ui.labels().contains("Sin journeys"));
+}
+
+#[test]
+fn a_reply_draft_survives_closing_its_composer() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.click(&viewer::reply_button_key(COMMENT));
+    assert!(!ui.shows(&viewer::reply_button_key(COMMENT)));
+    ui.type_text("De acuerdo");
+    ui.escape();
+    ui.click(&viewer::reply_button_key(COMMENT));
+    assert_eq!(ui.state().journeys.drafts[COMMENT].text, "De acuerdo");
+}
+
+#[test]
+fn a_rejected_reply_gives_its_text_back() {
+    let ui = Harness::new(|s| {
+        scenes::journey_viewer(s);
+        let rejected = Command::Journeys(JourneyCommand::Reply {
+            journey: "kinal-onboarding".into(),
+            comment: COMMENT.into(),
+            body: "De acuerdo".into(),
+        });
+        restore(s, &rejected);
+    });
+    assert_eq!(ui.state().journeys.drafts[COMMENT].text, "De acuerdo");
+}
+
+#[test]
+fn escape_closes_the_list_left_by_a_removed_journey() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.receive(&Event::Journeys(JourneyEvent::JourneyRemoved {
+        id: "kinal-onboarding".into(),
+    }));
+    assert!(ui.shows("journeys-list"));
+    ui.escape();
+    assert_eq!(ui.state().nav.journeys, None);
+}
+
+#[test]
+fn a_reply_reaches_its_comment() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.click(&viewer::reply_button_key(COMMENT));
+    ui.click("journey-reply-send");
+    assert!(ui.sent().is_empty());
+    ui.type_text("De acuerdo");
+    ui.click("journey-reply-send");
+    assert_eq!(
+        ui.sent(),
+        [Command::Journeys(JourneyCommand::Reply {
+            journey: "kinal-onboarding".into(),
+            comment: COMMENT.into(),
+            body: "De acuerdo".into(),
+        })]
+    );
+    assert!(!ui.shows(viewer::REPLY_KEY));
+}
+
+#[test]
+fn resolving_sends_the_command_and_a_resolved_comment_loses_its_pin() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    let pin = format!("journey-pin-{COMMENT}");
+    assert!(ui.shows(&pin));
+    ui.click(&format!("journey-resolve-{COMMENT}"));
+    assert_eq!(
+        ui.sent(),
+        [Command::Journeys(JourneyCommand::Resolve {
+            journey: "kinal-onboarding".into(),
+            comment: COMMENT.into(),
+        })]
+    );
+    let mut journey = ui.state().client.state().journeys.journeys[1].clone();
+    journey.comments[0].resolved = true;
+    ui.receive(&Event::Journeys(JourneyEvent::JourneyUpserted(journey)));
+    assert!(!ui.shows(&pin));
+    assert!(ui.labels().contains("Resuelto"));
+    assert!(ui.labels().contains("Sin abiertos"));
+}
+
+#[test]
+fn a_pin_focuses_its_comment() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.click(&format!("journey-pin-{COMMENT}"));
+    assert_eq!(ui.state().journeys.focused.as_deref(), Some(COMMENT));
+}
+
+#[test]
+fn zoom_stays_in_range_and_resets_with_each_journey() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    for _ in 0..7 {
+        ui.click("journey-zoom-in");
+    }
+    assert_eq!(ui.state().journeys.zoom, 150);
+    for _ in 0..12 {
+        ui.click("journey-zoom-out");
+    }
+    assert_eq!(ui.state().journeys.zoom, 50);
+    ui.click(viewer::BACK_KEY);
+    ui.click(&list::card_key("kinal-onboarding"));
+    assert_eq!(ui.state().journeys.zoom, 100);
+}
+
+#[test]
+fn the_canvas_theme_is_independent_of_the_app() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    let board = |ui: &Harness| {
+        let elements = ui.0.elements();
+        let board = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("journey-board"));
+        board.unwrap().fill
+    };
+    assert_eq!(board(&ui), Color::srgb(0x151515));
+    ui.click("journey-theme-claro");
+    assert_eq!(board(&ui), Color::srgb(0xf2f2f3));
+    assert!(ui.state().dark());
+}
+
+#[test]
+fn every_demo_journey_opens() {
+    let ids = mh_fixtures::demo().journeys.journeys;
+    for journey in ids {
+        let ui = Harness::new(|s| {
+            s.nav.journeys = Some(JourneysView::Viewer(journey.id.clone()));
+        });
+        for screen in &journey.screens {
+            assert!(ui.shows(&format!("journey-screen-{}", screen.id)));
+        }
+    }
+}
