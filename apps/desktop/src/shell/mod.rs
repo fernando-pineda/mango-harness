@@ -1,5 +1,6 @@
 mod chat;
 mod composer;
+mod draft;
 mod learning;
 mod picker;
 mod recording;
@@ -15,8 +16,11 @@ use rune::{Cx, El, TextEdit, Tx, col};
 
 use crate::app::AppState;
 
+pub use draft::{keep as keep_draft, open as open_draft};
+
 pub struct ShellState {
     composer: TextEdit,
+    draft: draft::DraftFile,
     picker: Option<picker::Picker>,
     recording: Option<recording::Recording>,
     returned_audio: Vec<recording::Recording>,
@@ -35,6 +39,7 @@ impl Default for ShellState {
     fn default() -> Self {
         Self {
             composer: TextEdit::default(),
+            draft: draft::DraftFile::default(),
             picker: None,
             recording: None,
             returned_audio: Vec::new(),
@@ -119,7 +124,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     if std::mem::take(&mut s.shell.focus_composer) {
         tx.focus_when_shown(composer::COMPOSER, false);
     }
-    recording::poll(s, tx)
+    draft::poll(s, tx) | recording::poll(s, tx)
 }
 
 pub mod scenes {

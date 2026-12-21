@@ -39,6 +39,12 @@ itself with `pin` relative to the window.
 - `s.now_ms(cx)` is the time to use for ages and countdowns, and `s.local_time(ms)` its local date.
   Scenes freeze both at `mh_fixtures::NOW_MS` in UTC. With a live client the view rebuilds every
   minute; a view that shows seconds also calls `cx.wake_at_unix(next_second)`.
+- The composer draft (text and reply target) is in `draft.json` next to the client's outbox, mode 0600.
+  `shell/draft.rs` writes it at most once per second and on quit, and removes it when the message is
+  sent. A silent update replaces the program without a quit, so up to one second of typing can be lost.
+  While the client configuration cannot be read there is no data folder, and nothing is saved.
+- `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,
+  with "En espera" while there is no connection.
 - `s.images` is the shared `rune::ImageCache`. Its images repaint the window when they finish loading.
 
 ## Primitives (`crate::ui`)
@@ -74,7 +80,8 @@ and its values are ported to Rust. Screens never draw their own control: they ca
   not copied as a hex value.
 - Text is Geist and code is Geist Mono, in place of BoardUI's Inter and JetBrains Mono. Sizes, line
   heights, weights and letter spacing are BoardUI's. Regular, medium and semibold are bundled in
-  `apps/desktop/assets/fonts`, so do not ask for bold.
+  `apps/desktop/assets/fonts`, so do not ask for bold. Rune takes emoji, Japanese and any other
+  character that Geist lacks from the system fonts, so `FAMILIES` needs no fallback names.
 - `--scene ui-gallery` and `--scene ui-gallery-light` draw every ported control. A new family adds its
   section in `ui/gallery.rs`.
 - Icons are drawn on a 24 px grid with padding, so use BoardUI's sizes: 20, 18, 16 or 14.

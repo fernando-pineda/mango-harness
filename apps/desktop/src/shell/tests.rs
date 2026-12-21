@@ -1,8 +1,13 @@
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+use mh_client::{Config, Endpoint};
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{Agent, AgentAvatar, Status};
 use mh_protocol::chat::Command;
+use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::Project;
-use rune::{AudioInputFeeder, AudioInputStream, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{AudioInputFeeder, AudioInputStream, Env, Key, KeyEvent, Mods, QuitReason, Runtime};
 
 use super::{composer, recording, scenes};
 use crate::app::{AppState, Drawer};
@@ -20,6 +25,24 @@ fn demo(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
             .into();
     });
     prepare(&mut state);
+    let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn without_daemon(outbox: &Path) -> Runtime<AppState> {
+    thread_local!(static OUTBOX: RefCell<PathBuf> = RefCell::default());
+    OUTBOX.set(outbox.into());
+    let state = AppState::loading(|| {
+        let endpoint = Endpoint {
+            url: "http://127.0.0.1:1".into(),
+            token: String::new(),
+        };
+        Ok(Config {
+            outbox: Some(OUTBOX.with_borrow(PathBuf::clone)),
+            ..Config::new(endpoint, ClientKind::Desktop)
+        })
+    });
     let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -362,6 +385,61 @@ fn starting_never_shows_the_empty_state() {
         rt.find_by_role("status", "Conectando con el daemon...")
             .is_ok()
     );
+}
+
+#[test]
+fn a_restart_keeps_the_waiting_messages_and_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = without_daemon(dir.path());
+    type_in(&mut rt, composer::COMPOSER, "primero");
+    press(&mut rt, Key::Enter);
+    type_in(&mut rt, composer::COMPOSER, "#kinal-web segundo");
+    rt.request_quit(QuitReason::User);
+    drop(rt);
+
+    let mut rt = without_daemon(dir.path());
+    let waiting = "Mensaje de ti, en espera: primero";
+    assert!(rt.find_by_role("listitem", waiting).is_ok());
+    assert!(!shown(&rt, "waiting-1") && !shown(&rt, "chat-starting"));
+    assert_eq!(rt.state.shell.composer.text, "#kinal-web segundo");
+    assert!(!shown(&rt, "connection-notice"));
+    rt.frame(1.0);
+    assert!(shown(&rt, "connection-notice"));
+
+    rt.update(|_, tx| tx.focus("waiting-0", true));
+    rt.frame(FRAME);
+    let elements = rt.elements();
+    let focused = elements.iter().find(|e| e.focus_visible);
+    assert_eq!(focused.and_then(|e| e.key.as_deref()), Some("waiting-0"));
+}
+
+#[test]
+fn a_waiting_voice_note_is_shown_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = without_daemon(dir.path());
+    rt.update(|s, _| {
+        s.client.send(Workspace::Chat(Command::SendAudio {
+            mime: "audio/wav".into(),
+            data_b64: String::new(),
+            duration_ms: 4200,
+            reply_to: None,
+        }));
+    });
+    rt.frame(FRAME);
+    let waiting = "Mensaje de ti, en espera: Nota de voz";
+    assert!(rt.find_by_role("listitem", waiting).is_ok() && shown(&rt, "voice"));
+}
+
+#[test]
+fn a_reply_sent_before_the_first_snapshot_keeps_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = without_daemon(dir.path());
+    rt.state.shell.reply_to = Some("m2".into());
+    type_in(&mut rt, composer::COMPOSER, "sigue");
+    assert!(shown(&rt, "reply-strip"));
+    press(&mut rt, Key::Enter);
+    let queued: Vec<_> = rt.state.client.queued().cloned().collect();
+    assert_eq!(queued, [rejected("sigue")]);
 }
 
 #[test]

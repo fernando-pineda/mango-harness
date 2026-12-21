@@ -1105,6 +1105,9 @@ dependencies = [
  "mh-protocol",
  "qrcodegen",
  "rune",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "url",
 ]

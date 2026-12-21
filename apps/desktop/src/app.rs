@@ -97,8 +97,12 @@ impl AppState {
     }
 
     pub fn live() -> Self {
+        Self::loading(|| Config::load(ClientKind::Desktop))
+    }
+
+    pub fn loading(load: LoadConfig) -> Self {
         Self {
-            load_config: Some(|| Config::load(ClientKind::Desktop)),
+            load_config: Some(load),
             ready: false,
             frozen_now: None,
             ..Self::with(mh_protocol::WorkspaceState::default())
@@ -219,9 +223,14 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
     };
     match load() {
         Ok(config) => {
+            let folder = config.outbox.clone();
             s.client = Client::connect(config, waker);
             s.client.set_active(s.in_use());
-            s.startup_notice.take().is_some()
+            if let Some(folder) = folder {
+                shell::open_draft(s, &folder, tx);
+            }
+            s.startup_notice = None;
+            true
         }
         Err(error) => {
             s.retry_at = clock + CONFIG_RETRY_SECS;
