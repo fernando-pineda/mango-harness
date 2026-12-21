@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Event, agents, browser, chat, connectors, journeys, learning, providers, settings};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkspaceState {
     pub chat: chat::State,
     pub agents: agents::State,

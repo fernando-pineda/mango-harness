@@ -1,0 +1,243 @@
+#![allow(dead_code)]
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use mh_client::{Client, Endpoint};
+use mh_daemon::{Config, Daemon};
+use mh_protocol::envelope::ClientKind;
+use mh_protocol::{
+    ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, settings,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub const BUILD: &str = "test-build";
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn config(dir: &Path) -> Config {
+    Config {
+        bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
+        data_dir: dir.join("data"),
+        token: TOKEN.into(),
+        build: BUILD.into(),
+    }
+}
+
+pub async fn boot(dir: &Path) -> Daemon {
+    Daemon::start(config(dir)).await.unwrap()
+}
+
+pub struct Door {
+    pub addr: SocketAddr,
+    target: watch::Sender<SocketAddr>,
+}
+
+impl Door {
+    pub async fn to(target: SocketAddr) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, target) = watch::channel(target);
+        tokio::spawn(async move {
+            while let Ok((mut outside, _)) = listener.accept().await {
+                let target = *target.borrow();
+                tokio::spawn(async move {
+                    if let Ok(mut inside) = TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut outside, &mut inside).await;
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            target: sender,
+        }
+    }
+
+    pub fn lead_to(&self, target: SocketAddr) {
+        self.target.send_replace(target);
+    }
+}
+
+pub fn endpoint(addr: SocketAddr) -> Endpoint {
+    Endpoint {
+        url: format!("http://{addr}"),
+        token: TOKEN.into(),
+    }
+}
+
+pub fn project(id: &str) -> settings::Project {
+    settings::Project {
+        id: id.into(),
+        name: id.to_uppercase(),
+        path: format!("~/code/{id}"),
+        instructions: String::new(),
+    }
+}
+
+pub fn add_project(id: &str) -> Command {
+    Command::Settings(settings::Command::UpsertProject(project(id)))
+}
+
+pub fn project_ids(state: &WorkspaceState) -> Vec<&str> {
+    let projects = &state.settings.projects;
+    projects.iter().map(|p| p.id.as_str()).collect()
+}
+
+pub struct Device {
+    pub client: Client,
+    confirmed: Vec<Event>,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Device {
+    pub fn connect(addr: SocketAddr, kind: ClientKind) -> Self {
+        let mut config = mh_client::Config::new(endpoint(addr), kind);
+        config.build = BUILD.into();
+        let (wake, woken) = mpsc::channel();
+        let waker = Arc::new(move || {
+            let _ = wake.send(());
+        });
+        Self {
+            client: Client::connect(config, waker),
+            confirmed: Vec::new(),
+            woken,
+        }
+    }
+
+    pub fn wait_until(&mut self, what: &str, done: impl Fn(&Client) -> bool) {
+        self.confirmed.extend(self.client.poll());
+        while !done(&self.client) {
+            self.wait(what);
+        }
+    }
+
+    pub fn send_and_confirm(&mut self, command: settings::Command) {
+        let event = Event::Settings(command.event());
+        self.client.send(Command::Settings(command));
+        self.wait_until_confirmed(&event);
+    }
+
+    pub fn wait_until_confirmed(&mut self, event: &Event) {
+        while !self.confirmed.contains(event) {
+            self.wait("the daemon confirms");
+        }
+    }
+
+    fn wait(&mut self, what: &str) {
+        self.woken
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+        self.confirmed.extend(self.client.poll());
+    }
+}
+
+pub struct Wire(WebSocketStream<MaybeTlsStream<TcpStream>>);
+
+impl Wire {
+    pub async fn open(addr: SocketAddr) -> Self {
+        let (socket, _) = connect_async(endpoint(addr).ws("/v1/ws")).await.unwrap();
+        Self(socket)
+    }
+
+    pub async fn hello(addr: SocketAddr, last_seq: Option<u64>) -> Self {
+        static CLIENTS: AtomicU32 = AtomicU32::new(0);
+        let n = CLIENTS.fetch_add(1, Ordering::Relaxed);
+        Self::hello_as(&format!("wire-{n}"), addr, last_seq).await
+    }
+
+    pub async fn hello_as(client_id: &str, addr: SocketAddr, last_seq: Option<u64>) -> Self {
+        let mut wire = Self::open(addr).await;
+        wire.send(&ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            build: BUILD.into(),
+            client: ClientKind::Cli,
+            client_id: client_id.into(),
+            last_seq,
+        })
+        .await;
+        assert!(matches!(wire.next().await, Some(ServerMsg::Welcome { .. })));
+        wire
+    }
+
+    pub async fn send(&mut self, message: &ClientMsg) {
+        let text = serde_json::to_string(message).unwrap();
+        self.0.send(Message::text(text)).await.unwrap();
+    }
+
+    pub async fn command(&mut self, id: u64, command: Command) {
+        self.send(&ClientMsg::Command { id, command }).await;
+    }
+
+    pub async fn next(&mut self) -> Option<ServerMsg> {
+        loop {
+            let message = tokio::time::timeout(PATIENCE, self.0.next()).await;
+            match message.expect("the daemon went quiet") {
+                Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Close(_))) | None => return None,
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    pub async fn reply(&mut self, state: &mut WorkspaceState) -> Option<u64> {
+        loop {
+            match self.next().await? {
+                ServerMsg::Event { event, .. } => state.apply(&event),
+                ServerMsg::Reply { id, error: None } => return Some(id),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    pub async fn close(mut self) {
+        self.0.close(None).await.unwrap();
+        while self.0.next().await.is_some() {}
+    }
+
+    pub async fn until_dropped(&mut self) {
+        while let Some(Ok(message)) = self.0.next().await {
+            assert!(!matches!(message, Message::Close(_)), "closed politely");
+        }
+    }
+
+    pub async fn snapshot(&mut self) -> (u64, WorkspaceState) {
+        match self.next().await {
+            Some(ServerMsg::Snapshot { seq, state }) => (seq, *state),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+}
+
+pub async fn upgrade_status(url: &str, bearer: Option<&str>) -> u16 {
+    use tungstenite::client::ClientRequestBuilder;
+    let mut request = ClientRequestBuilder::new(url.parse().unwrap());
+    if let Some(token) = bearer {
+        request = request.with_header("Authorization", format!("Bearer {token}"));
+    }
+    match connect_async(request).await {
+        Ok((_, response)) => response.status().as_u16(),
+        Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+pub async fn http_status(addr: SocketAddr, path: &str, bearer: Option<&str>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let auth = bearer.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+    let request = format!("GET {path} HTTP/1.1\r\nHost: mango\r\n{auth}Connection: close\r\n\r\n");
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response.split(' ').nth(1).unwrap();
+    status.parse().unwrap()
+}

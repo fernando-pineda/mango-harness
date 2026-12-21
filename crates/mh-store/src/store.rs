@@ -1,0 +1,680 @@
+use std::collections::VecDeque;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mh_core::Hub;
+use mh_protocol::{Event, WorkspaceState};
+use rusqlite::{Connection, OptionalExtension, params};
+use tokio::sync::broadcast::{
+    self,
+    error::{RecvError, TryRecvError},
+};
+use tokio::sync::watch;
+
+const SNAPSHOT_EVERY: u64 = 500;
+const RETAINED_EVENTS: u64 = 10_000;
+const REPLAY_LIMIT: u64 = 1_000;
+const LIVE_CAPACITY: usize = 1_024;
+const RESTART_GAP: u64 = 1_000_000;
+const COMMAND_MEMORY_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const INTERRUPTED: &str = "the daemon stopped before this command finished";
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        event TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS snapshot (
+        id INTEGER PRIMARY KEY CHECK (id = 0),
+        seq INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        state TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS commands (
+        client TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        settled INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        PRIMARY KEY (client, id)
+    ) STRICT, WITHOUT ROWID;
+";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("cannot lock {path}: {source}")]
+    Locked {
+        path: PathBuf,
+        source: std::fs::TryLockError,
+    },
+    #[error("cannot create {path}: {source}")]
+    Create {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("snapshot {seq} does not match this build: {source}")]
+    Snapshot { seq: u64, source: serde_json::Error },
+    #[error("event {seq} does not match this build: {source}")]
+    Event { seq: u64, source: serde_json::Error },
+    #[error("cannot encode workspace data: {0}")]
+    Encode(serde_json::Error),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Snapshot {
+        seq: u64,
+        state: Box<WorkspaceState>,
+    },
+    Event(Arc<(u64, Event)>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Claim {
+    New,
+    Running,
+    Settled(Option<String>),
+}
+
+pub struct Follower {
+    store: Arc<Store>,
+    live: broadcast::Receiver<Arc<(u64, Event)>>,
+    seq: Option<u64>,
+    backlog: VecDeque<Update>,
+}
+
+pub struct Store {
+    log: Mutex<Log>,
+    live: broadcast::Sender<Arc<(u64, Event)>>,
+    failure: watch::Sender<Option<String>>,
+    _lock: Option<File>,
+}
+
+struct Log {
+    db: Connection,
+    state: WorkspaceState,
+    seq: u64,
+    next: u64,
+    since_snapshot: u64,
+}
+
+impl Store {
+    pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
+        let path = data_dir.join("daemon.lock");
+        let lock = File::create(&path).map_err(|source| StoreError::Create {
+            path: path.clone(),
+            source,
+        })?;
+        lock.try_lock()
+            .map_err(|source| StoreError::Locked { path, source })?;
+        let db = Connection::open(data_dir.join("workspace.sqlite3"))?;
+        Self::new(db, Some(lock))
+    }
+
+    pub fn in_memory() -> Result<Self, StoreError> {
+        Self::new(Connection::open_in_memory()?, None)
+    }
+
+    fn new(db: Connection, lock: Option<File>) -> Result<Self, StoreError> {
+        Ok(Self {
+            log: Mutex::new(Log::load(db)?),
+            live: broadcast::Sender::new(LIVE_CAPACITY),
+            failure: watch::Sender::new(None),
+            _lock: lock,
+        })
+    }
+
+    pub fn follow(self: &Arc<Self>, last_seq: Option<u64>) -> Result<Follower, StoreError> {
+        let mut follower = Follower {
+            store: self.clone(),
+            live: self.live.subscribe(),
+            seq: last_seq,
+            backlog: VecDeque::new(),
+        };
+        follower.catch_up()?;
+        Ok(follower)
+    }
+
+    pub fn claim(&self, client: &str, id: u64) -> Result<Claim, StoreError> {
+        let log = self.log();
+        let inserted = log
+            .db
+            .prepare_cached("INSERT OR IGNORE INTO commands (client, id, at) VALUES (?1, ?2, ?3)")?
+            .execute(params![client, id, now_ms()])?;
+        if inserted == 1 {
+            return Ok(Claim::New);
+        }
+        let (settled, error) = log
+            .db
+            .prepare_cached("SELECT settled, error FROM commands WHERE client = ?1 AND id = ?2")?
+            .query_row(params![client, id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(if settled {
+            Claim::Settled(error)
+        } else {
+            Claim::Running
+        })
+    }
+
+    pub fn settle(&self, client: &str, id: u64, error: Option<&str>) -> Result<(), StoreError> {
+        self.log()
+            .db
+            .prepare_cached(
+                "UPDATE commands SET settled = 1, error = ?3 WHERE client = ?1 AND id = ?2",
+            )?
+            .execute(params![client, id, error])?;
+        Ok(())
+    }
+
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.log().checkpoint()
+    }
+
+    pub fn failure(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
+    pub async fn failed(&self) -> String {
+        let mut failure = self.failure.subscribe();
+        let reason = failure
+            .wait_for(Option::is_some)
+            .await
+            .expect("the store owns the sender");
+        reason.clone().expect("waited for a reason")
+    }
+
+    fn log(&self) -> MutexGuard<'_, Log> {
+        self.log.lock().expect("a reducer panicked")
+    }
+}
+
+impl Follower {
+    pub async fn next(&mut self) -> Result<Update, StoreError> {
+        loop {
+            if let Some(update) = self.try_next()? {
+                return Ok(update);
+            }
+            match self.live.recv().await {
+                Ok(event) => return Ok(self.advance(Update::Event(event))),
+                Err(RecvError::Lagged(_)) => self.catch_up()?,
+                Err(RecvError::Closed) => unreachable!("a follower keeps its store open"),
+            }
+        }
+    }
+
+    pub fn try_next(&mut self) -> Result<Option<Update>, StoreError> {
+        loop {
+            if let Some(update) = self.backlog.pop_front() {
+                return Ok(Some(self.advance(update)));
+            }
+            match self.live.try_recv() {
+                Ok(event) => return Ok(Some(self.advance(Update::Event(event)))),
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Lagged(_)) => self.catch_up()?,
+                Err(TryRecvError::Closed) => unreachable!("a follower keeps its store open"),
+            }
+        }
+    }
+
+    fn advance(&mut self, update: Update) -> Update {
+        self.seq = Some(match &update {
+            Update::Snapshot { seq, .. } => *seq,
+            Update::Event(event) => event.0,
+        });
+        update
+    }
+
+    fn catch_up(&mut self) -> Result<(), StoreError> {
+        let log = self.store.log();
+        let missed = match self.seq {
+            Some(seq) => log.replay_after(seq)?,
+            None => None,
+        };
+        self.backlog = match missed {
+            Some(events) => events
+                .into_iter()
+                .map(|event| Update::Event(Arc::new(event)))
+                .collect(),
+            None => VecDeque::from([Update::Snapshot {
+                seq: log.seq,
+                state: Box::new(log.state.clone()),
+            }]),
+        };
+        self.live = self.store.live.subscribe();
+        Ok(())
+    }
+}
+
+impl Hub for Store {
+    fn emit(&self, event: Event) {
+        let mut log = self.log();
+        if self.failure.borrow().is_some() {
+            return;
+        }
+        let result = log.append(&event).and_then(|seq| {
+            let _ = self.live.send(Arc::new((seq, event)));
+            log.checkpoint_if_due()
+        });
+        if let Err(error) = result {
+            self.failure.send_replace(Some(error.to_string()));
+        }
+    }
+
+    fn snapshot(&self) -> WorkspaceState {
+        self.log().state.clone()
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>> {
+        self.live.subscribe()
+    }
+}
+
+impl Log {
+    fn load(db: Connection) -> Result<Self, StoreError> {
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.execute_batch(SCHEMA)?;
+        db.execute(
+            "DELETE FROM commands WHERE at < ?1",
+            params![now_ms() - COMMAND_MEMORY_MS],
+        )?;
+        db.execute(
+            "UPDATE commands SET settled = 1, error = ?1 WHERE settled = 0",
+            params![INTERRUPTED],
+        )?;
+
+        let stored = db
+            .query_row("SELECT seq, state FROM snapshot", [], |row| {
+                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let now = now_ms();
+        let Some((snapshot_seq, state)) = stored else {
+            let mut log = Self {
+                db,
+                state: WorkspaceState {
+                    settings: crate::default_settings(),
+                    ..WorkspaceState::default()
+                },
+                seq: now,
+                next: now + 1,
+                since_snapshot: 0,
+            };
+            log.checkpoint()?;
+            return Ok(log);
+        };
+
+        let mut state: WorkspaceState =
+            serde_json::from_str(&state).map_err(|source| StoreError::Snapshot {
+                seq: snapshot_seq,
+                source,
+            })?;
+        let pending = events_after(&db, snapshot_seq)?;
+        for (_, event) in &pending {
+            state.apply(event);
+        }
+        let seq = pending.last().map_or(snapshot_seq, |(seq, _)| *seq);
+        Ok(Self {
+            db,
+            state,
+            seq,
+            next: now.max(seq + RESTART_GAP),
+            since_snapshot: pending.len() as u64,
+        })
+    }
+
+    fn append(&mut self, event: &Event) -> Result<u64, StoreError> {
+        let seq = self.next;
+        let json = serde_json::to_string(event).map_err(StoreError::Encode)?;
+        self.db
+            .prepare_cached("INSERT INTO events (seq, at, event) VALUES (?1, ?2, ?3)")?
+            .execute(params![seq, now_ms(), json])?;
+        self.state.apply(event);
+        self.seq = seq;
+        self.next = seq + 1;
+        self.since_snapshot += 1;
+        Ok(seq)
+    }
+
+    fn checkpoint_if_due(&mut self) -> Result<(), StoreError> {
+        if self.since_snapshot >= SNAPSHOT_EVERY {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&mut self) -> Result<(), StoreError> {
+        let state = serde_json::to_string(&self.state).map_err(StoreError::Encode)?;
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO snapshot (id, seq, at, state) VALUES (0, ?1, ?2, ?3)",
+            params![self.seq, now_ms(), state],
+        )?;
+        tx.execute(
+            "DELETE FROM events WHERE seq <=
+                (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?1)",
+            params![RETAINED_EVENTS],
+        )?;
+        tx.commit()?;
+        self.since_snapshot = 0;
+        Ok(())
+    }
+
+    fn replay_after(&self, seq: u64) -> Result<Option<Vec<(u64, Event)>>, StoreError> {
+        if seq == self.seq {
+            return Ok(Some(Vec::new()));
+        }
+        let known = self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM events WHERE seq = ?1
+                 UNION ALL SELECT 1 FROM snapshot WHERE seq = ?1",
+            )?
+            .exists(params![seq])?;
+        if !known {
+            return Ok(None);
+        }
+        let missed: u64 = self
+            .db
+            .prepare_cached("SELECT COUNT(*) FROM events WHERE seq > ?1")?
+            .query_row(params![seq], |row| row.get(0))?;
+        if missed > REPLAY_LIMIT {
+            return Ok(None);
+        }
+        events_after(&self.db, seq).map(Some)
+    }
+}
+
+fn events_after(db: &Connection, seq: u64) -> Result<Vec<(u64, Event)>, StoreError> {
+    let mut statement =
+        db.prepare_cached("SELECT seq, event FROM events WHERE seq > ?1 ORDER BY seq")?;
+    let mut rows = statement.query(params![seq])?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next()? {
+        let seq = row.get(0)?;
+        let event = serde_json::from_str(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)
+            .map_err(|source| StoreError::Event { seq, source })?;
+        events.push((seq, event));
+    }
+    Ok(events)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use mh_protocol::chat;
+
+    use super::*;
+
+    fn busy(on: bool) -> Event {
+        Event::Chat(chat::Event::ChiefBusy(on))
+    }
+
+    fn message(id: usize) -> Event {
+        Event::Chat(chat::Event::MessageUpserted(chat::Message {
+            id: format!("m{id}"),
+            role: chat::Role::Owner,
+            text: format!("mensaje {id}"),
+            at: 0,
+            routed: Vec::new(),
+            reply_to: None,
+            audio: None,
+            error: None,
+        }))
+    }
+
+    fn open(dir: &tempfile::TempDir) -> Arc<Store> {
+        Arc::new(Store::open(dir.path()).unwrap())
+    }
+
+    fn memory() -> Arc<Store> {
+        Arc::new(Store::in_memory().unwrap())
+    }
+
+    fn drain(follower: &mut Follower) -> Vec<Update> {
+        std::iter::from_fn(|| follower.try_next().unwrap()).collect()
+    }
+
+    fn snapshot_seq(store: &Arc<Store>) -> u64 {
+        match &drain(&mut store.follow(None).unwrap())[..] {
+            [Update::Snapshot { seq, .. }] => *seq,
+            other => panic!("a new client needs a snapshot, got {other:?}"),
+        }
+    }
+
+    fn replayed(store: &Arc<Store>, from: u64) -> Option<Vec<Event>> {
+        drain(&mut store.follow(Some(from)).unwrap())
+            .into_iter()
+            .map(|update| match update {
+                Update::Snapshot { .. } => None,
+                Update::Event(event) => Some(event.1.clone()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn first_run_seeds_settings_and_no_projects() {
+        let state = memory().snapshot();
+        assert_eq!(state.settings, crate::default_settings());
+        assert!(state.settings.projects.is_empty());
+        assert!(state.chat.messages.is_empty());
+    }
+
+    #[test]
+    fn emit_applies_and_broadcasts_in_order() {
+        let store = memory();
+        let mut live = store.subscribe();
+        store.emit(message(1));
+        store.emit(busy(true));
+        let first = live.try_recv().unwrap();
+        let second = live.try_recv().unwrap();
+        assert_eq!(first.1, message(1));
+        assert_eq!(second.1, busy(true));
+        assert!(second.0 > first.0);
+        assert!(store.snapshot().chat.chief_busy);
+    }
+
+    #[test]
+    fn state_survives_reopen_with_and_without_a_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        store.emit(message(1));
+        store.checkpoint().unwrap();
+        store.emit(message(2));
+        let before = store.snapshot();
+        drop(store);
+        assert_eq!(open(&dir).snapshot(), before);
+    }
+
+    #[test]
+    fn replay_returns_only_what_was_missed() {
+        let store = memory();
+        store.emit(message(1));
+        let seen = snapshot_seq(&store);
+        store.emit(message(2));
+        store.emit(message(3));
+        assert_eq!(replayed(&store, seen), Some(vec![message(2), message(3)]));
+        assert_eq!(replayed(&store, snapshot_seq(&store)), Some(Vec::new()));
+    }
+
+    #[test]
+    fn replay_crosses_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        store.emit(message(1));
+        let seen = snapshot_seq(&store);
+        store.emit(message(2));
+        drop(store);
+        let store = open(&dir);
+        store.emit(message(3));
+        assert_eq!(replayed(&store, seen), Some(vec![message(2), message(3)]));
+    }
+
+    #[test]
+    fn a_position_from_another_log_gets_a_snapshot() {
+        let store = memory();
+        store.emit(message(1));
+        assert_eq!(replayed(&store, 41), None);
+        assert_eq!(replayed(&store, snapshot_seq(&store) + 1), None);
+    }
+
+    #[test]
+    fn a_first_snapshot_is_a_known_position() {
+        let store = memory();
+        let seen = snapshot_seq(&store);
+        store.emit(message(1));
+        assert_eq!(replayed(&store, seen), Some(vec![message(1)]));
+    }
+
+    #[test]
+    fn a_restart_never_reuses_a_position_lost_in_a_power_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        store.emit(message(1));
+        let ahead = snapshot_seq(&store);
+        for n in 2..500 {
+            store.emit(message(n));
+        }
+        let lost = snapshot_seq(&store);
+        let log = store.log();
+        log.db
+            .execute("DELETE FROM events WHERE seq > ?1", params![ahead])
+            .unwrap();
+        drop(log);
+        drop(store);
+        let store = open(&dir);
+        for n in 0..500 {
+            store.emit(message(n));
+        }
+        assert_eq!(replayed(&store, lost), None);
+    }
+
+    #[test]
+    fn one_store_owns_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        assert!(matches!(
+            Store::open(dir.path()),
+            Err(StoreError::Locked { .. })
+        ));
+        drop(store);
+        open(&dir);
+    }
+
+    #[test]
+    fn a_long_gap_gets_a_snapshot() {
+        let store = memory();
+        store.emit(message(0));
+        let seen = snapshot_seq(&store);
+        for i in 0..=REPLAY_LIMIT {
+            store.emit(busy(i % 2 == 0));
+        }
+        assert_eq!(replayed(&store, seen), None);
+        assert_eq!(
+            replayed(&store, seen + 1).unwrap().len() as u64,
+            REPLAY_LIMIT
+        );
+    }
+
+    #[test]
+    fn a_follower_that_falls_behind_still_ends_on_the_current_state() {
+        for burst in [LIVE_CAPACITY / 2, LIVE_CAPACITY * 2] {
+            let store = memory();
+            let mut follower = store.follow(None).unwrap();
+            let mut mirror = WorkspaceState::default();
+            let mut position = 0;
+            for round in 0..2 {
+                for n in 0..burst {
+                    store.emit(message(round * burst + n));
+                }
+                for update in drain(&mut follower) {
+                    let seq = match update {
+                        Update::Snapshot { seq, state } => {
+                            mirror = *state;
+                            seq
+                        }
+                        Update::Event(event) => {
+                            mirror.apply(&event.1);
+                            event.0
+                        }
+                    };
+                    assert!(seq > position);
+                    position = seq;
+                }
+                assert_eq!(mirror, store.snapshot());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_follower_gets_the_next_event() {
+        let store = memory();
+        let mut follower = store.follow(None).unwrap();
+        drain(&mut follower);
+        let (update, ()) = tokio::join!(follower.next(), async { store.emit(busy(true)) });
+        assert!(matches!(update.unwrap(), Update::Event(event) if event.1 == busy(true)));
+    }
+
+    #[test]
+    fn a_command_is_claimed_once_and_keeps_its_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        assert_eq!(store.claim("mac", 1).unwrap(), Claim::New);
+        assert_eq!(store.claim("mac", 1).unwrap(), Claim::Running);
+        assert_eq!(store.claim("phone", 1).unwrap(), Claim::New);
+        store.settle("mac", 1, None).unwrap();
+        assert_eq!(store.claim("mac", 1).unwrap(), Claim::Settled(None));
+        drop(store);
+        let store = open(&dir);
+        assert_eq!(store.claim("mac", 1).unwrap(), Claim::Settled(None));
+        assert_eq!(
+            store.claim("phone", 1).unwrap(),
+            Claim::Settled(Some(INTERRUPTED.into()))
+        );
+    }
+
+    #[test]
+    fn checkpoints_trim_the_log() {
+        let store = memory();
+        {
+            let mut log = store.log();
+            let tx = log.db.transaction().unwrap();
+            for seq in 0..RETAINED_EVENTS + 5 {
+                tx.execute(
+                    "INSERT INTO events (seq, at, event) VALUES (?1, 0, '{}')",
+                    params![seq],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        store.checkpoint().unwrap();
+        let kept: u64 = store
+            .log()
+            .db
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, RETAINED_EVENTS);
+    }
+
+    #[tokio::test]
+    async fn an_event_that_cannot_persist_is_never_seen() {
+        let store = memory();
+        let mut live = store.subscribe();
+        store.log().db.execute_batch("DROP TABLE events").unwrap();
+        store.emit(message(1));
+        assert!(live.try_recv().is_err());
+        assert!(store.snapshot().chat.messages.is_empty());
+        assert!(store.failed().await.contains("events"));
+    }
+}

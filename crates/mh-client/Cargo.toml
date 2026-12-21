@@ -6,7 +6,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+futures-util = "0.3"
+getrandom = "0.3"
 mh-protocol.workspace = true
+mh-update.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = "0.29"
+toml = "1"
+tracing.workspace = true
 
 [lints]
 workspace = true

@@ -1,22 +1,41 @@
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use mh_core::{Ctx, Domain};
-
-fn domains(ctx: &Ctx) -> axum::Router {
-    let runtime = Arc::new(mh_runtime::Runtime::new(ctx.clone()));
-    axum::Router::new()
-        .merge(mh_runtime::Chat(runtime.clone()).routes())
-        .merge(mh_runtime::Agents(runtime.clone()).routes())
-        .merge(mh_runtime::Providers(runtime).routes())
-        .merge(mh_curator::Service::new(ctx.clone()).routes())
-        .merge(mh_connectors::Service::new(ctx.clone()).routes())
-        .merge(mh_browser::Service::new(ctx.clone()).routes())
-        .merge(mh_store::Service::new(ctx.clone()).routes())
-        .merge(mh_journeys::Service::new(ctx.clone()).routes())
-}
+use anyhow::bail;
+use mh_daemon::{Config, Daemon};
+use tokio::signal::unix::{SignalKind, signal};
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _ = domains;
-    Ok(())
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let daemon = Daemon::start(Config::load(config_path()?.as_deref())?).await?;
+    for addr in daemon.addrs() {
+        tracing::info!(%addr, "listening");
+    }
+
+    let stop = daemon.stopper();
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        stop.cancel();
+    });
+    daemon.wait().await
+}
+
+fn config_path() -> anyhow::Result<Option<PathBuf>> {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (None, _) => Ok(None),
+        (Some(flag), Some(path)) if flag == "--config" => Ok(Some(path.into())),
+        _ => bail!("usage: mango-harnessd [--config <file>]"),
+    }
 }

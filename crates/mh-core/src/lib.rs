@@ -39,6 +39,10 @@ pub trait Domain: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     fn routes(&self) -> axum::Router {
         axum::Router::new()
     }

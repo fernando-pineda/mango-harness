@@ -1,25 +1,7 @@
-use mh_core::{BoxFuture, Ctx, Domain, DomainError};
-use mh_protocol::settings;
+mod defaults;
+mod service;
+mod store;
 
-pub struct Service {
-    #[allow(dead_code)]
-    ctx: Ctx,
-}
-
-impl Service {
-    pub fn new(ctx: Ctx) -> Self {
-        Self { ctx }
-    }
-}
-
-impl Domain for Service {
-    type Command = settings::Command;
-
-    fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(async move {
-            Err(DomainError::Internal(format!(
-                "not implemented: {command:?}"
-            )))
-        })
-    }
-}
+pub use defaults::settings as default_settings;
+pub use service::Service;
+pub use store::{Claim, Follower, Store, StoreError, Update};
