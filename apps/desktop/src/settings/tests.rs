@@ -1,0 +1,496 @@
+use mh_client::{Client, Failure};
+use mh_protocol::connectors::{self, Server};
+use mh_protocol::settings::{self, Theme};
+use mh_protocol::{Command, WorkspaceState};
+use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
+
+use super::drafts::{Field, commit, edit, edit_mut};
+use super::{NAV, open, report, report_failures};
+use crate::app::{self, AppState, SettingsSection};
+
+const STEP: f32 = 1.0 / 60.0;
+
+fn at(section: SettingsSection) -> Runtime<AppState> {
+    let mut state = AppState::demo();
+    open(&mut state, section);
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn click(rt: &mut Runtime<AppState>, key: &str) {
+    rt.click(key);
+    rt.frame(STEP.into());
+}
+
+fn press(rt: &mut Runtime<AppState>, key: Key) {
+    rt.key(KeyEvent::from(key));
+    rt.frame(STEP.into());
+}
+
+fn replace(rt: &mut Runtime<AppState>, field: Field, text: &str) {
+    *edit_mut(field)(&mut rt.state) = TextEdit::new(text);
+    rt.invalidate();
+    rt.frame(STEP.into());
+}
+
+fn shows(rt: &Runtime<AppState>, text: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+}
+
+fn sent(rt: &Runtime<AppState>) -> &[Command] {
+    rt.state.client.sent()
+}
+
+fn settings(rt: &Runtime<AppState>) -> &settings::State {
+    &rt.state.client.state().settings
+}
+
+fn servers(rt: &Runtime<AppState>) -> &[Server] {
+    &rt.state.client.state().connectors.servers
+}
+
+fn tool(rt: &Runtime<AppState>, server: &str, name: &str) -> bool {
+    let server = servers(rt).iter().find(|s| s.id == server).unwrap();
+    server
+        .tools
+        .iter()
+        .find(|t| t.name == name)
+        .unwrap()
+        .enabled
+}
+
+#[test]
+fn sidebar_reaches_every_section_without_clashing_keys_or_internal_names() {
+    let mut rt = at(SettingsSection::General);
+    for (section, id, _, _) in NAV {
+        click(&mut rt, &format!("settings-nav-{id}"));
+        assert_eq!(rt.state.nav.settings, Some(section));
+        assert!(rt.duplicate_keys().is_empty(), "{id}");
+        for element in rt.elements() {
+            let words = [element.text, element.label].into_iter().flatten();
+            for word in words {
+                assert!(!word.to_lowercase().contains("acp"), "{id}: {word}");
+            }
+        }
+    }
+}
+
+#[test]
+fn closes_with_its_button_escape_and_the_scrim() {
+    let mut rt = at(SettingsSection::General);
+    click(&mut rt, "settings-close");
+    assert_eq!(rt.state.nav.settings, None);
+
+    let mut rt = at(SettingsSection::General);
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.settings, None);
+
+    let mut rt = at(SettingsSection::General);
+    rt.pointer_down(60.0, 500.0);
+    rt.pointer_up(60.0, 500.0);
+    rt.frame(STEP.into());
+    assert_eq!(rt.state.nav.settings, None);
+}
+
+#[test]
+fn escape_leaves_nested_views_before_closing() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "manage-slack");
+    assert!(rt.find("connector-back").is_some());
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("connector-search").is_some());
+    click(&mut rt, "connector-add");
+    assert!(rt.find("server-form").is_some());
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("server-form").is_none());
+    assert!(rt.state.nav.settings.is_some());
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.settings, None);
+}
+
+#[test]
+fn theme_choice_is_sent() {
+    let mut rt = at(SettingsSection::General);
+    click(&mut rt, "theme-light");
+    assert_eq!(settings(&rt).general.theme, Theme::Light);
+    assert_eq!(sent(&rt).len(), 1);
+}
+
+#[test]
+fn mobile_code_copies_its_link_and_renews_when_it_expires() {
+    let mut rt = at(SettingsSection::General);
+    assert!(rt.find("mobile-qr").is_none());
+    click(&mut rt, "mobile-code");
+    assert!(rt.find("mobile-qr").is_some());
+    let first = rt.state.settings.pairing.clone().unwrap();
+    click(&mut rt, "mobile-copy");
+    assert_eq!(rt.take_copy_request().as_deref(), Some(&*first.link));
+
+    rt.state.frozen_now = Some(first.expires_at);
+    rt.invalidate();
+    rt.frame(STEP.into());
+    rt.frame(STEP.into());
+    let second = rt.state.settings.pairing.clone().unwrap();
+    assert_ne!(first.link, second.link);
+    assert!(second.expires_at > first.expires_at);
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("mobile-qr").is_none());
+    assert!(rt.state.nav.settings.is_some());
+}
+
+#[test]
+fn picker_changes_every_part_of_the_avatar() {
+    let mut rt = at(SettingsSection::Chief);
+    click(&mut rt, "chief-expression-guino");
+    click(&mut rt, "chief-shape-diamante");
+    click(&mut rt, "chief-color-custom");
+    let avatar = settings(&rt).chief.avatar.clone();
+    assert_eq!(
+        [&*avatar.expression, &*avatar.shape, &*avatar.color],
+        ["guino", "diamante", "custom"]
+    );
+    assert_eq!(sent(&rt).len(), 3);
+}
+
+#[test]
+fn learning_model_follows_its_provider_and_the_switch_disables_both() {
+    let mut rt = at(SettingsSection::Chief);
+    click(&mut rt, "learning-provider");
+    click(&mut rt, "learning-provider-fireworks");
+    let learning = settings(&rt).chief.self_learning.clone();
+    assert_eq!(learning.provider, "fireworks");
+    assert_eq!(learning.model, "deepseek-v4-flash");
+
+    click(&mut rt, "learning-toggle");
+    assert!(!settings(&rt).chief.self_learning.enabled);
+    let _ = rt.try_click("learning-model");
+    rt.frame(STEP.into());
+    assert!(rt.state.settings.open_popover.is_none());
+}
+
+#[test]
+fn typed_text_is_kept_until_saved_and_blank_names_are_ignored() {
+    let mut rt = at(SettingsSection::Chief);
+    click(&mut rt, "chief-name");
+    press(&mut rt, Key::Text("X".into()));
+    assert!(
+        rt.state.settings.drafts[&Field::ChiefName]
+            .edit
+            .text
+            .contains('X')
+    );
+    assert!(sent(&rt).is_empty());
+    click(&mut rt, "chief-save");
+    assert!(settings(&rt).chief.name.contains('X'));
+
+    replace(&mut rt, Field::ChiefName, " ");
+    click(&mut rt, "settings-nav-general");
+    assert!(settings(&rt).chief.name.contains('X'));
+    assert_eq!(sent(&rt).len(), 1);
+}
+
+#[test]
+fn project_edits_are_saved_and_a_bad_path_is_refused() {
+    let mut rt = at(SettingsSection::Projects);
+    click(&mut rt, "project-shield");
+    replace(&mut rt, Field::ProjectInstructions, "Nuevas reglas");
+    replace(&mut rt, Field::ProjectPath, "shield");
+    click(&mut rt, "project-save");
+    assert!(sent(&rt).is_empty());
+    assert!(shows(&rt, "La ruta debe empezar con / o ~/"));
+
+    replace(&mut rt, Field::ProjectPath, "~/src/shield");
+    click(&mut rt, "project-save");
+    let settings = settings(&rt).clone();
+    let project = settings.projects.iter().find(|p| p.id == "shield").unwrap();
+    assert_eq!(project.instructions, "Nuevas reglas");
+    assert_eq!(project.path, "~/src/shield");
+    assert_eq!(settings.projects.len(), 10);
+}
+
+#[test]
+fn a_new_project_takes_the_name_of_its_folder() {
+    let mut rt = at(SettingsSection::Projects);
+    click(&mut rt, "project-add");
+    assert!(rt.find("project-nuevo-proyecto-11").is_some());
+    replace(&mut rt, Field::ProjectPath, "~/code/tienda/");
+    click(&mut rt, "project-save");
+    let settings = settings(&rt).clone();
+    assert_eq!(settings.projects.len(), 11);
+    assert_eq!(settings.projects[10].id, "tienda");
+    assert!(rt.find("project-tienda").is_some());
+}
+
+#[test]
+fn rules_switches_and_threshold_are_sent() {
+    let mut rt = at(SettingsSection::Rules);
+    click(&mut rt, "skill-toggle");
+    click(&mut rt, "compact-toggle");
+    click(&mut rt, "compact-90");
+    let rules = settings(&rt).rules.clone();
+    assert!(!rules.skill_enabled && !rules.auto_compact);
+    assert_eq!(rules.compact_threshold_pct, 90);
+}
+
+#[test]
+fn connectors_filter_by_text_and_by_state() {
+    let mut rt = at(SettingsSection::Connectors);
+    assert!(shows(&rt, "10 servidores"));
+    click(&mut rt, "connectors-active");
+    assert!(shows(&rt, "4 servidores"));
+    click(&mut rt, "connector-search");
+    press(&mut rt, Key::Text("slack_read".into()));
+    assert!(shows(&rt, "1 servidor"));
+    press(&mut rt, Key::Text("zzz".into()));
+    assert!(shows(&rt, "Sin servidores que coincidan"));
+}
+
+#[test]
+fn the_endpoint_is_copied() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "mcp-endpoint");
+    assert_eq!(
+        rt.take_copy_request().as_deref(),
+        Some("http://127.0.0.1:8080/mcp")
+    );
+    assert!(shows(&rt, "Endpoint copiado"));
+}
+
+fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState)) {
+    let mut state = rt.state.client.state().clone();
+    change(&mut state);
+    rt.state.client = Client::offline(state);
+    rt.update(report_failures);
+    rt.frame(STEP.into());
+    rt.frame(STEP.into());
+}
+
+#[test]
+fn connecting_a_server_opens_the_vendor_page_once() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connect-linear");
+    assert!(servers(&rt)[2].connected);
+    assert_eq!(rt.state.settings.awaiting.len(), 1);
+
+    let needs_permission = |state: &mut WorkspaceState| {
+        let linear = &mut state.connectors.servers[2];
+        linear.connected = false;
+        linear.authorization_url = Some("https://linear.example/authorize".into());
+    };
+    receive(&mut rt, needs_permission);
+    assert_eq!(rt.take_url_requests(), ["https://linear.example/authorize"]);
+    assert!(shows(&rt, "Autorizar"));
+    assert!(shows(&rt, "Autoriza el acceso en tu navegador"));
+
+    click(&mut rt, "manage-slack");
+    click(&mut rt, "connector-back");
+    assert!(rt.take_url_requests().is_empty());
+    click(&mut rt, "connect-linear");
+    assert_eq!(rt.take_url_requests().len(), 1);
+
+    receive(&mut rt, |state| {
+        state.connectors.servers[2].connected = true
+    });
+    assert!(rt.find("manage-linear").is_some());
+}
+
+#[test]
+fn adding_a_server_needs_a_target() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connect-custom");
+    click(&mut rt, "server-submit");
+    assert!(rt.find("server-form").is_some());
+    click(&mut rt, "server-target");
+    press(&mut rt, Key::Text("https://mcp.example.com/mcp".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.find("server-form").is_none());
+    assert_eq!(
+        sent(&rt),
+        [Command::Connectors(connectors::Command::AddServer {
+            name: None,
+            target: "https://mcp.example.com/mcp".into(),
+        })]
+    );
+    assert!(shows(&rt, "11 servidores"));
+    assert!(shows(&rt, "Conectando"));
+
+    receive(&mut rt, |state| {
+        let mut added = state.connectors.servers[0].clone();
+        added.id = "custom-mcp".into();
+        added.endpoint = "mcp.example.com/mcp".into();
+        state.connectors.servers.push(added);
+    });
+    assert!(shows(&rt, "11 servidores"));
+    assert!(!shows(&rt, "Conectando"));
+}
+
+#[test]
+fn slack_can_draft_but_never_send() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "manage-slack");
+    assert!(tool(&rt, "slack", "slack_send_message_draft"));
+    for blocked in ["slack_send_message", "slack_schedule_message"] {
+        let _ = rt.try_click(&format!("tool-{blocked}"));
+        rt.frame(STEP.into());
+        assert!(!tool(&rt, "slack", blocked));
+    }
+    assert!(sent(&rt).is_empty());
+
+    click(&mut rt, "tool-slack_read_channel");
+    assert!(!tool(&rt, "slack", "slack_read_channel"));
+    click(&mut rt, "tool-slack_read_channel");
+    assert!(tool(&rt, "slack", "slack_read_channel"));
+
+    click(&mut rt, "server-exposed");
+    assert!(!servers(&rt)[0].exposed);
+}
+
+#[test]
+fn a_rejected_change_shows_a_toast_and_stops_waiting() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connect-linear");
+    receive(&mut rt, |state| {
+        state.connectors.servers[2].connected = false;
+    });
+    assert!(shows(&rt, "Conectando"));
+
+    let failure = Failure {
+        command: Command::Connectors(connectors::Command::Connect {
+            server: "linear".into(),
+        }),
+        error: "Linear no responde".into(),
+    };
+    rt.update(|s, tx| report(s, &failure, tx));
+    rt.frame(STEP.into());
+    assert!(shows(&rt, "No se aplicó el cambio: Linear no responde"));
+    assert!(!shows(&rt, "Conectando"));
+    assert!(rt.find_by_role("button", "Conectar Linear").is_ok());
+}
+
+fn reject(rt: &mut Runtime<AppState>, command: Command) {
+    let failure = Failure {
+        command,
+        error: "sin espacio".into(),
+    };
+    rt.update(|s, tx| report(s, &failure, tx));
+    rt.frame(STEP.into());
+}
+
+#[test]
+fn a_rejected_change_gives_the_typed_text_back() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connector-add");
+    click(&mut rt, "server-target");
+    press(&mut rt, Key::Text("npx un-servidor".into()));
+    click(&mut rt, "server-submit");
+    let added = sent(&rt)[0].clone();
+    reject(&mut rt, added);
+    assert_eq!(rt.state.settings.server_target.text, "npx un-servidor");
+    assert!(rt.find("server-form").is_some());
+    assert!(shows(&rt, "10 servidores"));
+
+    let mut rules = settings(&rt).rules.clone();
+    rules.text = "Reglas largas".into();
+    reject(
+        &mut rt,
+        Command::Settings(settings::Command::SetRules(rules)),
+    );
+    let draft = &rt.state.settings.drafts[&Field::RulesText];
+    assert_eq!(draft.edit.text, "Reglas largas");
+}
+
+#[test]
+fn a_folder_the_daemon_would_refuse_does_not_rename_the_project() {
+    let mut rt = at(SettingsSection::Projects);
+    click(&mut rt, "project-add");
+    replace(&mut rt, Field::ProjectPath, "~/code/diseño");
+    click(&mut rt, "project-save");
+    let project = &settings(&rt).projects[10];
+    assert_eq!(project.id, "nuevo-proyecto-11");
+    assert_eq!(project.path, "~/code/diseño");
+}
+
+#[test]
+fn edits_to_a_project_removed_elsewhere_do_not_reach_another_one() {
+    let mut rt = at(SettingsSection::Projects);
+    let first = settings(&rt).projects[0].clone();
+    click(&mut rt, "project-shield");
+    replace(&mut rt, Field::ProjectInstructions, "Solo para Shield");
+    receive(&mut rt, |state| {
+        state.settings.projects.retain(|p| p.id != "shield");
+    });
+    click(&mut rt, "settings-nav-general");
+    assert_eq!(settings(&rt).projects[0], first);
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn focusing_a_field_does_not_undo_a_change_from_another_device() {
+    let mut state = AppState::demo();
+    edit_mut(Field::ChiefName)(&mut state);
+    let mut changed = state.client.state().clone();
+    changed.settings.chief.name = "Jefa".into();
+    state.client = Client::offline(changed);
+    commit(&mut state);
+    assert!(state.client.sent().is_empty());
+    assert_eq!(edit(&state, Field::ChiefName).text, "Jefa");
+}
+
+#[test]
+fn a_blank_name_is_not_reported_as_saved() {
+    let mut rt = at(SettingsSection::Chief);
+    replace(&mut rt, Field::ChiefName, "  ");
+    click(&mut rt, "chief-save");
+    assert!(shows(&rt, "Escribe un nombre"));
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn a_connected_server_is_no_longer_awaited() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connect-linear");
+    receive(&mut rt, |_| {});
+    receive(&mut rt, |state| {
+        let linear = &mut state.connectors.servers[2];
+        linear.connected = false;
+        linear.authorization_url = Some("https://linear.example/authorize".into());
+    });
+    assert!(rt.take_url_requests().is_empty());
+    assert!(rt.find_by_role("button", "Autorizar Linear").is_ok());
+}
+
+#[test]
+fn adding_a_server_leaves_the_catalog_cards_alone() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connector-add");
+    click(&mut rt, "server-target");
+    press(&mut rt, Key::Text("uvx postgres-mcp".into()));
+    click(&mut rt, "server-submit");
+    assert!(rt.find_by_role("button", "Conectar Postgres").is_ok());
+}
+
+#[test]
+fn learning_offers_only_providers_with_models() {
+    let mut rt = at(SettingsSection::Chief);
+    receive(&mut rt, |state| {
+        state.providers.providers.clear();
+        state.settings.providers[2].default_model.clear();
+    });
+    click(&mut rt, "learning-provider");
+    assert!(rt.find("learning-provider-google").is_some());
+    assert!(rt.find("learning-provider-openai").is_none());
+}
+
+#[test]
+fn nothing_can_be_edited_before_the_first_snapshot() {
+    let mut state = AppState::with(WorkspaceState::default());
+    open(&mut state, SettingsSection::Rules);
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("compact-80").is_none());
+    assert!(shows(&rt, "Sin conexión con el daemon."));
+}
