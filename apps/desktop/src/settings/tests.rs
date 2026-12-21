@@ -1,3 +1,6 @@
+use std::net::{Ipv4Addr, TcpListener};
+use std::time::Duration;
+
 use mh_client::{Client, Failure};
 use mh_protocol::connectors::{self, Server};
 use mh_protocol::settings::{self, Theme};
@@ -5,6 +8,9 @@ use mh_protocol::{Command, WorkspaceState};
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
 
 use super::drafts::{Field, commit, edit, edit_mut};
+use super::login::LIFETIME;
+use super::login::tests::{authorization, closes, expect_on_a_free_port, visit, woken_by};
+use super::servers::log_in;
 use super::{NAV, open, poll};
 use crate::app::{self, AppState, SettingsSection};
 
@@ -493,4 +499,55 @@ fn nothing_can_be_edited_before_the_first_snapshot() {
     rt.frame(0.0);
     assert!(rt.find("compact-80").is_none());
     assert!(shows(&rt, "Sin conexión con el daemon."));
+}
+
+fn awaits_a_vendor(rt: &mut Runtime<AppState>) -> u16 {
+    let port = expect_on_a_free_port(&mut rt.state.settings.logins, "s1", LIFETIME);
+    receive(rt, |state| {
+        state.connectors.servers[2].authorization_url = Some(authorization(port, "s1"));
+    });
+    port
+}
+
+#[test]
+fn the_vendor_return_reaches_the_daemon() {
+    let mut rt = at(SettingsSection::Connectors);
+    let woken = woken_by(&mut rt.state.settings.logins);
+    let port = awaits_a_vendor(&mut rt);
+    let target = "/oauth/callback?code=c1&state=s1";
+    visit(Ipv4Addr::LOCALHOST.into(), port, target);
+    woken.recv_timeout(Duration::from_secs(10)).unwrap();
+    rt.update(|s, _| poll(s));
+    let callback_url = format!("http://localhost:{port}{target}");
+    let command = connectors::Command::CompleteAuthorization { callback_url };
+    assert_eq!(sent(&rt), [Command::Connectors(command)]);
+}
+
+#[test]
+fn a_login_the_daemon_closed_is_no_longer_caught() {
+    let mut rt = at(SettingsSection::Connectors);
+    let port = awaits_a_vendor(&mut rt);
+    receive(&mut rt, |state| {
+        state.connectors.servers[2].authorization_url = None;
+    });
+    assert!(closes(port));
+}
+
+#[test]
+fn a_busy_port_stops_the_login_only_when_the_daemon_is_elsewhere() {
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let url = authorization(port, "s1");
+    let mut rt = at(SettingsSection::Connectors);
+    rt.update(|s, tx| log_in(s, &url, true, tx));
+    rt.frame(STEP.into());
+    let busy = format!("El puerto {port} está ocupado en esta computadora");
+    assert!(shows(&rt, &busy));
+    assert!(rt.take_url_requests().is_empty());
+
+    let mut rt = at(SettingsSection::Connectors);
+    rt.update(|s, tx| log_in(s, &url, false, tx));
+    rt.frame(STEP.into());
+    assert!(!shows(&rt, &busy));
+    assert_eq!(rt.take_url_requests(), [url]);
 }
