@@ -38,6 +38,26 @@ pub struct Tokens {
     pub provider_google: Color,
     pub provider_openai: Color,
     pub provider_fireworks: Color,
+    pub focus_ring: Color,
+    pub shadow: Color,
+    pub empty_paper: Color,
+    pub empty_edge: Color,
+    pub empty_ink: Color,
+    pub traffic_red: Color,
+    pub traffic_yellow: Color,
+    pub traffic_green: Color,
+}
+
+impl Tokens {
+    pub fn provider(&self, id: &str) -> Color {
+        match id {
+            "anthropic" => self.provider_anthropic,
+            "google" => self.provider_google,
+            "openai" => self.provider_openai,
+            "fireworks" => self.provider_fireworks,
+            _ => self.text_3,
+        }
+    }
 }
 
 pub const TOPBAR_H: f32 = 52.0;
@@ -94,6 +114,14 @@ pub fn tokens(dark: bool) -> Tokens {
             provider_google: rgb(0x6ea8ea),
             provider_openai: rgb(0x6fbe9d),
             provider_fireworks: rgb(0xd98b8b),
+            focus_ring: white(0.035),
+            shadow: Color::BLACK.alpha(0.5),
+            empty_paper: rgb(0x2a2a2a),
+            empty_edge: rgb(0x363636),
+            empty_ink: rgb(0x747474),
+            traffic_red: rgb(0xed6a5e),
+            traffic_yellow: rgb(0xf4bf4f),
+            traffic_green: rgb(0x61c554),
         }
     } else {
         Tokens {
@@ -133,6 +161,14 @@ pub fn tokens(dark: bool) -> Tokens {
             provider_google: rgb(0x3f7fca),
             provider_openai: rgb(0x3f8f6c),
             provider_fireworks: rgb(0xc06565),
+            focus_ring: ink(0.035),
+            shadow: rgb(0x141419).alpha(0.14),
+            empty_paper: rgb(0xe8e8eb),
+            empty_edge: rgb(0xd5d5da),
+            empty_ink: rgb(0x8c8c93),
+            traffic_red: rgb(0xed6a5e),
+            traffic_yellow: rgb(0xf4bf4f),
+            traffic_green: rgb(0x61c554),
         }
     }
 }
