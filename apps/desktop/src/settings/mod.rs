@@ -1,3 +1,4 @@
+use mh_i18n::Text;
 use mh_protocol::{Command, ProjectId, UnixMs, settings};
 use rune::{
     Color, Cursor, Cx, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, Waker, col, el, icon, row,
@@ -5,7 +6,7 @@ use rune::{
 
 use crate::app::{AppState, SettingsSection};
 use crate::theme::Tokens;
-use crate::ui::{icon_button, icons, sans, scrim};
+use crate::ui::{CloseSize, close_button, icons, sans, scrim};
 
 mod brands;
 mod chief;
@@ -19,54 +20,55 @@ mod rules;
 mod servers;
 #[cfg(test)]
 mod tests;
+mod texts;
 
-const NAV: [(SettingsSection, &str, &str, &Icon); 8] = [
+const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
     (
         SettingsSection::General,
         "general",
-        "General",
+        texts::GENERAL,
         &icons::NAV_GENERAL,
     ),
     (
         SettingsSection::Chief,
         "chief",
-        "Agente principal",
+        texts::CHIEF,
         &icons::NAV_CHIEF,
     ),
     (
         SettingsSection::Projects,
         "projects",
-        "Proyectos",
+        texts::PROJECTS,
         &icons::NAV_PROJECTS,
     ),
     (
         SettingsSection::Rules,
         "rules",
-        "Reglas y skill",
+        texts::RULES,
         &icons::NAV_RULES,
     ),
     (
         SettingsSection::Providers,
         "providers",
-        "Proveedores",
+        texts::PROVIDERS,
         &icons::NAV_PROVIDERS,
     ),
     (
         SettingsSection::Connectors,
         "connectors",
-        "Conectores",
+        texts::CONNECTORS,
         &icons::NAV_CONNECTORS,
     ),
     (
         SettingsSection::BrowserSession,
         "browser",
-        "Sesión browser",
+        texts::BROWSER,
         &icons::NAV_BROWSER,
     ),
     (
         SettingsSection::Shortcuts,
         "shortcuts",
-        "Atajos",
+        texts::SHORTCUTS,
         &icons::NAV_SHORTCUTS,
     ),
 ];
@@ -153,7 +155,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let modal = row()
         .key("settings")
         .role("dialog")
-        .label("Settings")
+        .label(texts::SETTINGS.get(t.lang))
         .size((width * 0.9).min(1080.0), (height * 0.84).min(700.0))
         .radius(16.0)
         .fill(t.canvas)
@@ -173,14 +175,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(content(s, cx, &t, section)),
         )
         .child(
-            icon_button(
+            close_button(
                 &t,
                 "settings-close",
-                "Cerrar Settings",
-                &icons::CLOSE_SMALL,
-                14.0,
-                28.0,
+                texts::CLOSE.get(t.lang),
+                CloseSize::Sm,
             )
+            .help(texts::CLOSE.get(t.lang))
             .pin(None, Some(12.0), Some(12.0), None)
             .on_press(close),
         );
@@ -193,11 +194,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 fn sidebar(t: &Tokens, section: SettingsSection) -> El {
     let mut nav = col().gap(2.0);
     for (target, id, name, glyph) in NAV {
-        nav = nav.child(nav_item(t, id, name, glyph, target == section).on_press(
-            move |s: &mut AppState| {
-                open(s, target);
-            },
-        ));
+        nav = nav.child(
+            nav_item(t, id, name.get(t.lang), glyph, target == section).on_press(
+                move |s: &mut AppState| {
+                    open(s, target);
+                },
+            ),
+        );
     }
     col()
         .w(208.0)
@@ -209,7 +212,7 @@ fn sidebar(t: &Tokens, section: SettingsSection) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .border_layout()
         .child(el().px(8.0).pb(14.0).child(parts::line(
-            "Settings",
+            texts::SETTINGS.get(t.lang),
             sans(14.5, 600.0, 21.0, -0.012),
             t.text,
         )))
@@ -249,7 +252,7 @@ fn nav_item(t: &Tokens, id: &str, name: &str, glyph: &'static Icon, active: bool
 fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection) -> El {
     let page = match section {
         _ if s.client.state().settings == settings::State::default() => {
-            parts::help("Sin conexión con el daemon.", t)
+            parts::help(texts::OFFLINE.get(t.lang), t)
         }
         SettingsSection::General => general::general(s, cx, t),
         SettingsSection::Chief => chief::view(s, t),

@@ -1,12 +1,11 @@
-use mh_protocol::connectors::{GatewayStatus, Server, State, Tool, Transport, policy_summary};
+use mh_protocol::connectors::{GatewayStatus, Server, State, Tool, Transport};
 
-const BLOCKED: &str = "Bloqueada en gateway";
+const BLOCKED: &str = "blocked";
 
 fn server(
     (id, name): (&str, &str),
     endpoint: &str,
     connected: bool,
-    summary: &str,
     tools: &[(&str, &str)],
 ) -> Server {
     let transport = if endpoint.starts_with("stdio") {
@@ -18,7 +17,11 @@ fn server(
         .iter()
         .map(|(name, description)| Tool {
             name: (*name).into(),
-            description: (*description).into(),
+            description: if *description == BLOCKED {
+                String::new()
+            } else {
+                (*description).into()
+            },
             enabled: *description != BLOCKED,
             blocked: *description == BLOCKED,
         })
@@ -30,11 +33,7 @@ fn server(
         transport,
         connected,
         exposed: true,
-        summary: if summary.is_empty() {
-            policy_summary(&tools)
-        } else {
-            summary.into()
-        },
+        summary: String::new(),
         tools,
         authorization_url: None,
     }
@@ -49,11 +48,10 @@ pub fn demo() -> State {
                 ("slack", "Slack"),
                 "mcp.slack.com/mcp",
                 true,
-                "",
                 &[
                     (
                         "slack_send_message_draft",
-                        "Crear borrador para que el owner lo envíe",
+                        "Create a draft for the owner to send",
                     ),
                     ("slack_read_channel", ""),
                     ("slack_search_messages", ""),
@@ -65,11 +63,13 @@ pub fn demo() -> State {
                 ("github", "GitHub"),
                 "api.githubcopilot.com/mcp",
                 true,
-                "PRs, issues, diffs",
                 &[
-                    ("github_list_pull_requests", "Listar PRs del repositorio"),
-                    ("github_get_diff", "Leer diffs de un PR"),
-                    ("github_create_issue", "Crear issues"),
+                    (
+                        "github_list_pull_requests",
+                        "List the pull requests of a repository",
+                    ),
+                    ("github_get_diff", "Read the diff of a pull request"),
+                    ("github_create_issue", "Create an issue"),
                     ("github_merge_pull_request", BLOCKED),
                 ],
             ),
@@ -77,55 +77,50 @@ pub fn demo() -> State {
                 ("linear", "Linear"),
                 "mcp.linear.app/mcp",
                 false,
-                "4 herramientas",
                 &[
-                    ("linear_list_issues", "Listar issues y ciclos"),
-                    ("linear_get_issue", "Leer un issue"),
-                    ("linear_create_issue", "Crear issues"),
-                    ("linear_update_issue", "Actualizar estado"),
+                    ("linear_list_issues", "List issues and cycles"),
+                    ("linear_get_issue", "Read an issue"),
+                    ("linear_create_issue", "Create an issue"),
+                    ("linear_update_issue", "Update an issue"),
                 ],
             ),
             server(
                 ("jira", "Atlassian / Jira"),
                 "mcp.atlassian.com/v1/mcp",
                 false,
-                "4 herramientas",
                 &[
-                    ("jira_search_issues", "Buscar incidencias"),
-                    ("jira_get_issue", "Leer una incidencia"),
-                    ("jira_create_issue", "Crear incidencias"),
-                    ("jira_update_issue", "Actualizar incidencias"),
+                    ("jira_search_issues", "Search issues"),
+                    ("jira_get_issue", "Read an issue"),
+                    ("jira_create_issue", "Create an issue"),
+                    ("jira_update_issue", "Update an issue"),
                 ],
             ),
             server(
                 ("notion", "Notion"),
                 "mcp.notion.com/mcp",
                 false,
-                "3 herramientas",
                 &[
-                    ("notion_search", "Buscar páginas"),
-                    ("notion_fetch_page", "Leer una página"),
-                    ("notion_create_page", "Crear páginas"),
+                    ("notion_search", "Search pages"),
+                    ("notion_fetch_page", "Read a page"),
+                    ("notion_create_page", "Create a page"),
                 ],
             ),
             server(
                 ("gcal", "Google Calendar"),
                 "calendar-mcp",
                 true,
-                "2 cuentas",
                 &[
-                    ("gcal_list_events", "Leer eventos de las dos cuentas"),
-                    ("gcal_create_event", "Crear eventos"),
+                    ("gcal_list_events", "List calendar events"),
+                    ("gcal_create_event", "Create an event"),
                 ],
             ),
             server(
                 ("gmail", "Gmail"),
                 "gmail-mcp",
                 true,
-                "solo lectura y borradores",
                 &[
-                    ("gmail_read_messages", "Leer correo"),
-                    ("gmail_create_draft", "Crear borradores"),
+                    ("gmail_read_messages", "Read messages"),
+                    ("gmail_create_draft", "Create a draft"),
                     ("gmail_send_message", BLOCKED),
                 ],
             ),
@@ -133,31 +128,23 @@ pub fn demo() -> State {
                 ("sentry", "Sentry"),
                 "mcp.sentry.dev/mcp",
                 false,
-                "3 herramientas",
                 &[
-                    ("sentry_list_issues", "Listar errores"),
-                    ("sentry_get_event", "Leer un evento"),
-                    ("sentry_resolve_issue", "Resolver incidencias"),
+                    ("sentry_list_issues", "List errors"),
+                    ("sentry_get_event", "Read an event"),
+                    ("sentry_resolve_issue", "Resolve an issue"),
                 ],
             ),
             server(
                 ("postgres", "Postgres"),
                 "stdio · postgres-mcp",
                 false,
-                "3 herramientas",
                 &[
-                    ("postgres_query", "Ejecutar consultas de solo lectura"),
-                    ("postgres_list_tables", "Listar tablas"),
-                    ("postgres_describe_table", "Describir una tabla"),
+                    ("postgres_query", "Run a read-only query"),
+                    ("postgres_list_tables", "List tables"),
+                    ("postgres_describe_table", "Describe a table"),
                 ],
             ),
-            server(
-                ("custom", "Custom MCP"),
-                "URL remota o stdio",
-                false,
-                "Conectar cualquier servidor",
-                &[],
-            ),
+            server(("custom", "Custom MCP"), "", false, &[]),
         ],
     }
 }

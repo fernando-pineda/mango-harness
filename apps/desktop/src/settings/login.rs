@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use mh_i18n::Lang;
 use rune::Waker;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -13,6 +14,8 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, sleep_until, timeout};
 use url::{Host, Url};
+
+use super::texts;
 
 #[cfg(test)]
 pub mod tests;
@@ -38,13 +41,12 @@ pub struct Unavailable {
     busy: bool,
 }
 
-impl std::fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let port = self.port;
+impl Unavailable {
+    pub fn text(&self, lang: Lang) -> String {
         if self.busy {
-            write!(f, "El puerto {port} está ocupado en esta computadora")
+            texts::port_busy(lang, self.port)
         } else {
-            write!(f, "No se pudo usar el puerto {port} de esta computadora")
+            texts::port_unusable(lang, self.port)
         }
     }
 }
@@ -54,7 +56,12 @@ impl Logins {
         self.waker = Some(waker);
     }
 
-    pub fn expect(&mut self, authorization: &str, lifetime: Duration) -> Result<(), Unavailable> {
+    pub fn expect(
+        &mut self,
+        authorization: &str,
+        lifetime: Duration,
+        lang: Lang,
+    ) -> Result<(), Unavailable> {
         let Some(login) = Login::new(authorization, Instant::now() + lifetime) else {
             return Ok(());
         };
@@ -72,6 +79,7 @@ impl Logins {
             changed: Notify::new(),
             returned: Arc::clone(&self.returned),
             waker: self.waker.clone(),
+            lang,
         });
         let catcher = Catcher::open(port, shared).map_err(|error| Unavailable {
             port,
@@ -211,6 +219,7 @@ struct Shared {
     changed: Notify,
     returned: Returned,
     waker: Option<Waker>,
+    lang: Lang,
 }
 
 impl Shared {
@@ -309,7 +318,7 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
         return;
     };
     let callback = target.and_then(|target| shared.claim(&target));
-    let page = page(callback.is_some());
+    let page = page(shared.lang, callback.is_some());
     if let Some(callback) = callback {
         shared.hand_over(callback);
     }
@@ -336,22 +345,19 @@ async fn requested(stream: &mut TcpStream) -> io::Result<Option<String>> {
     Ok(target.map(|(target, _)| target.into()))
 }
 
-fn page(accepted: bool) -> String {
+fn page(lang: Lang, accepted: bool) -> String {
     let (status, title, text) = if accepted {
-        (
-            "200 OK",
-            "Vuelve a Mango Harness",
-            "Ya puedes cerrar esta pestaña.",
-        )
+        ("200 OK", texts::LOGIN_DONE, texts::LOGIN_DONE_ABOUT)
     } else {
         (
             "404 Not Found",
-            "Este enlace no es válido",
-            "Vuelve a Mango Harness y pulsa Autorizar otra vez.",
+            texts::LOGIN_INVALID,
+            texts::LOGIN_INVALID_ABOUT,
         )
     };
+    let (code, title, text) = (lang.code(), title.get(lang), text.get(lang));
     let body = format!(
-        "<!doctype html><html lang=\"es\"><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"{code}\"><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title>\
          <style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;\
          display:grid;place-content:center;min-height:90vh;text-align:center}}\

@@ -24,10 +24,10 @@ Eres el Chief de Mango Harness. Recibes mis mensajes, enrutas tareas a los agent
 const PROVIDERS: [&str; 4] = ["anthropic", "google", "openai", "fireworks"];
 
 const SHORTCUTS: [(&str, &str); 4] = [
-    ("Abrir el selector de proyecto en el composer", "#"),
-    ("Enviar mensaje o insertar el proyecto activo", "Enter"),
-    ("Cerrar menús, drawers, browser o Settings", "Esc"),
-    ("Grabar y enviar un mensaje de audio", "Mic"),
+    ("pick_project", "#"),
+    ("send", "Enter"),
+    ("close", "Esc"),
+    ("record", "Mic"),
 ];
 
 pub fn settings() -> State {

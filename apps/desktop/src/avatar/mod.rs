@@ -6,6 +6,7 @@ mod agents;
 mod parts;
 #[cfg(test)]
 mod tests;
+mod texts;
 
 pub use agents::{AGENTS, Agent};
 pub use parts::{COLORS, EXPRESSIONS, Expression, Paint, SHAPES, Silhouette};

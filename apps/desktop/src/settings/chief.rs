@@ -7,6 +7,7 @@ use super::drafts::{self, Field};
 use super::parts::{
     area, field, field_name, head, help, input, line, primary, select, toggle, two_columns,
 };
+use super::texts;
 use crate::app::AppState;
 use crate::avatar::{self, COLORS, EXPRESSIONS, SHAPES};
 use crate::theme::Tokens;
@@ -21,16 +22,16 @@ const ARC_LIFT: [f32; 5] = [0.0, 9.0, 18.0, 9.0, 0.0];
 pub fn view(s: &AppState, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
     let chief = &settings.chief;
-    let save = primary(t, "chief-save", "Guardar cambios").on_press(
+    let save = primary(t, "chief-save", texts::SAVE.get(t.lang)).on_press(
         |s: &mut AppState, tx: &mut rune::Tx| {
-            drafts::save(s, drafts::CHIEF, "Cambios guardados", tx);
+            drafts::save(s, drafts::CHIEF, texts::SAVED, tx);
         },
     );
     col()
         .child(head(
             t,
-            "Agente principal",
-            "El Chief recibe tus mensajes, enruta tareas y responde en el chat.",
+            texts::CHIEF.get(t.lang),
+            texts::CHIEF_ABOUT.get(t.lang),
             Some(save),
         ))
         .child(
@@ -54,7 +55,7 @@ fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
     col()
         .key("chief-picker")
         .role("group")
-        .label("Selector de avatar del Chief")
+        .label(texts::AVATAR.get(t.lang))
         .w(324.0)
         .items_center()
         .child(orbit(t, chief))
@@ -97,10 +98,11 @@ fn orbit(t: &Tokens, chief: &Chief) -> El {
     for (at, expression) in EXPRESSIONS.iter().enumerate() {
         let angle = TAU * at as f32 / EXPRESSIONS.len() as f32 - FRAC_PI_2;
         let active = expression.id == current;
+        let name = expression.label.get(t.lang);
         let chip = option(
             format!("chief-expression-{}", expression.id),
-            format!("Expresión {}", expression.label),
-            expression.label,
+            texts::expression(t.lang, name),
+            name,
             active,
         )
         .size(CHIP, CHIP)
@@ -124,13 +126,14 @@ fn shapes(t: &Tokens, chief: &Chief) -> El {
     let current = avatar::shape_of(&chief.avatar).id;
     let mut arc = row()
         .role("radiogroup")
-        .label("Silueta del avatar")
+        .label(texts::AVATAR_SHAPE.get(t.lang))
         .mt(1.0)
         .h(75.0)
         .items_start()
         .gap(4.0);
     for (shape, lift) in SHAPES.iter().zip(ARC_LIFT) {
         let active = shape.id == current;
+        let name = shape.label.get(t.lang);
         let border = if active {
             t.line_strong
         } else {
@@ -139,8 +142,8 @@ fn shapes(t: &Tokens, chief: &Chief) -> El {
         arc = arc.child(
             option(
                 format!("chief-shape-{}", shape.id),
-                format!("Silueta {}", shape.label),
-                shape.label,
+                texts::shape(t.lang, name),
+                name,
                 active,
             )
             .size(54.0, 54.0)
@@ -162,7 +165,7 @@ fn colors(t: &Tokens, chief: &Chief) -> El {
     let current = avatar::color_of(&chief.avatar).id;
     let mut bar = row()
         .role("radiogroup")
-        .label("Color del avatar")
+        .label(texts::AVATAR_COLOR.get(t.lang))
         .mt(5.0)
         .h(38.0)
         .px(9.0)
@@ -173,10 +176,11 @@ fn colors(t: &Tokens, chief: &Chief) -> El {
         .border(1.0, t.line_strong);
     for paint in &COLORS {
         let active = paint.id == current;
+        let name = paint.label.get(t.lang);
         let swatch = option(
             format!("chief-color-{}", paint.id),
-            format!("Color {}", paint.label),
-            paint.label,
+            texts::color(t.lang, name),
+            name,
             active,
         )
         .size(24.0, 24.0)
@@ -208,11 +212,18 @@ fn marked(option: El, active: bool, ring: Color, t: &Tokens) -> El {
 }
 
 fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
-    let name = input(s, t, Field::ChiefName, "chief-name", "Nombre", false);
+    let name = input(
+        s,
+        t,
+        Field::ChiefName,
+        "chief-name",
+        texts::NAME.get(t.lang),
+        false,
+    );
     let provider = select(
         s,
         "chief-provider",
-        "Proveedor por defecto",
+        texts::DEFAULT_PROVIDER.get(t.lang),
         &chief.provider,
         provider_ids(s),
         |s, id| update(s, |chief| chief.provider = id.into()),
@@ -223,7 +234,7 @@ fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
         t,
         Field::ChiefInstructions,
         "chief-instructions",
-        "Instrucciones globales",
+        texts::INSTRUCTIONS.get(t.lang),
         sans(12.0, 400.0, 18.96, 0.001),
         177.7,
     );
@@ -232,26 +243,26 @@ fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
         .min_w(0.0)
         .gap(14.0)
         .child(two_columns(
-            field(t, "Nombre", name),
-            field(t, "Proveedor por defecto", provider),
+            field(t, texts::NAME.get(t.lang), name),
+            field(t, texts::DEFAULT_PROVIDER.get(t.lang), provider),
             190.0,
             12.0,
         ))
-        .child(field(t, "Instrucciones globales", instructions).child(help(
-            "Texto plano · se aplica a todas las conversaciones y agentes.",
-            t,
-        )))
+        .child(
+            field(t, texts::INSTRUCTIONS.get(t.lang), instructions)
+                .child(help(texts::INSTRUCTIONS_ABOUT.get(t.lang), t)),
+        )
         .child(learning(s, t, chief))
 }
 
 fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
-    const TOGGLE: &str = "Autoaprendizaje en segundo plano";
+    let toggle_name = texts::LEARNING_TOGGLE.get(t.lang);
     let learning = &chief.self_learning;
     let off = !learning.enabled;
     let provider = select(
         s,
         "learning-provider",
-        "Proveedor de autoaprendizaje",
+        texts::LEARNING_PROVIDER.get(t.lang),
         &learning.provider,
         provider_ids(s)
             .into_iter()
@@ -273,17 +284,14 @@ fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
     let model = select(
         s,
         "learning-model",
-        "Modelo de autoaprendizaje",
+        texts::LEARNING_MODEL.get(t.lang),
         &learning.model,
         models_of(s, &learning.provider),
         |s, id| update(s, |chief| chief.self_learning.model = id.into()),
     )
     .disabled(off)
     .build(t);
-    let mut note = help(
-        "Revisa errores al terminar cada tarea y enriquece memorias y wiki sin bloquear el chat.",
-        t,
-    );
+    let mut note = help(texts::LEARNING_ABOUT.get(t.lang), t);
     if off {
         note = note.opacity(0.5);
     }
@@ -298,13 +306,15 @@ fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
                 .center_y()
                 .justify_between()
                 .gap(14.0)
-                .child(field_name(t, "Autoaprendizaje"))
+                .child(field_name(t, texts::LEARNING.get(t.lang)))
                 .child(
                     row()
                         .center_y()
                         .gap(8.0)
-                        .child(line(TOGGLE, sans(11.0, 400.0, 16.0, 0.0), t.muted).a11y_hidden())
-                        .child(toggle(t, "learning-toggle", TOGGLE, !off, |s| {
+                        .child(
+                            line(toggle_name, sans(11.0, 400.0, 16.0, 0.0), t.muted).a11y_hidden(),
+                        )
+                        .child(toggle(t, "learning-toggle", toggle_name, !off, |s| {
                             update(s, |chief| {
                                 chief.self_learning.enabled = !chief.self_learning.enabled;
                             });
@@ -312,8 +322,8 @@ fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
                 ),
         )
         .child(two_columns(
-            field(t, "Proveedor", provider),
-            field(t, "Modelo", model),
+            field(t, texts::PROVIDER.get(t.lang), provider),
+            field(t, texts::MODEL.get(t.lang), model),
             190.0,
             12.0,
         ))

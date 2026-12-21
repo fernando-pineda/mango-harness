@@ -18,7 +18,10 @@ pub fn expect_on_a_free_port(logins: &mut Logins, state: &str, lifetime: Duratio
         let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        if logins.expect(&authorization(port, state), lifetime).is_ok() {
+        if logins
+            .expect(&authorization(port, state), lifetime, Lang::Es)
+            .is_ok()
+        {
             return port;
         }
     }
@@ -123,13 +126,16 @@ fn logins_share_the_port_and_a_later_one_opens_it_again() {
     let mut logins = Logins::default();
     let woken = woken_by(&mut logins);
     let port = expect_on_a_free_port(&mut logins, "s1", LIFETIME);
-    assert_eq!(logins.expect(&authorization(port, "s2"), LIFETIME), Ok(()));
+    assert_eq!(
+        logins.expect(&authorization(port, "s2"), LIFETIME, Lang::Es),
+        Ok(())
+    );
     let mut finish = |state: &str| {
         let target = format!("/oauth/callback?code=c&state={state}");
         visit(Ipv4Addr::LOCALHOST.into(), port, &target);
         woken.recv_timeout(PATIENCE).unwrap();
         assert!(logins.returned().is_some_and(|url| url.ends_with(state)));
-        logins.expect(&authorization(port, "s3"), LIFETIME)
+        logins.expect(&authorization(port, "s3"), LIFETIME, Lang::Es)
     };
     assert_eq!(finish("s2"), Ok(()));
     assert_eq!(finish("s1"), Ok(()));
@@ -142,11 +148,11 @@ fn a_busy_port_is_reported() {
     for host in local_hosts() {
         let taken = std::net::TcpListener::bind((host, 0)).unwrap();
         let port = taken.local_addr().unwrap().port();
-        let refused = Logins::default().expect(&authorization(port, "s1"), LIFETIME);
+        let refused = Logins::default().expect(&authorization(port, "s1"), LIFETIME, Lang::Es);
         let refused = refused.unwrap_err();
         assert_eq!(refused, Unavailable { port, busy: true });
         assert_eq!(
-            refused.to_string(),
+            refused.text(Lang::Es),
             format!("El puerto {port} está ocupado en esta computadora")
         );
     }
@@ -166,6 +172,7 @@ fn sharing(logins: Vec<Login>) -> Shared {
         changed: Notify::new(),
         returned: Returned::default(),
         waker: None,
+        lang: Lang::Es,
     }
 }
 
@@ -218,5 +225,28 @@ fn a_daemon_is_elsewhere_when_its_address_is_not_ours() {
         ("https://harness.example", true),
     ] {
         assert_eq!(is_elsewhere(url), elsewhere, "{url}");
+    }
+}
+
+#[test]
+fn the_page_follows_the_language() {
+    for (lang, accepted, refused) in [
+        (
+            Lang::En,
+            "Go back to Mango Harness",
+            "This link is not valid",
+        ),
+        (
+            Lang::Es,
+            "Vuelve a Mango Harness",
+            "Este enlace no es válido",
+        ),
+    ] {
+        let html = format!("<html lang=\"{}\">", lang.code());
+        for (valid, title) in [(true, accepted), (false, refused)] {
+            let page = page(lang, valid);
+            assert!(page.contains(&html), "{page}");
+            assert!(page.contains(&format!("<h1>{title}</h1>")), "{page}");
+        }
     }
 }
