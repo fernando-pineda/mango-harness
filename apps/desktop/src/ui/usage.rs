@@ -40,7 +40,7 @@ pub fn usage_ring(t: &Tokens, provider: &str, used_pct: u8, size: f32, letter_si
         )
         .child(
             text(letter)
-                .font(sans(letter_size, 700.0, letter_size, -0.01))
+                .font(sans(letter_size, 600.0, letter_size, -0.01))
                 .color(t.text_3)
                 .a11y_hidden(),
         )

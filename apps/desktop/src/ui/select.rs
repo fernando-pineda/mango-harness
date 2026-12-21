@@ -81,7 +81,7 @@ impl<S: 'static> Select<S> {
                     .a11y_hidden(),
             )
             .child(
-                icon(&icons::CHEVRON_DOWN, 10.0)
+                icon(&icons::CHEVRON_DOWN, 16.0)
                     .color(t.muted)
                     .a11y_hidden(),
             );

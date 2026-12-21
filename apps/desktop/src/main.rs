@@ -15,17 +15,20 @@ use rune::{App, AppSpec, Titlebar};
 
 const WINDOW: (f32, f32) = (1440.0, 900.0);
 
-#[cfg(target_os = "macos")]
-const FAMILIES: (&str, &str) = ("system-ui", "ui-monospace");
-#[cfg(not(target_os = "macos"))]
-const FAMILIES: (&str, &str) = (
-    "\"Segoe UI\", \"Liberation Sans\", Arial, sans-serif",
-    "\"JetBrains Mono\", \"Cascadia Code\", \"Noto Sans Mono\", \"DejaVu Sans Mono\", monospace",
-);
+const FAMILIES: (&str, &str) = ("Geist", "\"Geist Mono\"");
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/GeistMono-SemiBold.ttf"),
+];
 
 fn spec(init: fn() -> app::AppState) -> AppSpec<app::AppState> {
     AppSpec {
         scenes: scenes::SCENES,
+        fonts: FONTS,
         families: FAMILIES,
         min_size: Some((980.0, 640.0)),
         setup: Some(app::setup),

@@ -47,7 +47,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 "Journeys",
                 &icons::JOURNEYS,
                 18.0,
-                30.0,
+                32.0,
             )
             .fill(active(&t, s.nav.journeys.is_some()))
             .on_press(|s: &mut AppState| {
@@ -64,8 +64,8 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 "topbar-settings",
                 "Settings",
                 &icons::SETTINGS,
-                17.0,
-                30.0,
+                18.0,
+                32.0,
             )
             .fill(active(&t, s.nav.settings.is_some()))
             .on_press(|s: &mut AppState| match s.nav.settings {
@@ -80,7 +80,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 "Mostrar u ocultar panel",
                 &icons::PANEL,
                 18.0,
-                30.0,
+                32.0,
             )
             .checked(s.nav.panel_open)
             .on_press(|s: &mut AppState| s.nav.panel_open = !s.nav.panel_open),

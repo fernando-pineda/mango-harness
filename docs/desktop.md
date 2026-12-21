@@ -14,14 +14,16 @@ cargo run -p mango-harness-desktop -- --snap main-chat-light.png --scene main-ch
 
 Every scene in `src/scenes.rs` exists twice: `<name>` renders dark and `<name>-light` renders light.
 Both start from `mh_fixtures::demo()` with the clock fixed at `mh_fixtures::NOW_MS` (UTC), so a
-snapshot is the same on every machine that has the same fonts. Snapshots are 1440x900 at 2x.
+snapshot is the same on every machine: the text fonts are bundled, and only emoji come from the
+system. Snapshots are 1440x900 at 2x.
 
 ## Structure
 
 | Path | Role |
 |---|---|
 | `src/app.rs` | `AppState`, root view, overlay order, toast, time, images, polling |
-| `src/theme.rs` | Color tokens for dark and light |
+| `src/theme.rs` | `Tokens`: colors of the app surfaces (canvas, panel, drawer, bubble), from the prototype |
+| `src/theme/board.rs` | `Tokens::board`: BoardUI's tokens for every control, see below |
 | `src/ui/` | Shared primitives, see below |
 | `src/shell/` | Topbar, chat, composer, learning popover |
 
@@ -46,14 +48,65 @@ takes a unique `key`.
 
 | Function | Use |
 |---|---|
-| `Button::new(key, label).kind(..).small().icon(..).build(&t)` | Primary, Success, Outline and Ghost buttons |
-| `icon_button`, `text_button` | Icon only (with tooltip) and plain text actions |
+| `Button::new(key, label).kind(..).size(..).leading_icon(..).build(&t)` | `ButtonKind` Primary, Secondary, Ghost, Danger in `ButtonSize` Medium, Small, Xs. `Button::icon_only(key, label, icon)` for a square one |
+| `LinkButton::new(key, label).kind(..).size(..).build(&t)` | Text action without a box, underlined on hover |
+| `close_button(&t, key, label, CloseSize::Xs)` | Round dismiss button, `Xxs` to `Md` |
+| `icon_button` | Quiet icon with a tooltip, no box until hover |
 | `switch`, `tab`, `Select` | Toggles, flat underline tabs, dropdown with its menu |
 | `text_field`, `text_area`, `search_field` | Inputs bound to a `rune::TextEdit` |
 | `popover_surface` + `dismissable` | Floating surface that closes on Esc and outside press, and returns focus to its trigger. Attach it with `trigger.portal(ui::POPOVERS, surface.anchored(..))` so no scroll area clips it |
 | `menu_item`, `menu_label` | Rows inside a popover |
 | `toast`, `scrim`, `hairline`, `vline`, `dot`, `usage_ring` | Surfaces and marks |
-| `sans`, `mono` | `TextStyle` from size, weight, line height and tracking in em |
-| `icons::*` | Icon set, used with `rune::icon(&icons::NAME, size).color(..)` |
+| `body_medium()`, `caption_1_semibold()`, ... | BoardUI's type scale, for controls |
+| `sans`, `mono` | `TextStyle` from size, weight, line height and tracking in em, for prototype text |
+| `shadowed(el, &t.board.shadow_xs)` | BoardUI's elevation shadows |
+| `icons::*` | Remix Icon set, used with `rune::icon(&icons::NAME, size).color(..)` |
 
 Tooltips use `El::help("text")`; the root sets their look.
+
+## BoardUI port
+
+The prototype decides layout, content and copy. BoardUI decides how every control looks and behaves,
+and its values are ported to Rust. Screens never draw their own control: they call `crate::ui`.
+
+- `board.rs` holds each token on one line, `name = light, dark`, with BoardUI's name in snake case.
+  It has the tokens of every component in the table below, ported or pending. `color-mix` is computed,
+  not copied as a hex value.
+- Text is Geist and code is Geist Mono, in place of BoardUI's Inter and JetBrains Mono. Sizes, line
+  heights, weights and letter spacing are BoardUI's. Regular, medium and semibold are bundled in
+  `apps/desktop/assets/fonts`, so do not ask for bold.
+- `--scene ui-gallery` and `--scene ui-gallery-light` draw every ported control. A new family adds its
+  section in `ui/gallery.rs`.
+- Icons are drawn on a 24 px grid with padding, so use BoardUI's sizes: 20, 18, 16 or 14.
+- Sources and licenses: `docs/third-party.md`.
+
+| Screen element | BoardUI component | Rune function | State |
+|---|---|---|---|
+| Dialog and form buttons, Open PR, Take control | Button | `Button` | ported |
+| Copiar, Editar, Responder, Regenerar, Gestionar | Link Button | `LinkButton` | ported |
+| Close of the learning popover and of the reply | Close Button | `close_button` | ported |
+| Topbar and "Más acciones" icons | Action button of Agent Chat | `icon_button` | ported, except its disabled look |
+| Composer box and its add, voice and send buttons | Composer Panel | | pending |
+| Text fields, edit box, project search | Input, Textarea, Search Field | `text_field`, `text_area`, `search_field` | pending |
+| `#` project picker | Token Input | | pending |
+| Folder and routing chips, counts, key hints | Chip, Counter, Kbd | | pending |
+| Working and thinking states | Spinner, Agent Thinking | | pending |
+| Usage rings and popover | Progress ring, Agent Limits Card | `usage_ring` | pending |
+| Popovers, menus, drawer, toast | Popover, Dropdown, Context Menu, Drawer, Toast | `popover_surface`, `menu_item`, `toast` | pending |
+| Status dots, nested agents, loading, theme choice | Status Dot, Tree View, Skeleton, Segmented Control | `dot` | pending |
+| Settings window | Modal | `scrim` | pending |
+| Toggles, dropdowns, tabs, tooltips, lines | Switch, Select, Tabs, Tooltip, Divider | `switch`, `Select`, `tab`, `tooltip_look`, `hairline` | pending |
+
+`ButtonKind::Outline`, `ButtonKind::Success`, `Button::small`, `large`, `padding` and `icon`,
+`text_button` and the repeated icon names at the end of `icons.rs` only keep old calls working. Each
+area moves to the names above, and then they go. Two of them changed their look:
+
+- `Success` is now `Primary`, because BoardUI has no success button.
+- `Ghost` is now a tinted blue button. For a quiet action use `Secondary` or `LinkButton`.
+
+Differences from BoardUI:
+
+- The underline of a link is a drawn line, so it does not skip descenders.
+- The label of a pressed button sits half a point higher, because Rune places text on whole pixels.
+- The focus ring of a `Button` appears at once. BoardUI fades it in over 150 ms.
+- With reduced motion BoardUI drops the color fades of a `Button`. Rune keeps them short.

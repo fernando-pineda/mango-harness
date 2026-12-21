@@ -13,7 +13,7 @@ use super::composer::{self, COMPOSER};
 use super::time::elapsed;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{Button, ButtonKind, icons, mono, sans};
+use crate::ui::{Button, ButtonKind, ButtonSize, icons, mono, sans};
 
 const SAMPLE_RATE: u32 = 16_000;
 const MAX_SECS: u64 = 300;
@@ -283,7 +283,7 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
 pub fn footer(t: &Tokens) -> El {
     row()
         .w_full()
-        .h(30.0)
+        .h(32.0)
         .center_y()
         .justify_between()
         .child(
@@ -296,13 +296,15 @@ pub fn footer(t: &Tokens) -> El {
                 .gap(6.0)
                 .child(
                     Button::new("rec-cancel", "Cancelar")
-                        .kind(ButtonKind::Outline)
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Small)
                         .build(t)
                         .on_press(cancel),
                 )
                 .child(
                     Button::new("rec-send", "Enviar audio")
-                        .icon(&icons::SEND_SMALL, 12.0)
+                        .size(ButtonSize::Small)
+                        .leading_icon(&icons::SEND)
                         .build(t)
                         .on_press(send),
                 ),

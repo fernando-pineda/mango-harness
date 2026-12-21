@@ -11,7 +11,7 @@ use super::time;
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
-use crate::ui::{self, Button, ButtonKind, icons, mono, sans};
+use crate::ui::{self, Button, ButtonKind, ButtonSize, LinkButton, LinkKind, icons, mono, sans};
 
 pub const COLUMN_W: f32 = 724.0;
 const CONTENT_W: f32 = 652.0;
@@ -244,9 +244,10 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
         .role("group")
         .label("Acciones del mensaje")
         .mt(2.0)
-        .h(22.0)
+        .h(24.0)
+        .px(6.0)
         .center_y()
-        .gap(1.0)
+        .gap(12.0)
         .child(action(t, id, "copy", "Copiar", &icons::COPY).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
                 tx.copy(copied.clone());
@@ -290,10 +291,10 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
         more_key.clone(),
         "Más acciones",
         &icons::MORE,
-        12.0,
-        22.0,
+        16.0,
+        24.0,
     )
-    .w(24.0)
+    .ml(-6.0)
     .expanded(s.shell.more.as_ref() == Some(id))
     .on_press(move |s: &mut AppState, tx: &mut Tx| {
         if s.shell.more.is_some() {
@@ -360,33 +361,11 @@ fn quoted(content: &str) -> String {
 }
 
 fn action(t: &Tokens, id: &str, name: &str, label: &str, glyph: &'static Icon) -> El {
-    row()
-        .key(format!("msg-{id}-{name}"))
-        .role("button")
-        .label(label.to_string())
-        .h(22.0)
-        .px(6.0)
-        .gap(4.0)
-        .center_y()
-        .radius(6.0)
-        .hover(t.hover)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, t.blue)
-        .child(
-            icon(glyph, 12.0)
-                .color(t.muted)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .child(
-            text(label.to_string())
-                .font(sans(10.5, 500.0, 12.0, 0.003))
-                .color(t.muted)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
+    LinkButton::new(format!("msg-{id}-{name}"), label)
+        .kind(LinkKind::Secondary)
+        .size(ButtonSize::Xs)
+        .leading_icon(glyph)
+        .build(t)
 }
 
 fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El {
@@ -394,7 +373,7 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
         .h(24.0)
         .center_y()
         .gap(4.0)
-        .child(icon(&icons::ROUTED, 11.0).color(t.muted.alpha(0.85)))
+        .child(icon(&icons::ROUTED, 14.0).color(t.muted.alpha(0.85)))
         .child(
             text("Enrutado")
                 .font(sans(11.0, 400.0, 24.0, 0.006))
@@ -494,16 +473,14 @@ fn editor(t: &Tokens, editing: &Editing) -> El {
                 .gap(4.0)
                 .child(
                     Button::new("msg-edit-cancel", "Cancelar")
-                        .kind(ButtonKind::Ghost)
-                        .small()
-                        .padding(9.0)
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Xs)
                         .build(t)
                         .on_press(|s: &mut AppState| s.shell.editing = None),
                 )
                 .child(
                     Button::new("msg-edit-save", "Guardar")
-                        .small()
-                        .padding(9.0)
+                        .size(ButtonSize::Xs)
                         .build(t)
                         .on_press(save_edit),
                 ),

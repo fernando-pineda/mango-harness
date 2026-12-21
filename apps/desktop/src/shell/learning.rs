@@ -5,7 +5,7 @@ use rune::{Cursor, El, Tx, col, row, text};
 use super::time::ago;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, mono, sans};
+use crate::ui::{self, CloseSize, mono, sans};
 
 const INDICATOR: &str = "learning-indicator";
 const VISIBLE_ENTRIES: usize = 3;
@@ -110,16 +110,9 @@ pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
                 .child(tab(Store::Wiki, "learning-wiki", "Wiki")),
         )
         .child(
-            ui::icon_button(
-                t,
-                "learning-close",
-                "Cerrar aprendizajes",
-                &icons::CLOSE_SMALL,
-                11.0,
-                20.0,
-            )
-            .help("Cerrar")
-            .on_press(close),
+            ui::close_button(t, "learning-close", "Cerrar aprendizajes", CloseSize::Xs)
+                .help("Cerrar")
+                .on_press(close),
         );
     let mut entries: Vec<&Entry> = s
         .client
