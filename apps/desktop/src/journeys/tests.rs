@@ -1,9 +1,10 @@
+use mh_client::Failure;
 use mh_protocol::journeys::{Command as JourneyCommand, Event as JourneyEvent};
 use mh_protocol::{Command, Event};
 use rune::Color;
 
-use super::{list, restore, scenes, viewer};
-use crate::app::JourneysView;
+use super::{list, scenes, viewer};
+use crate::app::{self, JourneysView};
 use crate::panel::testing::Harness;
 
 const COMMENT: &str = "kn-c1";
@@ -79,15 +80,18 @@ fn a_reply_draft_survives_closing_its_composer() {
 
 #[test]
 fn a_rejected_reply_gives_its_text_back() {
-    let ui = Harness::new(|s| {
-        scenes::journey_viewer(s);
-        let rejected = Command::Journeys(JourneyCommand::Reply {
-            journey: "kinal-onboarding".into(),
-            comment: COMMENT.into(),
-            body: "De acuerdo".into(),
-        });
-        restore(s, &rejected);
-    });
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.click(&viewer::reply_button_key(COMMENT));
+    ui.type_text("De acuerdo");
+    ui.click("journey-reply-send");
+    assert!(ui.state().journeys.drafts.is_empty());
+    let failure = Failure {
+        command: ui.sent()[0].clone(),
+        error: "sin conexión".into(),
+    };
+    ui.0.update(|s, tx| app::report_failure(s, failure, tx));
+    ui.0.frame(1.0);
+    ui.click(&viewer::reply_button_key(COMMENT));
     assert_eq!(ui.state().journeys.drafts[COMMENT].text, "De acuerdo");
 }
 

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use mh_client::Failure;
 use mh_protocol::agents::{
     Agent, Command as AgentCommand, Event as AgentEvent, Inspector, State, Status,
@@ -349,15 +351,21 @@ fn evidence_without_a_pr_keeps_its_notes() {
 }
 
 #[test]
-fn journeys_take_the_keyboard_from_what_they_cover() {
-    let mut ui = Harness::new(|s| {
-        scenes::agent_gate_drawer(s);
-        s.nav.journeys = Some(JourneysView::List);
-    });
-    for _ in 0..30 {
-        ui.press(Key::Tab);
-        let focused = ui.focused().unwrap_or_default();
-        assert!(!focused.starts_with("drawer") && !focused.starts_with("agent"));
+fn tab_never_reaches_what_journeys_cover() {
+    const REACHABLE: [&str; 3] = ["topbar-", "usage-", "journey"];
+    for behind in [scenes::filtered_active, scenes::agent_gate_drawer] {
+        let mut ui = Harness::new(|s| {
+            behind(s);
+            s.nav.journeys = Some(JourneysView::List);
+        });
+        let mut reached = BTreeSet::new();
+        for _ in 0..40 {
+            ui.press(Key::Tab);
+            reached.extend(ui.focused());
+        }
+        assert!(reached.contains("journeys-search"));
+        reached.retain(|key| !REACHABLE.iter().any(|prefix| key.starts_with(prefix)));
+        assert!(reached.is_empty(), "{reached:?}");
     }
 }
 

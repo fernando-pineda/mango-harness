@@ -62,7 +62,7 @@ pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
     behind_journeys(s, layers)
 }
 
-fn behind_journeys(s: &AppState, surface: El) -> El {
+pub fn behind_journeys(s: &AppState, surface: El) -> El {
     if s.nav.journeys.is_some() {
         surface.inert()
     } else {
