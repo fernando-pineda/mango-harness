@@ -1,6 +1,5 @@
 use mh_protocol::connectors::{CUSTOM_SERVER, Command, Server, Tool, Transport};
 use rune::{Cursor, El, GridTrack, TextEdit, Tx, col, el, icon, row, spacer};
-use url::Url;
 
 use super::parts::{head, line, note, toggle};
 use super::{brands, login};
@@ -159,8 +158,8 @@ pub fn forward_logins(s: &mut AppState) {
 }
 
 fn authorize(s: &mut AppState, url: &str, tx: &mut Tx) {
-    let endpoint = s.client.endpoint().and_then(|e| Url::parse(&e.url).ok());
-    let remote = endpoint.is_some_and(|daemon| !login::is_loopback(&daemon));
+    let daemon = s.client.endpoint();
+    let remote = daemon.is_some_and(|daemon| login::is_elsewhere(&daemon.url));
     log_in(s, url, remote, tx);
 }
 

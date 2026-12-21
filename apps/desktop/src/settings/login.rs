@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ pub mod tests;
 
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
 const REQUEST_TIME: Duration = Duration::from_secs(5);
+const PROBE_TIME: Duration = Duration::from_millis(50);
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const MAX_REQUEST: usize = 64 * 1024;
 
@@ -130,13 +131,26 @@ fn parameter(url: &Url, name: &str) -> Option<String> {
     values.next().is_none().then(|| value.into_owned())
 }
 
-pub fn is_loopback(url: &Url) -> bool {
+fn is_loopback(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(host)) => host == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
+}
+
+pub fn is_elsewhere(daemon: &str) -> bool {
+    let Ok(url) = Url::parse(daemon) else {
+        return false;
+    };
+    let ip: Option<IpAddr> = match url.host() {
+        Some(Host::Ipv4(ip)) => Some(ip.into()),
+        Some(Host::Ipv6(ip)) => Some(ip.into()),
+        _ => None,
+    };
+    let ours = ip.is_some_and(|ip| UdpSocket::bind((ip, 0)).is_ok());
+    !ours && !is_loopback(&url)
 }
 
 struct Catcher {
@@ -165,12 +179,19 @@ impl Drop for Catcher {
     }
 }
 
+fn shadows_another_listener(address: SocketAddr) -> bool {
+    cfg!(target_os = "macos") && std::net::TcpStream::connect_timeout(&address, PROBE_TIME).is_ok()
+}
+
 fn bind(port: u16) -> io::Result<Vec<TcpListener>> {
     let hosts: [IpAddr; 2] = [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()];
     let mut listeners = Vec::new();
     let mut failure = None;
-    for host in hosts {
-        match std::net::TcpListener::bind((host, port)) {
+    for address in hosts.map(|host| SocketAddr::new(host, port)) {
+        if shadows_another_listener(address) {
+            return Err(io::ErrorKind::AddrInUse.into());
+        }
+        match std::net::TcpListener::bind(address) {
             Ok(listener) => {
                 listener.set_nonblocking(true)?;
                 listeners.push(TcpListener::from_std(listener)?);

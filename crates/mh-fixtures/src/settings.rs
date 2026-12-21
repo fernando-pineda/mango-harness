@@ -1,7 +1,9 @@
 use mh_protocol::settings::{
-    Avatar, BrowserSettings, Chief, General, Project, ProviderConfig, Rules, SelfLearning,
+    Avatar, BrowserSettings, Chief, Device, General, Project, ProviderConfig, Rules, SelfLearning,
     Shortcut, State, Theme,
 };
+
+use crate::NOW_MS;
 
 const WORK_RULES: &str = "\
 # Reglas de trabajo
@@ -158,6 +160,13 @@ const SHORTCUTS: [(&str, &str); 4] = [
     ("Grabar y enviar un mensaje de audio", "Mic"),
 ];
 
+const HOUR_MS: i64 = 3_600_000;
+
+const DEVICES: [(&str, &str, i64); 2] = [
+    ("iphone", "iPhone de Fer", 12 * 24),
+    ("ipad", "iPad de Fer", 3),
+];
+
 pub fn demo() -> State {
     State {
         general: General {
@@ -214,6 +223,12 @@ pub fn demo() -> State {
                 keys: keys.into(),
             })
             .into(),
-        devices: Vec::new(),
+        devices: DEVICES
+            .map(|(id, name, hours_ago)| Device {
+                id: id.into(),
+                name: name.into(),
+                paired_at: NOW_MS - hours_ago * HOUR_MS,
+            })
+            .into(),
     }
 }

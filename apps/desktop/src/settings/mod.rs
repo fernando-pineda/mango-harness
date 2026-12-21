@@ -1,4 +1,4 @@
-use mh_protocol::{Command, ProjectId, settings};
+use mh_protocol::{Command, ProjectId, UnixMs, settings};
 use rune::{
     Color, Cursor, Cx, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, Waker, col, el, icon, row,
 };
@@ -74,10 +74,10 @@ const NAV: [(SettingsSection, &str, &str, &Icon); 8] = [
 #[derive(Default)]
 pub struct SettingsState {
     awaiting: Vec<servers::Awaited>,
+    code_asked_at: UnixMs,
     drafts: drafts::Drafts,
     logins: login::Logins,
     open_popover: Option<&'static str>,
-    pairing: Option<mobile::Pairing>,
     project: Option<ProjectId>,
     tools_of: Option<String>,
     add_server: bool,

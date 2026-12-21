@@ -160,16 +160,32 @@ fn an_expired_login_closes_the_port_by_itself() {
     assert_eq!(logins.returned(), None);
 }
 
-#[test]
-fn a_return_after_the_expiry_is_refused() {
-    let login = Login::new(&authorization(8080, "s1"), Instant::now()).unwrap();
-    let shared = Shared {
-        logins: Mutex::new(Some(vec![login])),
+fn sharing(logins: Vec<Login>) -> Shared {
+    Shared {
+        logins: Mutex::new(Some(logins)),
         changed: Notify::new(),
         returned: Returned::default(),
         waker: None,
-    };
+    }
+}
+
+#[test]
+fn a_return_after_the_expiry_is_refused() {
+    let login = Login::new(&authorization(8080, "s1"), Instant::now()).unwrap();
+    let shared = sharing(vec![login]);
     assert_eq!(shared.claim("/oauth/callback?code=c&state=s1"), None);
+}
+
+#[test]
+fn the_port_is_released_before_a_later_login_has_to_open_it() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let _context = runtime.enter();
+    let mut listeners = bind(0).unwrap();
+    let shared = sharing(Vec::new());
+    assert_eq!(shared.next_expiry(&mut listeners), None);
+    assert!(listeners.is_empty());
+    let later = Login::new(&authorization(8080, "s1"), Instant::now()).unwrap();
+    assert!(shared.add(later).is_some());
 }
 
 #[test]
@@ -190,4 +206,17 @@ fn only_a_return_to_this_computer_is_awaited() {
         Login::new(&authorization(8080, "s1"), until).unwrap().port,
         8080
     );
+}
+
+#[test]
+fn a_daemon_is_elsewhere_when_its_address_is_not_ours() {
+    for (url, elsewhere) in [
+        ("http://127.0.0.1:4870", false),
+        ("http://localhost:4870", false),
+        ("http://[::1]:4870", false),
+        ("http://192.0.2.7:4870", true),
+        ("https://harness.example", true),
+    ] {
+        assert_eq!(is_elsewhere(url), elsewhere, "{url}");
+    }
 }

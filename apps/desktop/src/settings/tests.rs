@@ -1,17 +1,17 @@
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
 
-use mh_client::{Client, Failure};
+use mh_client::{Client, Failure, Pairing};
 use mh_protocol::connectors::{self, Server};
 use mh_protocol::settings::{self, Theme};
 use mh_protocol::{Command, WorkspaceState};
-use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
+use rune::{Cx, El, Env, Key, KeyEvent, Runtime, TextEdit, col, el};
 
 use super::drafts::{Field, commit, edit, edit_mut};
 use super::login::LIFETIME;
 use super::login::tests::{authorization, closes, expect_on_a_free_port, visit, woken_by};
 use super::servers::log_in;
-use super::{NAV, open, poll};
+use super::{NAV, mobile, open, poll};
 use crate::app::{self, AppState, SettingsSection};
 
 const STEP: f32 = 1.0 / 60.0;
@@ -126,26 +126,88 @@ fn theme_choice_is_sent() {
 }
 
 #[test]
-fn mobile_code_copies_its_link_and_renews_when_it_expires() {
+fn mobile_code_copies_its_link_and_renews_once_when_it_expires() {
     let mut rt = at(SettingsSection::General);
     assert!(rt.find("mobile-qr").is_none());
     click(&mut rt, "mobile-code");
     assert!(rt.find("mobile-qr").is_some());
-    let first = rt.state.settings.pairing.clone().unwrap();
+    let Pairing::Ready { link, expires_at } = rt.state.client.pairing().clone() else {
+        panic!("the demo has a link ready");
+    };
     click(&mut rt, "mobile-copy");
-    assert_eq!(rt.take_copy_request().as_deref(), Some(&*first.link));
+    assert_eq!(rt.take_copy_request().as_deref(), Some(&*link));
 
-    rt.state.frozen_now = Some(first.expires_at);
+    let asked = rt.state.client.revision();
+    rt.state.frozen_now = Some(expires_at);
     rt.invalidate();
-    rt.frame(STEP.into());
-    rt.frame(STEP.into());
-    let second = rt.state.settings.pairing.clone().unwrap();
-    assert_ne!(first.link, second.link);
-    assert!(second.expires_at > first.expires_at);
+    for _ in 0..4 {
+        rt.frame(STEP.into());
+        rt.invalidate();
+    }
+    assert_eq!(rt.state.client.revision(), asked + 1);
 
     press(&mut rt, Key::Escape);
     assert!(rt.find("mobile-qr").is_none());
     assert!(rt.state.nav.settings.is_some());
+}
+
+fn popover(s: &AppState, cx: &mut Cx<AppState>, pairing: &Pairing) -> El {
+    let anchor = el().key("mobile-code").size(80.0, 26.0);
+    col()
+        .child(anchor)
+        .child(mobile::popover(s, cx, &s.tokens(), pairing))
+}
+
+#[test]
+fn a_refused_code_shows_the_reason_and_can_be_asked_again() {
+    fn refused(s: &AppState, cx: &mut Cx<AppState>) -> El {
+        popover(s, cx, &Pairing::Failed("sin dirección".into()))
+    }
+    let state = AppState::demo();
+    let mut rt = Runtime::new(state, refused, (400.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(shows(&rt, "sin dirección"));
+    assert!(rt.find("mobile-copy").is_none());
+    click(&mut rt, "mobile-retry");
+    assert!(matches!(rt.state.client.pairing(), Pairing::Ready { .. }));
+}
+
+#[test]
+fn an_expired_code_is_asked_again_at_most_once_a_minute() {
+    fn expired(s: &AppState, cx: &mut Cx<AppState>) -> El {
+        let link = "mangoharness://connect".into();
+        popover(
+            s,
+            cx,
+            &Pairing::Ready {
+                link,
+                expires_at: 0,
+            },
+        )
+    }
+    for (elapsed, requested) in [(59_999, false), (60_000, true)] {
+        let mut state = AppState::demo();
+        state.settings.code_asked_at = mh_fixtures::NOW_MS - elapsed;
+        let mut rt = Runtime::new(state, expired, (400.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(STEP.into());
+        let asked = *rt.state.client.pairing() != Pairing::None;
+        assert_eq!(asked, requested, "{elapsed} ms");
+    }
+}
+
+#[test]
+fn revoking_a_phone_removes_only_that_phone() {
+    let mut rt = at(SettingsSection::General);
+    assert!(shows(&rt, "Vinculado hace 12d"));
+    assert!(rt.find_by_role("button", "Revocar iPhone de Fer").is_ok());
+    click(&mut rt, "revoke-iphone");
+    let revoke = settings::Command::RevokeDevice {
+        id: "iphone".into(),
+    };
+    assert_eq!(sent(&rt), [Command::Settings(revoke)]);
+    assert!(!shows(&rt, "iPhone de Fer"));
+    assert!(shows(&rt, "iPad de Fer"));
 }
 
 #[test]
