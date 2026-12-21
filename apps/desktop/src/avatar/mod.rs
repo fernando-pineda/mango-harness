@@ -1,10 +1,13 @@
+use mh_protocol::agents::AgentAvatar;
 use mh_protocol::settings::Avatar;
 use rune::{Color, El, Icon, el, icon};
 
+mod agents;
 mod parts;
 #[cfg(test)]
 mod tests;
 
+pub use agents::{AGENTS, Agent};
 pub use parts::{COLORS, EXPRESSIONS, Expression, Paint, SHAPES, Silhouette};
 
 const INK: u32 = 0x161616;
@@ -27,6 +30,10 @@ pub fn chief(avatar: &Avatar, size: f32) -> El {
         Color::srgb(INK),
         size,
     ))
+}
+
+pub fn agent(avatar: &AgentAvatar, size: f32) -> El {
+    icon(&agent_of(avatar).art, size).a11y_hidden()
 }
 
 pub fn silhouette(shape: &'static Silhouette, paint: &'static Paint, size: f32) -> El {
@@ -78,6 +85,13 @@ pub fn expression_of(avatar: &Avatar) -> &'static Expression {
         .iter()
         .find(|e| e.id == avatar.expression)
         .unwrap_or(&EXPRESSIONS[parts::NEUTRAL])
+}
+
+pub fn agent_of(avatar: &AgentAvatar) -> &'static Agent {
+    AGENTS
+        .iter()
+        .find(|a| a.id == avatar.shape)
+        .unwrap_or(&AGENTS[0])
 }
 
 fn layer(art: &'static Icon, color: Color, size: f32) -> El {
