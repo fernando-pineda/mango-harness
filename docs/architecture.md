@@ -10,7 +10,8 @@ mobile, CLI) sees the same state.
 |---|---|---|
 | `mango-harnessd` | `crates/mh-daemon` | Thin daemon: communication and session persistence only |
 | `mango-harness` | `apps/desktop` | Native desktop client (Rune, Rust + wgpu + Taffy) |
-| mobile companion | `apps/mobile` | Installable web app (PWA) served by the daemon |
+| mobile companion | `apps/ios` | Native iOS app (Swift, SwiftUI) |
+| `mh-push-relay` | `crates/mh-push-relay` | Stateless APNs relay on the VPS; holds the Apple key so daemons do not |
 | `mh` | `crates/mh-cli` | CLI the Chief skill uses to dispatch and report |
 | `voxl` | bundled child of the daemon | Browser display streaming (H.264 over one WebSocket) |
 | `mcpjungle` | bundled child of the daemon | Global MCP gateway shared by the Chief and every agent |
@@ -48,7 +49,7 @@ mobile, CLI) sees the same state.
    together from one signed bundle, with zero notifications and no version mismatch. A client
    whose build differs from the daemon's is updated before it may sync.
 4. Browser: `voxl` streams each active agent display; native H.264 decode into a wgpu texture on
-   desktop, WebCodecs on mobile. `Take control` is gated in the daemon's WebSocket proxy (input
+   desktop, VideoToolbox on iOS. `Take control` is gated in the daemon's WebSocket proxy (input
    frames dropped unless the owner holds control). One shared persistent browser profile.
    Never name the automation library in the UI and never claim anti-bot evasion.
 5. Connectors: one global self-hosted MCPJungle endpoint for the Chief and every agent, with
@@ -59,7 +60,9 @@ mobile, CLI) sees the same state.
 7. UI: no `ACP`/`ACPs`/`acp:` text anywhere visible (say `Proveedor`/`Proveedores`); no nested
    bordered cards (borders only on real controls and floating containers); no results, diffs,
    screenshots or waiting inside the chat stream; title `Mango Harness` with no extra tag.
-8. Never send Slack messages by any means. Drafts only (`slack_send_message_draft`).
+8. Push notifications are communication only: the daemon sends them through `mh-push`, never for
+   app updates, and never to a device the owner is already using.
+9. Never send Slack messages by any means. Drafts only (`slack_send_message_draft`).
 
 ## Endpoints (daemon, default `127.0.0.1:4870`, tailnet bind configurable)
 
@@ -70,7 +73,6 @@ mobile, CLI) sees the same state.
 | `GET /v1/browser/{agent}/screenshot`, `/record`, `/wait?idle=300` | browser | voxl agent endpoints |
 | `/v1/journeys/...` | integration | Journey screenshots and assets |
 | `GET /v1/update/...` | daemon | Lockstep bundle for clients |
-| `GET /` | daemon | Mobile companion static files (`apps/mobile/dist`) |
 
 Clients authenticate with the device token from `~/.config/mango-harness/token`
 (`Authorization: Bearer`, or `?token=` on WebSockets). Data lives in
