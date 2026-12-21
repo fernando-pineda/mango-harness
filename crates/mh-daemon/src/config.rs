@@ -16,6 +16,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub token: String,
     pub build: String,
+    pub connectors: mh_connectors::Options,
 }
 
 #[derive(Default, Deserialize)]
@@ -51,6 +52,7 @@ impl Config {
                 .context("HOME is not set")?,
             token: auth::load_or_create_token(&config_dir.join("token"))?,
             build: BUILD.into(),
+            connectors: mh_connectors::Options::from_env(),
         })
     }
 }
