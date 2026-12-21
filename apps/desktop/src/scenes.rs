@@ -1,4 +1,3 @@
-use mh_client::Client;
 use mh_protocol::settings::Theme;
 
 use crate::app::AppState;
@@ -6,24 +5,18 @@ use crate::{journeys, panel, settings, shell};
 
 type Scene = (&'static str, fn(&mut AppState));
 
-fn set_theme(s: &mut AppState, theme: Theme) {
-    let mut state = s.client.state().clone();
-    state.settings.general.theme = theme;
-    s.client = Client::offline(state);
-}
-
 macro_rules! scenes {
     ($($name:literal => $apply:path,)*) => {
         &[$(
             ($name, |s| {
                 *s = AppState::demo();
                 $apply(s);
-                set_theme(s, Theme::Dark);
+                s.edit_offline(|state| state.settings.general.theme = Theme::Dark);
             }),
             (concat!($name, "-light"), |s| {
                 *s = AppState::demo();
                 $apply(s);
-                set_theme(s, Theme::Light);
+                s.edit_offline(|state| state.settings.general.theme = Theme::Light);
             }),
         )*]
     };

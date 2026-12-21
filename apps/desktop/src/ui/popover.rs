@@ -12,6 +12,10 @@ pub fn popover_surface(
     label: impl Into<String>,
     radius: f32,
 ) -> El {
+    floating(t, key, label, radius).shadow(22.0, 56.0, t.shadow)
+}
+
+pub fn floating(t: &Tokens, key: impl Into<String>, label: impl Into<String>, radius: f32) -> El {
     col()
         .key(key.into())
         .role("dialog")
@@ -19,7 +23,6 @@ pub fn popover_surface(
         .radius(radius)
         .fill(t.menu)
         .border(1.0, t.menu_border)
-        .shadow(22.0, 56.0, t.shadow)
         .on_press(TxHandler::any(|tx| tx.live_only()))
 }
 

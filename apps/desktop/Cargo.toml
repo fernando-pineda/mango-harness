@@ -10,6 +10,7 @@ name = "mango-harness"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 mh-client.workspace = true
 mh-fixtures.workspace = true
 mh-protocol.workspace = true
