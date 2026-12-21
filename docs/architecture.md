@@ -48,6 +48,8 @@ mobile, CLI) sees the same state.
 3. Silent lockstep auto-update: client, daemon and bundled `voxl` (and `mcpjungle`) update
    together from one signed bundle, with zero notifications and no version mismatch. A client
    whose build differs from the daemon's is updated before it may sync.
+   The iOS app cannot replace its own binary, so for mobile only `PROTOCOL_VERSION` must match; it
+   is bumped for breaking wire changes only.
 4. Browser: `voxl` streams each active agent display; native H.264 decode into a wgpu texture on
    desktop, VideoToolbox on iOS. `Take control` is gated in the daemon's WebSocket proxy (input
    frames dropped unless the owner holds control). One shared persistent browser profile.
