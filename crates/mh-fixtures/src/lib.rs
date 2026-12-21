@@ -9,7 +9,7 @@ mod settings;
 
 use mh_protocol::WorkspaceState;
 
-pub const NOW_MS: i64 = 1_798_360_920_000;
+pub const NOW_MS: i64 = 1_798_368_360_000;
 
 pub fn demo() -> WorkspaceState {
     WorkspaceState {
