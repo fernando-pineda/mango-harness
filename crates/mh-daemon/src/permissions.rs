@@ -1,0 +1,287 @@
+use axum::Extension;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use mh_core::Sender;
+use mh_protocol::{AgentId, Command, agents, browser};
+use percent_encoding::percent_decode_str;
+
+use crate::auth::Caller;
+
+const CHIEF: &str = "chief";
+pub const PAIRING: &str = "agents cannot pair a phone";
+const SETTINGS: &str = "agents cannot change settings";
+const CONNECTORS: &str = "agents cannot change connectors";
+const PROVIDERS: &str = "agents cannot refresh providers";
+const CONTROL: &str = "only the owner takes or releases control of a browser";
+const CHAT: &str = "only the owner and the Chief use the chat";
+const DECISION: &str = "only the owner and the Chief decide on an agent's work";
+const OTHER_AGENT: &str = "an agent only reports its own work";
+
+pub async fn limit_agents(
+    Extension(caller): Extension<Caller>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match caller {
+        Caller::Agent { id, .. } if !may_open(&id, request.uri().path()) => {
+            (StatusCode::FORBIDDEN, "agents cannot open this path").into_response()
+        }
+        _ => next.run(request).await,
+    }
+}
+
+fn may_open(agent: &str, path: &str) -> bool {
+    match path.split('/').collect::<Vec<_>>()[..] {
+        ["", "v1", "ws"] => true,
+        ["", "v1", "browser", owner, "mcp"] => {
+            percent_decode_str(owner).eq(agent.as_bytes().iter().copied())
+        }
+        _ => false,
+    }
+}
+
+pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
+    let Sender::Agent(sender) = sender else {
+        return None;
+    };
+    let is_chief = sender == CHIEF;
+    match command {
+        Command::Settings(_) => Some(SETTINGS),
+        Command::Connectors(_) => Some(CONNECTORS),
+        Command::Providers(_) => Some(PROVIDERS),
+        Command::Browser(command) => match command {
+            browser::Command::TakeControl { .. } | browser::Command::ReleaseControl { .. } => {
+                Some(CONTROL)
+            }
+            browser::Command::Navigate { .. } | browser::Command::Close { .. } => None,
+        },
+        Command::Chat(_) => (!is_chief).then_some(CHAT),
+        Command::Agents(command) if !is_chief => refusal_to_deployed(sender, command),
+        Command::Agents(_) | Command::Learning(_) | Command::Journeys(_) => None,
+    }
+}
+
+fn refusal_to_deployed(sender: &AgentId, command: &agents::Command) -> Option<&'static str> {
+    use agents::Command;
+    let reported = match command {
+        Command::Dispatch { .. } => return None,
+        Command::ApproveGate { .. }
+        | Command::RequestChanges { .. }
+        | Command::Stop { .. }
+        | Command::Dismiss { .. } => return Some(DECISION),
+        Command::Report { agent, .. } | Command::AttachPr { agent } => agent,
+        Command::OpenGate(request) => &request.agent,
+        Command::AttachEvidence(request) => &request.agent,
+    };
+    (reported != sender).then_some(OTHER_AGENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::middleware::from_fn;
+    use axum::routing::get;
+    use mh_protocol::{chat, connectors, journeys, learning, providers, settings};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    fn agent(id: &str) -> Sender {
+        Sender::Agent(id.into())
+    }
+
+    fn to_agents(command: agents::Command) -> Command {
+        Command::Agents(command)
+    }
+
+    fn shared() -> Vec<Command> {
+        vec![
+            to_agents(agents::Command::Dispatch {
+                project: "kinal-web".into(),
+                task: "fix the login".into(),
+                provider: None,
+                parent: None,
+            }),
+            Command::Browser(browser::Command::Navigate {
+                agent: "nico".into(),
+                action: browser::Navigation::Reload,
+            }),
+            Command::Browser(browser::Command::Close {
+                agent: "nico".into(),
+            }),
+            Command::Learning(learning::Command::Forget { id: "note".into() }),
+            Command::Journeys(journeys::Command::Resolve {
+                journey: "login".into(),
+                comment: "c1".into(),
+            }),
+        ]
+    }
+
+    fn owner_only() -> Vec<Command> {
+        vec![
+            Command::Settings(settings::Command::SetRules(settings::Rules::default())),
+            Command::Settings(settings::Command::RevokeDevice { id: "a".into() }),
+            Command::Connectors(connectors::Command::Disconnect {
+                server: "slack".into(),
+            }),
+            Command::Providers(providers::Command::RefreshUsage),
+            Command::Browser(browser::Command::TakeControl {
+                agent: "nico".into(),
+            }),
+            Command::Browser(browser::Command::ReleaseControl {
+                agent: "nico".into(),
+            }),
+        ]
+    }
+
+    fn decisions() -> Vec<Command> {
+        let agent = || AgentId::from("nico");
+        vec![
+            to_agents(agents::Command::ApproveGate {
+                agent: agent(),
+                gate: None,
+            }),
+            to_agents(agents::Command::RequestChanges {
+                agent: agent(),
+                gate: None,
+                note: "again".into(),
+            }),
+            to_agents(agents::Command::Stop { agent: agent() }),
+            to_agents(agents::Command::Dismiss { agent: agent() }),
+            Command::Chat(chat::Command::Send {
+                text: "hola".into(),
+                reply_to: None,
+            }),
+            Command::Chat(chat::Command::Stop),
+        ]
+    }
+
+    fn reports(agent: &str) -> Vec<Command> {
+        let agent = || AgentId::from(agent);
+        vec![
+            to_agents(agents::Command::Report {
+                agent: agent(),
+                progress: Some(50),
+                output: None,
+            }),
+            to_agents(agents::Command::AttachPr { agent: agent() }),
+            to_agents(agents::Command::OpenGate(Box::new(agents::GateRequest {
+                agent: agent(),
+                title: "Login".into(),
+                summary: String::new(),
+                facts: Vec::new(),
+                paths: Vec::new(),
+            }))),
+            to_agents(agents::Command::AttachEvidence(Box::new(
+                agents::EvidenceRequest {
+                    agent: agent(),
+                    title: "Login".into(),
+                    summary: String::new(),
+                    before: None,
+                    after: agents::ShotFile {
+                        file: "after.png".into(),
+                        label: String::new(),
+                        caption: String::new(),
+                    },
+                    notes: Vec::new(),
+                },
+            ))),
+        ]
+    }
+
+    fn refused(sender: &Sender, commands: &[Command]) -> usize {
+        let refused = commands.iter().filter(|c| refusal(sender, c).is_some());
+        refused.count()
+    }
+
+    async fn status(caller: &Caller, path: &str) -> StatusCode {
+        let open = || async { StatusCode::OK };
+        let routes = Router::new()
+            .route("/v1/ws", get(open))
+            .route("/v1/update/bundle.json", get(open))
+            .route("/v1/journeys/{journey}", get(open))
+            .route("/v1/agents/{agent}/evidence/{file}", get(open))
+            .route("/v1/browser/{agent}/{*rest}", get(open))
+            .layer(from_fn(limit_agents))
+            .layer(Extension(caller.clone()));
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        routes.oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn an_agent_only_opens_the_socket_and_its_own_browser_tools() {
+        let own = [
+            "/v1/ws",
+            "/v1/browser/nico/mcp",
+            "/v1/browser/nico/mcp?session=1",
+            "/v1/browser/%6Eico/mcp",
+        ];
+        let others = [
+            "/v1/browser/lara/mcp",
+            "/v1/browser/nico/stream",
+            "/v1/browser/lara/stream",
+            "/v1/browser/nico/screenshot",
+            "/v1/browser/nico/record",
+            "/v1/browser/nico/mcp/stream",
+            "/v1/browser/nico//mcp",
+            "/v1/browser/nico%2Fmcp",
+            "/v1/browser/lara%2F..%2Fnico/mcp",
+            "/v1/browser/nico%2F..%2Flara/mcp",
+            "/v1/update/bundle.json",
+            "/v1/journeys/login",
+            "/v1/agents/nico/evidence/a.png",
+        ];
+        let agent = |id: &str| Caller::Agent {
+            id: id.into(),
+            grant: 0,
+        };
+        let nico = agent("nico");
+        for path in own {
+            assert_eq!(status(&nico, path).await, StatusCode::OK, "{path}");
+        }
+        for path in others {
+            assert_ne!(status(&nico, path).await, StatusCode::OK, "{path}");
+        }
+        for path in &others[..5] {
+            assert_eq!(status(&nico, path).await, StatusCode::FORBIDDEN, "{path}");
+        }
+        let chief = agent(CHIEF);
+        let of_nico = status(&chief, "/v1/browser/nico/mcp").await;
+        assert_eq!(of_nico, StatusCode::FORBIDDEN);
+        let of_chief = status(&chief, "/v1/browser/chief/mcp").await;
+        assert_eq!(of_chief, StatusCode::OK);
+        for person in [Caller::Owner, Caller::Device("iphone".into())] {
+            for path in own.iter().chain(&others[..5]).chain(&others[10..]) {
+                assert_eq!(status(&person, path).await, StatusCode::OK, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_owner_may_do_everything() {
+        for commands in [shared(), owner_only(), decisions(), reports("nico")] {
+            assert_eq!(refused(&Sender::Owner, &commands), 0);
+        }
+    }
+
+    #[test]
+    fn no_agent_touches_what_belongs_to_the_owner() {
+        for sender in [agent(CHIEF), agent("nico")] {
+            assert_eq!(refused(&sender, &shared()), 0);
+            assert_eq!(refused(&sender, &owner_only()), owner_only().len());
+        }
+    }
+
+    #[test]
+    fn a_deployed_agent_only_reports_its_own_work() {
+        assert_eq!(refused(&agent(CHIEF), &decisions()), 0);
+        assert_eq!(refused(&agent(CHIEF), &reports("nico")), 0);
+        let nico = agent("nico");
+        assert_eq!(refused(&nico, &decisions()), decisions().len());
+        assert_eq!(refused(&nico, &reports("nico")), 0);
+        assert_eq!(refused(&nico, &reports("lara")), reports("lara").len());
+    }
+}

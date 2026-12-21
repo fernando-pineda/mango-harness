@@ -203,9 +203,17 @@ impl Wire {
     }
 
     pub async fn phone(client_id: &str, token: &str, addr: SocketAddr) -> Self {
+        Self::with_token(ClientKind::Mobile, client_id, token, addr).await
+    }
+
+    pub async fn agent(client_id: &str, token: &str, addr: SocketAddr) -> Self {
+        Self::with_token(ClientKind::Cli, client_id, token, addr).await
+    }
+
+    async fn with_token(kind: ClientKind, client_id: &str, token: &str, addr: SocketAddr) -> Self {
         let url = format!("ws://{addr}/v1/ws?token={token}");
         let mut wire = Self(connect_async(url).await.unwrap().0);
-        wire.greet(ClientKind::Mobile, client_id, None).await;
+        wire.greet(kind, client_id, None).await;
         wire
     }
 

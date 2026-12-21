@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mh_core::{Ctx, Domain, DomainError};
+use mh_core::{Ctx, Domain, DomainError, Sender};
 use mh_protocol::Command;
 
 pub struct Domains {
@@ -71,16 +71,16 @@ impl Domains {
         );
     }
 
-    pub async fn handle(&self, command: Command) -> Result<(), DomainError> {
+    pub async fn handle(&self, sender: Sender, command: Command) -> Result<(), DomainError> {
         match command {
-            Command::Chat(c) => self.chat.handle(c).await,
-            Command::Agents(c) => self.agents.handle(c).await,
-            Command::Providers(c) => self.providers.handle(c).await,
-            Command::Learning(c) => self.learning.handle(c).await,
-            Command::Connectors(c) => self.connectors.handle(c).await,
-            Command::Browser(c) => self.browser.handle(c).await,
-            Command::Settings(c) => self.settings.handle(c).await,
-            Command::Journeys(c) => self.journeys.handle(c).await,
+            Command::Chat(c) => self.chat.handle_from(sender, c).await,
+            Command::Agents(c) => self.agents.handle_from(sender, c).await,
+            Command::Providers(c) => self.providers.handle_from(sender, c).await,
+            Command::Learning(c) => self.learning.handle_from(sender, c).await,
+            Command::Connectors(c) => self.connectors.handle_from(sender, c).await,
+            Command::Browser(c) => self.browser.handle_from(sender, c).await,
+            Command::Settings(c) => self.settings.handle_from(sender, c).await,
+            Command::Journeys(c) => self.journeys.handle_from(sender, c).await,
         }
     }
 }

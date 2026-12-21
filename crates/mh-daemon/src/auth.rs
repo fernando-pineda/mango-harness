@@ -8,6 +8,8 @@ use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use mh_core::Sender;
+use mh_protocol::AgentId;
 use mh_store::StoreError;
 use mh_update::hex;
 use serde::Deserialize;
@@ -19,10 +21,20 @@ use crate::sockets::Connection;
 
 const MIN_TOKEN_LEN: usize = 32;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Caller {
     Owner,
     Device(String),
+    Agent { id: AgentId, grant: u64 },
+}
+
+impl Caller {
+    pub fn sender(&self) -> Sender {
+        match self {
+            Self::Owner | Self::Device(_) => Sender::Owner,
+            Self::Agent { id, .. } => Sender::Agent(id.clone()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -99,7 +111,7 @@ pub async fn require_token(
         }
         Ok(_) => StatusCode::UNAUTHORIZED.into_response(),
         Err(error) => {
-            tracing::error!(%error, "cannot check a device token");
+            tracing::error!(%error, "cannot check a token");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -108,13 +120,15 @@ pub async fn require_token(
 fn admit(app: &App, token: &str, connection: &Connection) -> Result<Option<Caller>, StoreError> {
     let caller = if token.as_bytes().ct_eq(app.token.as_bytes()).into() {
         Caller::Owner
+    } else if let Some(agent) = app.hub.agent_with_token(token) {
+        agent
     } else {
         match app.store.device_with_token(&token_hash(token))? {
             Some(device) => Caller::Device(device),
             None => return Ok(None),
         }
     };
-    app.sockets.assign(&caller, connection);
+    app.hub.sockets.assign(&caller, connection);
     Ok(app.allows(&caller)?.then_some(caller))
 }
 

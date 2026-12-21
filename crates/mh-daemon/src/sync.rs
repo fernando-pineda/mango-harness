@@ -9,7 +9,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use mh_core::{Hub, Presence};
+use mh_core::{Hub, Presence, Sender};
 use mh_protocol::envelope::{ClientKind, MAX_MESSAGE_BYTES};
 use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
 use mh_store::{Claim, Follower, StoreError, Update};
@@ -20,7 +20,7 @@ use tokio::time::{MissedTickBehavior, timeout};
 use crate::auth::Caller;
 use crate::hub::Seat;
 use crate::sockets::Connection;
-use crate::{App, pairing, partial};
+use crate::{App, pairing, partial, permissions};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,6 +33,7 @@ const PHONE_CANNOT_PAIR: &str =
     "Un teléfono vinculado no puede vincular otro. Hazlo desde la computadora.";
 const UNKNOWN_REQUEST: &str = "este daemon todavía no conoce esa función, hay que actualizarlo";
 const REVOKED: &str = "este dispositivo ya no está vinculado";
+const AGENT_REVOKED: &str = "this agent's token was revoked";
 const INTERNAL: &str = "el daemon tuvo un error interno, revisa su registro";
 const NOT_SAVED: &str = "el daemon no pudo guardar el cambio, revisa el espacio en disco";
 
@@ -96,14 +97,17 @@ async fn serve(
     tracing::debug!(?client, ?last_seq, "client connected");
 
     let follower = app.store.follow(last_seq)?;
-    let seat = app.hub.join(Presence {
-        client_id: client_id.clone(),
-        client,
-        device: match &caller {
-            Caller::Owner => None,
-            Caller::Device(id) => Some(id.clone()),
-        },
-        active: false,
+    let device = match &caller {
+        Caller::Device(id) => Some(id.clone()),
+        Caller::Owner | Caller::Agent { .. } => None,
+    };
+    let seat = (caller.sender() == Sender::Owner).then(|| {
+        app.hub.join(Presence {
+            client_id: client_id.clone(),
+            client,
+            device,
+            active: false,
+        })
     });
     let session = Session {
         app,
@@ -124,7 +128,7 @@ struct Session {
     client_id: Arc<str>,
     caller: Caller,
     host: Option<String>,
-    seat: Seat,
+    seat: Option<Seat>,
 }
 
 impl Session {
@@ -149,7 +153,11 @@ impl Session {
                         Ok(Incoming::Message(ClientMsg::RequestPairing { id })) => {
                             self.send_pairing_link(id).await?;
                         }
-                        Ok(Incoming::Message(ClientMsg::SetActive { active })) => self.seat.set_active(active),
+                        Ok(Incoming::Message(ClientMsg::SetActive { active })) => {
+                            if let Some(seat) = &self.seat {
+                                seat.set_active(active);
+                            }
+                        }
                         Ok(Incoming::Message(_)) => {
                             return self.peer.close("already connected").await;
                         }
@@ -194,6 +202,10 @@ impl Session {
         let base_url =
             pairing::reachable_url(app.public_url.as_deref(), self.host.as_deref(), &app.addrs);
         let message = match (&self.caller, base_url) {
+            (Caller::Agent { .. }, _) => ServerMsg::Reply {
+                id,
+                error: Some(permissions::PAIRING.into()),
+            },
             (Caller::Device(_), _) => ServerMsg::Reply {
                 id,
                 error: Some(PHONE_CANNOT_PAIR.into()),
@@ -283,11 +295,18 @@ async fn run_lane(
     mut requests: mpsc::UnboundedReceiver<Request>,
     replies: mpsc::UnboundedSender<Reply>,
 ) {
+    let (sender, revoked) = match caller.sender() {
+        Sender::Owner => (Sender::Owner, REVOKED),
+        agent @ Sender::Agent(_) => (agent, AGENT_REVOKED),
+    };
     while let Some(request) = requests.recv().await {
         let id = request.id;
         let outcome = match app.allows(&caller) {
-            Ok(true) => run_once(&app, &client_id, request).await,
-            Ok(false) => Ok(Some(REVOKED.into())),
+            Ok(true) => match permissions::refusal(&sender, &request.command) {
+                Some(reason) => Ok(Some(reason.into())),
+                None => run_once(&app, &client_id, sender.clone(), request).await,
+            },
+            Ok(false) => Ok(Some(revoked.into())),
             Err(error) => Err(error),
         };
         let error = outcome.unwrap_or_else(|error| {
@@ -301,6 +320,7 @@ async fn run_lane(
 async fn run_once(
     app: &Arc<App>,
     client_id: &str,
+    sender: Sender,
     request: Request,
 ) -> Result<Option<String>, StoreError> {
     let id = request.id;
@@ -315,7 +335,7 @@ async fn run_once(
         }
     }
     let handler = app.clone();
-    let handled = tokio::spawn(async move { request.run(&handler).await }).await;
+    let handled = tokio::spawn(async move { request.run(&handler, sender).await }).await;
     let outcome = match handled {
         Ok(Ok(())) => app.store.failure().map(|_| NOT_SAVED.into()),
         Ok(Err(error)) => Some(error.to_string()),
@@ -336,16 +356,19 @@ struct Request {
 }
 
 impl Request {
-    async fn run(self, app: &App) -> anyhow::Result<()> {
+    async fn run(self, app: &App, sender: Sender) -> anyhow::Result<()> {
         let Some(sent) = self.sent_settings else {
-            return Ok(app.domains.handle(self.command).await?);
+            return Ok(app.domains.handle(sender, self.command).await?);
         };
         let _turn = app.settings_turn.lock().await;
         let command = partial::complete(sent, &app.hub.snapshot().settings).map_err(|error| {
             tracing::warn!(kind = ?error.classify(), "cannot complete a settings command");
             anyhow!(UNKNOWN_REQUEST)
         })?;
-        Ok(app.domains.handle(Command::Settings(command)).await?)
+        Ok(app
+            .domains
+            .handle(sender, Command::Settings(command))
+            .await?)
     }
 }
 
@@ -419,5 +442,74 @@ impl Peer {
         let farewell = async { while let Some(Ok(_)) = self.socket.recv().await {} };
         let _ = timeout(FAREWELL_TIMEOUT, farewell).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mh_protocol::learning;
+
+    use super::*;
+    use crate::Config;
+
+    fn app(dir: &std::path::Path) -> Arc<App> {
+        let config = Config {
+            bind: Vec::new(),
+            public_url: None,
+            data_dir: dir.into(),
+            token: "owner".into(),
+            build: "test".into(),
+            connectors: mh_connectors::Options::from_env(),
+            update: None,
+            runtime: mh_runtime::Options {
+                env: Some(Vec::new()),
+                ..mh_runtime::Options::default()
+            },
+        };
+        let store = Arc::new(mh_store::Store::open(dir).unwrap());
+        Arc::new(App::new(config, store, Vec::new()))
+    }
+
+    async fn answers(app: &Arc<App>, caller: Caller) -> Vec<Reply> {
+        let (replies, mut answered) = mpsc::unbounded_channel();
+        let (queue, requests) = mpsc::unbounded_channel();
+        for id in 1..=2 {
+            let forget = learning::Command::Forget { id: "note".into() };
+            let request = Request {
+                id,
+                command: Command::Learning(forget),
+                sent_settings: None,
+            };
+            assert!(queue.send(request).is_ok());
+        }
+        drop(queue);
+        run_lane(app.clone(), caller, "nico".into(), requests, replies).await;
+        let mut all = Vec::new();
+        while let Ok(reply) = answered.try_recv() {
+            all.push(reply);
+        }
+        all
+    }
+
+    #[tokio::test]
+    async fn commands_queued_before_a_revocation_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let token = app.hub.issue_agent_token("nico").unwrap();
+        let caller = app.hub.agent_with_token(&token).unwrap();
+        let revoked = |id| (id, Some(AGENT_REVOKED.to_string()));
+
+        app.hub.revoke_agent_token("nico");
+        assert_eq!(
+            answers(&app, caller.clone()).await,
+            [revoked(1), revoked(2)]
+        );
+        let again = app.hub.issue_agent_token("nico").unwrap();
+        assert_eq!(answers(&app, caller).await, [revoked(1), revoked(2)]);
+
+        let caller = app.hub.agent_with_token(&again).unwrap();
+        for (_, error) in answers(&app, caller).await {
+            assert_ne!(error.as_deref(), Some(AGENT_REVOKED));
+        }
     }
 }
