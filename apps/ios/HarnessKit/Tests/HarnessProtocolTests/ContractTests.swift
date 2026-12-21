@@ -1,0 +1,207 @@
+import Foundation
+import Testing
+
+@testable import HarnessProtocol
+
+@MainActor
+struct ContractTests {
+    private struct Messages: Decodable {
+        let server: [ServerMessage]
+    }
+
+    private struct Reducers: Decodable {
+        struct Step: Decodable {
+            let event: Event
+        }
+
+        let start: WorkspaceState
+        let steps: [Step]
+    }
+
+    private static func contract(_ name: String) throws -> Data {
+        let file = try #require(
+            Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Contract"))
+        return try Data(contentsOf: file)
+    }
+
+    private static func object(_ data: Data) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private static func withoutNulls(_ value: Any) -> Any {
+        switch value {
+        case let object as [String: Any]:
+            object.filter { !($0.value is NSNull) }.mapValues(withoutNulls)
+        case let array as [Any]: array.map(withoutNulls)
+        default: value
+        }
+    }
+
+    private static func json(_ value: some Encodable) throws -> NSObject {
+        let data = try Wire.encoder().encode(value)
+        return withoutNulls(try JSONSerialization.jsonObject(with: data)) as! NSObject
+    }
+
+    private static func matches(_ mine: Any?, _ rust: Any) -> Bool {
+        switch rust {
+        case let rust as [String: Any]:
+            guard let mine = mine as? [String: Any] else { return false }
+            return rust.allSatisfy { matches(mine[$0.key], $0.value) }
+        case let rust as [Any]:
+            guard let mine = mine as? [Any], mine.count == rust.count else { return false }
+            return zip(mine, rust).allSatisfy(matches)
+        default: return (mine as? NSObject) == (rust as? NSObject)
+        }
+    }
+
+    @Test func reducersReachTheSameStateAsRustAfterEveryEvent() throws {
+        let data = try Self.contract("reducers")
+        let reducers = try Wire.decoder().decode(Reducers.self, from: data)
+        let steps = try #require(try Self.object(data)["steps"] as? [[String: Any]])
+        let workspace = Workspace()
+        #expect(workspace.state == reducers.start)
+        for (index, (step, raw)) in zip(reducers.steps, steps).enumerated() {
+            workspace.apply(step.event)
+            let event = try #require(raw["event"] as? [String: Any])
+            let name = try #require(event["domain"] as? String)
+            let expected = Self.withoutNulls(try #require(raw["state"]))
+            let state = try #require(Self.json(workspace.state) as? [String: Any])
+            #expect(Self.matches(state[name], expected), "step \(index): \(event)")
+        }
+        #expect(steps.count > 50)
+    }
+
+    @Test func serverMessagesDecode() throws {
+        let messages = try Wire.decoder().decode(Messages.self, from: Self.contract("messages"))
+        var seen: [String] = []
+        for message in messages.server {
+            switch message {
+            case .welcome: seen.append("welcome")
+            case .updateRequired: seen.append("update")
+            case .snapshot(let seq, let state):
+                seen.append("snapshot \(seq)")
+                #expect(state.settings.chief.avatar.shape == "bean")
+            case .event(let seq, _): seen.append("event \(seq)")
+            case .unknownEvent: seen.append("unknown")
+            case .reply(let id, let error): seen.append("reply \(id) \(error ?? "ok")")
+            case .unknown: seen.append("ignored")
+            }
+        }
+        #expect(
+            seen == [
+                "welcome", "update", "snapshot 41", "event 42", "reply 1 ok",
+                "reply 2 not found: nori", "ignored",
+            ])
+    }
+
+    @Test func commandsMatchTheJSONRustReads() throws {
+        let raw = try #require(
+            Self.object(Self.contract("messages"))["client"] as? [[String: Any]])
+        let samples = raw.compactMap { $0["command"] as? [String: Any] }
+        let project = Settings.Project(
+            id: "shield", name: "Shield", path: "~/code/shield", instructions: "# Shield")
+        let snapshot = try Wire.decoder().decode(Messages.self, from: Self.contract("messages"))
+            .server.compactMap { message -> WorkspaceState? in
+                if case .snapshot(_, let state) = message { state } else { nil }
+            }
+        let settings = try #require(snapshot.first).settings
+        var general = settings.general
+        general.theme = .system
+        let commands: [Command] = [
+            .chat(.send(text: "#shield agrega la política", replyTo: nil)),
+            .chat(
+                .sendAudio(
+                    mime: "audio/webm;codecs=opus", dataB64: "AAECAw==", durationMs: 4200,
+                    replyTo: "m2")),
+            .chat(.edit(id: "m1", text: "mejor así")),
+            .chat(.regenerate(id: "m2")),
+            .chat(.stop),
+            .agents(.approveGate(agent: "nori", gate: "g-1")),
+            .agents(
+                .requestChanges(agent: "nori", gate: "g-1", note: "Falta DELETE solo para admin")),
+            .agents(.stop(agent: "nori")),
+            .agents(.dismiss(agent: "nori")),
+            .providers(.refreshUsage),
+            .learning(.forget(id: "mem-1")),
+            .connectors(.connect(server: "linear")),
+            .connectors(
+                .completeAuthorization(callbackUrl: "http://127.0.0.1:4870/callback?code=abc")),
+            .connectors(.disconnect(server: "linear")),
+            .connectors(.addServer(name: nil, target: "https://mcp.example.test")),
+            .connectors(.setExposed(server: "slack", exposed: true)),
+            .connectors(
+                .setToolEnabled(server: "slack", tool: "slack_read_channel", enabled: false)),
+            .browser(.takeControl(agent: "nico")),
+            .browser(.releaseControl(agent: "nico")),
+            .browser(.navigate(agent: "nico", action: .back)),
+            .browser(.close(agent: "nico")),
+            .settings(.setGeneral(general)),
+            .settings(.setChief(settings.chief)),
+            .settings(.upsertProject(project)),
+            .settings(.removeProject(id: "shield")),
+            .settings(.setRules(settings.rules)),
+            .settings(.revokeDevice(id: "d-2")),
+            .journeys(
+                .addComment(
+                    journey: "kinal", screen: "cuenta", pinX: 0.25, pinY: 0.75, body: "Más corto")),
+            .journeys(.reply(journey: "kinal", comment: "kn-c1", body: "Va")),
+            .journeys(.resolve(journey: "kinal", comment: "kn-c1")),
+        ]
+        for command in commands {
+            let sent = try Self.json(command)
+            let known = samples.contains { (Self.withoutNulls($0) as! NSObject) == sent }
+            #expect(known, "\(sent)")
+        }
+    }
+
+    @Test func helloAndPresenceMatchTheJSONRustReads() throws {
+        let raw = try #require(
+            Self.object(Self.contract("messages"))["client"] as? [[String: Any]])
+        let hello = ClientMessage.hello(build: "0.1.0", clientID: "phone-1", lastSeq: nil)
+        for (message, expected) in [(hello, raw.first), (.setActive(true), raw.last)] {
+            let expected = Self.withoutNulls(try #require(expected)) as! NSObject
+            #expect(try Self.json(message) == expected)
+        }
+    }
+
+    @Test func theSavedStateReadsBackEqual() throws {
+        let data = try Self.contract("reducers")
+        let workspace = Workspace()
+        for step in try Wire.decoder().decode(Reducers.self, from: data).steps {
+            workspace.apply(step.event)
+            let saved = try Wire.encoder().encode(workspace.state)
+            #expect(try Wire.decoder().decode(WorkspaceState.self, from: saved) == workspace.state)
+        }
+    }
+}
+
+struct LeniencyTests {
+    private func decode(_ json: String) throws -> ServerMessage {
+        try Wire.decoder().decode(ServerMessage.self, from: Data(json.utf8))
+    }
+
+    @Test func anUnknownEventIsRecognizedInsteadOfFailing() throws {
+        for event in [
+            #"{"domain":"chat","event":{"type":"reaction_added","data":{"id":"m1"}}}"#,
+            #"{"domain":"calendar","event":{"type":"x"}}"#,
+        ] {
+            guard case .unknownEvent = try decode(#"{"type":"event","seq":3,"event":\#(event)}"#)
+            else {
+                Issue.record("expected an unknown event")
+                return
+            }
+        }
+    }
+
+    @Test func aSnapshotFromAnotherBuildIgnoresNewFieldsAndDefaultsMissingOnes() throws {
+        let message = try decode(
+            #"{"type":"snapshot","seq":7,"state":{"chat":{"messages":[{"id":"m1","role":"chief","mood":"calm"}]},"future":{}}}"#
+        )
+        guard case .snapshot(7, let state) = message else {
+            Issue.record("expected a snapshot")
+            return
+        }
+        #expect(state.chat.messages.map(\.text) == [""])
+        #expect(state.settings.general.theme == .dark)
+    }
+}
