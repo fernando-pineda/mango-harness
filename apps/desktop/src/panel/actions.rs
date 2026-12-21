@@ -1,0 +1,137 @@
+use mh_protocol::agents::{Agent, Command as AgentCommand};
+use mh_protocol::browser::{Command as BrowserCommand, Controller, Navigation};
+use mh_protocol::{AgentId, Command};
+use rune::Tx;
+
+use super::{Draft, browser, drawer, list, request};
+use crate::app::{AppState, Drawer};
+
+fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
+    s.notify(
+        if s.disconnected() {
+            "Sin conexión. Todavía no se ha enviado.".into()
+        } else {
+            done
+        },
+        tx,
+    );
+}
+
+pub fn toggle_menu(s: &mut AppState) {
+    s.panel.menu_open = !s.panel.menu_open;
+}
+
+pub fn close_menu(s: &mut AppState, _: &mut Tx) {
+    s.panel.menu_open = false;
+}
+
+pub fn clear_filters(s: &mut AppState) {
+    s.panel.filter = Default::default();
+    s.panel.query.clear();
+}
+
+pub fn toggle_subagents(s: &mut AppState, agent: &str) {
+    if !s.panel.expanded.remove(agent) {
+        s.panel.expanded.insert(agent.to_string());
+    }
+}
+
+pub fn open_agent(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.panel.menu_open = false;
+    s.nav.drawer = Some(Drawer::Inspector(agent));
+    tx.focus(drawer::CLOSE_KEY, tx.by_keys());
+}
+
+pub fn close_drawer(s: &mut AppState, tx: &mut Tx) {
+    if let Some(Drawer::Inspector(agent) | Drawer::RequestChanges(agent)) = s.nav.drawer.take() {
+        tx.focus(list::row_key(&agent), tx.by_keys());
+    }
+}
+
+pub fn approve(s: &mut AppState, agent: AgentId, gate: Option<String>, done: String, tx: &mut Tx) {
+    s.client
+        .send(Command::Agents(AgentCommand::ApproveGate { agent, gate }));
+    close_drawer(s, tx);
+    announce(s, done, tx);
+}
+
+pub fn open_pr(s: &mut AppState, url: &str, number: u32, tx: &mut Tx) {
+    let message = match tx.open_url(url) {
+        Ok(()) => format!("PR #{number} abierto en el navegador"),
+        Err(error) => format!("No se pudo abrir el PR #{number}: {error}"),
+    };
+    s.notify(message, tx);
+}
+
+pub fn request_changes(s: &mut AppState, agent: AgentId, gate: Option<String>, tx: &mut Tx) {
+    let draft = s.panel.drafts.entry(agent.clone()).or_default();
+    draft.gate = gate;
+    draft.note.set_caret(draft.note.text.len());
+    s.nav.drawer = Some(Drawer::RequestChanges(agent));
+    tx.focus(request::NOTE_KEY, false);
+}
+
+pub fn cancel_request(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.nav.drawer = Some(Drawer::Inspector(agent));
+    tx.focus(drawer::REQUEST_KEY, tx.by_keys());
+}
+
+pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
+    let gate = drawer::agent(s).and_then(Agent::gate_id);
+    let ready = |draft: &&Draft| draft.gate == gate && !draft.note.text.trim().is_empty();
+    let Some(draft) = s.panel.drafts.get(&agent).filter(ready) else {
+        tx.focus(request::NOTE_KEY, false);
+        return;
+    };
+    let note = draft.note.text.trim().to_string();
+    s.panel.drafts.remove(&agent);
+    s.client.send(Command::Agents(AgentCommand::RequestChanges {
+        agent,
+        gate,
+        note,
+    }));
+    close_drawer(s, tx);
+    announce(s, format!("Cambios enviados a {name}"), tx);
+}
+
+pub fn open_browser(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.panel.menu_open = false;
+    s.nav.drawer = None;
+    s.nav.browser = Some(agent);
+    tx.focus(browser::CLOSE_KEY, tx.by_keys());
+}
+
+pub fn close_browser(s: &mut AppState, tx: &mut Tx) {
+    let Some(agent) = s.nav.browser.take() else {
+        return;
+    };
+    tx.focus(list::browser_key(&agent), tx.by_keys());
+    if s.panel.controlling.take_if(|held| *held == agent).is_some() {
+        s.client
+            .send(Command::Browser(BrowserCommand::ReleaseControl { agent }));
+    }
+}
+
+pub fn toggle_control(s: &mut AppState, agent: AgentId) {
+    let command = if owner_in_control(s, &agent) {
+        s.panel.controlling = None;
+        BrowserCommand::ReleaseControl { agent }
+    } else {
+        s.panel.controlling = Some(agent.clone());
+        BrowserCommand::TakeControl { agent }
+    };
+    s.client.send(Command::Browser(command));
+}
+
+pub fn navigate(s: &mut AppState, agent: AgentId, action: Navigation) {
+    s.client
+        .send(Command::Browser(BrowserCommand::Navigate { agent, action }));
+}
+
+fn owner_in_control(s: &AppState, agent: &str) -> bool {
+    s.client
+        .state()
+        .browser
+        .session(agent)
+        .is_some_and(|session| session.controller == Controller::Owner)
+}

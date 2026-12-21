@@ -1,26 +1,130 @@
-use rune::{Cx, El, el};
+mod actions;
+mod browser;
+mod demo;
+mod diff;
+mod drawer;
+mod filter;
+mod images;
+mod list;
+mod request;
+mod time;
+mod tree;
+
+#[cfg(test)]
+pub mod testing;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use mh_protocol::agents::Command as AgentCommand;
+use mh_protocol::{AgentId, Command};
+use rune::{Cx, El, TextEdit, el};
 
 use crate::app::AppState;
 
-#[derive(Default)]
-pub struct PanelState {}
+pub use demo::thumbnail;
+pub use images::{aspect, image};
+pub use time::{LONG, ago};
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    el()
+#[derive(Default)]
+struct Draft {
+    gate: Option<String>,
+    note: TextEdit,
 }
 
-pub fn overlays(_s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    el()
+#[derive(Default)]
+pub struct PanelState {
+    query: TextEdit,
+    filter: filter::Filter,
+    menu_open: bool,
+    expanded: HashSet<AgentId>,
+    drafts: HashMap<AgentId, Draft>,
+    controlling: Option<AgentId>,
+    images: RefCell<HashMap<(String, u32), images::Held>>,
+}
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    behind_journeys(s, list::view(s, cx))
+}
+
+pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    images::release_undrawn(s);
+    let layers = [drawer::view(s, cx), browser::view(s, cx)];
+    if layers.iter().all(Option::is_none) {
+        return el();
+    }
+    let layers = el()
+        .key("panel-overlays")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .children(layers.into_iter().flatten());
+    behind_journeys(s, layers)
+}
+
+fn behind_journeys(s: &AppState, surface: El) -> El {
+    if s.nav.journeys.is_some() {
+        surface.inert()
+    } else {
+        surface
+    }
+}
+
+pub fn restore(s: &mut AppState, rejected: &Command) {
+    if let Command::Agents(AgentCommand::RequestChanges { agent, gate, note }) = rejected {
+        s.panel
+            .drafts
+            .entry(agent.clone())
+            .or_insert_with(|| Draft {
+                gate: gate.clone(),
+                note: TextEdit::new(note.clone()),
+            });
+    }
+}
+
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 pub mod scenes {
-    use crate::app::AppState;
+    use mh_protocol::agents::Agent;
+    use rune::TextEdit;
 
-    pub fn filter_open(_s: &mut AppState) {}
-    pub fn filtered_active(_s: &mut AppState) {}
-    pub fn agent_pr_drawer(_s: &mut AppState) {}
-    pub fn agent_visual_drawer(_s: &mut AppState) {}
-    pub fn agent_gate_drawer(_s: &mut AppState) {}
-    pub fn agent_request_changes(_s: &mut AppState) {}
-    pub fn browser_fullscreen(_s: &mut AppState) {}
+    use super::filter::StatusFilter;
+    use super::{Draft, drawer};
+    use crate::app::{AppState, Drawer};
+
+    pub fn filter_open(s: &mut AppState) {
+        s.panel.menu_open = true;
+    }
+
+    pub fn filtered_active(s: &mut AppState) {
+        s.panel.filter.status = StatusFilter::Active;
+        s.panel.expanded = ["milo", "sora"].map(String::from).into();
+    }
+
+    pub fn agent_pr_drawer(s: &mut AppState) {
+        s.nav.drawer = Some(Drawer::Inspector("brisa".into()));
+    }
+
+    pub fn agent_visual_drawer(s: &mut AppState) {
+        s.nav.drawer = Some(Drawer::Inspector("tito".into()));
+    }
+
+    pub fn agent_gate_drawer(s: &mut AppState) {
+        s.nav.drawer = Some(Drawer::Inspector("nori".into()));
+    }
+
+    pub fn agent_request_changes(s: &mut AppState) {
+        s.nav.drawer = Some(Drawer::RequestChanges("nori".into()));
+        let gate = drawer::agent(s).and_then(Agent::gate_id);
+        let note = TextEdit::new(
+            "Falta política explícita de DELETE solo para admin y validar que service_role siga leyendo audit_exports.",
+        );
+        s.panel.drafts.insert("nori".into(), Draft { gate, note });
+    }
+
+    pub fn browser_fullscreen(s: &mut AppState) {
+        s.nav.browser = Some("nico".into());
+    }
 }

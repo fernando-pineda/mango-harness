@@ -1,0 +1,501 @@
+use mh_client::Failure;
+use mh_protocol::agents::{
+    Agent, Command as AgentCommand, Event as AgentEvent, Inspector, State, Status,
+};
+use mh_protocol::browser::{
+    Command as BrowserCommand, Controller, Event as BrowserEvent, Navigation,
+};
+use mh_protocol::{Command, Event};
+use rune::Key;
+
+use super::filter::StatusFilter;
+use super::testing::{Harness, WINDOW};
+use super::{drawer, list, request, scenes};
+use crate::app::{self, AppState, Drawer, JourneysView};
+use crate::theme::TOPBAR_H;
+
+fn opened(agent: &str) -> Harness {
+    let mut ui = Harness::new(|_| ());
+    ui.click(&list::row_key(agent));
+    ui
+}
+
+fn inspected(ui: &Harness) -> Option<&str> {
+    match &ui.state().nav.drawer {
+        Some(Drawer::Inspector(agent)) => Some(agent),
+        _ => None,
+    }
+}
+
+fn rows(ui: &Harness) -> Vec<&str> {
+    [
+        "tito", "brisa", "nori", "milo", "sora", "paco", "kira", "beto", "luma", "nico",
+    ]
+    .into_iter()
+    .filter(|agent| ui.shows(&list::row_key(agent)))
+    .collect()
+}
+
+fn agent<'a>(state: &'a mut State, id: &str) -> &'a mut Agent {
+    state.agents.iter_mut().find(|a| a.id == id).unwrap()
+}
+
+fn dismiss_everyone(s: &mut AppState) {
+    s.edit_offline(|state| state.agents = State::default());
+}
+
+#[test]
+fn filter_menu_applies_a_status_and_the_footer_clears_it() {
+    let mut ui = Harness::new(|_| ());
+    assert_eq!(rows(&ui).len(), 10);
+    ui.click(list::FILTER_KEY);
+    ui.click("filter-active");
+    assert!(!ui.state().panel.menu_open);
+    assert_eq!(rows(&ui), ["milo", "sora", "beto", "nico"]);
+    assert_eq!(ui.focused().as_deref(), Some(list::FILTER_KEY));
+    ui.click("agents-clear");
+    assert_eq!(rows(&ui).len(), 10);
+}
+
+#[test]
+fn filter_menu_combines_status_and_provider() {
+    let mut ui = Harness::new(|s| s.panel.filter.status = StatusFilter::Done);
+    ui.click(list::FILTER_KEY);
+    ui.click("filter-fireworks");
+    assert_eq!(rows(&ui), ["paco", "kira"]);
+}
+
+#[test]
+fn filter_menu_closes_with_escape_and_outside_press() {
+    let mut ui = Harness::new(|_| ());
+    ui.click(list::FILTER_KEY);
+    ui.escape();
+    assert!(!ui.state().panel.menu_open);
+    ui.click(list::FILTER_KEY);
+    assert!(ui.state().panel.menu_open);
+    ui.click_at(200.0, 500.0);
+    assert!(!ui.state().panel.menu_open);
+}
+
+#[test]
+fn search_narrows_the_list_and_offers_a_way_back() {
+    let mut ui = Harness::new(|_| ());
+    ui.click("agents-search");
+    ui.type_text("medstone");
+    assert_eq!(rows(&ui), ["tito", "sora"]);
+    ui.type_text("-nada");
+    assert!(rows(&ui).is_empty());
+    assert!(ui.labels().contains("Sin coincidencias"));
+    ui.click("agents-clear");
+    assert_eq!(rows(&ui).len(), 10);
+}
+
+#[test]
+fn subagents_expand_and_collapse_without_opening_the_drawer() {
+    let mut ui = Harness::new(|_| ());
+    assert!(!ui.shows(&list::row_key("duna")));
+    ui.click("agent-subs-milo");
+    assert!(ui.shows(&list::row_key("duna")) && ui.shows(&list::row_key("rolo")));
+    assert!(!ui.shows(&list::row_key("vera")));
+    assert_eq!(ui.state().nav.drawer, None);
+    ui.click("agent-subs-milo");
+    assert!(!ui.shows(&list::row_key("duna")));
+}
+
+#[test]
+fn a_subagent_at_a_gate_is_found_and_opened() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            agent(&mut state.agents, "duna").status = Status::Gate;
+        });
+    });
+    ui.click(list::FILTER_KEY);
+    ui.click("filter-gate");
+    assert!(ui.labels().contains("Gate (2)"));
+    assert_eq!(rows(&ui), ["nori", "milo"]);
+    ui.click(&list::row_key("duna"));
+    assert_eq!(inspected(&ui), Some("duna"));
+}
+
+#[test]
+fn the_search_field_keeps_the_focus_that_closed_the_menu() {
+    let mut ui = Harness::new(|_| ());
+    ui.click(list::FILTER_KEY);
+    ui.click_at(960.0, 115.0);
+    assert!(!ui.state().panel.menu_open);
+    assert_eq!(ui.focused().as_deref(), Some("agents-search"));
+}
+
+#[test]
+fn an_empty_workspace_explains_the_panel_and_locks_the_filter() {
+    let mut ui = Harness::new(dismiss_everyone);
+    assert!(ui.labels().contains("No agents deployed"));
+    ui.click(list::FILTER_KEY);
+    assert!(!ui.state().panel.menu_open);
+}
+
+#[test]
+fn an_empty_panel_stays_quiet_until_the_workspace_arrives() {
+    let mut ui = Harness::new(|s| {
+        dismiss_everyone(s);
+        s.ready = false;
+    });
+    assert!(!ui.labels().contains("No agents deployed"));
+    ui.update(|s| s.ready = true);
+    assert!(ui.labels().contains("No agents deployed"));
+}
+
+#[test]
+fn the_drawer_closes_with_escape_its_button_and_the_scrim() {
+    let row = list::row_key("brisa");
+    let mut ui = opened("brisa");
+    assert_eq!(inspected(&ui), Some("brisa"));
+    assert_eq!(ui.focused().as_deref(), Some(drawer::CLOSE_KEY));
+    ui.escape();
+    assert_eq!(ui.state().nav.drawer, None);
+    assert_eq!(ui.focused(), Some(row.clone()));
+
+    ui.click(&row);
+    ui.click(drawer::CLOSE_KEY);
+    assert_eq!(ui.state().nav.drawer, None);
+
+    ui.click(&row);
+    ui.click_at(100.0, TOPBAR_H + 300.0);
+    assert_eq!(ui.state().nav.drawer, None);
+}
+
+#[test]
+fn a_press_on_empty_drawer_space_keeps_it_open() {
+    let mut ui = opened("nori");
+    ui.click_at(600.0, 700.0);
+    assert_eq!(inspected(&ui), Some("nori"));
+}
+
+#[test]
+fn the_list_stays_usable_beside_an_open_drawer() {
+    let mut ui = opened("brisa");
+    ui.click(&list::row_key("nori"));
+    assert_eq!(inspected(&ui), Some("nori"));
+}
+
+#[test]
+fn the_drawer_leaves_when_its_agent_does() {
+    let mut ui = opened("brisa");
+    ui.receive(&Event::Agents(AgentEvent::AgentRemoved {
+        id: "brisa".into(),
+    }));
+    assert!(!ui.shows("drawer"));
+}
+
+#[test]
+fn open_pr_hands_the_url_to_the_system_browser() {
+    let mut ui = opened("brisa");
+    ui.click("drawer-open-pr");
+    assert_eq!(
+        ui.0.take_url_requests(),
+        ["https://github.com/aspire/aspire-api/pull/219"]
+    );
+    assert_eq!(
+        ui.state().toast.as_ref().map(|t| t.text.as_str()),
+        Some("PR #219 abierto en el navegador")
+    );
+}
+
+#[test]
+fn approving_a_gate_sends_the_command_and_closes() {
+    let mut ui = opened("nori");
+    ui.click("drawer-approve");
+    assert_eq!(
+        ui.sent(),
+        [Command::Agents(AgentCommand::ApproveGate {
+            agent: "nori".into(),
+            gate: Some("gate-rls-audit".into()),
+        })]
+    );
+    assert_eq!(ui.state().nav.drawer, None);
+    assert_eq!(
+        ui.state().toast.as_ref().map(|t| t.text.as_str()),
+        Some("Migración aprobada. Nori aplicará el gate.")
+    );
+}
+
+#[test]
+fn requesting_changes_sends_the_note_to_the_agent() {
+    let mut ui = opened("tito");
+    ui.click(drawer::REQUEST_KEY);
+    assert!(ui.shows("drawer-body") && ui.shows("request-float"));
+    assert_eq!(ui.focused().as_deref(), Some(request::NOTE_KEY));
+    ui.type_text("Añade una prueba para 390px");
+    ui.click(request::SEND_KEY);
+    assert_eq!(
+        ui.sent(),
+        [Command::Agents(AgentCommand::RequestChanges {
+            agent: "tito".into(),
+            gate: None,
+            note: "Añade una prueba para 390px".into(),
+        })]
+    );
+    assert_eq!(ui.state().nav.drawer, None);
+    assert!(ui.state().panel.drafts.is_empty());
+}
+
+#[test]
+fn an_empty_change_request_is_not_sent() {
+    let mut ui = opened("nori");
+    ui.click(drawer::REQUEST_KEY);
+    ui.type_text("   ");
+    ui.click(request::SEND_KEY);
+    assert!(ui.sent().is_empty());
+    assert!(ui.shows("request-float"));
+}
+
+fn replace_gate(ui: &mut Harness, id: &str) {
+    let mut nori = ui.state().client.state().agents.agents[2].clone();
+    if let Some(Inspector::Gate(gate)) = &mut nori.inspector {
+        gate.id = id.into();
+    }
+    ui.receive(&Event::Agents(AgentEvent::AgentUpserted(Box::new(nori))));
+}
+
+#[test]
+fn a_note_never_answers_a_gate_that_opened_later() {
+    let mut ui = opened("nori");
+    ui.click(drawer::REQUEST_KEY);
+    ui.type_text("Falta DELETE");
+    replace_gate(&mut ui, "gate-2");
+    assert!(ui.labels().contains("El gate cambió"));
+    ui.press(Key::Enter);
+    assert!(ui.sent().is_empty());
+    ui.click("request-cancel");
+    ui.click(drawer::REQUEST_KEY);
+    ui.click(request::SEND_KEY);
+    assert_eq!(
+        ui.sent(),
+        [Command::Agents(AgentCommand::RequestChanges {
+            agent: "nori".into(),
+            gate: Some("gate-2".into()),
+            note: "Falta DELETE".into(),
+        })]
+    );
+}
+
+#[test]
+fn a_rejected_change_request_gives_the_note_back() {
+    let mut ui = opened("nori");
+    ui.click(drawer::REQUEST_KEY);
+    ui.type_text("Falta DELETE");
+    ui.click(request::SEND_KEY);
+    assert!(ui.state().panel.drafts.is_empty());
+    let failure = Failure {
+        command: ui.sent()[0].clone(),
+        error: "sin conexión".into(),
+    };
+    ui.0.update(|s, tx| app::report_failure(s, failure, tx));
+    ui.0.frame(1.0);
+    ui.click(&list::row_key("nori"));
+    ui.click(drawer::REQUEST_KEY);
+    assert_eq!(ui.state().panel.drafts["nori"].note.text, "Falta DELETE");
+}
+
+#[test]
+fn a_gate_without_files_is_not_called_a_migration() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            if let Some(Inspector::Gate(gate)) = &mut agent(&mut state.agents, "nori").inspector {
+                gate.files.clear();
+            }
+        });
+    });
+    ui.click(&list::row_key("nori"));
+    assert!(ui.labels().contains("0 archivos"));
+    ui.click("drawer-approve");
+    assert_eq!(
+        ui.state().toast.as_ref().map(|t| t.text.as_str()),
+        Some("Gate aprobado. Nori puede continuar.")
+    );
+}
+
+#[test]
+fn a_cut_gate_diff_says_so() {
+    let mut ui = opened("nori");
+    assert!(!ui.labels().contains("Diff recortado"));
+    ui.receive(&Event::Agents(AgentEvent::AgentUpserted(Box::new({
+        let mut nori = ui.state().client.state().agents.agents[2].clone();
+        if let Some(Inspector::Gate(gate)) = &mut nori.inspector {
+            gate.files[0].lines.truncate(5);
+        }
+        nori
+    }))));
+    assert!(ui.labels().contains("Diff recortado"));
+}
+
+#[test]
+fn evidence_without_a_pr_keeps_its_notes() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            if let Some(Inspector::Visual(shots)) = &mut agent(&mut state.agents, "tito").inspector
+            {
+                shots.pr = None;
+                shots.files_changed = 0;
+                shots.checks_passed = 0;
+                shots.checks_total = 0;
+            }
+        });
+    });
+    ui.click(&list::row_key("tito"));
+    let labels = ui.labels();
+    assert!(labels.contains("sin overflow horizontal"));
+    assert!(!labels.contains("0 archivos") && !labels.contains("checks"));
+}
+
+#[test]
+fn journeys_take_the_keyboard_from_what_they_cover() {
+    let mut ui = Harness::new(|s| {
+        scenes::agent_gate_drawer(s);
+        s.nav.journeys = Some(JourneysView::List);
+    });
+    for _ in 0..30 {
+        ui.press(Key::Tab);
+        let focused = ui.focused().unwrap_or_default();
+        assert!(!focused.starts_with("drawer") && !focused.starts_with("agent"));
+    }
+}
+
+#[test]
+fn return_sends_the_change_request() {
+    let mut ui = opened("nori");
+    ui.click(drawer::REQUEST_KEY);
+    ui.type_text("Falta DELETE");
+    ui.press(Key::Enter);
+    assert_eq!(ui.sent().len(), 1);
+}
+
+#[test]
+fn escape_leaves_the_composer_first_and_keeps_the_draft() {
+    let mut ui = opened("nori");
+    ui.click(drawer::REQUEST_KEY);
+    ui.type_text("Falta DELETE");
+    ui.escape();
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert_eq!(ui.focused().as_deref(), Some(drawer::REQUEST_KEY));
+    ui.click(drawer::REQUEST_KEY);
+    assert_eq!(ui.state().panel.drafts["nori"].note.text, "Falta DELETE");
+    ui.click("request-cancel");
+    ui.escape();
+    assert_eq!(ui.state().nav.drawer, None);
+}
+
+#[test]
+fn the_thumbnail_opens_the_browser_and_escape_closes_it() {
+    let mut ui = Harness::new(|_| ());
+    ui.click(&list::browser_key("nico"));
+    assert_eq!(ui.state().nav.browser.as_deref(), Some("nico"));
+    assert_eq!(ui.state().nav.drawer, None);
+    assert!(ui.labels().contains("Nico está usando el browser"));
+    ui.escape();
+    assert_eq!(ui.state().nav.browser, None);
+    assert!(ui.sent().is_empty());
+}
+
+fn take() -> Command {
+    Command::Browser(BrowserCommand::TakeControl {
+        agent: "nico".into(),
+    })
+}
+
+fn release() -> Command {
+    Command::Browser(BrowserCommand::ReleaseControl {
+        agent: "nico".into(),
+    })
+}
+
+fn owner_controls(ui: &mut Harness) {
+    let mut session = ui.state().client.state().browser.sessions[0].clone();
+    session.controller = Controller::Owner;
+    ui.receive(&Event::Browser(BrowserEvent::SessionUpserted(session)));
+}
+
+#[test]
+fn the_control_button_follows_the_session() {
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    ui.click("browser-control");
+    assert_eq!(ui.sent(), [take()]);
+    assert!(ui.labels().contains("Take control"));
+    owner_controls(&mut ui);
+    assert!(ui.labels().contains("Tú tienes el control"));
+    ui.click("browser-control");
+    assert_eq!(ui.sent(), [release()]);
+    ui.click("browser-close");
+    assert_eq!(ui.sent(), [release()]);
+}
+
+#[test]
+fn closing_the_browser_returns_the_control_this_window_took() {
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    ui.click("browser-control");
+    ui.escape();
+    assert_eq!(ui.sent(), [take(), release()]);
+}
+
+#[test]
+fn closing_the_browser_leaves_control_held_on_another_device() {
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    owner_controls(&mut ui);
+    ui.escape();
+    assert!(ui.sent().is_empty());
+}
+
+#[test]
+fn only_the_owner_in_control_navigates() {
+    const BUTTONS: [&str; 3] = ["browser-back", "browser-forward", "browser-reload"];
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    for key in BUTTONS {
+        ui.click(key);
+    }
+    assert!(ui.sent().is_empty());
+    owner_controls(&mut ui);
+    for key in BUTTONS {
+        ui.click(key);
+    }
+    let sent = [Navigation::Back, Navigation::Forward, Navigation::Reload].map(|action| {
+        Command::Browser(BrowserCommand::Navigate {
+            agent: "nico".into(),
+            action,
+        })
+    });
+    assert_eq!(ui.sent(), sent);
+}
+
+#[test]
+fn a_closed_session_cannot_be_controlled() {
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    ui.receive(&Event::Browser(BrowserEvent::SessionClosed {
+        agent: "nico".into(),
+    }));
+    ui.click("browser-control");
+    assert!(ui.sent().is_empty());
+    assert!(ui.labels().contains("está cerrado"));
+}
+
+#[test]
+fn the_browser_covers_the_whole_window() {
+    let ui = Harness::new(scenes::browser_fullscreen);
+    let (x, y) = ui.0.find("browser-screen").unwrap();
+    assert_eq!((x, y), (WINDOW.0 / 2.0, WINDOW.1 / 2.0));
+}
+
+#[test]
+fn no_screen_names_the_protocol_behind_the_providers() {
+    for scene in [
+        scenes::filter_open,
+        scenes::filtered_active,
+        scenes::agent_pr_drawer,
+        scenes::agent_visual_drawer,
+        scenes::agent_gate_drawer,
+        scenes::agent_request_changes,
+        scenes::browser_fullscreen,
+    ] {
+        let labels = Harness::new(scene).labels().to_lowercase();
+        assert!(!labels.contains("acp"));
+    }
+}

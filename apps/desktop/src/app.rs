@@ -249,6 +249,7 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
     s.notify(format!("No se pudo completar: {}", failure.error), tx);
     settings::restore(s, &failure.command);
+    panel::restore(s, &failure.command);
     shell::restore(s, failure.command);
 }
 
