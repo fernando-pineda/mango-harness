@@ -172,7 +172,7 @@ async fn a_command_sent_again_runs_once() {
             replies.push((id, error));
         }
     }
-    let rejected = Some("not found: project shield".to_string());
+    let rejected = Some("no existe ese proyecto".to_string());
     assert_eq!(replies, [(1, None), (2, rejected.clone()), (3, None)]);
     drop(wire);
     daemon.stop().await.unwrap();
@@ -204,6 +204,22 @@ async fn a_silent_client_is_dropped() {
     daemon.stop().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_slow_upload_is_not_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let (_, mut state) = wire.snapshot().await;
+    let mut long = project("kinal-web");
+    long.instructions = "x".repeat(500);
+    let command = Command::Settings(settings::Command::UpsertProject(long));
+    let upload = ClientMsg::Command { id: 1, command };
+    wire.send_slowly(&upload, 12, Duration::from_secs(9)).await;
+    assert_eq!(wire.reply(&mut state).await, Some(1));
+    assert_eq!(project_ids(&state), ["kinal-web"]);
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_command_comes_back_to_its_sender() {
     let dir = tempfile::tempdir().unwrap();
@@ -219,7 +235,7 @@ async fn a_rejected_command_comes_back_to_its_sender() {
     }
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].command, command);
-    assert_eq!(failures[0].error, "not found: project ghost");
+    assert_eq!(failures[0].error, "no existe ese proyecto");
     daemon.stop().await.unwrap();
 }
 
@@ -290,6 +306,37 @@ async fn a_newer_phone_is_answered_not_dropped() {
     );
     wire.send_text("{").await;
     assert_eq!(wire.next().await, None);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_phone_keeps_the_fields_it_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let (_, mut state) = wire.snapshot().await;
+    let mut expected = state.settings.clone();
+    wire.command(1, add_project("kinal-web")).await;
+    for (id, kind, data) in [
+        (2, "upsert_project", r#"{"id":"kinal-web","name":"Kinal"}"#),
+        (3, "set_chief", r#"{"self_learning":{"enabled":false}}"#),
+        (4, "set_chief", r#"{"name":"Tony"}"#),
+    ] {
+        wire.send_text(&format!(
+            r#"{{"type":"command","id":{id},"command":{{"domain":"settings","command":{{"type":"{kind}","data":{data}}}}}}}"#
+        ))
+        .await;
+    }
+    for id in 1..=4 {
+        assert_eq!(wire.reply(&mut state).await, Some(id));
+    }
+    expected.projects = vec![settings::Project {
+        name: "Kinal".into(),
+        ..project("kinal-web")
+    }];
+    expected.chief.name = "Tony".into();
+    expected.chief.self_learning.enabled = false;
+    assert_eq!(state.settings, expected);
     daemon.stop().await.unwrap();
 }
 

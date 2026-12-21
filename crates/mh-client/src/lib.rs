@@ -1,5 +1,7 @@
 mod config;
 mod link;
+mod outbox;
+pub mod update;
 
 use std::io::Read;
 use std::sync::Arc;
@@ -10,6 +12,7 @@ use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
+use outbox::{Outbox, Shelf, waits_forever};
 
 const OFFLINE_PAIRING_LINK: &str = "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b5a69788796a5b4c3d2e1f00f";
 
@@ -53,6 +56,7 @@ enum Backend {
         outgoing: UnboundedSender<ClientMsg>,
         updates: mpsc::Receiver<Update>,
         next_id: u64,
+        shelf: Shelf,
     },
 }
 
@@ -60,6 +64,7 @@ pub struct Client {
     state: WorkspaceState,
     confirmed: Option<Box<WorkspaceState>>,
     pending: Vec<(u64, Event)>,
+    queued: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
     failures: Vec<Failure>,
@@ -76,16 +81,22 @@ impl Client {
         let endpoint = config.endpoint.clone();
         let (outgoing, inbox) = tokio::sync::mpsc::unbounded_channel();
         let (outlet, updates) = mpsc::channel();
-        link::spawn(config, inbox, link::Outlet::new(outlet, waker));
-        Self::new(
+        let outbox = open_outbox(&config);
+        let mut client = Self::new(
             WorkspaceState::default(),
             Backend::Online {
                 endpoint,
                 outgoing,
                 updates,
-                next_id: 1,
+                next_id: outbox.next_id,
+                shelf: outbox.shelf.clone(),
             },
-        )
+        );
+        for (id, saved) in &outbox.saved {
+            client.expect(*id, &saved.command);
+        }
+        link::spawn(config, outbox, inbox, link::Outlet::new(outlet, waker));
+        client
     }
 
     fn new(state: WorkspaceState, backend: Backend) -> Self {
@@ -93,6 +104,7 @@ impl Client {
             state,
             confirmed: None,
             pending: Vec::new(),
+            queued: Vec::new(),
             revision: 0,
             online: false,
             failures: Vec::new(),
@@ -135,12 +147,15 @@ impl Client {
             .endpoint()
             .map(|endpoint| (endpoint.url(path), endpoint.token.clone()));
         move |max_bytes| {
-            let (url, token) = request.context("an offline client has no daemon to ask")?;
+            let (url, token) = request.context("no hay un daemon al que pedirle el archivo")?;
             let mut bytes = Vec::new();
             mh_update::http::get(&url, Some(&token))?
                 .take(max_bytes as u64 + 1)
                 .read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= max_bytes, "{url} is over {max_bytes} bytes");
+            ensure!(
+                bytes.len() <= max_bytes,
+                "el archivo supera {max_bytes} bytes"
+            );
             Ok(bytes)
         }
     }
@@ -155,18 +170,22 @@ impl Client {
                 sent.push(command);
             }
             Backend::Online {
-                outgoing, next_id, ..
+                outgoing,
+                next_id,
+                shelf,
+                ..
             } => {
                 let id = *next_id;
                 *next_id += 1;
-                if let Some(event) = expected_event(&command) {
-                    self.confirmed
-                        .get_or_insert_with(|| Box::new(self.state.clone()));
-                    self.state.apply(&event);
-                    self.pending.push((id, event));
-                    self.revision += 1;
-                }
-                transmit(outgoing, ClientMsg::Command { id, command });
+                shelf.keep(id, &command);
+                transmit(
+                    outgoing,
+                    ClientMsg::Command {
+                        id,
+                        command: command.clone(),
+                    },
+                );
+                self.revision += u64::from(self.expect(id, &command));
             }
         }
     }
@@ -230,6 +249,10 @@ impl Client {
         events
     }
 
+    pub fn queued(&self) -> impl Iterator<Item = &Command> {
+        self.queued.iter().map(|(_, command)| command)
+    }
+
     pub fn take_failures(&mut self) -> Vec<Failure> {
         std::mem::take(&mut self.failures)
     }
@@ -238,8 +261,24 @@ impl Client {
         self.confirmed.as_deref_mut().unwrap_or(&mut self.state)
     }
 
+    fn expect(&mut self, id: u64, command: &Command) -> bool {
+        let is_queued = waits_forever(command);
+        if is_queued {
+            self.queued.push((id, command.clone()));
+        }
+        if let Some(event) = expected_event(command) {
+            self.confirmed
+                .get_or_insert_with(|| Box::new(self.state.clone()));
+            self.state.apply(&event);
+            self.pending.push((id, event));
+            return true;
+        }
+        is_queued
+    }
+
     fn settle(&mut self, id: u64) {
         self.pending.retain(|(pending, _)| *pending != id);
+        self.queued.retain(|(queued, _)| *queued != id);
     }
 
     fn rebuild(&mut self) {
@@ -254,6 +293,16 @@ impl Client {
             }
         }
     }
+}
+
+fn open_outbox(config: &Config) -> Outbox {
+    let Some(folder) = &config.outbox else {
+        return Outbox::in_memory();
+    };
+    Outbox::open(folder).unwrap_or_else(|error| {
+        tracing::error!(%error, "cannot open the outbox, messages only wait in memory");
+        Outbox::in_memory()
+    })
 }
 
 fn transmit(outgoing: &UnboundedSender<ClientMsg>, message: ClientMsg) {

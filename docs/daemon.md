@@ -23,10 +23,17 @@ snapshot.
 bind = ["127.0.0.1:4870", "100.64.0.7:4870"]   # add the tailnet address to reach it from other devices
 public_url = "https://mango.example.ts.net"     # what pairing links point to, only needed behind a proxy
 data_dir = "/home/me/.local/share/mango-harness"
+
+[update]                                        # without this section the daemon never updates
+feed = "/srv/mango-feed"                        # a folder, or an https address
+key = "<public key>"                            # default: the key the build was compiled with
+every_minutes = 15
 ```
 
-Clients read `~/.config/mango-harness/client.toml` (`url = "http://100.64.0.7:4870"`) and the
-token file. `MANGO_HARNESS_URL` and `MANGO_HARNESS_TOKEN` override them.
+Clients read `~/.config/mango-harness/client.toml` (`url = "http://100.64.0.7:4870"`, and
+`update_key` if the build has no key of its own) and the token file. The desktop only speaks http:
+use the daemon's own address, not an https proxy. `MANGO_HARNESS_URL` and `MANGO_HARNESS_TOKEN`
+override them.
 
 ## Auth
 
@@ -61,6 +68,7 @@ token answers `401` from then on.
 |---|---|
 | `GET /v1/ws` | Sync socket |
 | `POST /v1/pair` | Trades a pairing code for a device token |
+| `GET /v1/update/...` | The signed release this daemon runs, for its clients |
 | `/v1/...` | Whatever each `Domain::routes` adds |
 
 ## Sync socket
@@ -91,10 +99,21 @@ the command is not run again.
    with `Hub::presence()`, which lists every connection with its `client_id`, kind, paired `device`
    and `active`.
 
+The `error` of a `Reply` and the body of a refused `/v1/pair` are shown to the owner as they are, so
+they are in Spanish and never repeat what the command said: no message, id, URL or code. Reasons that
+follow "No se pudo completar:" start in lower case. Logs stay in English.
+
 A phone can be newer than the daemon. A request the daemon does not know gets `Reply { id, error }`,
 and an unknown message without `id` is ignored. Only invalid JSON closes the socket.
 
-The daemon pings every 10 seconds and drops a client that stays silent for 30.
+A command that replaces a whole settings struct (`set_general`, `set_chief`, `set_rules`,
+`set_provider`, `set_browser`, `upsert_project`) can leave fields out, and the daemon keeps their
+stored values. So an older phone never resets a field it does not know, and a new field needs no
+protocol bump. Objects merge field by field, arrays are replaced and an explicit `null` counts as
+sent. An `upsert_project` with a new id takes defaults.
+
+The daemon pings every 10 seconds and drops a client after 30 seconds without a single byte, so a
+long upload counts as activity. A message can have up to 64 MiB.
 
 `build` is `mh_protocol::envelope::BUILD`: the `MH_BUILD` variable at compile time, or
 `<version>-dev` without it.
@@ -106,18 +125,81 @@ let client = Client::connect(Config::load(ClientKind::Desktop)?, waker); // Rune
 client.poll();      // applies what arrived, returns the daemon's new events
 client.revision();  // grows when state, link or failures changed, snapshots included
 client.send(command);
-client.take_failures(); // commands the daemon rejected, with the reason
+client.take_failures(); // commands that were rejected or never delivered, with the reason
+client.queued();    // chat messages the daemon has not answered yet
 client.fetcher("/v1/journeys/a/1.png"); // closure for a loader thread, takes the byte limit
 client.set_active(true); // on focus, false on blur; the client repeats it after a reconnect
 client.endpoint();  // URL and token, `endpoint.ws(path)` for the browser stream
 ```
 
 A settings command shows in `state()` at once. The daemon's event confirms it, and a rejection puts
-the daemon's value back. Commands sent while offline, or whose reply was lost, go out again on the
-next connection and still run once.
+the daemon's value back. A command whose reply was lost goes out again on the next connection and
+still runs once.
+
+- Chat messages, typed or recorded, are on disk in `outbox/` when `send` returns. They wait for the
+  link as long as needed, in order, also across restarts of the program.
+- Every other command waits at most 30 seconds for the link and then comes back as a failure. The
+  time the computer sleeps counts, so an old approval is never sent the next morning.
+- A command also comes back as a failure if it is over 64 MiB, or if the link drops 5 times while it
+  is the oldest one without an answer, so it never blocks the ones behind it.
+- `outbox/client.json` keeps the `client_id` and reserves the ids of each run before using them, so a
+  restarted client never repeats an id.
+
+Only the desktop has an outbox on disk. Two windows open at once share it, and the daemon runs each
+message once, but `Hub::presence()` only lists the window that connected last.
 
 `Client::offline(state)` has no daemon: it applies settings and connectors commands to its own state
 and `sent()` returns everything it was given.
+
+## Updates
+
+Daemon, desktop, `mh`, `voxl` and `mcpjungle` ship as one signed release, and nobody is asked or
+told. A feed is a folder with `bundle.json` (a manifest and its ed25519 signature) and one file per
+content hash.
+
+1. The daemon reads the feed every `every_minutes`. It ignores a manifest with a bad signature and
+   any release that is not newer than its own.
+2. It downloads the files of every platform, because it serves them to the desktops, checks each hash
+   and links the ones for its own platform into `releases/<build>/bin`.
+3. It runs `mango-harnessd check` from the new release, which has to read the current config and data
+   and print its build. If that fails, the build is refused and the running one stays.
+4. It waits until the Chief, every agent and self-learning are idle.
+5. It points `current` at the new release with one atomic rename, stops as it does on SIGTERM, and
+   starts the new binary in the same process, so the service manager sees no exit.
+6. The new release is on trial for its first 60 seconds. If it ends 3 times without reaching them, the
+   next start points `current` back at `previous`, and that release number is never installed again.
+   Once the trial is over, releases older than `previous` are deleted.
+
+A desktop of another build gets `UpdateRequired` before it syncs. It downloads `bin/<its own name>`
+from `/v1/update`, verifies the signature with its own key, replaces its file, saves what it still
+had to send and starts again. A desktop that was started from `current/bin` just starts again from
+there. If it still has another build after that, it does not try the same release twice. A draft in
+the composer is not saved, the desktop has to keep it.
+
+To change the signing key, set the new `key` and `update_key` first, then publish.
+
+```sh
+mango-harnessd check     # reads the config and the data, prints the build
+mango-harnessd install   # installs the newest release of the feed and prints its path
+```
+
+### Publish a release
+
+```sh
+cargo run -p mh-update --bin mh-bundle -- keygen ~/keys/mango-update      # once, prints the public key
+packaging/stage.sh 0.2.0 <public key> stage/linux-x86_64 path/to/voxl     # also fetches mcpjungle
+cargo run -p mh-update --bin mh-bundle -- write ~/keys/mango-update 0.2.0 feed linux-x86_64=stage/linux-x86_64
+```
+
+Run `stage.sh` on each platform and pass every folder to one `mh-bundle write`. Never put the
+signing key in the repository.
+
+### Install as a service
+
+`packaging/install.sh <mango-harnessd> <feed>` writes the `[update]` section, installs the newest
+release and starts it as a systemd user unit on Linux or a launchd agent on macOS. It stops if the
+config already names another feed. On Linux, run
+`loginctl enable-linger` once to keep it running without a session.
 
 ## Data
 
@@ -126,6 +208,8 @@ and `sent()` returns everything it was given.
 | File | Content |
 |---|---|
 | `workspace.sqlite3` | `events` (the log), `snapshot` (the state every 500 events and on stop), `commands` (outcomes by client), `device_tokens` (hashes) |
+| `releases/<build>/`, `current`, `previous` | Installed releases, and links to the active one and the one before it |
+| `outbox/` | On a computer with the desktop: messages waiting for the daemon, mode 0600 |
 | `daemon.lock` | Held while a daemon runs, a second one refuses to start |
 
 The log keeps the last 10,000 events. An event is written to SQLite before any client sees it. If

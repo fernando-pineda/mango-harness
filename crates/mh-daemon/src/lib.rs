@@ -3,30 +3,36 @@ mod config;
 mod domains;
 mod hub;
 mod pairing;
+mod partial;
 mod sockets;
 mod sync;
+mod update;
 
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
-use axum::Router;
 use axum::routing::get;
+use axum::{Extension, Router};
 use mh_core::{Ctx, Hub};
 use mh_protocol::{Event, settings};
 use mh_store::{Store, StoreError, Update};
+use mh_update::Releases;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tower_http::services::ServeDir;
 
 use auth::Caller;
 pub use config::Config;
 use domains::Domains;
 use hub::DaemonHub;
 use sockets::{Connection, CuttableListener, DeviceSockets};
+pub use update::{UpdateConfig, Updater};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -43,6 +49,7 @@ pub(crate) struct App {
     stop: CancellationToken,
     tasks: TaskTracker,
     settled: Notify,
+    settings_turn: Mutex<()>,
 }
 
 impl App {
@@ -58,7 +65,13 @@ pub struct Daemon {
     addrs: Vec<SocketAddr>,
     hub: Arc<dyn Hub>,
     stop: CancellationToken,
-    done: JoinHandle<anyhow::Result<()>>,
+    done: JoinHandle<anyhow::Result<Exit>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Stopped,
+    Restart(PathBuf),
 }
 
 impl Daemon {
@@ -78,6 +91,10 @@ impl Daemon {
             .map(TcpListener::local_addr)
             .collect::<Result<_, _>>()?;
         let hub = Arc::new(DaemonHub::new(store.clone()));
+        let updater = config
+            .update
+            .map(|update| Updater::new(update, &config.data_dir, &config.build));
+        let feed = Releases::new(config.data_dir.clone()).feed_dir(&config.build);
 
         let ctx = Ctx {
             data_dir: config.data_dir,
@@ -91,15 +108,16 @@ impl Daemon {
             sockets: DeviceSockets::default(),
             public_url: config.public_url,
             addrs: addrs.clone(),
-            domains: Domains::new(&ctx, config.connectors),
+            domains: Domains::new(&ctx, config.connectors, config.runtime),
             token: config.token,
             build: config.build,
             stop: stop.clone(),
             tasks: TaskTracker::new(),
             settled: Notify::new(),
+            settings_turn: Mutex::default(),
         });
-        let router = router(&app);
-        let done = tokio::spawn(async move { run(&app, listeners, router).await });
+        let router = router(&app, &feed);
+        let done = tokio::spawn(async move { run(&app, listeners, router, updater).await });
         Ok(Self {
             addrs,
             hub,
@@ -124,20 +142,21 @@ impl Daemon {
         self.stop.clone()
     }
 
-    pub async fn wait(self) -> anyhow::Result<()> {
+    pub async fn wait(self) -> anyhow::Result<Exit> {
         self.done.await?
     }
 
     pub async fn stop(self) -> anyhow::Result<()> {
         self.stop.cancel();
-        self.wait().await
+        self.wait().await.map(drop)
     }
 }
 
-fn router(app: &Arc<App>) -> Router {
+fn router(app: &Arc<App>, feed: &Path) -> Router {
     Router::new()
         .route("/v1/ws", get(sync::upgrade))
         .with_state(app.clone())
+        .nest_service("/v1/update", ServeDir::new(feed))
         .merge(app.domains.routes())
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -148,9 +167,15 @@ fn router(app: &Arc<App>) -> Router {
                 .route("/v1/pair", pairing::route())
                 .with_state(app.clone()),
         )
+        .layer(Extension(app.tasks.token()))
 }
 
-async fn run(app: &Arc<App>, listeners: Vec<TcpListener>, router: Router) -> anyhow::Result<()> {
+async fn run(
+    app: &Arc<App>,
+    listeners: Vec<TcpListener>,
+    router: Router,
+    updater: Option<Updater>,
+) -> anyhow::Result<Exit> {
     let servers = TaskTracker::new();
     for listener in listeners {
         let router = router.clone();
@@ -161,6 +186,7 @@ async fn run(app: &Arc<App>, listeners: Vec<TcpListener>, router: Router) -> any
         .with_graceful_shutdown(app.stop.clone().cancelled_owned());
         servers.spawn(async move { server.await });
     }
+    drop(router);
     servers.close();
     let starting = tokio::spawn({
         let app = app.clone();
@@ -173,8 +199,16 @@ async fn run(app: &Arc<App>, listeners: Vec<TcpListener>, router: Router) -> any
         async move { cut_revoked_devices(&app).await }
     });
 
+    let updated = async {
+        match &updater {
+            Some(updater) => updater.run(&app.store).await,
+            None => std::future::pending().await,
+        }
+    };
+
     let result = tokio::select! {
-        () = app.stop.cancelled() => Ok(()),
+        () = app.stop.cancelled() => Ok(Exit::Stopped),
+        exe = updated => exe.map(Exit::Restart),
         reason = app.store.failed() => Err(anyhow!("cannot persist the workspace: {reason}")),
         Some(ended) = revocations.join_next() => {
             Err(anyhow!("cannot watch for revoked devices: {ended:?}"))
@@ -191,9 +225,9 @@ async fn run(app: &Arc<App>, listeners: Vec<TcpListener>, router: Router) -> any
     .await;
     within("stopping domains", app.domains.stop()).await;
     revocations.shutdown().await;
-    result?;
+    let exit = result?;
     app.store.checkpoint()?;
-    Ok(())
+    Ok(exit)
 }
 
 async fn cut_revoked_devices(app: &App) -> StoreError {

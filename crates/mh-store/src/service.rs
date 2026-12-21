@@ -16,56 +16,65 @@ impl Service {
         use settings::Command;
         match command {
             Command::SetGeneral(general) => {
-                required("language", &general.language)?;
-                ensure(general.auto_update, "auto_update is always on")?;
-                ensure(general.unified_sync, "unified_sync is always on")
+                required("el idioma", &general.language)?;
+                ensure(
+                    general.auto_update,
+                    "las actualizaciones automáticas siempre están activas",
+                )?;
+                ensure(
+                    general.unified_sync,
+                    "la sincronización entre dispositivos siempre está activa",
+                )
             }
             Command::SetChief(chief) => {
-                required("name", &chief.name)?;
-                required("provider", &chief.provider)?;
-                required("avatar.expression", &chief.avatar.expression)?;
-                required("avatar.shape", &chief.avatar.shape)?;
-                required("avatar.color", &chief.avatar.color)?;
+                required("el nombre", &chief.name)?;
+                required("el proveedor", &chief.provider)?;
+                required("la expresión del avatar", &chief.avatar.expression)?;
+                required("la forma del avatar", &chief.avatar.shape)?;
+                required("el color del avatar", &chief.avatar.color)?;
                 if chief.self_learning.enabled {
-                    required("self_learning.provider", &chief.self_learning.provider)?;
-                    required("self_learning.model", &chief.self_learning.model)?;
+                    required(
+                        "el proveedor del autoaprendizaje",
+                        &chief.self_learning.provider,
+                    )?;
+                    required("el modelo del autoaprendizaje", &chief.self_learning.model)?;
                 }
                 Ok(())
             }
             Command::UpsertProject(project) => {
                 ensure(
                     is_folder_tag(&project.id),
-                    "project id must use letters, digits, '-', '_' or '.'",
+                    "la etiqueta del proyecto solo admite letras sin acento, números, guiones y puntos",
                 )?;
-                required("name", &project.name)?;
+                required("el nombre del proyecto", &project.name)?;
                 ensure(
                     project.path.starts_with('/') || project.path.starts_with("~/"),
-                    "project path must be absolute or start with ~/",
+                    "la ruta del proyecto debe ser absoluta o empezar con ~/",
                 )
             }
             Command::RemoveProject { id } => {
                 let projects = self.ctx.hub.snapshot().settings.projects;
-                exists(projects.iter().any(|p| &p.id == id), "project", id)
+                exists(projects.iter().any(|p| &p.id == id), "ese proyecto")
             }
             Command::RevokeDevice { id } => {
                 let devices = self.ctx.hub.snapshot().settings.devices;
-                exists(devices.iter().any(|d| &d.id == id), "device", id)
+                exists(devices.iter().any(|d| &d.id == id), "ese dispositivo")
             }
             Command::SetRules(rules) => {
                 if rules.skill_enabled {
-                    required("skill_path", &rules.skill_path)?;
+                    required("la ruta de la skill", &rules.skill_path)?;
                 }
                 ensure(
                     COMPACT_THRESHOLD.contains(&rules.compact_threshold_pct),
-                    "compact_threshold_pct must be between 70 and 90",
+                    "el umbral para compactar debe estar entre 70 y 90 %",
                 )
             }
-            Command::SetProvider(provider) => required("id", &provider.id),
+            Command::SetProvider(provider) => required("el proveedor", &provider.id),
             Command::SetBrowser(browser) => {
                 let url = &browser.home_url;
                 ensure(
                     url.is_empty() || url.starts_with("https://") || url.starts_with("http://"),
-                    "home_url must be an http or https address",
+                    "la página de inicio debe ser una dirección http o https",
                 )
             }
         }
@@ -92,16 +101,16 @@ fn ensure(valid: bool, message: &str) -> Result<(), DomainError> {
     }
 }
 
-fn exists(found: bool, kind: &str, id: &str) -> Result<(), DomainError> {
+fn exists(found: bool, what: &str) -> Result<(), DomainError> {
     if found {
         Ok(())
     } else {
-        Err(DomainError::NotFound(format!("{kind} {id}")))
+        Err(DomainError::NotFound(what.into()))
     }
 }
 
-fn required(field: &str, value: &str) -> Result<(), DomainError> {
-    ensure(!value.trim().is_empty(), &format!("{field} is required"))
+fn required(what: &str, value: &str) -> Result<(), DomainError> {
+    ensure(!value.trim().is_empty(), &format!("falta {what}"))
 }
 
 fn is_folder_tag(id: &str) -> bool {
