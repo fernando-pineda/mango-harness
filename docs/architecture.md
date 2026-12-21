@@ -56,15 +56,29 @@ mobile, CLI) sees the same state.
    Never name the automation library in the UI and never claim anti-bot evasion.
 5. Connectors: one global self-hosted MCPJungle endpoint for the Chief and every agent, with
    per-tool access control. Slack exposes `slack_send_message_draft` only; `slack_send_message`
-   and `slack_schedule_message` are blocked in the gateway.
+   and `slack_schedule_message` are blocked in the gateway. Every server is added the same way, with
+   a URL or a command and optional credentials typed in Settings. Catalog rows are data only: no
+   code path for one vendor, except the Slack policy.
 6. Chief self-learning: a configurable lightweight provider/model reviews each finished task in
    the background and enriches `Memorias` and `Wiki` without blocking the chat.
-7. UI: no `ACP`/`ACPs`/`acp:` text anywhere visible (say `Proveedor`/`Proveedores`); no nested
+7. UI: no `ACP`/`ACPs`/`acp:` text anywhere visible (say `Provider`/`Proveedor`); no nested
    bordered cards (borders only on real controls and floating containers); no results, diffs,
    screenshots or waiting inside the chat stream; title `Mango Harness` with no extra tag.
 8. Push notifications are communication only: the daemon sends them through `mh-push`, never for
    app updates, and never to a device the owner is already using.
 9. Never send Slack messages by any means. Drafts only (`slack_send_message_draft`).
+
+## Language
+
+- English and Spanish. English is the default for new installs and the fallback for an unknown code.
+- `settings.general.language` (`en`, `es`) is the only source. It is synced, so every device and the
+  daemon use the same language, and a change applies at once without a restart.
+- `crates/mh-i18n` holds `Lang` and `Text { en, es }`. Each area keeps its own texts, both languages
+  side by side, so a missing translation does not compile. The iPhone app uses a String Catalog.
+- What the workspace state stores is neutral (ids and enums) and each client translates it. What the
+  daemon writes for the owner once, such as an error, uses the current language.
+- Text that only agents read (`mh` output, the skill, prompts) and logs are English only. What the
+  owner or an agent wrote is never translated.
 
 ## Endpoints (daemon, default `127.0.0.1:4870`, tailnet bind configurable)
 
