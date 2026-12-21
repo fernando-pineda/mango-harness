@@ -81,5 +81,10 @@ Clients authenticate with `Authorization: Bearer`, or `?token=` on WebSockets. T
 CLI use the owner's token from `~/.config/mango-harness/token`; each paired phone has its own token,
 which the owner revokes from Settings. Data lives in `~/.local/share/mango-harness/`.
 
+Each provider session gets its own token (`Hub::issue_agent_token`), so the daemon knows whether the
+owner or an agent sent a command (`mh_core::Sender`, `Domain::handle_from`). Only the owner, or the
+Chief on the owner's word, decides a gate. Agents cannot change settings, connectors or devices. This
+gives every command a name; it is not a wall against a hostile process of the same user.
+
 An iPhone can run an older build than the daemon, so a command that replaces a whole struct keeps
 the stored value of any field the client did not send.

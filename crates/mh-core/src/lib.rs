@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mh_protocol::envelope::ClientKind;
-use mh_protocol::{Event, UnixMs, WorkspaceState};
+use mh_protocol::{AgentId, Event, UnixMs, WorkspaceState};
 use tokio::sync::broadcast;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -28,6 +28,12 @@ pub struct Presence {
     pub active: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sender {
+    Owner,
+    Agent(AgentId),
+}
+
 pub trait Hub: Send + Sync + 'static {
     fn emit(&self, event: Event);
     fn snapshot(&self) -> WorkspaceState;
@@ -36,6 +42,12 @@ pub trait Hub: Send + Sync + 'static {
     fn presence(&self) -> Vec<Presence> {
         Vec::new()
     }
+
+    fn issue_agent_token(&self, _agent: &str) -> Option<String> {
+        None
+    }
+
+    fn revoke_agent_token(&self, _agent: &str) {}
 }
 
 #[derive(Clone)]
@@ -48,6 +60,14 @@ pub trait Domain: Send + Sync + 'static {
     type Command: Send + 'static;
 
     fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>>;
+
+    fn handle_from(
+        &self,
+        _sender: Sender,
+        command: Self::Command,
+    ) -> BoxFuture<'_, Result<(), DomainError>> {
+        self.handle(command)
+    }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async { Ok(()) })
