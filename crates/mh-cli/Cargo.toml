@@ -1,0 +1,16 @@
+[package]
+name = "mh-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mh"
+path = "src/main.rs"
+
+[dependencies]
+mh-protocol.workspace = true
+
+[lints]
+workspace = true

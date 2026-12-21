@@ -1,0 +1,135 @@
+use serde::{Deserialize, Serialize};
+
+use crate::ProjectId;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct General {
+    pub theme: Theme,
+    pub auto_update: bool,
+    pub unified_sync: bool,
+    pub language: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Avatar {
+    pub expression: String,
+    pub shape: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfLearning {
+    pub enabled: bool,
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chief {
+    pub name: String,
+    pub avatar: Avatar,
+    pub provider: String,
+    pub instructions: String,
+    pub self_learning: SelfLearning,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: ProjectId,
+    pub name: String,
+    pub path: String,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rules {
+    pub text: String,
+    pub skill_path: String,
+    pub skill_enabled: bool,
+    pub auto_compact: bool,
+    pub compact_threshold_pct: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub enabled: bool,
+    pub command: String,
+    pub default_model: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSettings {
+    pub shared_profile: bool,
+    pub home_url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub action: String,
+    pub keys: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub general: General,
+    pub chief: Chief,
+    pub projects: Vec<Project>,
+    pub rules: Rules,
+    pub providers: Vec<ProviderConfig>,
+    pub browser: BrowserSettings,
+    pub shortcuts: Vec<Shortcut>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Command {
+    SetGeneral(General),
+    SetChief(Chief),
+    UpsertProject(Project),
+    RemoveProject { id: ProjectId },
+    SetRules(Rules),
+    SetProvider(ProviderConfig),
+    SetBrowser(BrowserSettings),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    General(General),
+    Chief(Chief),
+    ProjectUpserted(Project),
+    ProjectRemoved { id: ProjectId },
+    Rules(Rules),
+    Provider(ProviderConfig),
+    Browser(BrowserSettings),
+}
+
+impl State {
+    pub fn apply(&mut self, event: &Event) {
+        match event {
+            Event::General(g) => self.general = g.clone(),
+            Event::Chief(c) => self.chief = c.clone(),
+            Event::ProjectUpserted(p) => match self.projects.iter_mut().find(|x| x.id == p.id) {
+                Some(x) => *x = p.clone(),
+                None => self.projects.push(p.clone()),
+            },
+            Event::ProjectRemoved { id } => self.projects.retain(|p| &p.id != id),
+            Event::Rules(r) => self.rules = r.clone(),
+            Event::Provider(p) => match self.providers.iter_mut().find(|x| x.id == p.id) {
+                Some(x) => *x = p.clone(),
+                None => self.providers.push(p.clone()),
+            },
+            Event::Browser(b) => self.browser = b.clone(),
+        }
+    }
+}

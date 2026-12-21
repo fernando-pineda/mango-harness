@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+mh-protocol = { path = "crates/mh-protocol" }
+mh-core = { path = "crates/mh-core" }
+mh-store = { path = "crates/mh-store" }
+mh-update = { path = "crates/mh-update" }
+mh-client = { path = "crates/mh-client" }
+mh-runtime = { path = "crates/mh-runtime" }
+mh-curator = { path = "crates/mh-curator" }
+mh-connectors = { path = "crates/mh-connectors" }
+mh-browser = { path = "crates/mh-browser" }
+mh-h264 = { path = "crates/mh-h264" }
+mh-journeys = { path = "crates/mh-journeys" }
+mh-fixtures = { path = "crates/mh-fixtures" }
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "io-util", "fs", "signal"] }
+tracing = "0.1"
+rune = { git = "https://github.com/anomalyco/rune", rev = "fa9c7738f6e4844d30467aeab95df7c753ef31d2" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

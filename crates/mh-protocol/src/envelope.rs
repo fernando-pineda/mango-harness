@@ -1,0 +1,79 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    agents, browser, chat, connectors, journeys, learning, providers, settings,
+    state::WorkspaceState,
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "domain", content = "command", rename_all = "snake_case")]
+pub enum Command {
+    Chat(chat::Command),
+    Agents(agents::Command),
+    Providers(providers::Command),
+    Learning(learning::Command),
+    Connectors(connectors::Command),
+    Browser(browser::Command),
+    Settings(settings::Command),
+    Journeys(journeys::Command),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "domain", content = "event", rename_all = "snake_case")]
+pub enum Event {
+    Chat(chat::Event),
+    Agents(agents::Event),
+    Providers(providers::Event),
+    Learning(learning::Event),
+    Connectors(connectors::Event),
+    Browser(browser::Event),
+    Settings(settings::Event),
+    Journeys(journeys::Event),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Desktop,
+    Mobile,
+    Cli,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Hello {
+        protocol: u32,
+        build: String,
+        client: ClientKind,
+        last_seq: Option<u64>,
+    },
+    Command {
+        id: u64,
+        command: Command,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Welcome {
+        protocol: u32,
+        build: String,
+    },
+    UpdateRequired {
+        build: String,
+    },
+    Snapshot {
+        seq: u64,
+        state: Box<WorkspaceState>,
+    },
+    Event {
+        seq: u64,
+        event: Event,
+    },
+    Reply {
+        id: u64,
+        error: Option<String>,
+    },
+}

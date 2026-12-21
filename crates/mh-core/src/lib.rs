@@ -1,0 +1,45 @@
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use mh_protocol::{Event, WorkspaceState};
+use tokio::sync::broadcast;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DomainError {
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("invalid: {0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Internal(String),
+}
+
+pub trait Hub: Send + Sync + 'static {
+    fn emit(&self, event: Event);
+    fn snapshot(&self) -> WorkspaceState;
+    fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>>;
+}
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub data_dir: PathBuf,
+    pub hub: Arc<dyn Hub>,
+}
+
+pub trait Domain: Send + Sync + 'static {
+    type Command: Send + 'static;
+
+    fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>>;
+
+    fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn routes(&self) -> axum::Router {
+        axum::Router::new()
+    }
+}

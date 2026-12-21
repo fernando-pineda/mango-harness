@@ -1,0 +1,77 @@
+# Mango Harness architecture
+
+Mango Harness is a single workspace where the owner talks to one main agent (the Chief) and the
+Chief routes work to deployed agents per project folder (`#folder`). Every device (desktop,
+mobile, CLI) sees the same state.
+
+## Processes
+
+| Process | Crate / app | Role |
+|---|---|---|
+| `mango-harnessd` | `crates/mh-daemon` | Thin daemon: communication and session persistence only |
+| `mango-harness` | `apps/desktop` | Native desktop client (Rune, Rust + wgpu + Taffy) |
+| mobile companion | `apps/mobile` | Installable web app (PWA) served by the daemon |
+| `mh` | `crates/mh-cli` | CLI the Chief skill uses to dispatch and report |
+| `voxl` | bundled child of the daemon | Browser display streaming (H.264 over one WebSocket) |
+| `mcpjungle` | bundled child of the daemon | Global MCP gateway shared by the Chief and every agent |
+
+## State and sync
+
+- One event-sourced workspace state (`mh_protocol::WorkspaceState`), persisted by the daemon in
+  SQLite. Clients get a `Snapshot` then ordered `Event { seq }` deltas over one WebSocket and
+  apply them with the same reducers (`WorkspaceState::apply`). Reconnects resume from `last_seq`.
+- No machine separation: devices are clients of one workspace, never namespaces.
+- Commands from clients are `Command { id, command }`; the daemon routes each domain command to
+  its `mh_core::Domain` service, and services emit events through `mh_core::Hub`.
+
+## Domains
+
+| Domain | Protocol module | Service crate |
+|---|---|---|
+| chat, agents, providers | `chat.rs`, `agents.rs`, `providers.rs` | `mh-runtime` |
+| learning (Autoaprendizaje) | `learning.rs` | `mh-curator` |
+| connectors (MCPJungle) | `connectors.rs` | `mh-connectors` |
+| browser (voxl) | `browser.rs` | `mh-browser` |
+| settings | `settings.rs` | `mh-store` |
+| journeys | `journeys.rs` | `mh-journeys` |
+
+## Invariants
+
+1. The daemon only communicates and persists sessions. It never modifies a provider's harness,
+   never injects prompts or hooks, and ships nothing like `mango-tools`. The only context passed
+   to the Chief is what the owner writes in Settings > `Reglas y skill` (rules + one skill) and
+   the Chief and project instructions.
+2. Providers run through their own CLIs over the Agent Client Protocol; sessions persist and
+   resume. Auto-compaction (Settings > Reglas y skill, 70-90 %, default 80 %) is preserved from
+   Mango ADE.
+3. Silent lockstep auto-update: client, daemon and bundled `voxl` (and `mcpjungle`) update
+   together from one signed bundle, with zero notifications and no version mismatch. A client
+   whose build differs from the daemon's is updated before it may sync.
+4. Browser: `voxl` streams each active agent display; native H.264 decode into a wgpu texture on
+   desktop, WebCodecs on mobile. `Take control` is gated in the daemon's WebSocket proxy (input
+   frames dropped unless the owner holds control). One shared persistent browser profile.
+   Never name the automation library in the UI and never claim anti-bot evasion.
+5. Connectors: one global self-hosted MCPJungle endpoint for the Chief and every agent, with
+   per-tool access control. Slack exposes `slack_send_message_draft` only; `slack_send_message`
+   and `slack_schedule_message` are blocked in the gateway.
+6. Chief self-learning: a configurable lightweight provider/model reviews each finished task in
+   the background and enriches `Memorias` and `Wiki` without blocking the chat.
+7. UI: no `ACP`/`ACPs`/`acp:` text anywhere visible (say `Proveedor`/`Proveedores`); no nested
+   bordered cards (borders only on real controls and floating containers); no results, diffs,
+   screenshots or waiting inside the chat stream; title `Mango Harness` with no extra tag.
+8. Never send Slack messages by any means. Drafts only (`slack_send_message_draft`).
+
+## Endpoints (daemon, default `127.0.0.1:4870`, tailnet bind configurable)
+
+| Path | Owner | Purpose |
+|---|---|---|
+| `GET /v1/ws` | daemon | Sync socket: `ClientMsg`/`ServerMsg` as JSON text frames |
+| `GET /v1/browser/{agent}/stream` | browser | WebSocket proxy to that agent's `voxl` (input gated by `Take control`) |
+| `GET /v1/browser/{agent}/screenshot`, `/record`, `/wait?idle=300` | browser | voxl agent endpoints |
+| `/v1/journeys/...` | integration | Journey screenshots and assets |
+| `GET /v1/update/...` | daemon | Lockstep bundle for clients |
+| `GET /` | daemon | Mobile companion static files (`apps/mobile/dist`) |
+
+Clients authenticate with the device token from `~/.config/mango-harness/token`
+(`Authorization: Bearer`, or `?token=` on WebSockets). Data lives in
+`~/.local/share/mango-harness/`.

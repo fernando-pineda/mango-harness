@@ -1,0 +1,19 @@
+[package]
+name = "mango-harness-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mango-harness"
+path = "src/main.rs"
+
+[dependencies]
+mh-client.workspace = true
+mh-fixtures.workspace = true
+mh-protocol.workspace = true
+rune.workspace = true
+
+[lints]
+workspace = true
