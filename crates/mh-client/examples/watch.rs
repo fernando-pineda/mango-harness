@@ -7,7 +7,7 @@ use mh_protocol::{Command, settings};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: watch <label> <seconds> [project-to-add]...";
+    let usage = "usage: watch <label> <seconds> [--revoke <device>] [project-to-add]...";
     let label = args.next().ok_or(usage)?;
     let seconds = args.next().ok_or(usage)?.parse()?;
 
@@ -16,6 +16,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = wake.send(());
     });
     let mut client = Client::connect(Config::load(ClientKind::Cli)?, waker);
+    let mut args = args.peekable();
+    if args.next_if_eq("--revoke").is_some() {
+        let id = args.next().ok_or(usage)?;
+        client.send(Command::Settings(settings::Command::RevokeDevice { id }));
+    }
     for id in args {
         client.send(Command::Settings(settings::Command::UpsertProject(
             settings::Project {

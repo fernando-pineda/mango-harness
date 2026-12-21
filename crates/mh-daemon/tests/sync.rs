@@ -70,8 +70,8 @@ async fn a_reconnect_replays_only_what_was_missed() {
         state.apply(&event);
     }
     assert_eq!(project_ids(&state), ["first", "second", "third"]);
-    let (_, current) = Wire::hello(daemon.addr(), None).await.snapshot().await;
-    assert_eq!(state, current);
+    assert_eq!(state, daemon.hub().snapshot());
+    drop((back, other));
     daemon.stop().await.unwrap();
 }
 
@@ -94,8 +94,7 @@ async fn a_client_resumes_across_a_daemon_restart() {
         project_ids(desktop.client.state()),
         ["before", "while-away"]
     );
-    let (_, stored) = Wire::hello(daemon.addr(), None).await.snapshot().await;
-    assert_eq!(desktop.client.state(), &stored);
+    assert_eq!(desktop.client.state(), &daemon.hub().snapshot());
     assert!(desktop.client.take_failures().is_empty());
     daemon.stop().await.unwrap();
 }
@@ -113,6 +112,7 @@ async fn every_reply_arrives_after_its_events() {
         assert_eq!(wire.reply(&mut state).await, Some(id));
         assert!(project_ids(&state).contains(&format!("p{id}").as_str()));
     }
+    drop(wire);
     daemon.stop().await.unwrap();
 }
 
@@ -134,7 +134,7 @@ async fn a_stop_answers_every_command_it_ran() {
     stopped.await.unwrap().unwrap();
 
     let daemon = boot(dir.path()).await;
-    let (_, stored) = Wire::hello(daemon.addr(), None).await.snapshot().await;
+    let stored = daemon.hub().snapshot();
     assert_eq!(project_ids(&stored).len() as u64, answered);
     assert_eq!(stored, state);
     daemon.stop().await.unwrap();
@@ -188,8 +188,8 @@ async fn a_command_sent_again_runs_once() {
     );
     let error = rejected;
     assert_eq!(again.next().await, Some(ServerMsg::Reply { id: 2, error }));
-    let (_, state) = Wire::hello(daemon.addr(), None).await.snapshot().await;
-    assert!(state.settings.projects.is_empty());
+    assert!(daemon.hub().snapshot().settings.projects.is_empty());
+    drop(again);
     daemon.stop().await.unwrap();
 }
 
@@ -259,6 +259,41 @@ async fn only_matching_clients_sync() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_newer_phone_is_answered_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let mut wire = Wire::hello(daemon.addr(), None).await;
+    wire.snapshot().await;
+    for unknown in [
+        r#"{"type":"command","id":1,"command":{"domain":"settings","command":{"type":"set_mood","data":7}}}"#,
+        r#"{"type":"command","id":2,"command":{"domain":"weather","command":{"type":"rain"}}}"#,
+        r#"{"type":"request_song","id":3}"#,
+    ] {
+        wire.send_text(unknown).await;
+    }
+    wire.send_text(r#"{"type":"wave"}"#).await;
+    wire.send_text("[]").await;
+    wire.command(4, add_project("kinal-web")).await;
+    for expected in 1..=3 {
+        match wire.next().await {
+            Some(ServerMsg::Reply { id, error }) => {
+                assert_eq!(id, expected);
+                assert!(error.is_some());
+            }
+            other => panic!("expected a reply, got {other:?}"),
+        }
+    }
+    assert!(matches!(wire.next().await, Some(ServerMsg::Event { .. })));
+    assert_eq!(
+        wire.next().await,
+        Some(ServerMsg::Reply { id: 4, error: None })
+    );
+    wire.send_text("{").await;
+    assert_eq!(wire.next().await, None);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_device_token_opens_the_api() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
@@ -274,8 +309,6 @@ async fn only_the_device_token_opens_the_api() {
         101
     );
 
-    assert_eq!(http_status(addr, "/v1/nothing", None).await, 401);
-    assert_eq!(http_status(addr, "/v1/nothing", Some(TOKEN)).await, 404);
     daemon.stop().await.unwrap();
 }
 

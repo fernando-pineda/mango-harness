@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ProjectId;
+use crate::{ProjectId, UnixMs};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +90,14 @@ pub struct Shortcut {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub paired_at: UnixMs,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     pub general: General,
     pub chief: Chief,
@@ -98,6 +106,7 @@ pub struct State {
     pub providers: Vec<ProviderConfig>,
     pub browser: BrowserSettings,
     pub shortcuts: Vec<Shortcut>,
+    pub devices: Vec<Device>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +119,7 @@ pub enum Command {
     SetRules(Rules),
     SetProvider(ProviderConfig),
     SetBrowser(BrowserSettings),
+    RevokeDevice { id: String },
 }
 
 impl Command {
@@ -122,6 +132,7 @@ impl Command {
             Self::SetRules(rules) => Event::Rules(rules),
             Self::SetProvider(provider) => Event::Provider(provider),
             Self::SetBrowser(browser) => Event::Browser(browser),
+            Self::RevokeDevice { id } => Event::DeviceRevoked { id },
         }
     }
 }
@@ -136,6 +147,8 @@ pub enum Event {
     Rules(Rules),
     Provider(ProviderConfig),
     Browser(BrowserSettings),
+    DevicePaired(Device),
+    DeviceRevoked { id: String },
 }
 
 impl State {
@@ -154,6 +167,11 @@ impl State {
                 None => self.providers.push(p.clone()),
             },
             Event::Browser(b) => self.browser = b.clone(),
+            Event::DevicePaired(d) => match self.devices.iter_mut().find(|x| x.id == d.id) {
+                Some(x) => *x = d.clone(),
+                None => self.devices.push(d.clone()),
+            },
+            Event::DeviceRevoked { id } => self.devices.retain(|d| &d.id != id),
         }
     }
 }

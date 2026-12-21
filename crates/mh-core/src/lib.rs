@@ -2,8 +2,10 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use mh_protocol::{Event, WorkspaceState};
+use mh_protocol::envelope::ClientKind;
+use mh_protocol::{Event, UnixMs, WorkspaceState};
 use tokio::sync::broadcast;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -18,10 +20,22 @@ pub enum DomainError {
     Internal(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub client_id: String,
+    pub client: ClientKind,
+    pub device: Option<String>,
+    pub active: bool,
+}
+
 pub trait Hub: Send + Sync + 'static {
     fn emit(&self, event: Event);
     fn snapshot(&self) -> WorkspaceState;
     fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>>;
+
+    fn presence(&self) -> Vec<Presence> {
+        Vec::new()
+    }
 }
 
 #[derive(Clone)]
@@ -46,4 +60,11 @@ pub trait Domain: Send + Sync + 'static {
     fn routes(&self) -> axum::Router {
         axum::Router::new()
     }
+}
+
+pub fn now_ms() -> UnixMs {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_millis() as UnixMs
 }

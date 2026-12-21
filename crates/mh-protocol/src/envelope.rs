@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    agents, browser, chat, connectors, journeys, learning, providers, settings,
+    UnixMs, agents, browser, chat, connectors, journeys, learning, providers, settings,
     state::WorkspaceState,
 };
 
@@ -58,6 +58,12 @@ pub enum ClientMsg {
         id: u64,
         command: Command,
     },
+    RequestPairing {
+        id: u64,
+    },
+    SetActive {
+        active: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,5 +87,10 @@ pub enum ServerMsg {
     Reply {
         id: u64,
         error: Option<String>,
+    },
+    PairingLink {
+        id: u64,
+        link: String,
+        expires_at: UnixMs,
     },
 }

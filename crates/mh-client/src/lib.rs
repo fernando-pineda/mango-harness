@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
-use mh_protocol::{Command, Event, WorkspaceState};
+use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
+
+const OFFLINE_PAIRING_LINK: &str = "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b5a69788796a5b4c3d2e1f00f";
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -17,6 +19,18 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct Failure {
     pub command: Command,
     pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Pairing {
+    #[default]
+    None,
+    Requested,
+    Ready {
+        link: String,
+        expires_at: UnixMs,
+    },
+    Failed(String),
 }
 
 pub(crate) enum Update {
@@ -27,6 +41,7 @@ pub(crate) enum Update {
         id: u64,
         failure: Option<Box<Failure>>,
     },
+    Pairing(Pairing),
 }
 
 enum Backend {
@@ -35,7 +50,7 @@ enum Backend {
     },
     Online {
         endpoint: Endpoint,
-        commands: UnboundedSender<(u64, Command)>,
+        outgoing: UnboundedSender<ClientMsg>,
         updates: mpsc::Receiver<Update>,
         next_id: u64,
     },
@@ -48,6 +63,7 @@ pub struct Client {
     revision: u64,
     online: bool,
     failures: Vec<Failure>,
+    pairing: Pairing,
     backend: Backend,
 }
 
@@ -58,14 +74,14 @@ impl Client {
 
     pub fn connect(config: Config, waker: Waker) -> Self {
         let endpoint = config.endpoint.clone();
-        let (commands, inbox) = tokio::sync::mpsc::unbounded_channel();
+        let (outgoing, inbox) = tokio::sync::mpsc::unbounded_channel();
         let (outlet, updates) = mpsc::channel();
         link::spawn(config, inbox, link::Outlet::new(outlet, waker));
         Self::new(
             WorkspaceState::default(),
             Backend::Online {
                 endpoint,
-                commands,
+                outgoing,
                 updates,
                 next_id: 1,
             },
@@ -80,6 +96,7 @@ impl Client {
             revision: 0,
             online: false,
             failures: Vec::new(),
+            pairing: Pairing::None,
             backend,
         }
     }
@@ -138,7 +155,7 @@ impl Client {
                 sent.push(command);
             }
             Backend::Online {
-                commands, next_id, ..
+                outgoing, next_id, ..
             } => {
                 let id = *next_id;
                 *next_id += 1;
@@ -149,15 +166,38 @@ impl Client {
                     self.pending.push((id, event));
                     self.revision += 1;
                 }
-                if let Err(rejected) = commands.send((id, command)) {
-                    self.failures.push(Failure {
-                        command: rejected.0.1,
-                        error: "the sync thread stopped".into(),
-                    });
-                    self.settle(id);
-                    self.rebuild();
-                }
+                transmit(outgoing, ClientMsg::Command { id, command });
             }
+        }
+    }
+
+    pub fn request_pairing(&mut self) {
+        self.revision += 1;
+        match &mut self.backend {
+            Backend::Offline { .. } => {
+                self.pairing = Pairing::Ready {
+                    link: OFFLINE_PAIRING_LINK.into(),
+                    expires_at: UnixMs::MAX,
+                };
+            }
+            Backend::Online {
+                outgoing, next_id, ..
+            } => {
+                let id = *next_id;
+                *next_id += 1;
+                self.pairing = Pairing::Requested;
+                transmit(outgoing, ClientMsg::RequestPairing { id });
+            }
+        }
+    }
+
+    pub fn pairing(&self) -> &Pairing {
+        &self.pairing
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        if let Backend::Online { outgoing, .. } = &self.backend {
+            transmit(outgoing, ClientMsg::SetActive { active });
         }
     }
 
@@ -179,6 +219,7 @@ impl Client {
                     self.daemon_state().apply(&event);
                     events.push(*event);
                 }
+                Update::Pairing(pairing) => self.pairing = pairing,
                 Update::Settled { id, failure } => {
                     self.failures.extend(failure.map(|failure| *failure));
                     self.settle(id);
@@ -213,6 +254,10 @@ impl Client {
             }
         }
     }
+}
+
+fn transmit(outgoing: &UnboundedSender<ClientMsg>, message: ClientMsg) {
+    assert!(outgoing.send(message).is_ok(), "the sync thread stopped");
 }
 
 fn expected_event(command: &Command) -> Option<Event> {

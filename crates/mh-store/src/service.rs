@@ -44,12 +44,12 @@ impl Service {
                 )
             }
             Command::RemoveProject { id } => {
-                let settings = self.ctx.hub.snapshot().settings;
-                if settings.projects.iter().any(|p| &p.id == id) {
-                    Ok(())
-                } else {
-                    Err(DomainError::NotFound(format!("project {id}")))
-                }
+                let projects = self.ctx.hub.snapshot().settings.projects;
+                exists(projects.iter().any(|p| &p.id == id), "project", id)
+            }
+            Command::RevokeDevice { id } => {
+                let devices = self.ctx.hub.snapshot().settings.devices;
+                exists(devices.iter().any(|d| &d.id == id), "device", id)
             }
             Command::SetRules(rules) => {
                 if rules.skill_enabled {
@@ -89,6 +89,14 @@ fn ensure(valid: bool, message: &str) -> Result<(), DomainError> {
         Ok(())
     } else {
         Err(DomainError::Invalid(message.into()))
+    }
+}
+
+fn exists(found: bool, kind: &str, id: &str) -> Result<(), DomainError> {
+    if found {
+        Ok(())
+    } else {
+        Err(DomainError::NotFound(format!("{kind} {id}")))
     }
 }
 

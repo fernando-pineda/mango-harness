@@ -1,7 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use mh_protocol::envelope::BUILD;
 use mh_update::paths;
 use serde::Deserialize;
@@ -12,6 +12,7 @@ pub const DEFAULT_PORT: u16 = 4870;
 
 pub struct Config {
     pub bind: Vec<SocketAddr>,
+    pub public_url: Option<String>,
     pub data_dir: PathBuf,
     pub token: String,
     pub build: String,
@@ -21,6 +22,7 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     bind: Option<Vec<SocketAddr>>,
+    public_url: Option<String>,
     data_dir: Option<PathBuf>,
 }
 
@@ -42,6 +44,7 @@ impl Config {
             bind: file
                 .bind
                 .unwrap_or_else(|| vec![(Ipv4Addr::LOCALHOST, DEFAULT_PORT).into()]),
+            public_url: file.public_url,
             data_dir: file
                 .data_dir
                 .or_else(paths::data_dir)
@@ -55,7 +58,16 @@ impl Config {
 fn read(path: &Path) -> anyhow::Result<ConfigFile> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+    let file: ConfigFile =
+        toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))?;
+    if let Some(url) = &file.public_url {
+        ensure!(
+            url.starts_with("https://") || url.starts_with("http://"),
+            "public_url in {} must start with http:// or https://",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 #[cfg(test)]

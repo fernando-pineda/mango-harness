@@ -25,6 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub fn config(dir: &Path) -> Config {
     Config {
         bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
+        public_url: Some("http://100.64.0.7:4870".into()),
         data_dir: dir.join("data"),
         token: TOKEN.into(),
         build: BUILD.into(),
@@ -155,16 +156,27 @@ impl Wire {
 
     pub async fn hello_as(client_id: &str, addr: SocketAddr, last_seq: Option<u64>) -> Self {
         let mut wire = Self::open(addr).await;
-        wire.send(&ClientMsg::Hello {
+        wire.greet(ClientKind::Cli, client_id, last_seq).await;
+        wire
+    }
+
+    pub async fn phone(client_id: &str, token: &str, addr: SocketAddr) -> Self {
+        let url = format!("ws://{addr}/v1/ws?token={token}");
+        let mut wire = Self(connect_async(url).await.unwrap().0);
+        wire.greet(ClientKind::Mobile, client_id, None).await;
+        wire
+    }
+
+    async fn greet(&mut self, client: ClientKind, client_id: &str, last_seq: Option<u64>) {
+        self.send(&ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
             build: BUILD.into(),
-            client: ClientKind::Cli,
+            client,
             client_id: client_id.into(),
             last_seq,
         })
         .await;
-        assert!(matches!(wire.next().await, Some(ServerMsg::Welcome { .. })));
-        wire
+        assert!(matches!(self.next().await, Some(ServerMsg::Welcome { .. })));
     }
 
     pub async fn send(&mut self, message: &ClientMsg) {
@@ -182,7 +194,8 @@ impl Wire {
             match message.expect("the daemon went quiet") {
                 Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_))) | None => return None,
+                Some(Ok(Message::Close(_))) => while self.0.next().await.is_some() {},
+                None => return None,
                 other => panic!("unexpected frame {other:?}"),
             }
         }
@@ -201,6 +214,17 @@ impl Wire {
     pub async fn close(mut self) {
         self.0.close(None).await.unwrap();
         while self.0.next().await.is_some() {}
+    }
+
+    pub async fn until_cut(&mut self) {
+        let cut = async { while let Some(Ok(_)) = self.0.next().await {} };
+        tokio::time::timeout(PATIENCE, cut)
+            .await
+            .expect("the socket stays open");
+    }
+
+    pub async fn send_text(&mut self, text: &str) {
+        self.0.send(Message::text(text)).await.unwrap();
     }
 
     pub async fn until_dropped(&mut self) {
@@ -230,14 +254,25 @@ pub async fn upgrade_status(url: &str, bearer: Option<&str>) -> u16 {
     }
 }
 
-pub async fn http_status(addr: SocketAddr, path: &str, bearer: Option<&str>) -> u16 {
+pub async fn http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    body: &str,
+) -> (u16, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let auth = bearer.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
-    let request = format!("GET {path} HTTP/1.1\r\nHost: mango\r\n{auth}Connection: close\r\n\r\n");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: mango\r\n{auth}Connection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
-    let status = response.split(' ').nth(1).unwrap();
-    status.parse().unwrap()
+    let status = response.split(' ').nth(1).unwrap().parse().unwrap();
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    (status, body.into())
 }
