@@ -76,6 +76,12 @@ pub struct VisualEvidence {
     pub after: Shot,
     pub notes: Vec<String>,
     pub pr: Option<PullRequest>,
+    #[serde(default)]
+    pub files_changed: u32,
+    #[serde(default)]
+    pub checks_passed: u32,
+    #[serde(default)]
+    pub checks_total: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,10 +92,20 @@ pub struct ShotFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateFact {
+    pub text: String,
+    #[serde(default)]
+    pub warn: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gate {
+    #[serde(default)]
+    pub id: String,
     pub title: String,
     pub summary: String,
-    pub facts: Vec<String>,
+    #[serde(default)]
+    pub facts: Vec<GateFact>,
     pub files: Vec<FileDiff>,
     pub requested_at: UnixMs,
 }
@@ -120,6 +136,15 @@ pub struct Agent {
     pub avatar: AgentAvatar,
     pub browser_active: bool,
     pub inspector: Option<Inspector>,
+}
+
+impl Agent {
+    pub fn gate_id(&self) -> Option<String> {
+        match &self.inspector {
+            Some(Inspector::Gate(gate)) => Some(gate.id.clone()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,9 +199,13 @@ pub enum Command {
     },
     ApproveGate {
         agent: AgentId,
+        #[serde(default)]
+        gate: Option<String>,
     },
     RequestChanges {
         agent: AgentId,
+        #[serde(default)]
+        gate: Option<String>,
         note: String,
     },
     Stop {
@@ -194,7 +223,7 @@ pub enum Command {
         agent: AgentId,
         title: String,
         summary: String,
-        facts: Vec<String>,
+        facts: Vec<GateFact>,
         paths: Vec<String>,
     },
     AttachPr {
@@ -250,6 +279,38 @@ mod tests {
             browser_active: false,
             inspector: None,
         }))
+    }
+
+    #[test]
+    fn a_decision_names_the_gate_the_owner_saw() {
+        let mut state = State::default();
+        state.apply(&agent("nori", None));
+        let nori = &mut state.agents[0];
+        assert_eq!(nori.gate_id(), None);
+        nori.inspector = Some(Inspector::Gate(Gate {
+            id: "g-1".to_owned(),
+            title: "RLS".to_owned(),
+            summary: String::new(),
+            facts: vec![GateFact {
+                text: "1 política permisiva eliminada".to_owned(),
+                warn: true,
+            }],
+            files: Vec::new(),
+            requested_at: 1,
+        }));
+        assert_eq!(nori.gate_id().as_deref(), Some("g-1"));
+    }
+
+    #[test]
+    fn an_approval_without_a_gate_id_reads_as_none() {
+        let old = r#"{"type":"approve_gate","data":{"agent":"nori"}}"#;
+        assert_eq!(
+            serde_json::from_str::<Command>(old).unwrap(),
+            Command::ApproveGate {
+                agent: "nori".to_owned(),
+                gate: None,
+            }
+        );
     }
 
     #[test]
