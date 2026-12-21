@@ -137,8 +137,11 @@ pub fn setup(s: &mut AppState, waker: Waker) {
     s.images = ImageCache::new(waker);
 }
 
-pub fn poll(s: &mut AppState, clock: f64, _tx: &mut Tx) -> bool {
-    let mut changed = !s.client.poll().is_empty();
+pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
+    let before = s.client.revision();
+    s.client.poll();
+    settings::report_failures(s, tx);
+    let mut changed = s.client.revision() != before;
     if s.toast.as_ref().is_some_and(|t| clock >= t.until) {
         s.toast = None;
         changed = true;
