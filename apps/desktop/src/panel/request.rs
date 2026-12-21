@@ -1,0 +1,172 @@
+use mh_protocol::agents::Agent;
+use rune::{Color, El, Shadow, Tx, auto_grow, col, el, icon, row, spacer, text, text_input};
+
+use super::actions;
+use crate::app::AppState;
+use crate::theme::Tokens;
+use crate::ui::{self, icons, sans};
+
+pub const NOTE_KEY: &str = "request-note";
+pub const SEND_KEY: &str = "request-send";
+
+pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
+    let shades = if s.dark() {
+        [
+            (12.0, 30.0, Color::BLACK.alpha(0.36)),
+            (2.0, 6.0, Color::BLACK.alpha(0.22)),
+        ]
+    } else {
+        [
+            (12.0, 28.0, Color::srgb(0x141419).alpha(0.14)),
+            (2.0, 6.0, Color::srgb(0x141419).alpha(0.06)),
+        ]
+    };
+    let stale = s
+        .panel
+        .drafts
+        .get(&agent.id)
+        .is_some_and(|draft| draft.gate != agent.gate_id());
+    let escaping = agent.id.clone();
+    let float = col()
+        .key("request-float")
+        .role("group")
+        .label(format!("Pedir cambios a {}", agent.name))
+        .pin(Some(18.0), None, Some(18.0), Some(74.0))
+        .pt(11.0)
+        .pr(12.0)
+        .pb(9.0)
+        .pl(14.0)
+        .gap(7.0)
+        .radius(16.0)
+        .fill(t.composer)
+        .border(1.0, t.composer_border)
+        .border_layout()
+        .on_escape(move |s: &mut AppState, tx| actions::cancel_request(s, escaping.clone(), tx))
+        .child(note(t, s, agent))
+        .child(bar(t, agent, stale));
+    shades.into_iter().fold(float, |float, (y, blur, color)| {
+        float.box_shadow(Shadow {
+            x: 0.0,
+            y,
+            blur,
+            spread: 0.0,
+            color,
+            inset: false,
+        })
+    })
+}
+
+fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
+    let (editing, sending, name) = (agent.id.clone(), agent.id.clone(), agent.name.clone());
+    let empty = rune::TextEdit::default();
+    let draft = s
+        .panel
+        .drafts
+        .get(&agent.id)
+        .map_or(&empty, |draft| &draft.note);
+    let field = text_input(draft, sans(12.5, 400.0, 19.375, 0.001))
+        .key(NOTE_KEY)
+        .label(format!("Comentario para {}", agent.name))
+        .placeholder(format!("Qué debe cambiar {}", agent.name), t.muted)
+        .color(t.text)
+        .caret_color(t.blue)
+        .selection_color(t.blue.alpha(0.28))
+        .w_full()
+        .no_focus_ring()
+        .on_edit(move |s: &mut AppState| {
+            &mut s.panel.drafts.entry(editing.clone()).or_default().note
+        })
+        .on_submit(move |s: &mut AppState, tx: &mut Tx| {
+            actions::send_request(s, sending.clone(), &name, tx);
+        });
+    el().min_h(40.0).child(auto_grow(field, 2, 6).w_full())
+}
+
+fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
+    let (cancelling, sending, name) = (agent.id.clone(), agent.id.clone(), agent.name.clone());
+    let send = format!("Enviar a {}", agent.name);
+    let cancel = row()
+        .key("request-cancel")
+        .role("button")
+        .label("Cancelar pedir cambios")
+        .h(24.0)
+        .pl(7.0)
+        .pr(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(7.0)
+        .border(1.0, t.line)
+        .border_layout()
+        .hover(t.hover)
+        .hover_group()
+        .cursor(rune::Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, t.blue)
+        .child(
+            text("×")
+                .font(sans(13.0, 500.0, 13.0, 0.0))
+                .color(t.muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text("Cancelar")
+                .font(sans(11.0, 500.0, 16.0, 0.0))
+                .color(t.text_2)
+                .group_color(t.text)
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            actions::cancel_request(s, cancelling.clone(), tx);
+        });
+    row()
+        .h(30.0)
+        .gap(7.0)
+        .center_y()
+        .child(cancel)
+        .child(spacer())
+        .child(
+            text(if stale {
+                "El gate cambió. Cancela y revísalo antes de responder.".into()
+            } else {
+                send.clone()
+            })
+            .font(sans(10.5, 400.0, 15.2, 0.0))
+            .color(if stale { t.amber } else { t.muted }),
+        )
+        .child(
+            row()
+                .gap(5.0)
+                .center_y()
+                .child(
+                    ui::icon_button(t, "request-mic", "Enviar audio", &icons::MIC, 15.0, 28.0)
+                        .radius(14.0)
+                        .disabled(true),
+                )
+                .child(
+                    row()
+                        .key(SEND_KEY)
+                        .role("button")
+                        .label(send.clone())
+                        .help(send)
+                        .size(30.0, 30.0)
+                        .center()
+                        .radius(15.0)
+                        .fill(t.blue_btn)
+                        .hover_brightness(1.08)
+                        .press_scale(0.95)
+                        .cursor(rune::Cursor::Pointer)
+                        .focusable(true)
+                        .focus_ring(2.0, 2.0, t.blue)
+                        .opacity(if stale { 0.5 } else { 1.0 })
+                        .disabled(stale)
+                        .child(
+                            icon(&icons::SEND, 15.0)
+                                .color(t.blue_btn_text)
+                                .a11y_hidden(),
+                        )
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            actions::send_request(s, sending.clone(), &name, tx);
+                        }),
+                ),
+        )
+}
