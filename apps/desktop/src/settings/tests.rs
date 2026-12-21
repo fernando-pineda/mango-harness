@@ -262,6 +262,21 @@ fn typed_text_is_kept_until_saved_and_blank_names_are_ignored() {
 }
 
 #[test]
+fn leaving_from_the_topbar_saves_the_typed_name() {
+    for button in ["topbar-settings", "topbar-journeys"] {
+        let mut rt = at(SettingsSection::Chief);
+        click(&mut rt, "chief-name");
+        press(&mut rt, Key::Text("Nova".into()));
+        click(&mut rt, button);
+        assert_eq!(rt.state.nav.settings, None, "{button}");
+        let [Command::Settings(settings::Command::SetChief(chief))] = sent(&rt) else {
+            panic!("{button}: {:?}", sent(&rt));
+        };
+        assert!(chief.name.contains("Nova"), "{button}: {}", chief.name);
+    }
+}
+
+#[test]
 fn project_edits_are_saved_and_a_bad_path_is_refused() {
     let mut rt = at(SettingsSection::Projects);
     click(&mut rt, "project-shield");
