@@ -3,6 +3,7 @@ use rune::{Color, El, Tx, el, row, text};
 
 use super::time::resets_in;
 use crate::app::{AppState, JourneysView, SettingsSection};
+use crate::settings;
 use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::{self, icons, mono, sans};
 
@@ -50,7 +51,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
             )
             .fill(active(&t, s.nav.journeys.is_some()))
             .on_press(|s: &mut AppState| {
-                s.nav.settings = None;
+                settings::close(s);
                 s.nav.journeys = match s.nav.journeys {
                     Some(_) => None,
                     None => Some(JourneysView::List),
@@ -67,11 +68,9 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 30.0,
             )
             .fill(active(&t, s.nav.settings.is_some()))
-            .on_press(|s: &mut AppState| {
-                s.nav.settings = match s.nav.settings {
-                    Some(_) => None,
-                    None => Some(SettingsSection::default()),
-                };
+            .on_press(|s: &mut AppState| match s.nav.settings {
+                Some(_) => settings::close(s),
+                None => settings::open(s, SettingsSection::default()),
             }),
         )
         .child(

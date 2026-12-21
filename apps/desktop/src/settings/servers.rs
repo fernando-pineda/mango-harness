@@ -1,8 +1,8 @@
 use mh_protocol::connectors::{CUSTOM_SERVER, Command, Server, Tool, Transport};
 use rune::{Cursor, El, GridTrack, TextEdit, Tx, col, el, icon, row, spacer};
 
-use super::brands;
 use super::parts::{head, line, note, toggle};
+use super::{brands, login};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
@@ -145,8 +145,32 @@ fn added(s: &AppState) -> Vec<Server> {
     missing.collect()
 }
 
+pub fn forward_logins(s: &mut AppState) {
+    while let Some(callback_url) = s.settings.logins.returned() {
+        send(s, Command::CompleteAuthorization { callback_url });
+    }
+    let servers = &s.client.state().connectors.servers;
+    s.settings.logins.keep(|authorization| {
+        servers
+            .iter()
+            .any(|x| x.authorization_url.as_deref() == Some(authorization))
+    });
+}
+
 fn authorize(s: &mut AppState, url: &str, tx: &mut Tx) {
+    let daemon = s.client.endpoint();
+    let remote = daemon.is_some_and(|daemon| login::is_elsewhere(&daemon.url));
+    log_in(s, url, remote, tx);
+}
+
+pub fn log_in(s: &mut AppState, url: &str, remote: bool, tx: &mut Tx) {
     const FAILED: &str = "No se pudo abrir el navegador";
+    if let Err(unavailable) = s.settings.logins.expect(url, login::LIFETIME)
+        && remote
+    {
+        s.notify(unavailable.to_string(), tx);
+        return;
+    }
     let opened = tx.open_url_redacted_then(url, |s: &mut AppState, result, tx| {
         if result.is_err() {
             s.notify(FAILED, tx);

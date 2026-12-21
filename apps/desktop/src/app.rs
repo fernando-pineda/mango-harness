@@ -188,6 +188,7 @@ impl AppState {
 }
 
 pub fn setup(s: &mut AppState, waker: Waker) {
+    settings::setup(s, waker.clone());
     s.images = ImageCache::new(waker.clone());
     s.waker = Some(waker);
 }

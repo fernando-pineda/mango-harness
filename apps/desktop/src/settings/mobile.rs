@@ -1,37 +1,25 @@
+use mh_client::Pairing;
 use mh_protocol::UnixMs;
+use mh_protocol::settings::{Command, Device};
 use qrcodegen::{QrCode, QrCodeEcc};
-use rune::{Align, Color, Cx, El, Shape, Side, Tx, canvas, el};
+use rune::{Align, Color, Cx, El, Shape, Side, Tx, canvas, col, el};
 
-use super::parts::item;
+use super::drafts;
+use super::parts::{card_title, help, item, value};
 use crate::app::AppState;
+use crate::shell::time::ago;
 use crate::theme::Tokens;
 use crate::ui::{Button, ButtonKind, POPOVERS, dismissable, icons, popover_surface};
 
 const TRIGGER: &str = "mobile-code";
-const LIFETIME_MS: i64 = 5 * 60_000;
+const RENEWAL_GAP_MS: i64 = 60_000;
+const WAITING_SIDE: f32 = 196.0;
 const MODULE: f32 = 4.0;
 const QUIET_ZONE: i32 = 4;
 
-#[derive(Clone, Debug)]
-pub struct Pairing {
-    pub link: String,
-    pub expires_at: UnixMs,
-}
-
-impl Pairing {
-    fn expired(&self, now: UnixMs) -> bool {
-        now >= self.expires_at
-    }
-}
-
 fn request(s: &mut AppState, tx: &mut Tx) {
-    let now = s.frozen_now.unwrap_or_else(|| tx.unix_ms());
-    s.settings.pairing = Some(Pairing {
-        link: format!(
-            "mangoharness://connect?url=https%3A%2F%2Fmango-harness.example&code=demo-{now}"
-        ),
-        expires_at: now + LIFETIME_MS,
-    });
+    s.settings.code_asked_at = s.frozen_now.unwrap_or_else(|| tx.unix_ms());
+    s.client.request_pairing();
 }
 
 fn toggle(s: &mut AppState, tx: &mut Tx) {
@@ -49,9 +37,8 @@ pub fn connect(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         .build(t)
         .expanded(open)
         .on_press(toggle);
-    if let Some(pairing) = s.settings.pairing.as_ref().filter(|_| open) {
-        cx.wake_at_unix(pairing.expires_at);
-        trigger = trigger.portal(POPOVERS, code(t, pairing, s.now_ms(cx)));
+    if open {
+        trigger = trigger.portal(POPOVERS, popover(s, cx, t, s.client.pairing()));
     }
     item(
         t,
@@ -61,9 +48,52 @@ pub fn connect(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     )
 }
 
-fn code(t: &Tokens, pairing: &Pairing, now: UnixMs) -> El {
-    let link = pairing.link.clone();
-    let copy = Button::new("mobile-copy", "Copiar enlace")
+pub fn device(t: &Tokens, device: &Device, now: UnixMs) -> El {
+    let id = device.id.clone();
+    let revoke = Button::new(format!("revoke-{id}"), "Revocar")
+        .kind(ButtonKind::Outline)
+        .small()
+        .build(t)
+        .label(format!("Revocar {}", device.name))
+        .on_press(move |s: &mut AppState| {
+            drafts::send(s, Command::RevokeDevice { id: id.clone() });
+        });
+    let paired = format!("Vinculado {}", ago(device.paired_at, now));
+    item(t, &device.name, Some(paired), revoke)
+}
+
+pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> El {
+    let surface = popover_surface(t, "mobile-popover", "Conectar móvil", 13.0)
+        .padding(10.0)
+        .gap(6.0)
+        .items_center();
+    let surface = match pairing {
+        Pairing::None | Pairing::Requested => surface.child(
+            el().size(WAITING_SIDE, WAITING_SIDE)
+                .center()
+                .child(value(t, "Generando el código...")),
+        ),
+        Pairing::Ready { link, expires_at } => {
+            let gap_ends = s.settings.code_asked_at.saturating_add(RENEWAL_GAP_MS);
+            let renew_at = gap_ends.max(*expires_at);
+            cx.wake_at_unix(renew_at);
+            let renewal = (s.now_ms(cx) >= renew_at)
+                .then(|| el().key("mobile-renew").a11y_hidden().on_mount(request));
+            surface
+                .children(qr(link))
+                .child(copy(t, link.clone()))
+                .children(renewal)
+        }
+        Pairing::Failed(reason) => surface.child(refused(t, reason)),
+    };
+    dismissable(surface, TRIGGER, |s: &mut AppState, _| {
+        s.settings.open_popover = None;
+    })
+    .anchored_fit(TRIGGER, Side::Bottom, Align::End, 6.0)
+}
+
+fn copy(t: &Tokens, link: String) -> El {
+    Button::new("mobile-copy", "Copiar enlace")
         .kind(ButtonKind::Ghost)
         .small()
         .icon(&icons::COPY_FIELD, 13.0)
@@ -71,23 +101,23 @@ fn code(t: &Tokens, pairing: &Pairing, now: UnixMs) -> El {
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             tx.copy(link.clone());
             s.notify("Enlace copiado", tx);
-        });
-    let renewal = pairing.expired(now).then(|| {
-        el().key(format!("mobile-renew-{}", pairing.expires_at))
-            .a11y_hidden()
-            .on_mount(request)
-    });
-    let surface = popover_surface(t, "mobile-popover", "Conectar móvil", 13.0)
-        .padding(10.0)
+        })
+}
+
+fn refused(t: &Tokens, reason: &str) -> El {
+    let retry = Button::new("mobile-retry", "Reintentar")
+        .kind(ButtonKind::Outline)
+        .small()
+        .build(t)
+        .self_start()
+        .on_press(request);
+    col()
+        .w(240.0)
+        .padding(4.0)
         .gap(6.0)
-        .items_center()
-        .children(qr(&pairing.link))
-        .child(copy)
-        .children(renewal);
-    dismissable(surface, TRIGGER, |s: &mut AppState, _| {
-        s.settings.open_popover = None;
-    })
-    .anchored_fit(TRIGGER, Side::Bottom, Align::End, 6.0)
+        .child(card_title(t, "No se pudo crear el código"))
+        .child(help(reason, t))
+        .child(retry)
 }
 
 fn qr(link: &str) -> Option<El> {

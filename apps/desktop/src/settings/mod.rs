@@ -1,5 +1,7 @@
-use mh_protocol::{Command, ProjectId, settings};
-use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, col, el, icon, row};
+use mh_protocol::{Command, ProjectId, UnixMs, settings};
+use rune::{
+    Color, Cursor, Cx, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, Waker, col, el, icon, row,
+};
 
 use crate::app::{AppState, SettingsSection};
 use crate::theme::Tokens;
@@ -9,6 +11,7 @@ mod brands;
 mod chief;
 mod drafts;
 mod general;
+mod login;
 mod mobile;
 mod parts;
 mod projects;
@@ -71,9 +74,10 @@ const NAV: [(SettingsSection, &str, &str, &Icon); 8] = [
 #[derive(Default)]
 pub struct SettingsState {
     awaiting: Vec<servers::Awaited>,
+    code_asked_at: UnixMs,
     drafts: drafts::Drafts,
+    logins: login::Logins,
     open_popover: Option<&'static str>,
-    pairing: Option<mobile::Pairing>,
     project: Option<ProjectId>,
     tools_of: Option<String>,
     add_server: bool,
@@ -103,8 +107,13 @@ pub fn close(s: &mut AppState) {
     s.nav.settings = None;
 }
 
+pub fn setup(s: &mut AppState, waker: Waker) {
+    s.settings.logins.wake_with(waker);
+}
+
 pub fn poll(s: &mut AppState) {
     servers::forget_connected(s);
+    servers::forward_logins(s);
 }
 
 pub fn restore(s: &mut AppState, command: &Command) {

@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
-use mh_protocol::UnixMs;
 use mh_protocol::settings::{Command, Theme};
 use rune::{Color, Cursor, Cx, El, col, el, row};
 
 use super::parts::{head, item, line, list, value};
 use super::{drafts, mobile};
 use crate::app::AppState;
+use crate::shell::time::resets_in;
 use crate::theme::Tokens;
 use crate::ui::{dot, mono, sans};
 
@@ -17,6 +17,10 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         .gap(6.0)
         .child(dot(t.green, 5.0))
         .child(value(t, "Siempre activo"));
+    let devices = settings
+        .devices
+        .iter()
+        .map(|device| mobile::device(t, device, s.now_ms(cx)));
     let language = match settings.general.language.as_str() {
         "es" => "Español",
         other => other,
@@ -59,7 +63,9 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
                     value(t, language),
                 ),
                 mobile::connect(s, cx, t),
-            ],
+            ]
+            .into_iter()
+            .chain(devices),
         ))
 }
 
@@ -223,12 +229,4 @@ pub fn shortcuts(s: &AppState, t: &Tokens) -> El {
             None,
         ))
         .child(list(t, rows))
-}
-
-fn resets_in(at: UnixMs, now: UnixMs) -> String {
-    let minutes = (at - now).max(0) / 60_000;
-    match (minutes / 60, minutes % 60) {
-        (0, rest) => format!("{rest} m"),
-        (hours, rest) => format!("{hours} h {rest:02} m"),
-    }
 }

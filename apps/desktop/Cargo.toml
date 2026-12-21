@@ -16,6 +16,8 @@ mh-fixtures.workspace = true
 mh-protocol.workspace = true
 qrcodegen = "1.8"
 rune.workspace = true
+tokio.workspace = true
+url = "2.5.8"
 
 [lints]
 workspace = true
