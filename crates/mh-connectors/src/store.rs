@@ -136,6 +136,8 @@ impl Record {
             summary: self.summary(),
             tools: self.tools.clone(),
             authorization_url: self.authorization_url.clone(),
+            credentials: Vec::new(),
+            missing: Vec::new(),
         }
     }
 

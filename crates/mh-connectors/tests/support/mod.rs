@@ -75,6 +75,7 @@ impl Harness {
         self.send(Command::AddServer {
             name: Some("Messenger".into()),
             target,
+            credentials: Default::default(),
         })
         .await
         .unwrap();

@@ -210,7 +210,7 @@ impl Inner {
 
     async fn execute(&self, command: Command) -> Result<(), DomainError> {
         match command {
-            Command::Connect { server } => self.connect(&server).await,
+            Command::Connect { server, .. } => self.connect(&server).await,
             Command::CompleteAuthorization { callback_url } => {
                 let url = Url::parse(&callback_url)
                     .map_err(|_| DomainError::Invalid("la URL de retorno no es válida".into()))?;
@@ -223,7 +223,7 @@ impl Inner {
                     .map(drop)
             }
             Command::Disconnect { server } => self.disconnect(&server).await,
-            Command::AddServer { name, target } => self.add_server(name, &target).await,
+            Command::AddServer { name, target, .. } => self.add_server(name, &target).await,
             Command::SetExposed { server, exposed } => {
                 self.change(&server, |record| {
                     record.exposed = exposed;
@@ -941,7 +941,7 @@ async fn apply_tools(api: &Jungle, record: &Record) -> Result<(), DomainError> {
 
 fn server_of(command: &Command) -> Option<&str> {
     match command {
-        Command::Connect { server }
+        Command::Connect { server, .. }
         | Command::Disconnect { server }
         | Command::SetExposed { server, .. }
         | Command::SetToolEnabled { server, .. } => Some(server),

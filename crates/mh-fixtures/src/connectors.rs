@@ -36,6 +36,8 @@ fn server(
         summary: String::new(),
         tools,
         authorization_url: None,
+        credentials: Vec::new(),
+        missing: Vec::new(),
     }
 }
 

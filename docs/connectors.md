@@ -134,6 +134,17 @@ servers need a new login if `MANGO_HARNESS_GATEWAY_ADDR` changes.
 }
 ```
 
+`Connect` and `AddServer` also take these values in an optional `credentials` field, so the owner can
+type them in Settings: `client_id`, `client_secret`, `token`, `headers`, `variables` and `scopes`.
+The daemon does not use that field yet. Until it does, write the file.
+
+- An omitted field keeps the stored value and an empty one deletes it.
+- Values only travel from the client to the daemon. A server shows the names of what it has in
+  `credentials` and of what it needs in `missing`, never a value. Values do not go into events, logs,
+  errors, the commands table or the desktop's outbox. A desktop that updates itself while it sends one
+  drops that command, and the owner types it again.
+- Credentials typed on a phone travel over the tailnet link, like everything else.
+
 The key is the server id. Catalog rows use `slack`, `github`, `linear`, `jira`, `notion`, `gcal`,
 `gmail`, `sentry` and `postgres`. The id of an added server is its name in lowercase, with dashes
 instead of spaces.

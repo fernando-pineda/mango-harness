@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 pub const CUSTOM_SERVER: &str = "custom";
@@ -18,6 +21,106 @@ pub struct Tool {
     pub blocked: bool,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Credentials {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<Secret>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<Secret>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, Secret>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+}
+
+impl Credentials {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn update(&self, stored: &mut Vec<Credential>) {
+        let secret = |value: &Option<Secret>| value.as_ref().map(|v| !v.is_empty());
+        let named = |values: &BTreeMap<String, Secret>, credential: fn(String) -> Credential| {
+            let values = values.iter();
+            values
+                .map(|(name, value)| (credential(name.clone()), Some(!value.is_empty())))
+                .collect::<Vec<_>>()
+        };
+        let id = self.client_id.as_ref().map(|id| !id.is_empty());
+        let scopes = self.scopes.as_ref().map(|scopes| !scopes.is_empty());
+        let given = [
+            (Credential::ClientId, id),
+            (Credential::ClientSecret, secret(&self.client_secret)),
+            (Credential::Token, secret(&self.token)),
+            (Credential::Scopes, scopes),
+        ]
+        .into_iter()
+        .chain(named(&self.headers, Credential::Header))
+        .chain(named(&self.variables, Credential::Variable));
+        for (credential, filled) in given.filter_map(|(c, filled)| Some((c, filled?))) {
+            stored.retain(|c| *c != credential);
+            if filled {
+                stored.push(credential);
+            }
+        }
+        stored.sort();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "type", content = "name", rename_all = "snake_case")]
+pub enum Credential {
+    ClientId,
+    ClientSecret,
+    Token,
+    Header(String),
+    Variable(String),
+    Scopes,
+}
+
+impl Credential {
+    pub fn is_covered_by(&self, stored: &[Self]) -> bool {
+        let signs_in = |c: &Self| matches!(c, Self::Token | Self::Header(_));
+        stored.contains(self)
+            || (matches!(self, Self::ClientId | Self::ClientSecret) && stored.iter().any(signs_in))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
     pub id: String,
@@ -30,9 +133,21 @@ pub struct Server {
     pub tools: Vec<Tool>,
     #[serde(default)]
     pub authorization_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<Credential>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Credential>,
 }
 
 impl Server {
+    fn with_credentials(mut self, credentials: &Credentials) -> Self {
+        credentials.update(&mut self.credentials);
+        let stored = &self.credentials;
+        self.missing.retain(|c| !c.is_covered_by(stored));
+        self.connected = self.missing.is_empty();
+        self
+    }
+
     fn with_tool(mut self, name: &str, enabled: bool) -> Option<Self> {
         let summarizes_policy = self.summary == policy_summary(&self.tools);
         let tool = self.tools.iter_mut().find(|t| t.name == name)?;
@@ -78,6 +193,8 @@ pub struct State {
 pub enum Command {
     Connect {
         server: String,
+        #[serde(default, skip_serializing_if = "Credentials::is_empty")]
+        credentials: Credentials,
     },
     CompleteAuthorization {
         callback_url: String,
@@ -88,6 +205,8 @@ pub enum Command {
     AddServer {
         name: Option<String>,
         target: String,
+        #[serde(default, skip_serializing_if = "Credentials::is_empty")]
+        credentials: Credentials,
     },
     SetExposed {
         server: String,
@@ -109,13 +228,23 @@ pub enum Event {
 }
 
 impl Command {
+    pub fn may_hold_secrets(&self) -> bool {
+        match self {
+            Self::Connect { credentials, .. } => !credentials.is_empty(),
+            Self::AddServer { .. } | Self::CompleteAuthorization { .. } => true,
+            Self::Disconnect { .. } | Self::SetExposed { .. } | Self::SetToolEnabled { .. } => {
+                false
+            }
+        }
+    }
+
     pub fn event(&self, state: &State) -> Option<Event> {
         let current = |id: &str| state.servers.iter().find(|s| s.id == id).cloned();
         let next = match self {
-            Self::Connect { server } if server != CUSTOM_SERVER => Server {
-                connected: true,
-                ..current(server)?
-            },
+            Self::Connect {
+                server,
+                credentials,
+            } if server != CUSTOM_SERVER => current(server)?.with_credentials(credentials),
             Self::Disconnect { server } => Server {
                 connected: false,
                 authorization_url: None,
@@ -156,6 +285,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn tool(name: &str, enabled: bool, blocked: bool) -> Tool {
@@ -184,6 +315,8 @@ mod tests {
             summary: policy_summary(&tools),
             tools,
             authorization_url: None,
+            credentials: Vec::new(),
+            missing: Vec::new(),
         };
         let custom = Server {
             id: CUSTOM_SERVER.into(),
@@ -227,7 +360,11 @@ mod tests {
     #[test]
     fn connection_and_exposure_are_predicted() {
         let server = || "slack".to_owned();
-        assert!(slack_after(&Command::Connect { server: server() }).connected);
+        let connect = Command::Connect {
+            server: server(),
+            credentials: Credentials::default(),
+        };
+        assert!(slack_after(&connect).connected);
         assert!(!slack_after(&Command::Disconnect { server: server() }).connected);
         let hide = Command::SetExposed {
             server: server(),
@@ -241,13 +378,16 @@ mod tests {
         for command in [
             Command::Connect {
                 server: CUSTOM_SERVER.into(),
+                credentials: Credentials::default(),
             },
             Command::Connect {
                 server: "missing".into(),
+                credentials: Credentials::default(),
             },
             Command::AddServer {
                 name: None,
                 target: "https://mcp.example.com/mcp".into(),
+                credentials: Credentials::default(),
             },
             Command::CompleteAuthorization {
                 callback_url: "http://localhost:8080/oauth/callback".into(),
@@ -255,6 +395,89 @@ mod tests {
             set_tool("missing", true),
         ] {
             assert_eq!(command.event(&state()), None, "{command:?}");
+        }
+    }
+
+    fn filled() -> Credentials {
+        Credentials {
+            client_id: Some("app".into()),
+            client_secret: Some("hidden-1".into()),
+            token: Some("".into()),
+            headers: [("X-Key".to_owned(), "hidden-2".into())].into(),
+            variables: [("DATABASE_URI".to_owned(), "hidden-3".into())].into(),
+            scopes: Some(vec!["read".into()]),
+        }
+    }
+
+    #[test]
+    fn a_server_shows_the_names_of_its_credentials_but_never_the_values() {
+        let connect = Command::Connect {
+            server: "slack".into(),
+            credentials: filled(),
+        };
+        let slack = slack_after(&connect);
+        let names = json!([
+            { "type": "client_id" },
+            { "type": "client_secret" },
+            { "type": "header", "name": "X-Key" },
+            { "type": "variable", "name": "DATABASE_URI" },
+            { "type": "scopes" }
+        ]);
+        assert_eq!(json!(slack.credentials), names);
+        for text in [json!(slack).to_string(), format!("{connect:?}")] {
+            assert!(!text.contains("hidden"), "{text}");
+        }
+        let sent: Command = serde_json::from_value(json!(connect)).unwrap();
+        assert_eq!(sent, connect);
+    }
+
+    #[test]
+    fn an_empty_value_deletes_a_credential() {
+        let header = |name: &str| Credential::Header(name.into());
+        let mut stored = vec![Credential::Token, header("X-Key"), header("X-Other")];
+        filled().update(&mut stored);
+        assert!(!stored.contains(&Credential::Token));
+        assert_eq!(stored.iter().filter(|c| **c == header("X-Key")).count(), 1);
+        assert!(stored.contains(&header("X-Other")));
+        Credentials::default().update(&mut stored);
+        assert_eq!(stored.len(), 6);
+    }
+
+    #[test]
+    fn a_server_connects_once_nothing_is_missing() {
+        let mut state = state();
+        state.servers[0].missing = vec![Credential::ClientId, Credential::ClientSecret];
+        let after = |credentials| {
+            let server = "slack".into();
+            let connect = Command::Connect {
+                server,
+                credentials,
+            };
+            let Some(Event::ServerUpserted(slack)) = connect.event(&state) else {
+                panic!("a known server is predicted");
+            };
+            (slack.connected, slack.missing)
+        };
+        let id = Credentials {
+            client_id: Some("app".into()),
+            ..Credentials::default()
+        };
+        let token = Credentials {
+            token: Some("t".into()),
+            ..Credentials::default()
+        };
+        assert_eq!(after(id), (false, vec![Credential::ClientSecret]));
+        assert_eq!(after(token), (true, vec![]));
+        assert_eq!(after(filled()), (true, vec![]));
+    }
+
+    #[test]
+    fn commands_without_credentials_keep_their_old_form() {
+        let connect = json!({ "type": "connect", "data": { "server": "linear" } });
+        let add = json!({ "type": "add_server", "data": { "name": null, "target": "npx x" } });
+        for old in [connect, add] {
+            let command: Command = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(json!(command), old);
         }
     }
 

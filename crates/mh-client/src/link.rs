@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use mh_protocol::envelope::MAX_MESSAGE_BYTES;
-use mh_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg, UnixMs};
+use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, UnixMs};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -310,7 +310,9 @@ impl Link {
 
     fn save_all(&self) {
         for (&id, request) in &self.in_flight {
-            if let ClientMsg::Command { command, .. } = &request.message {
+            if let ClientMsg::Command { command, .. } = &request.message
+                && !matches!(command, Command::Connectors(c) if c.may_hold_secrets())
+            {
                 let saved = Saved {
                     command: command.clone(),
                     issued_at: request.issued_at.max(self.linked_until),

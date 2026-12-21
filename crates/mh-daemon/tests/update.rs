@@ -13,7 +13,7 @@ use common::*;
 use mh_client::update::Updater;
 use mh_daemon::{Config, Daemon, Exit, UpdateConfig};
 use mh_protocol::envelope::{self, ClientKind};
-use mh_protocol::{Command, Event, chat, settings};
+use mh_protocol::{Command, Event, chat, connectors, settings};
 use mh_update::{SecretKey, Source, bundle};
 
 struct Bench {
@@ -262,11 +262,23 @@ async fn an_old_desktop_replaces_itself_before_it_syncs() {
     old.client.send(Command::Settings(queued.clone()));
     let message = say("hola");
     old.client.send(message.clone());
+    old.client
+        .send(Command::Connectors(connectors::Command::Connect {
+            server: "github".into(),
+            credentials: connectors::Credentials {
+                token: Some("marker-secret".into()),
+                ..Default::default()
+            },
+        }));
     let (relaunched_exe, build) = relaunched.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!((relaunched_exe, build.as_str()), (exe.clone(), "b2"));
     assert_eq!(fs::read_to_string(&exe).unwrap(), "desktop b2");
     assert!(daemon.hub().snapshot().settings.projects.is_empty());
     drop(old);
+    for saved in fs::read_dir(bench.path("outbox")).unwrap() {
+        let saved = fs::read_to_string(saved.unwrap().path()).unwrap();
+        assert!(!saved.contains("marker-secret"), "{saved}");
+    }
 
     let mut new = desktop("b2");
     assert_eq!(project_ids(new.client.state()), ["while-updating"]);
