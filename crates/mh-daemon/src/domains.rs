@@ -15,14 +15,14 @@ pub struct Domains {
 }
 
 impl Domains {
-    pub fn new(ctx: &Ctx) -> Self {
+    pub fn new(ctx: &Ctx, connectors: mh_connectors::Options) -> Self {
         let runtime = Arc::new(mh_runtime::Runtime::new(ctx.clone()));
         Self {
             chat: mh_runtime::Chat(runtime.clone()),
             agents: mh_runtime::Agents(runtime.clone()),
             providers: mh_runtime::Providers(runtime),
             learning: mh_curator::Service::new(ctx.clone()),
-            connectors: mh_connectors::Service::new(ctx.clone()),
+            connectors: mh_connectors::Service::new(ctx.clone(), connectors),
             browser: mh_browser::Service::new(ctx.clone()),
             settings: mh_store::Service::new(ctx.clone()),
             journeys: mh_journeys::Service::new(ctx.clone()),

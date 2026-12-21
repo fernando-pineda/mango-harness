@@ -9,6 +9,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use mh_client::{Client, Endpoint};
 use mh_daemon::{Config, Daemon};
+use mh_protocol::connectors::GatewayStatus;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{
     ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, settings,
@@ -29,11 +30,34 @@ pub fn config(dir: &Path) -> Config {
         data_dir: dir.join("data"),
         token: TOKEN.into(),
         build: BUILD.into(),
+        connectors: mh_connectors::Options {
+            listen: (Ipv4Addr::LOCALHOST, 0).into(),
+            binary: "mcpjungle".into(),
+            login_timeout: PATIENCE,
+        },
     }
 }
 
 pub async fn boot(dir: &Path) -> Daemon {
-    Daemon::start(config(dir)).await.unwrap()
+    let daemon = Daemon::start(config(dir)).await.unwrap();
+    let hub = daemon.hub();
+    let mut events = hub.subscribe();
+    while hub.snapshot().connectors.status != GatewayStatus::Ready {
+        let event = tokio::time::timeout(PATIENCE, events.recv()).await;
+        event.expect("the gateway endpoint opens").unwrap();
+    }
+    daemon
+}
+
+pub fn assert_same_after_restart(stored: WorkspaceState, seen: &WorkspaceState) {
+    let connectors = seen.connectors.clone();
+    assert_eq!(
+        &WorkspaceState {
+            connectors,
+            ..stored
+        },
+        seen
+    );
 }
 
 pub struct Door {
