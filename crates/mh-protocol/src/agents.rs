@@ -24,6 +24,7 @@ pub enum LineKind {
     Context,
     Add,
     Del,
+    Hunk,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,16 +49,20 @@ pub struct PullRequest {
     pub title: String,
     pub url: String,
     pub branch: String,
+    pub base: String,
     pub additions: u32,
     pub deletions: u32,
     pub checks_passed: u32,
     pub checks_total: u32,
+    pub mergeable: Option<bool>,
+    pub updated_at: UnixMs,
     pub files: Vec<FileDiff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shot {
     pub label: String,
+    pub caption: String,
     pub path: String,
     pub width: u32,
     pub height: u32,
@@ -66,15 +71,41 @@ pub struct Shot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualEvidence {
     pub title: String,
-    pub before: Shot,
+    pub summary: String,
+    pub before: Option<Shot>,
     pub after: Shot,
     pub notes: Vec<String>,
+    pub pr: Option<PullRequest>,
+    #[serde(default)]
+    pub files_changed: u32,
+    #[serde(default)]
+    pub checks_passed: u32,
+    #[serde(default)]
+    pub checks_total: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShotFile {
+    pub file: String,
+    pub label: String,
+    pub caption: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateFact {
+    pub text: String,
+    #[serde(default)]
+    pub warn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gate {
+    #[serde(default)]
+    pub id: String,
     pub title: String,
     pub summary: String,
+    #[serde(default)]
+    pub facts: Vec<GateFact>,
     pub files: Vec<FileDiff>,
     pub requested_at: UnixMs,
 }
@@ -83,7 +114,7 @@ pub struct Gate {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Inspector {
     Pr(PullRequest),
-    Visual(VisualEvidence),
+    Visual(Box<VisualEvidence>),
     Gate(Gate),
     Task { note: String },
 }
@@ -105,6 +136,15 @@ pub struct Agent {
     pub avatar: AgentAvatar,
     pub browser_active: bool,
     pub inspector: Option<Inspector>,
+}
+
+impl Agent {
+    pub fn gate_id(&self) -> Option<String> {
+        match &self.inspector {
+            Some(Inspector::Gate(gate)) => Some(gate.id.clone()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,9 +169,45 @@ impl State {
                 Some(x) => *x = (**a).clone(),
                 None => self.agents.push((**a).clone()),
             },
-            Event::AgentRemoved { id } => self.agents.retain(|a| &a.id != id),
+            Event::AgentProgress {
+                id,
+                status,
+                progress,
+                output,
+            } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == id) {
+                    a.status = *status;
+                    a.progress = *progress;
+                    a.output = output.clone();
+                }
+            }
+            Event::AgentRemoved { id } => self
+                .agents
+                .retain(|a| &a.id != id && a.parent.as_ref() != Some(id)),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateRequest {
+    pub agent: AgentId,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub facts: Vec<GateFact>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRequest {
+    pub agent: AgentId,
+    pub title: String,
+    pub summary: String,
+    pub before: Option<ShotFile>,
+    pub after: ShotFile,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,22 +217,161 @@ pub enum Command {
         project: ProjectId,
         task: String,
         provider: Option<String>,
+        parent: Option<AgentId>,
     },
     ApproveGate {
         agent: AgentId,
+        #[serde(default)]
+        gate: Option<String>,
     },
     RequestChanges {
         agent: AgentId,
+        #[serde(default)]
+        gate: Option<String>,
         note: String,
     },
     Stop {
         agent: AgentId,
     },
+    Dismiss {
+        agent: AgentId,
+    },
+    Report {
+        agent: AgentId,
+        progress: Option<u8>,
+        output: Option<String>,
+    },
+    OpenGate(Box<GateRequest>),
+    AttachPr {
+        agent: AgentId,
+    },
+    AttachEvidence(Box<EvidenceRequest>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
     AgentUpserted(Box<Agent>),
-    AgentRemoved { id: AgentId },
+    AgentProgress {
+        id: AgentId,
+        status: Status,
+        progress: Option<u8>,
+        output: String,
+    },
+    AgentRemoved {
+        id: AgentId,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, parent: Option<&str>) -> Event {
+        Event::AgentUpserted(Box::new(Agent {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            folder: "shield".to_owned(),
+            provider: "openai".to_owned(),
+            model: None,
+            task: "RLS".to_owned(),
+            status: Status::Planning,
+            started_at: 1,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            parent: parent.map(str::to_owned),
+            avatar: AgentAvatar {
+                shape: "bean".to_owned(),
+                color: "mint".to_owned(),
+            },
+            browser_active: false,
+            inspector: None,
+        }))
+    }
+
+    #[test]
+    fn a_decision_names_the_gate_the_owner_saw() {
+        let mut state = State::default();
+        state.apply(&agent("nori", None));
+        let nori = &mut state.agents[0];
+        assert_eq!(nori.gate_id(), None);
+        nori.inspector = Some(Inspector::Gate(Gate {
+            id: "g-1".to_owned(),
+            title: "RLS".to_owned(),
+            summary: String::new(),
+            facts: vec![GateFact {
+                text: "1 política permisiva eliminada".to_owned(),
+                warn: true,
+            }],
+            files: Vec::new(),
+            requested_at: 1,
+        }));
+        assert_eq!(nori.gate_id().as_deref(), Some("g-1"));
+    }
+
+    #[test]
+    fn an_approval_without_a_gate_id_reads_as_none() {
+        let old = r#"{"type":"approve_gate","data":{"agent":"nori"}}"#;
+        assert_eq!(
+            serde_json::from_str::<Command>(old).unwrap(),
+            Command::ApproveGate {
+                agent: "nori".to_owned(),
+                gate: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_boxed_request_travels_as_a_flat_object() {
+        let sent = Command::OpenGate(Box::new(GateRequest {
+            agent: "nori".to_owned(),
+            title: "RLS".to_owned(),
+            summary: String::new(),
+            facts: Vec::new(),
+            paths: vec!["a.sql".to_owned()],
+        }));
+        let wire = serde_json::to_value(&sent).unwrap();
+        assert_eq!(wire["type"], "open_gate");
+        assert_eq!(wire["data"]["agent"], "nori");
+        assert_eq!(wire["data"]["paths"][0], "a.sql");
+        assert_eq!(serde_json::from_value::<Command>(wire).unwrap(), sent);
+    }
+
+    #[test]
+    fn progress_changes_the_live_fields_and_keeps_the_rest() {
+        let mut state = State::default();
+        state.apply(&agent("nori", None));
+        state.apply(&Event::AgentProgress {
+            id: "nori".to_owned(),
+            status: Status::Running,
+            progress: Some(62),
+            output: "62%".to_owned(),
+        });
+        let nori = &state.agents[0];
+        assert_eq!(
+            (nori.status, nori.progress, nori.output.as_str()),
+            (Status::Running, Some(62), "62%")
+        );
+        assert_eq!(nori.task, "RLS");
+    }
+
+    #[test]
+    fn removing_an_agent_removes_its_subagents() {
+        let mut state = State::default();
+        for event in [
+            agent("milo", None),
+            agent("duna", Some("milo")),
+            agent("sora", None),
+        ] {
+            state.apply(&event);
+        }
+        assert_eq!(state.top_level().count(), 2);
+        assert_eq!(state.subagents("milo").count(), 1);
+        state.apply(&Event::AgentRemoved {
+            id: "milo".to_owned(),
+        });
+        let left: Vec<_> = state.agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(left, ["sora"]);
+    }
 }
