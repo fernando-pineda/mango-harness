@@ -1,35 +1,141 @@
+mod acp;
+mod agents;
+mod chief;
+mod context;
+mod conversation;
+mod git;
+mod host;
+mod names;
+mod oneshot;
+mod providers;
+mod routing;
+mod session;
+mod thread;
+mod usage;
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use mh_core::{BoxFuture, Ctx, Domain, DomainError};
-use mh_protocol::{agents, chat, providers};
+use mh_protocol::{UnixMs, providers as providers_protocol};
+
+pub use acp::ProviderError;
+pub use context::{Line, SKILL, Speaker};
+pub use host::Options;
+pub use oneshot::{OneShot, OneShots};
+pub use thread::transcript;
+
+use host::Host;
+
+pub const CHIEF: &str = "chief";
 
 pub struct Runtime {
-    #[allow(dead_code)]
-    ctx: Ctx,
+    host: Arc<Host>,
+    chief: chief::Chief,
+    agents: agents::Agents,
+    providers: providers::Providers,
 }
 
 impl Runtime {
     pub fn new(ctx: Ctx) -> Self {
-        Self { ctx }
+        Self::with_options(ctx, Options::default())
+    }
+
+    pub fn with_options(ctx: Ctx, options: Options) -> Self {
+        Self {
+            host: Arc::new(Host::new(ctx, options)),
+            chief: chief::Chief::default(),
+            agents: agents::Agents::default(),
+            providers: providers::Providers::default(),
+        }
     }
 }
 
-macro_rules! unimplemented_domain {
-    ($name:ident, $cmd:ty) => {
-        pub struct $name(pub std::sync::Arc<Runtime>);
+pub struct Chat(pub Arc<Runtime>);
+pub struct Agents(pub Arc<Runtime>);
+pub struct Providers(pub Arc<Runtime>);
 
-        impl Domain for $name {
-            type Command = $cmd;
+impl Domain for Chat {
+    type Command = mh_protocol::chat::Command;
 
-            fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
-                Box::pin(async move {
-                    Err(DomainError::Internal(format!(
-                        "not implemented: {command:?}"
-                    )))
-                })
-            }
-        }
-    };
+    fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async move { self.0.chat(command) })
+    }
+
+    fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async { self.0.clone().start_chief() })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.host.stop())
+    }
 }
 
-unimplemented_domain!(Chat, chat::Command);
-unimplemented_domain!(Agents, agents::Command);
-unimplemented_domain!(Providers, providers::Command);
+impl Domain for Agents {
+    type Command = mh_protocol::agents::Command;
+
+    fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(self.0.clone().agents(command))
+    }
+
+    fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async {
+            self.0.clone().resume_agents();
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.host.stop())
+    }
+
+    fn routes(&self) -> axum::Router {
+        agents::routes(self.0.host.ctx.data_dir.clone())
+    }
+}
+
+impl Domain for Providers {
+    type Command = providers_protocol::Command;
+
+    fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async move {
+            match command {
+                providers_protocol::Command::RefreshUsage => self.0.providers.refresh(),
+            }
+            Ok(())
+        })
+    }
+
+    fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async {
+            self.0.host.spawn(self.0.clone().watch_providers());
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.host.stop())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn now_ms() -> UnixMs {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as UnixMs)
+}
+
+pub(crate) fn random() -> u32 {
+    getrandom::u32().unwrap_or_else(|_| now_ms() as u32)
+}
+
+pub(crate) fn unique(prefix: &str) -> String {
+    format!("{prefix}-{:x}{:04x}", now_ms(), random() & 0xffff)
+}
+
+pub(crate) fn internal(error: impl std::fmt::Display) -> DomainError {
+    DomainError::Internal(error.to_string())
+}

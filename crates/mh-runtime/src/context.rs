@@ -1,0 +1,285 @@
+use mh_protocol::settings::{Project, State as Settings};
+use serde::{Deserialize, Serialize};
+
+use crate::acp::ProviderError;
+use crate::host::expand_home;
+
+pub const SKILL: &str = include_str!("../../../skill/chief/SKILL.md");
+
+const SUMMARY_BYTES: usize = 4096;
+const SNIPPET_CHARS: usize = 240;
+const EARLIER_CHARS: usize = 480;
+const RECENT_BYTES: usize = 24 * 1024;
+const QUOTE_CHARS: usize = 160;
+const DEFAULT_THRESHOLD: u8 = 80;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    Owner,
+    Agent,
+    Failure,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub id: String,
+    pub speaker: Speaker,
+    pub text: String,
+}
+
+pub(crate) fn chief_system(settings: &Settings) -> Result<String, ProviderError> {
+    let skill = if settings.rules.skill_enabled {
+        skill_text(&settings.rules.skill_path)?
+    } else {
+        String::new()
+    };
+    Ok(join(&[
+        &settings.chief.instructions,
+        &settings.rules.text,
+        &skill,
+    ]))
+}
+
+pub(crate) fn agent_system(project: &Project) -> String {
+    project.instructions.trim().to_owned()
+}
+
+fn skill_text(path: &str) -> Result<String, ProviderError> {
+    if path.trim().is_empty() {
+        return Ok(SKILL.to_owned());
+    }
+    match std::fs::read_to_string(expand_home(path.trim())) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!(path, "no skill file there; the bundled one is used");
+            Ok(SKILL.to_owned())
+        }
+        Err(error) => Err(ProviderError::Setup(format!(
+            "no se pudo leer la skill {path}: {error}"
+        ))),
+    }
+}
+
+fn join(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub(crate) fn threshold(settings: &Settings) -> Option<u8> {
+    let rules = &settings.rules;
+    rules
+        .auto_compact
+        .then_some(match rules.compact_threshold_pct {
+            0 => DEFAULT_THRESHOLD,
+            pct => pct.clamp(70, 90),
+        })
+}
+
+pub(crate) fn over_threshold(used: u64, size: u64, threshold: u8) -> bool {
+    size > 0 && u128::from(used) * 100 >= u128::from(size) * u128::from(threshold)
+}
+
+pub(crate) fn prompt(system: Option<&str>, seed: Option<&str>, text: &str) -> String {
+    let seed = seed.map(|seed| format!("<conversation>\n{seed}\n</conversation>"));
+    join(&[system.unwrap_or(""), seed.as_deref().unwrap_or(""), text])
+}
+
+pub(crate) fn seed(summary: Option<&str>, lines: &[Line]) -> Option<String> {
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for line in lines.iter().rev() {
+        let speaker = match line.speaker {
+            Speaker::Owner => "Owner",
+            Speaker::Agent => "You",
+            Speaker::Failure => continue,
+        };
+        let line = format!("{speaker}: {}", line.text.trim());
+        used += line.len();
+        if used > RECENT_BYTES && !kept.is_empty() {
+            break;
+        }
+        kept.push(line);
+    }
+    if let Some(summary) = summary {
+        kept.push(format!("Previous conversation summary: {summary}"));
+    }
+    kept.reverse();
+    (!kept.is_empty()).then(|| kept.join("\n"))
+}
+
+pub(crate) fn summary(prefix: &str, previous: Option<&str>, lines: &[Line]) -> String {
+    let earlier = previous
+        .map(collapse)
+        .filter(|text| !text.is_empty())
+        .map(|text| format!(" | Earlier: {}", truncate(&text, EARLIER_CHARS)))
+        .unwrap_or_default();
+    let budget = SUMMARY_BYTES.saturating_sub(prefix.len() + 2 + earlier.len());
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for line in lines.iter().rev() {
+        let speaker = match line.speaker {
+            Speaker::Owner => "Owner",
+            Speaker::Agent => "Agent",
+            Speaker::Failure => continue,
+        };
+        let text = collapse(&line.text);
+        if text.is_empty() {
+            continue;
+        }
+        let item = format!("{speaker}: {}", truncate(&text, SNIPPET_CHARS));
+        used += item.len() + 2;
+        if used > budget && !kept.is_empty() {
+            break;
+        }
+        kept.push(item);
+    }
+    kept.reverse();
+    let mut summary = if kept.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}: {}", kept.join("; "))
+    };
+    summary.push_str(&earlier);
+    truncate_bytes(summary, SUMMARY_BYTES)
+}
+
+pub(crate) fn reply_quote(author: &str, text: &str) -> String {
+    format!(
+        "[Replying to {author}: \"{}\"]",
+        truncate(&collapse(text), QUOTE_CHARS)
+    )
+}
+
+pub(crate) fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn truncate(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn truncate_bytes(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max - 3;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("...");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mh_protocol::settings::Rules;
+
+    fn line(speaker: Speaker, text: &str) -> Line {
+        Line {
+            id: String::new(),
+            speaker,
+            text: text.to_owned(),
+        }
+    }
+
+    fn rules(auto_compact: bool, compact_threshold_pct: u8) -> Settings {
+        Settings {
+            rules: Rules {
+                auto_compact,
+                compact_threshold_pct,
+                ..Rules::default()
+            },
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn the_threshold_defaults_to_eighty_and_stays_between_seventy_and_ninety() {
+        for (pct, expected) in [(0, 80), (70, 70), (85, 85), (90, 90), (50, 70), (99, 90)] {
+            assert_eq!(threshold(&rules(true, pct)), Some(expected), "{pct}");
+        }
+        assert_eq!(threshold(&rules(false, 80)), None);
+    }
+
+    #[test]
+    fn compaction_starts_exactly_at_the_threshold() {
+        assert!(!over_threshold(799, 1000, 80));
+        assert!(over_threshold(800, 1000, 80));
+        assert!(over_threshold(u64::MAX, u64::MAX, 90));
+        assert!(!over_threshold(10, 0, 80));
+    }
+
+    #[test]
+    fn the_chief_gets_only_its_instructions_the_rules_and_the_enabled_skill() {
+        let mut settings = rules(true, 80);
+        settings.chief.name = "Chief".to_owned();
+        settings.chief.instructions = " Sé breve. ".to_owned();
+        settings.rules.text = "Slack: solo borradores.".to_owned();
+        assert_eq!(
+            chief_system(&settings).unwrap(),
+            "Sé breve.\n\nSlack: solo borradores."
+        );
+        settings.rules.skill_enabled = true;
+        assert_eq!(
+            chief_system(&settings).unwrap(),
+            format!("Sé breve.\n\nSlack: solo borradores.\n\n{}", SKILL.trim())
+        );
+    }
+
+    #[test]
+    fn a_plain_turn_sends_only_the_owner_text() {
+        assert_eq!(prompt(None, None, "hola"), "hola");
+        assert_eq!(prompt(Some(""), None, "hola"), "hola");
+    }
+
+    #[test]
+    fn a_seed_keeps_the_latest_lines_after_the_summary() {
+        let long = "x".repeat(RECENT_BYTES);
+        let lines = [
+            line(Speaker::Owner, "old"),
+            line(Speaker::Owner, &long),
+            line(Speaker::Failure, "tool broke"),
+            line(Speaker::Agent, "last"),
+        ];
+        assert_eq!(
+            seed(Some("sum"), &lines).unwrap(),
+            "Previous conversation summary: sum\nYou: last"
+        );
+        assert_eq!(seed(None, &[]), None);
+    }
+
+    #[test]
+    fn a_summary_prefers_recent_messages_and_keeps_the_earlier_one() {
+        let lines: Vec<_> = (0..80)
+            .map(|n| line(Speaker::Owner, &format!("message {n} {}", "y".repeat(300))))
+            .collect();
+        let text = summary(
+            "Compacted 80 messages after inactivity",
+            Some("first  context"),
+            &lines,
+        );
+        assert!(text.len() <= SUMMARY_BYTES);
+        assert!(text.starts_with("Compacted 80 messages after inactivity: Owner: message"));
+        assert!(text.contains("message 79 ") && !text.contains("message 0 "));
+        assert!(text.ends_with(" | Earlier: first context"));
+        assert_eq!(
+            summary("Conversation compacted", None, &[]),
+            "Conversation compacted"
+        );
+    }
+
+    #[test]
+    fn truncation_never_splits_a_character() {
+        assert_eq!(truncate("ñandú", 2), "ña...");
+        assert!(truncate_bytes("ñ".repeat(3000), 101).len() <= 101);
+    }
+}
