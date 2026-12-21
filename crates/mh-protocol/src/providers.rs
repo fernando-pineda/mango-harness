@@ -6,7 +6,7 @@ use crate::UnixMs;
 pub struct Usage {
     pub used_pct: u8,
     pub window: String,
-    pub resets_at: UnixMs,
+    pub resets_at: Option<UnixMs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

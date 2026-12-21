@@ -82,3 +82,30 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started(agent: &str) -> Event {
+        Event::ReviewStarted {
+            agent: agent.to_owned(),
+            provider: "google".to_owned(),
+            model: "gemini-3-flash".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_indicator_counts_each_reviewed_task_once() {
+        let mut state = State::default();
+        for event in [started("tito"), started("brisa"), started("tito")] {
+            state.apply(&event);
+        }
+        assert_eq!(state.active_tasks, ["tito", "brisa"]);
+        assert_eq!(state.model, "gemini-3-flash");
+        state.apply(&Event::ReviewFinished {
+            agent: "tito".to_owned(),
+        });
+        assert_eq!(state.active_tasks, ["brisa"]);
+    }
+}

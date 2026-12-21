@@ -24,6 +24,7 @@ pub enum LineKind {
     Context,
     Add,
     Del,
+    Hunk,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,16 +49,20 @@ pub struct PullRequest {
     pub title: String,
     pub url: String,
     pub branch: String,
+    pub base: String,
     pub additions: u32,
     pub deletions: u32,
     pub checks_passed: u32,
     pub checks_total: u32,
+    pub mergeable: Option<bool>,
+    pub updated_at: UnixMs,
     pub files: Vec<FileDiff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shot {
     pub label: String,
+    pub caption: String,
     pub path: String,
     pub width: u32,
     pub height: u32,
@@ -66,15 +71,25 @@ pub struct Shot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualEvidence {
     pub title: String,
-    pub before: Shot,
+    pub summary: String,
+    pub before: Option<Shot>,
     pub after: Shot,
     pub notes: Vec<String>,
+    pub pr: Option<PullRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShotFile {
+    pub file: String,
+    pub label: String,
+    pub caption: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gate {
     pub title: String,
     pub summary: String,
+    pub facts: Vec<String>,
     pub files: Vec<FileDiff>,
     pub requested_at: UnixMs,
 }
@@ -129,7 +144,21 @@ impl State {
                 Some(x) => *x = (**a).clone(),
                 None => self.agents.push((**a).clone()),
             },
-            Event::AgentRemoved { id } => self.agents.retain(|a| &a.id != id),
+            Event::AgentProgress {
+                id,
+                status,
+                progress,
+                output,
+            } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == id) {
+                    a.status = *status;
+                    a.progress = *progress;
+                    a.output = output.clone();
+                }
+            }
+            Event::AgentRemoved { id } => self
+                .agents
+                .retain(|a| &a.id != id && a.parent.as_ref() != Some(id)),
         }
     }
 }
@@ -141,6 +170,7 @@ pub enum Command {
         project: ProjectId,
         task: String,
         provider: Option<String>,
+        parent: Option<AgentId>,
     },
     ApproveGate {
         agent: AgentId,
@@ -152,11 +182,110 @@ pub enum Command {
     Stop {
         agent: AgentId,
     },
+    Dismiss {
+        agent: AgentId,
+    },
+    Report {
+        agent: AgentId,
+        progress: Option<u8>,
+        output: Option<String>,
+    },
+    OpenGate {
+        agent: AgentId,
+        title: String,
+        summary: String,
+        facts: Vec<String>,
+        paths: Vec<String>,
+    },
+    AttachPr {
+        agent: AgentId,
+    },
+    AttachEvidence {
+        agent: AgentId,
+        title: String,
+        summary: String,
+        before: Option<ShotFile>,
+        after: ShotFile,
+        notes: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
     AgentUpserted(Box<Agent>),
-    AgentRemoved { id: AgentId },
+    AgentProgress {
+        id: AgentId,
+        status: Status,
+        progress: Option<u8>,
+        output: String,
+    },
+    AgentRemoved {
+        id: AgentId,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, parent: Option<&str>) -> Event {
+        Event::AgentUpserted(Box::new(Agent {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            folder: "shield".to_owned(),
+            provider: "openai".to_owned(),
+            model: None,
+            task: "RLS".to_owned(),
+            status: Status::Planning,
+            started_at: 1,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            parent: parent.map(str::to_owned),
+            avatar: AgentAvatar {
+                shape: "bean".to_owned(),
+                color: "mint".to_owned(),
+            },
+            browser_active: false,
+            inspector: None,
+        }))
+    }
+
+    #[test]
+    fn progress_changes_the_live_fields_and_keeps_the_rest() {
+        let mut state = State::default();
+        state.apply(&agent("nori", None));
+        state.apply(&Event::AgentProgress {
+            id: "nori".to_owned(),
+            status: Status::Running,
+            progress: Some(62),
+            output: "62%".to_owned(),
+        });
+        let nori = &state.agents[0];
+        assert_eq!(
+            (nori.status, nori.progress, nori.output.as_str()),
+            (Status::Running, Some(62), "62%")
+        );
+        assert_eq!(nori.task, "RLS");
+    }
+
+    #[test]
+    fn removing_an_agent_removes_its_subagents() {
+        let mut state = State::default();
+        for event in [
+            agent("milo", None),
+            agent("duna", Some("milo")),
+            agent("sora", None),
+        ] {
+            state.apply(&event);
+        }
+        assert_eq!(state.top_level().count(), 2);
+        assert_eq!(state.subagents("milo").count(), 1);
+        state.apply(&Event::AgentRemoved {
+            id: "milo".to_owned(),
+        });
+        let left: Vec<_> = state.agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(left, ["sora"]);
+    }
 }
