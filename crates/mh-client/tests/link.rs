@@ -3,7 +3,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mh_client::{Client, Config, Endpoint};
+use mh_client::{Client, Config, Endpoint, Pairing};
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{
     ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, settings,
@@ -229,4 +229,38 @@ async fn a_fetcher_sends_the_token_and_honors_the_limit() {
     assert_eq!(whole.unwrap(), b"mango");
     assert!(fetch("/v1/journeys/a.png", 4).await.unwrap().is_err());
     assert!(fetch("/v1/journeys/b.png", 5).await.unwrap().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn activity_and_pairing_survive_a_reconnect() {
+    let daemon = FakeDaemon::new().await;
+    let mut device = daemon.device();
+    device.client.set_active(true);
+    device.client.request_pairing();
+    assert_eq!(device.client.pairing(), &Pairing::Requested);
+
+    let mut first = daemon.accept().await;
+    let active = ClientMsg::SetActive { active: true };
+    assert_eq!(read(&mut first.socket).await, Some(active.clone()));
+    let request = read(&mut first.socket).await;
+    let Some(ClientMsg::RequestPairing { id }) = request else {
+        panic!("expected a pairing request, got {request:?}");
+    };
+    drop(first);
+
+    let mut second = daemon.accept().await;
+    assert_eq!(read(&mut second.socket).await, Some(active));
+    assert_eq!(read(&mut second.socket).await, request);
+    let ready = Pairing::Ready {
+        link: "mangoharness://connect".into(),
+        expires_at: 7,
+    };
+    second
+        .send(ServerMsg::PairingLink {
+            id,
+            link: "mangoharness://connect".into(),
+            expires_at: 7,
+        })
+        .await;
+    device.wait_until("the link arrives", |c| c.pairing() == &ready);
 }

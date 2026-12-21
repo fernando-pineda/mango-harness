@@ -3,14 +3,14 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
+use mh_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{self, Message, protocol::WebSocketConfig};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
-use crate::{Config, Failure, Update, Waker};
+use crate::{Config, Failure, Pairing, Update, Waker};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
@@ -53,13 +53,14 @@ impl Outlet {
     }
 }
 
-pub(crate) fn spawn(config: Config, commands: UnboundedReceiver<(u64, Command)>, outlet: Outlet) {
+pub(crate) fn spawn(config: Config, outgoing: UnboundedReceiver<ClientMsg>, outlet: Outlet) {
     let link = Link {
         client_id: new_client_id(),
         config,
-        commands,
+        outgoing,
         outlet,
         last_seq: None,
+        active: false,
         in_flight: BTreeMap::new(),
         retry: FIRST_RETRY,
     };
@@ -78,16 +79,17 @@ pub(crate) fn spawn(config: Config, commands: UnboundedReceiver<(u64, Command)>,
 struct Link {
     client_id: String,
     config: Config,
-    commands: UnboundedReceiver<(u64, Command)>,
+    outgoing: UnboundedReceiver<ClientMsg>,
     outlet: Outlet,
     last_seq: Option<u64>,
-    in_flight: BTreeMap<u64, Command>,
+    active: bool,
+    in_flight: BTreeMap<u64, ClientMsg>,
     retry: Duration,
 }
 
 impl Link {
     async fn run(mut self) {
-        while !self.commands.is_closed() {
+        while !self.outgoing.is_closed() {
             match self.session().await {
                 Ok(Dropped) => return,
                 Err(error) => tracing::debug!(%error, "sync link lost"),
@@ -104,8 +106,11 @@ impl Link {
         if self.last_seq.is_some() {
             self.outlet.push(Update::Online(true));
         }
-        for (&id, command) in &self.in_flight {
-            send_command(&mut socket, id, command.clone()).await?;
+        if self.active {
+            send(&mut socket, &ClientMsg::SetActive { active: true }).await?;
+        }
+        for request in self.in_flight.values() {
+            send(&mut socket, request).await?;
         }
         loop {
             tokio::select! {
@@ -114,15 +119,25 @@ impl Link {
                         self.accept(message)?;
                     }
                 }
-                command = self.commands.recv() => {
-                    let Some((id, command)) = command else {
+                message = self.outgoing.recv() => {
+                    let Some(message) = message else {
                         socket.close(None).await?;
                         return Ok(Dropped);
                     };
-                    self.in_flight.insert(id, command.clone());
-                    send_command(&mut socket, id, command).await?;
+                    self.remember(&message);
+                    send(&mut socket, &message).await?;
                 }
             }
+        }
+    }
+
+    fn remember(&mut self, message: &ClientMsg) {
+        match message {
+            ClientMsg::Command { id, .. } | ClientMsg::RequestPairing { id } => {
+                self.in_flight.insert(*id, message.clone());
+            }
+            ClientMsg::SetActive { active } => self.active = *active,
+            ClientMsg::Hello { .. } => {}
         }
     }
 
@@ -164,11 +179,25 @@ impl Link {
                 self.last_seq = Some(seq);
                 self.outlet.push(Update::Event(Box::new(event)));
             }
-            ServerMsg::Reply { id, error } => {
-                if let Some(command) = self.in_flight.remove(&id) {
+            ServerMsg::Reply { id, error } => match self.in_flight.remove(&id) {
+                Some(ClientMsg::Command { command, .. }) => {
                     let failure = error.map(|error| Box::new(Failure { command, error }));
                     self.outlet.push(Update::Settled { id, failure });
                 }
+                Some(ClientMsg::RequestPairing { .. }) => {
+                    let pairing = Pairing::Failed(error.unwrap_or_default());
+                    self.outlet.push(Update::Pairing(pairing));
+                }
+                _ => {}
+            },
+            ServerMsg::PairingLink {
+                id,
+                link,
+                expires_at,
+            } => {
+                self.in_flight.remove(&id);
+                self.outlet
+                    .push(Update::Pairing(Pairing::Ready { link, expires_at }));
             }
             ServerMsg::UpdateRequired { build } => return Err(LinkError::UpdateRequired(build)),
             ServerMsg::Welcome { .. } => {}
@@ -181,10 +210,6 @@ fn new_client_id() -> String {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("the system has randomness");
     mh_update::hex::encode(&bytes)
-}
-
-async fn send_command(socket: &mut Socket, id: u64, command: Command) -> Result<(), LinkError> {
-    send(socket, &ClientMsg::Command { id, command }).await
 }
 
 async fn receive(socket: &mut Socket) -> Result<Option<ServerMsg>, LinkError> {

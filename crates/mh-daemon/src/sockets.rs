@@ -1,0 +1,238 @@
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
+
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener};
+use mh_protocol::settings::Device;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::{CancellationToken, DropGuard, WaitForCancellationFutureOwned};
+
+use crate::auth::Caller;
+
+#[derive(Default)]
+pub struct DeviceSockets(Mutex<HashMap<String, HashMap<u64, CancellationToken>>>);
+
+#[derive(Clone)]
+pub struct Connection {
+    number: u64,
+    cut: CancellationToken,
+}
+
+pub struct CuttableListener(pub TcpListener);
+
+pub struct CuttableStream {
+    tcp: TcpStream,
+    connection: Connection,
+    read_cut: Pin<Box<WaitForCancellationFutureOwned>>,
+    write_cut: Pin<Box<WaitForCancellationFutureOwned>>,
+    _forget_when_closed: DropGuard,
+}
+
+impl DeviceSockets {
+    pub fn assign(&self, caller: &Caller, connection: &Connection) {
+        let mut devices = self.0.lock().expect("no code panics with the sockets");
+        devices.retain(|_, sockets| {
+            sockets.retain(|number, cut| *number != connection.number && !cut.is_cancelled());
+            !sockets.is_empty()
+        });
+        if let Caller::Device(device) = caller {
+            let sockets = devices.entry(device.clone()).or_default();
+            sockets.insert(connection.number, connection.cut.clone());
+        }
+    }
+
+    pub fn keep_only(&self, paired: &[Device]) {
+        self.cut_if(|device| !paired.iter().any(|paired| paired.id == device));
+    }
+
+    pub fn cut(&self, revoked: &str) {
+        self.cut_if(|device| device == revoked);
+    }
+
+    fn cut_if(&self, revoked: impl Fn(&str) -> bool) {
+        let mut devices = self.0.lock().expect("no code panics with the sockets");
+        for (_, sockets) in devices.extract_if(|device, _| revoked(device)) {
+            sockets.into_values().for_each(|cut| cut.cancel());
+        }
+    }
+}
+
+impl CuttableStream {
+    fn new(tcp: TcpStream) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let cut = CancellationToken::new();
+        Self {
+            tcp,
+            read_cut: Box::pin(cut.clone().cancelled_owned()),
+            write_cut: Box::pin(cut.clone().cancelled_owned()),
+            _forget_when_closed: cut.clone().drop_guard(),
+            connection: Connection {
+                number: NEXT.fetch_add(1, Ordering::Relaxed),
+                cut,
+            },
+        }
+    }
+}
+
+impl Connection {
+    pub async fn is_cut(&self) {
+        self.cut.cancelled().await;
+    }
+}
+
+fn check(
+    cut: &mut Pin<Box<WaitForCancellationFutureOwned>>,
+    cx: &mut Context<'_>,
+) -> io::Result<()> {
+    if cut.as_mut().poll(cx).is_ready() {
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    Ok(())
+}
+
+impl Listener for CuttableListener {
+    type Io = CuttableStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (CuttableStream, SocketAddr) {
+        let (tcp, addr) = Listener::accept(&mut self.0).await;
+        if let Err(error) = tcp.set_nodelay(true) {
+            tracing::warn!(%error, "cannot disable Nagle's algorithm");
+        }
+        (CuttableStream::new(tcp), addr)
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
+impl Connected<IncomingStream<'_, CuttableListener>> for Connection {
+    fn connect_info(stream: IncomingStream<'_, CuttableListener>) -> Self {
+        stream.io().connection.clone()
+    }
+}
+
+impl AsyncRead for CuttableStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        check(&mut this.read_cut, cx)?;
+        Pin::new(&mut this.tcp).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CuttableStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        check(&mut this.write_cut, cx)?;
+        Pin::new(&mut this.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        check(&mut this.write_cut, cx)?;
+        Pin::new(&mut this.tcp).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.tcp.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().tcp).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    async fn connected() -> (CuttableStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut listener = CuttableListener(listener);
+        let (accepted, peer) = tokio::join!(listener.accept(), TcpStream::connect(addr));
+        (accepted.0, peer.unwrap())
+    }
+
+    fn phone(id: &str) -> Caller {
+        Caller::Device(id.into())
+    }
+
+    fn paired(id: &str) -> Device {
+        Device {
+            id: id.into(),
+            ..Device::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_wakes_a_waiting_reader_and_a_blocked_writer() {
+        let (stream, mut peer) = connected().await;
+        let sockets = DeviceSockets::default();
+        sockets.assign(&phone("a"), &stream.connection);
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let reading = tokio::spawn(async move { reader.read_u8().await });
+        let writing = tokio::spawn(async move {
+            loop {
+                writer.write_all(&[0; 64 << 10]).await?;
+            }
+            #[allow(unreachable_code)]
+            io::Result::Ok(())
+        });
+        peer.read_u8().await.unwrap();
+        sockets.cut("a");
+        for ended in [reading.await.unwrap().err(), writing.await.unwrap().err()] {
+            assert_eq!(ended.unwrap().kind(), io::ErrorKind::ConnectionAborted);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_revoked_device_loses_its_sockets() {
+        let sockets = DeviceSockets::default();
+        let (first, _peer) = connected().await;
+        let (second, _peer) = connected().await;
+        let (other, _peer) = connected().await;
+        let (pooled, _peer) = connected().await;
+        sockets.assign(&phone("a"), &first.connection);
+        sockets.assign(&phone("a"), &second.connection);
+        sockets.assign(&phone("b"), &other.connection);
+        sockets.assign(&phone("a"), &pooled.connection);
+        sockets.assign(&Caller::Owner, &pooled.connection);
+        let is_cut = |stream: &CuttableStream| stream.connection.cut.is_cancelled();
+
+        sockets.keep_only(&[paired("a"), paired("b")]);
+        assert!(!is_cut(&first));
+        sockets.keep_only(&[paired("b")]);
+        assert!(is_cut(&first) && is_cut(&second));
+        assert!(!is_cut(&other) && !is_cut(&pooled));
+        sockets.cut("b");
+        assert!(is_cut(&other) && !is_cut(&pooled));
+    }
+}

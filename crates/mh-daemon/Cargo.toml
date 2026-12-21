@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+form_urlencoded = "1"
 getrandom = { version = "0.3", features = ["std"] }
 mh-browser.workspace = true
 mh-connectors.workspace = true
@@ -24,6 +25,7 @@ mh-store.workspace = true
 mh-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 subtle = "2"
 tokio.workspace = true
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -34,6 +36,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 futures-util = "0.3"
 mh-client.workspace = true
+serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.29"

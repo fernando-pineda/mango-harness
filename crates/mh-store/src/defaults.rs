@@ -77,5 +77,6 @@ pub fn settings() -> State {
                 keys: keys.into(),
             })
             .into(),
+        devices: Vec::new(),
     }
 }

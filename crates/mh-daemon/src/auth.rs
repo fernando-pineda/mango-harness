@@ -4,16 +4,26 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use axum::extract::{Query, Request, State};
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use mh_store::StoreError;
+use mh_update::hex;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::App;
+use crate::sockets::Connection;
 
 const MIN_TOKEN_LEN: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Owner,
+    Device(String),
+}
 
 #[derive(Deserialize)]
 struct TokenQuery {
@@ -39,9 +49,7 @@ pub fn load_or_create_token(path: &Path) -> anyhow::Result<String> {
 }
 
 fn create_token(path: &Path) -> anyhow::Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)?;
-    let token = mh_update::hex::encode(&bytes);
+    let token = random_hex::<32>()?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -55,7 +63,22 @@ fn create_token(path: &Path) -> anyhow::Result<String> {
     Ok(token)
 }
 
-pub async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+pub fn random_hex<const BYTES: usize>() -> anyhow::Result<String> {
+    let mut bytes = [0; BYTES];
+    getrandom::fill(&mut bytes)?;
+    Ok(hex::encode(&bytes))
+}
+
+pub fn token_hash(token: &str) -> String {
+    hex::encode(&Sha256::digest(token))
+}
+
+pub async fn require_token(
+    State(app): State<Arc<App>>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let bearer = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -63,12 +86,36 @@ pub async fn require_token(State(app): State<Arc<App>>, request: Request, next: 
         .and_then(|value| value.strip_prefix("Bearer "));
     let query = Query::<TokenQuery>::try_from_uri(request.uri()).ok();
     let given = bearer.or(query.as_ref().map(|q| q.token.as_str()));
-    let valid = given.is_some_and(|given| given.as_bytes().ct_eq(app.token.as_bytes()).into());
-    if valid {
-        next.run(request).await
-    } else {
-        StatusCode::UNAUTHORIZED.into_response()
+    match given
+        .map(|given| admit(&app, given, &connection))
+        .transpose()
+    {
+        Ok(Some(Some(caller))) => {
+            request.extensions_mut().insert(caller);
+            tokio::select! {
+                response = next.run(request) => response,
+                () = connection.is_cut() => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        }
+        Ok(_) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(error) => {
+            tracing::error!(%error, "cannot check a device token");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
+}
+
+fn admit(app: &App, token: &str, connection: &Connection) -> Result<Option<Caller>, StoreError> {
+    let caller = if token.as_bytes().ct_eq(app.token.as_bytes()).into() {
+        Caller::Owner
+    } else {
+        match app.store.device_with_token(&token_hash(token))? {
+            Some(device) => Caller::Device(device),
+            None => return Ok(None),
+        }
+    };
+    app.sockets.assign(&caller, connection);
+    Ok(app.allows(&caller)?.then_some(caller))
 }
 
 #[cfg(test)]

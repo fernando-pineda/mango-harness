@@ -2,10 +2,9 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use mh_core::Hub;
-use mh_protocol::{Event, WorkspaceState};
+use mh_core::{Hub, now_ms};
+use mh_protocol::{Event, UnixMs, WorkspaceState, settings};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::broadcast::{
     self,
@@ -18,7 +17,7 @@ const RETAINED_EVENTS: u64 = 10_000;
 const REPLAY_LIMIT: u64 = 1_000;
 const LIVE_CAPACITY: usize = 1_024;
 const RESTART_GAP: u64 = 1_000_000;
-const COMMAND_MEMORY_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const COMMAND_MEMORY_MS: UnixMs = 30 * 24 * 60 * 60 * 1_000;
 const INTERRUPTED: &str = "the daemon stopped before this command finished";
 
 const SCHEMA: &str = "
@@ -40,6 +39,10 @@ const SCHEMA: &str = "
         settled INTEGER NOT NULL DEFAULT 0,
         error TEXT,
         PRIMARY KEY (client, id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS device_tokens (
+        hash TEXT PRIMARY KEY,
+        device TEXT NOT NULL
     ) STRICT, WITHOUT ROWID;
 ";
 
@@ -170,6 +173,32 @@ impl Store {
         Ok(())
     }
 
+    pub fn add_device_token(&self, hash: &str, device: &str) -> Result<(), StoreError> {
+        self.log().db.execute(
+            "INSERT INTO device_tokens (hash, device) VALUES (?1, ?2)",
+            params![hash, device],
+        )?;
+        Ok(())
+    }
+
+    pub fn device_with_token(&self, hash: &str) -> Result<Option<String>, StoreError> {
+        let log = self.log();
+        let mut statement = log
+            .db
+            .prepare_cached("SELECT device FROM device_tokens WHERE hash = ?1")?;
+        Ok(statement
+            .query_row(params![hash], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn is_paired(&self, device: &str) -> Result<bool, StoreError> {
+        let log = self.log();
+        let mut statement = log
+            .db
+            .prepare_cached("SELECT 1 FROM device_tokens WHERE device = ?1")?;
+        Ok(statement.exists(params![device])?)
+    }
+
     pub fn checkpoint(&self) -> Result<(), StoreError> {
         self.log().checkpoint()
     }
@@ -292,7 +321,7 @@ impl Log {
                 Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
             })
             .optional()?;
-        let now = now_ms();
+        let now = now_ms() as u64;
         let Some((snapshot_seq, state)) = stored else {
             let mut log = Self {
                 db,
@@ -333,11 +362,22 @@ impl Log {
         self.db
             .prepare_cached("INSERT INTO events (seq, at, event) VALUES (?1, ?2, ?3)")?
             .execute(params![seq, now_ms(), json])?;
+        if let Event::Settings(settings::Event::DeviceRevoked { id }) = event {
+            self.forget_device(id)?;
+        }
         self.state.apply(event);
         self.seq = seq;
         self.next = seq + 1;
         self.since_snapshot += 1;
         Ok(seq)
+    }
+
+    fn forget_device(&self, id: &str) -> Result<(), StoreError> {
+        self.db.pragma_update(None, "synchronous", "FULL")?;
+        self.db
+            .execute("DELETE FROM device_tokens WHERE device = ?1", params![id])?;
+        self.db.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(())
     }
 
     fn checkpoint_if_due(&mut self) -> Result<(), StoreError> {
@@ -401,13 +441,6 @@ fn events_after(db: &Connection, seq: u64) -> Result<Vec<(u64, Event)>, StoreErr
         events.push((seq, event));
     }
     Ok(events)
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the clock is after 1970")
-        .as_millis() as u64
 }
 
 #[cfg(test)]
@@ -641,6 +674,24 @@ mod tests {
             store.claim("phone", 1).unwrap(),
             Claim::Settled(Some(INTERRUPTED.into()))
         );
+    }
+
+    #[test]
+    fn a_device_token_works_until_its_device_is_revoked() {
+        let store = memory();
+        store.add_device_token("hash", "phone").unwrap();
+        store.add_device_token("other", "tablet").unwrap();
+        assert_eq!(
+            store.device_with_token("hash").unwrap().as_deref(),
+            Some("phone")
+        );
+        assert!(store.is_paired("phone").unwrap());
+        store.emit(Event::Settings(settings::Event::DeviceRevoked {
+            id: "phone".into(),
+        }));
+        assert_eq!(store.device_with_token("hash").unwrap(), None);
+        assert!(!store.is_paired("phone").unwrap());
+        assert!(store.is_paired("tablet").unwrap());
     }
 
     #[test]
