@@ -91,7 +91,7 @@ impl Daemon {
             sockets: DeviceSockets::default(),
             public_url: config.public_url,
             addrs: addrs.clone(),
-            domains: Domains::new(&ctx),
+            domains: Domains::new(&ctx, config.connectors),
             token: config.token,
             build: config.build,
             stop: stop.clone(),
@@ -182,6 +182,7 @@ async fn run(app: &Arc<App>, listeners: Vec<TcpListener>, router: Router) -> any
     };
     app.stop.cancel();
     starting.abort();
+    let _ = starting.await;
     app.tasks.close();
     within("closing connections", async {
         servers.wait().await;

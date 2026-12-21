@@ -136,7 +136,7 @@ async fn a_stop_answers_every_command_it_ran() {
     let daemon = boot(dir.path()).await;
     let stored = daemon.hub().snapshot();
     assert_eq!(project_ids(&stored).len() as u64, answered);
-    assert_eq!(stored, state);
+    assert_same_after_restart(stored, &state);
     daemon.stop().await.unwrap();
 }
 
