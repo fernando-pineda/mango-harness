@@ -114,7 +114,7 @@ pub struct Gate {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Inspector {
     Pr(PullRequest),
-    Visual(VisualEvidence),
+    Visual(Box<VisualEvidence>),
     Gate(Gate),
     Task { note: String },
 }
@@ -188,6 +188,28 @@ impl State {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateRequest {
+    pub agent: AgentId,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub facts: Vec<GateFact>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRequest {
+    pub agent: AgentId,
+    pub title: String,
+    pub summary: String,
+    pub before: Option<ShotFile>,
+    pub after: ShotFile,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Command {
@@ -219,24 +241,11 @@ pub enum Command {
         progress: Option<u8>,
         output: Option<String>,
     },
-    OpenGate {
-        agent: AgentId,
-        title: String,
-        summary: String,
-        facts: Vec<GateFact>,
-        paths: Vec<String>,
-    },
+    OpenGate(Box<GateRequest>),
     AttachPr {
         agent: AgentId,
     },
-    AttachEvidence {
-        agent: AgentId,
-        title: String,
-        summary: String,
-        before: Option<ShotFile>,
-        after: ShotFile,
-        notes: Vec<String>,
-    },
+    AttachEvidence(Box<EvidenceRequest>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,6 +320,22 @@ mod tests {
                 gate: None,
             }
         );
+    }
+
+    #[test]
+    fn a_boxed_request_travels_as_a_flat_object() {
+        let sent = Command::OpenGate(Box::new(GateRequest {
+            agent: "nori".to_owned(),
+            title: "RLS".to_owned(),
+            summary: String::new(),
+            facts: Vec::new(),
+            paths: vec!["a.sql".to_owned()],
+        }));
+        let wire = serde_json::to_value(&sent).unwrap();
+        assert_eq!(wire["type"], "open_gate");
+        assert_eq!(wire["data"]["agent"], "nori");
+        assert_eq!(wire["data"]["paths"][0], "a.sql");
+        assert_eq!(serde_json::from_value::<Command>(wire).unwrap(), sent);
     }
 
     #[test]
