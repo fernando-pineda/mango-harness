@@ -5,6 +5,11 @@ use crate::{
     state::WorkspaceState,
 };
 
+pub const BUILD: &str = match option_env!("MH_BUILD") {
+    Some(build) => build,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "domain", content = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -46,6 +51,7 @@ pub enum ClientMsg {
         protocol: u32,
         build: String,
         client: ClientKind,
+        client_id: String,
         last_seq: Option<u64>,
     },
     Command {

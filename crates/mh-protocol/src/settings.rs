@@ -12,6 +12,7 @@ pub enum Theme {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct General {
     pub theme: Theme,
     pub auto_update: bool,
@@ -20,6 +21,7 @@ pub struct General {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Avatar {
     pub expression: String,
     pub shape: String,
@@ -27,6 +29,7 @@ pub struct Avatar {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SelfLearning {
     pub enabled: bool,
     pub provider: String,
@@ -34,6 +37,7 @@ pub struct SelfLearning {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Chief {
     pub name: String,
     pub avatar: Avatar,
@@ -43,6 +47,7 @@ pub struct Chief {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -51,6 +56,7 @@ pub struct Project {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Rules {
     pub text: String,
     pub skill_path: String,
@@ -60,6 +66,7 @@ pub struct Rules {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderConfig {
     pub id: String,
     pub enabled: bool,
@@ -68,18 +75,21 @@ pub struct ProviderConfig {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BrowserSettings {
     pub shared_profile: bool,
     pub home_url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Shortcut {
     pub action: String,
     pub keys: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     pub general: General,
     pub chief: Chief,
@@ -100,6 +110,20 @@ pub enum Command {
     SetRules(Rules),
     SetProvider(ProviderConfig),
     SetBrowser(BrowserSettings),
+}
+
+impl Command {
+    pub fn event(&self) -> Event {
+        match self.clone() {
+            Self::SetGeneral(general) => Event::General(general),
+            Self::SetChief(chief) => Event::Chief(chief),
+            Self::UpsertProject(project) => Event::ProjectUpserted(project),
+            Self::RemoveProject { id } => Event::ProjectRemoved { id },
+            Self::SetRules(rules) => Event::Rules(rules),
+            Self::SetProvider(provider) => Event::Provider(provider),
+            Self::SetBrowser(browser) => Event::Browser(browser),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,0 +1,88 @@
+use std::sync::Arc;
+
+use mh_core::{Ctx, Domain, DomainError};
+use mh_protocol::Command;
+
+pub struct Domains {
+    chat: mh_runtime::Chat,
+    agents: mh_runtime::Agents,
+    providers: mh_runtime::Providers,
+    learning: mh_curator::Service,
+    connectors: mh_connectors::Service,
+    browser: mh_browser::Service,
+    settings: mh_store::Service,
+    journeys: mh_journeys::Service,
+}
+
+impl Domains {
+    pub fn new(ctx: &Ctx) -> Self {
+        let runtime = Arc::new(mh_runtime::Runtime::new(ctx.clone()));
+        Self {
+            chat: mh_runtime::Chat(runtime.clone()),
+            agents: mh_runtime::Agents(runtime.clone()),
+            providers: mh_runtime::Providers(runtime),
+            learning: mh_curator::Service::new(ctx.clone()),
+            connectors: mh_connectors::Service::new(ctx.clone()),
+            browser: mh_browser::Service::new(ctx.clone()),
+            settings: mh_store::Service::new(ctx.clone()),
+            journeys: mh_journeys::Service::new(ctx.clone()),
+        }
+    }
+
+    pub fn routes(&self) -> axum::Router {
+        axum::Router::new()
+            .merge(self.chat.routes())
+            .merge(self.agents.routes())
+            .merge(self.providers.routes())
+            .merge(self.learning.routes())
+            .merge(self.connectors.routes())
+            .merge(self.browser.routes())
+            .merge(self.settings.routes())
+            .merge(self.journeys.routes())
+    }
+
+    pub async fn start(&self) {
+        tokio::join!(
+            start("settings", &self.settings),
+            start("connectors", &self.connectors),
+            start("browser", &self.browser),
+            start("providers", &self.providers),
+            start("chat", &self.chat),
+            start("agents", &self.agents),
+            start("learning", &self.learning),
+            start("journeys", &self.journeys),
+        );
+    }
+
+    pub async fn stop(&self) {
+        tokio::join!(
+            self.chat.stop(),
+            self.agents.stop(),
+            self.providers.stop(),
+            self.learning.stop(),
+            self.connectors.stop(),
+            self.browser.stop(),
+            self.settings.stop(),
+            self.journeys.stop(),
+        );
+    }
+
+    pub async fn handle(&self, command: Command) -> Result<(), DomainError> {
+        match command {
+            Command::Chat(c) => self.chat.handle(c).await,
+            Command::Agents(c) => self.agents.handle(c).await,
+            Command::Providers(c) => self.providers.handle(c).await,
+            Command::Learning(c) => self.learning.handle(c).await,
+            Command::Connectors(c) => self.connectors.handle(c).await,
+            Command::Browser(c) => self.browser.handle(c).await,
+            Command::Settings(c) => self.settings.handle(c).await,
+            Command::Journeys(c) => self.journeys.handle(c).await,
+        }
+    }
+}
+
+async fn start(name: &str, domain: &impl Domain) {
+    if let Err(error) = domain.start().await {
+        tracing::error!(domain = name, %error, "domain did not start");
+    }
+}

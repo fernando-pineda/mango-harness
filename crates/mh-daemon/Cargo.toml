@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+getrandom = { version = "0.3", features = ["std"] }
 mh-browser.workspace = true
 mh-connectors.workspace = true
 mh-core.workspace = true
@@ -21,7 +22,21 @@ mh-protocol.workspace = true
 mh-runtime.workspace = true
 mh-store.workspace = true
 mh-update.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2"
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "1"
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+mh-client.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = "0.29"
 
 [lints]
 workspace = true
