@@ -71,11 +71,15 @@ mobile, CLI) sees the same state.
 | Path | Owner | Purpose |
 |---|---|---|
 | `GET /v1/ws` | daemon | Sync socket: `ClientMsg`/`ServerMsg` as JSON text frames |
+| `POST /v1/pair` | daemon | Trades a one-time pairing code for a phone's own token; the only path that needs no token |
 | `GET /v1/browser/{agent}/stream` | browser | WebSocket proxy to that agent's `voxl` (input gated by `Take control`) |
 | `GET /v1/browser/{agent}/screenshot`, `/record`, `/wait?idle=300` | browser | voxl agent endpoints |
 | `/v1/journeys/...` | integration | Journey screenshots and assets |
 | `GET /v1/update/...` | daemon | Lockstep bundle for clients |
 
-Clients authenticate with the device token from `~/.config/mango-harness/token`
-(`Authorization: Bearer`, or `?token=` on WebSockets). Data lives in
-`~/.local/share/mango-harness/`.
+Clients authenticate with `Authorization: Bearer`, or `?token=` on WebSockets. The desktop and the
+CLI use the owner's token from `~/.config/mango-harness/token`; each paired phone has its own token,
+which the owner revokes from Settings. Data lives in `~/.local/share/mango-harness/`.
+
+An iPhone can run an older build than the daemon, so a command that replaces a whole struct keeps
+the stored value of any field the client did not send.
