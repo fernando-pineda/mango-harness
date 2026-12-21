@@ -1,0 +1,423 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use mh_client::{Config, Endpoint};
+use mh_core::Ctx;
+use mh_protocol::connectors::GatewayStatus;
+use mh_protocol::envelope::ClientKind;
+use mh_protocol::settings;
+use tokio::process::Command;
+use tokio::sync::OnceCell;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::CHIEF;
+use crate::acp::ProviderError;
+
+const ENV_MARK: &str = "mh-login-env";
+const LOGIN_LIMIT: Duration = Duration::from_secs(20);
+const SHELL_NOISE: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+];
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub env: Option<Vec<(String, String)>>,
+    pub daemon: Option<Endpoint>,
+    pub idle_stop: Duration,
+    pub compact_after: Duration,
+    pub compact_min_messages: usize,
+    pub turn_idle_timeout: Duration,
+    pub open_timeout: Duration,
+    pub checks_every: Duration,
+    pub gateway_wait: Duration,
+    pub usage_every: Option<Duration>,
+    pub presence_every: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            env: None,
+            daemon: None,
+            idle_stop: Duration::from_secs(10 * 60),
+            compact_after: Duration::from_secs(30 * 60),
+            compact_min_messages: 4,
+            turn_idle_timeout: Duration::from_secs(30 * 60),
+            open_timeout: Duration::from_secs(2 * 60),
+            checks_every: Duration::from_secs(60),
+            gateway_wait: Duration::from_secs(15),
+            usage_every: Some(Duration::from_secs(10 * 60)),
+            presence_every: Duration::from_secs(1),
+        }
+    }
+}
+
+pub(crate) struct Kind {
+    pub id: &'static str,
+    pub label: &'static str,
+    commands: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+    pub model_prefix: Option<&'static str>,
+}
+
+pub(crate) const KINDS: &[Kind] = &[
+    Kind {
+        id: "anthropic",
+        label: "Anthropic",
+        commands: &["claude-agent-acp"],
+        env: &[("ENABLE_CLAUDEAI_MCP_SERVERS", "false")],
+        model_prefix: None,
+    },
+    Kind {
+        id: "google",
+        label: "Google",
+        commands: &["agy acp", "gemini --acp"],
+        env: &[],
+        model_prefix: None,
+    },
+    Kind {
+        id: "openai",
+        label: "OpenAI",
+        commands: &["codex-acp"],
+        env: &[],
+        model_prefix: None,
+    },
+    Kind {
+        id: "fireworks",
+        label: "Fireworks",
+        commands: &["opencode acp"],
+        env: &[],
+        model_prefix: Some("fireworks-ai/"),
+    },
+];
+
+pub(crate) fn kind(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|kind| kind.id == id)
+}
+
+pub(crate) struct Server {
+    pub name: &'static str,
+    pub url: String,
+    pub token: Option<String>,
+}
+
+pub(crate) struct Host {
+    pub ctx: Ctx,
+    pub options: Options,
+    env: OnceCell<Vec<(String, String)>>,
+    stopping: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl Host {
+    pub(crate) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let stopping = self.stopping.clone();
+        self.tasks.spawn(async move {
+            stopping.run_until_cancelled(work).await;
+        });
+    }
+
+    pub(crate) async fn stop(&self) {
+        self.stopping.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+
+    pub(crate) fn new(ctx: Ctx, options: Options) -> Self {
+        Self {
+            ctx,
+            options,
+            env: OnceCell::new(),
+            stopping: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+        }
+    }
+
+    pub(crate) fn settings(&self) -> settings::State {
+        self.ctx.hub.snapshot().settings
+    }
+
+    pub(crate) fn default_provider(&self) -> String {
+        match self.settings().chief.provider.trim() {
+            "" => KINDS[0].id.to_owned(),
+            provider => provider.to_owned(),
+        }
+    }
+
+    pub(crate) fn default_model(&self, provider: &str) -> String {
+        self.settings()
+            .providers
+            .into_iter()
+            .find(|config| config.id == provider)
+            .map(|config| config.default_model)
+            .unwrap_or_default()
+    }
+
+    pub(crate) async fn env(&self) -> &[(String, String)] {
+        self.env
+            .get_or_init(|| async {
+                match &self.options.env {
+                    Some(env) => env.clone(),
+                    None => with_own_dir(login_env().await),
+                }
+            })
+            .await
+    }
+
+    pub(crate) async fn launch_env(&self, provider: &str, agent: &str) -> Vec<(String, String)> {
+        let mut env = self.env().await.to_vec();
+        let extra = kind(provider).map_or(&[][..], |kind| kind.env);
+        env.extend(
+            extra
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+        );
+        env.push(("MH_AGENT".to_owned(), agent.to_owned()));
+        for name in ["MANGO_HARNESS_URL", "MANGO_HARNESS_TOKEN"] {
+            if let Ok(value) = std::env::var(name) {
+                env.push((name.to_owned(), value));
+            }
+        }
+        env
+    }
+
+    pub(crate) async fn servers(&self, agent: &str) -> Vec<Server> {
+        let gateway = self.gateway().await.filter(|url| !url.is_empty());
+        let gateway = gateway.map(|url| Server {
+            name: "connectors",
+            url,
+            token: None,
+        });
+        let browser = self
+            .ctx
+            .hub
+            .snapshot()
+            .browser
+            .mcp_path(agent)
+            .filter(|_| agent != CHIEF)
+            .and_then(|path| self.browser(&path));
+        gateway.into_iter().chain(browser).collect()
+    }
+
+    fn browser(&self, path: &str) -> Option<Server> {
+        let daemon = match &self.options.daemon {
+            Some(daemon) => Ok(daemon.clone()),
+            None => Config::load(ClientKind::Cli).map(|config| config.endpoint),
+        };
+        match daemon {
+            Ok(daemon) => Some(Server {
+                name: "browser",
+                url: daemon.url(path),
+                token: Some(daemon.token),
+            }),
+            Err(error) => {
+                tracing::warn!(%error, "an agent starts without browser tools");
+                None
+            }
+        }
+    }
+
+    pub(crate) async fn command(&self, provider: &str) -> Result<Vec<String>, ProviderError> {
+        let settings = self.settings();
+        let path = path_of(self.env().await).to_owned();
+        resolve_command(&settings.providers, provider, &path)
+    }
+
+    async fn gateway(&self) -> Option<String> {
+        let mut events = self.ctx.hub.subscribe();
+        let wait = async {
+            loop {
+                let connectors = self.ctx.hub.snapshot().connectors;
+                match connectors.status {
+                    GatewayStatus::Ready => return Some(connectors.gateway_url),
+                    GatewayStatus::Down => return None,
+                    GatewayStatus::Starting => {}
+                }
+                if let Err(tokio::sync::broadcast::error::RecvError::Closed) = events.recv().await {
+                    return None;
+                }
+            }
+        };
+        tokio::time::timeout(self.options.gateway_wait, wait)
+            .await
+            .unwrap_or_else(|_| {
+                tracing::warn!(
+                    "the connectors gateway is not ready; the session starts without it"
+                );
+                None
+            })
+    }
+}
+
+fn path_of(env: &[(String, String)]) -> &str {
+    env.iter()
+        .rfind(|(key, _)| key == "PATH")
+        .map_or("", |(_, value)| value)
+}
+
+pub(crate) fn find_program(program: &str, path: &str) -> Option<PathBuf> {
+    let candidate = Path::new(program);
+    if candidate.components().count() > 1 {
+        return candidate.is_file().then(|| candidate.to_owned());
+    }
+    std::env::split_paths(path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+pub(crate) fn resolve_command(
+    configured: &[settings::ProviderConfig],
+    provider: &str,
+    path: &str,
+) -> Result<Vec<String>, ProviderError> {
+    let config = configured.iter().find(|config| config.id == provider);
+    if config.is_some_and(|config| !config.enabled) {
+        return Err(ProviderError::Setup(format!(
+            "el proveedor {provider} está desactivado en Settings"
+        )));
+    }
+    let own = config
+        .map(|config| config.command.trim())
+        .filter(|command| !command.is_empty());
+    let candidates: Vec<&str> = match (own, kind(provider)) {
+        (Some(command), _) => vec![command],
+        (None, Some(kind)) => kind.commands.to_vec(),
+        (None, None) => {
+            return Err(ProviderError::Setup(format!(
+                "no existe el proveedor {provider}"
+            )));
+        }
+    };
+    for candidate in candidates {
+        let mut words = shlex::split(candidate).ok_or_else(|| {
+            ProviderError::Setup(format!(
+                "el comando del proveedor {provider} tiene una comilla sin cerrar"
+            ))
+        })?;
+        if let Some(program) = words.first().and_then(|word| find_program(word, path)) {
+            words[0] = program.display().to_string();
+            return Ok(words);
+        }
+    }
+    Err(ProviderError::Setup(format!(
+        "la CLI del proveedor {provider} no está instalada"
+    )))
+}
+
+fn with_own_dir(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned));
+    if let Some(dir) = own {
+        let path = match path_of(&env) {
+            "" => dir.display().to_string(),
+            path => format!("{}:{path}", dir.display()),
+        };
+        env.retain(|(key, _)| key != "PATH");
+        env.push(("PATH".to_owned(), path));
+    }
+    env
+}
+
+async fn login_env() -> Vec<(String, String)> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    let output = Command::new(&shell)
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            &format!("printf '\\0{ENV_MARK}\\0'; env -0"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let env = match tokio::time::timeout(LOGIN_LIMIT, output).await {
+        Ok(Ok(output)) => parse_env(&output.stdout),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, %shell, "cannot read the login environment");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(%shell, "the login shell did not answer");
+            None
+        }
+    };
+    let mut env = env.unwrap_or_else(|| std::env::vars().collect());
+    env.retain(|(key, _)| !SHELL_NOISE.contains(&key.as_str()));
+    env
+}
+
+fn parse_env(stdout: &[u8]) -> Option<Vec<(String, String)>> {
+    let text = String::from_utf8_lossy(stdout);
+    let (_, vars) = text.split_once(&format!("\0{ENV_MARK}\0"))?;
+    let vars: Vec<_> = vars
+        .split('\0')
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    (!vars.is_empty()).then_some(vars)
+}
+
+pub(crate) fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mh_protocol::settings::ProviderConfig;
+
+    fn config(id: &str, enabled: bool, command: &str) -> ProviderConfig {
+        ProviderConfig {
+            id: id.to_owned(),
+            enabled,
+            command: command.to_owned(),
+            default_model: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_login_environment_ignores_what_the_shell_prints_first() {
+        let printed = b"welcome\nA=not-env\0mh-login-env\0PATH=/bin\0TWO=a\nb=c\0";
+        assert_eq!(
+            parse_env(printed).unwrap(),
+            [
+                ("PATH".to_owned(), "/bin".to_owned()),
+                ("TWO".to_owned(), "a\nb=c".to_owned())
+            ]
+        );
+        assert!(parse_env(b"no mark").is_none());
+    }
+
+    #[test]
+    fn the_owner_command_wins_over_the_default() {
+        let command = resolve_command(
+            &[config("anthropic", true, "sh -c 'two words'")],
+            "anthropic",
+            "/bin:/usr/bin",
+        )
+        .unwrap();
+        assert!(command[0].ends_with("/sh"));
+        assert_eq!(command[1..], ["-c", "two words"]);
+    }
+
+    #[test]
+    fn a_disabled_unknown_or_missing_provider_says_why() {
+        let reason = |configured: &[ProviderConfig], id: &str| {
+            resolve_command(configured, id, "/nonexistent")
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(reason(&[config("openai", false, "")], "openai").contains("desactivado"));
+        assert!(reason(&[], "other").contains("no existe"));
+        assert!(reason(&[], "openai").contains("no está instalada"));
+    }
+}

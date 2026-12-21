@@ -1,0 +1,105 @@
+use std::sync::Arc;
+
+use mh_core::Ctx;
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::acp::{Launch, Permissions, ProviderError};
+use crate::host::{Host, Options};
+use crate::session::{Session, Setup, Step, Wish, scratch, text_blocks};
+
+pub struct OneShots(Arc<Host>);
+
+pub struct OneShot {
+    session: Session,
+    host: Arc<Host>,
+}
+
+impl OneShots {
+    pub fn new(ctx: Ctx, options: Options) -> Self {
+        Self(Arc::new(Host::new(ctx, options)))
+    }
+
+    pub fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        self.0.spawn(work);
+    }
+
+    pub async fn stop(&self) {
+        self.0.stop().await;
+    }
+
+    pub(crate) fn on(host: Arc<Host>) -> Self {
+        Self(host)
+    }
+
+    pub async fn open_light(&self, provider: &str, model: &str) -> Result<OneShot, ProviderError> {
+        self.open(provider, Wish::Light(model)).await
+    }
+
+    pub(crate) async fn open(
+        &self,
+        provider: &str,
+        model: Wish<'_>,
+    ) -> Result<OneShot, ProviderError> {
+        let host = &self.0;
+        let cwd = scratch(&host.ctx.data_dir, "scratch")
+            .map_err(|error| ProviderError::Setup(error.to_string()))?;
+        let session = Session::open(Setup {
+            launch: Launch {
+                provider: provider.to_owned(),
+                command: host.command(provider).await?,
+                env: host.launch_env(provider, "").await,
+                cwd,
+                permissions: Permissions::Deny,
+            },
+            system: "",
+            model,
+            servers: Vec::new(),
+            resume: None,
+            limit: host.options.open_timeout,
+        })
+        .await?;
+        Ok(OneShot {
+            session,
+            host: host.clone(),
+        })
+    }
+}
+
+impl OneShot {
+    pub fn model(&self) -> &str {
+        self.session.model.as_deref().unwrap_or("")
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub async fn ask(&mut self, text: &str) -> Result<String, ProviderError> {
+        self.ask_blocks(text_blocks(text)).await
+    }
+
+    pub(crate) async fn ask_blocks(&mut self, blocks: Value) -> Result<String, ProviderError> {
+        let (_keep, mut stop) = watch::channel(0);
+        let mut reply = String::new();
+        let mut collect = |step: Step<'_>| {
+            if let Step::Text { text, .. } = step {
+                reply.push_str(text);
+            }
+        };
+        let response = self.session.send(blocks)?;
+        self.session
+            .finish(
+                response,
+                self.host.options.turn_idle_timeout,
+                &mut stop,
+                &mut collect,
+            )
+            .await?;
+        Ok(reply)
+    }
+
+    pub async fn close(self) {
+        self.session.discard().await;
+    }
+}

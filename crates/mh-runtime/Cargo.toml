@@ -5,9 +5,33 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "mh-fake-agent"
+path = "tests/support/fake_agent.rs"
+test = false
+
 [dependencies]
+axum.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+getrandom = "0.3"
+imagesize = "0.14"
+mh-client.workspace = true
 mh-core.workspace = true
 mh-protocol.workspace = true
+rustix = { version = "1", features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+shlex = "1"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+mh-curator.workspace = true
+mh-store.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true
