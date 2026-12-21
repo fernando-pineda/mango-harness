@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use mh_protocol::envelope::BUILD;
@@ -7,8 +8,11 @@ use mh_update::paths;
 use serde::Deserialize;
 
 use crate::auth;
+use crate::update::UpdateConfig;
 
 pub const DEFAULT_PORT: u16 = 4870;
+const DEFAULT_UPDATE_MINUTES: u64 = 15;
+const TRIAL: Duration = Duration::from_secs(60);
 
 pub struct Config {
     pub bind: Vec<SocketAddr>,
@@ -17,6 +21,8 @@ pub struct Config {
     pub token: String,
     pub build: String,
     pub connectors: mh_connectors::Options,
+    pub update: Option<UpdateConfig>,
+    pub runtime: mh_runtime::Options,
 }
 
 #[derive(Default, Deserialize)]
@@ -25,6 +31,31 @@ struct ConfigFile {
     bind: Option<Vec<SocketAddr>>,
     public_url: Option<String>,
     data_dir: Option<PathBuf>,
+    update: Option<UpdateSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSection {
+    feed: String,
+    key: Option<String>,
+    every_minutes: Option<u64>,
+}
+
+impl UpdateSection {
+    fn resolve(self, config_file: Option<&Path>) -> anyhow::Result<UpdateConfig> {
+        let key = self.key.as_deref().or(mh_update::PUBLIC_KEY);
+        let minutes = self.every_minutes.unwrap_or(DEFAULT_UPDATE_MINUTES).max(1);
+        Ok(UpdateConfig {
+            feed: self.feed.parse()?,
+            key: key.context("update.key is not set")?.parse()?,
+            every: Duration::from_secs(minutes * 60),
+            trial: TRIAL,
+            check_args: config_file.map_or_else(Vec::new, |path| {
+                vec!["--config".into(), path.as_os_str().into()]
+            }),
+        })
+    }
 }
 
 impl Config {
@@ -53,6 +84,8 @@ impl Config {
             token: auth::load_or_create_token(&config_dir.join("token"))?,
             build: BUILD.into(),
             connectors: mh_connectors::Options::from_env(),
+            update: file.update.map(|update| update.resolve(path)).transpose()?,
+            runtime: mh_runtime::Options::default(),
         })
     }
 }
@@ -87,6 +120,22 @@ mod tests {
         .unwrap();
         assert_eq!(file.bind.unwrap().len(), 2);
         assert_eq!(file.data_dir.unwrap(), Path::new("/srv/mango"));
+    }
+
+    #[test]
+    fn updates_need_a_feed_and_a_valid_key() {
+        let key = mh_update::SecretKey::generate().unwrap().public();
+        let resolve = |text: &str| {
+            let file: ConfigFile = toml::from_str(text).unwrap();
+            file.update.unwrap().resolve(Some(Path::new("/x.toml")))
+        };
+        let update = resolve(&format!("[update]\nfeed = '/srv/feed'\nkey = '{key}'")).unwrap();
+        assert_eq!(update.feed, mh_update::Source::Folder("/srv/feed".into()));
+        assert_eq!(update.key, key);
+        assert_eq!(update.every, Duration::from_secs(15 * 60));
+        assert_eq!(update.check_args, ["--config", "/x.toml"]);
+        assert!(resolve("[update]\nfeed = '/srv/feed'\nkey = 'abc'").is_err());
+        assert!(toml::from_str::<ConfigFile>("[update]\nkey = 'abc'").is_err());
     }
 
     #[test]

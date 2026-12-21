@@ -12,9 +12,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DomainError {
-    #[error("not found: {0}")]
+    #[error("no existe {0}")]
     NotFound(String),
-    #[error("invalid: {0}")]
+    #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
     Internal(String),

@@ -3,49 +3,57 @@ use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use axum::Extension;
-use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use mh_core::Presence;
-use mh_protocol::envelope::ClientKind;
+use mh_core::{Hub, Presence};
+use mh_protocol::envelope::{ClientKind, MAX_MESSAGE_BYTES};
 use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
 use mh_store::{Claim, Follower, StoreError, Update};
+use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, timeout};
+use tokio::time::{MissedTickBehavior, timeout};
 
 use crate::auth::Caller;
 use crate::hub::Seat;
-use crate::{App, pairing};
+use crate::sockets::Connection;
+use crate::{App, pairing, partial};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const FAREWELL_TIMEOUT: Duration = Duration::from_millis(500);
 const PING_EVERY: Duration = Duration::from_secs(10);
-const SILENCE_LIMIT: Duration = Duration::from_secs(30);
-const MAX_MESSAGE: usize = 64 << 20;
+const MAX_SILENT_PINGS: u32 = 3;
 const MAX_LOGGED_KIND: usize = 64;
-const NO_ADDRESS: &str = "no address a phone can reach: add the tailnet address to `bind` or set `public_url` in daemon.toml";
-const UNKNOWN_REQUEST: &str = "this daemon does not know that request, update it";
+const NO_ADDRESS: &str = "Tu teléfono no puede llegar a este daemon. Agrega la dirección del tailnet a `bind` o define `public_url` en daemon.toml.";
+const PHONE_CANNOT_PAIR: &str =
+    "Un teléfono vinculado no puede vincular otro. Hazlo desde la computadora.";
+const UNKNOWN_REQUEST: &str = "este daemon todavía no conoce esa función, hay que actualizarlo";
+const REVOKED: &str = "este dispositivo ya no está vinculado";
+const INTERNAL: &str = "el daemon tuvo un error interno, revisa su registro";
+const NOT_SAVED: &str = "el daemon no pudo guardar el cambio, revisa el espacio en disco";
 
 type Reply = (u64, Option<String>);
 
 pub async fn upgrade(
     State(app): State<Arc<App>>,
     Extension(caller): Extension<Caller>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let host = host.map(str::to_string);
-    ws.max_message_size(MAX_MESSAGE)
-        .max_frame_size(MAX_MESSAGE)
+    ws.max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| {
             let tasks = app.tasks.clone();
+            let peer = Peer { socket, connection };
             tasks.track_future(async move {
-                if let Err(error) = serve(app, caller, host, socket).await {
+                if let Err(error) = serve(app, caller, host, peer).await {
                     tracing::debug!(%error, "client disconnected");
                 }
             })
@@ -56,12 +64,12 @@ async fn serve(
     app: Arc<App>,
     caller: Caller,
     host: Option<String>,
-    mut socket: WebSocket,
+    mut peer: Peer,
 ) -> anyhow::Result<()> {
     let hello = tokio::select! {
         biased;
-        () = app.stop.cancelled() => return close(&mut socket, "restarting").await,
-        hello = timeout(HELLO_TIMEOUT, socket.recv()) => {
+        () = app.stop.cancelled() => return peer.close("restarting").await,
+        hello = timeout(HELLO_TIMEOUT, peer.socket.recv()) => {
             hello.context("no hello")?.context("closed before hello")??
         }
     };
@@ -73,18 +81,18 @@ async fn serve(
         last_seq,
     }) = parse(&hello)?
     else {
-        return close(&mut socket, "expected hello").await;
+        return peer.close("expected hello").await;
     };
     let same_build = build == app.build || client == ClientKind::Mobile;
     if protocol != PROTOCOL_VERSION || !same_build {
         tracing::info!(?client, client_build = build, "client must update");
         let build = app.build.clone();
-        send(&mut socket, &ServerMsg::UpdateRequired { build }).await?;
-        return close(&mut socket, "update required").await;
+        peer.send(&ServerMsg::UpdateRequired { build }).await?;
+        return peer.close("update required").await;
     }
     let build = app.build.clone();
     let protocol = PROTOCOL_VERSION;
-    send(&mut socket, &ServerMsg::Welcome { protocol, build }).await?;
+    peer.send(&ServerMsg::Welcome { protocol, build }).await?;
     tracing::debug!(?client, ?last_seq, "client connected");
 
     let follower = app.store.follow(last_seq)?;
@@ -99,7 +107,7 @@ async fn serve(
     });
     let session = Session {
         app,
-        socket,
+        peer,
         follower,
         client_id: client_id.into(),
         caller,
@@ -111,7 +119,7 @@ async fn serve(
 
 struct Session {
     app: Arc<App>,
-    socket: WebSocket,
+    peer: Peer,
     follower: Follower,
     client_id: Arc<str>,
     caller: Caller,
@@ -129,40 +137,41 @@ impl Session {
             replies_tx,
         );
         let mut ping = tokio::time::interval(PING_EVERY);
-        let mut heard = Instant::now();
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut silent_pings = 0;
         let stop = self.app.stop.clone();
         loop {
             tokio::select! {
-                message = self.socket.recv() => {
+                message = self.peer.socket.recv() => {
                     let Some(message) = message else { return Ok(()) };
-                    heard = Instant::now();
                     match parse(&message?) {
-                        Ok(Incoming::Message(ClientMsg::Command { id, command })) => lanes.push(id, command),
+                        Ok(Incoming::Request(request)) => lanes.push(request),
                         Ok(Incoming::Message(ClientMsg::RequestPairing { id })) => {
                             self.send_pairing_link(id).await?;
                         }
                         Ok(Incoming::Message(ClientMsg::SetActive { active })) => self.seat.set_active(active),
-                        Ok(Incoming::Message(ClientMsg::Hello { .. })) => {
-                            return close(&mut self.socket, "already connected").await;
+                        Ok(Incoming::Message(_)) => {
+                            return self.peer.close("already connected").await;
                         }
                         Ok(Incoming::Unknown { id: Some(id) }) => {
                             let error = Some(UNKNOWN_REQUEST.into());
-                            send(&mut self.socket, &ServerMsg::Reply { id, error }).await?;
+                            self.peer.send(&ServerMsg::Reply { id, error }).await?;
                         }
                         Ok(Incoming::Unknown { id: None } | Incoming::Control) => {}
                         Err(error) => {
                             tracing::warn!(%error, "a client sent invalid json");
-                            return close(&mut self.socket, "invalid json").await;
+                            return self.peer.close("invalid json").await;
                         }
                     }
                 }
                 update = self.follower.next() => self.forward(update?).await?,
                 Some(reply) = replies.recv() => self.reply(reply).await?,
                 _ = ping.tick() => {
-                    if heard.elapsed() > SILENCE_LIMIT {
+                    silent_pings = if self.peer.connection.was_heard() { 0 } else { silent_pings + 1 };
+                    if silent_pings >= MAX_SILENT_PINGS {
                         bail!("client went silent");
                     }
-                    deliver(&mut self.socket, Message::Ping(Default::default())).await?;
+                    self.peer.deliver(Message::Ping(Default::default())).await?;
                 }
                 () = stop.cancelled() => break,
             }
@@ -172,12 +181,12 @@ impl Session {
             self.reply(reply).await?;
         }
         self.flush().await?;
-        close(&mut self.socket, "restarting").await
+        self.peer.close("restarting").await
     }
 
     async fn reply(&mut self, (id, error): Reply) -> anyhow::Result<()> {
         self.flush().await?;
-        send(&mut self.socket, &ServerMsg::Reply { id, error }).await
+        self.peer.send(&ServerMsg::Reply { id, error }).await
     }
 
     async fn send_pairing_link(&mut self, id: u64) -> anyhow::Result<()> {
@@ -187,7 +196,7 @@ impl Session {
         let message = match (&self.caller, base_url) {
             (Caller::Device(_), _) => ServerMsg::Reply {
                 id,
-                error: Some("a paired phone cannot pair another one".into()),
+                error: Some(PHONE_CANNOT_PAIR.into()),
             },
             (Caller::Owner, None) => ServerMsg::Reply {
                 id,
@@ -202,7 +211,7 @@ impl Session {
                 }
             }
         };
-        send(&mut self.socket, &message).await
+        self.peer.send(&message).await
     }
 
     async fn flush(&mut self) -> anyhow::Result<()> {
@@ -220,7 +229,7 @@ impl Session {
                 event: event.1.clone(),
             },
         };
-        send(&mut self.socket, &message).await
+        self.peer.send(&message).await
     }
 }
 
@@ -229,7 +238,7 @@ struct Lanes {
     caller: Caller,
     client_id: Arc<str>,
     replies: mpsc::UnboundedSender<Reply>,
-    open: HashMap<Discriminant<Command>, mpsc::UnboundedSender<(u64, Command)>>,
+    open: HashMap<Discriminant<Command>, mpsc::UnboundedSender<Request>>,
 }
 
 impl Lanes {
@@ -248,20 +257,22 @@ impl Lanes {
         }
     }
 
-    fn push(&mut self, id: u64, command: Command) {
-        let lane = self.open.entry(discriminant(&command)).or_insert_with(|| {
-            let (tx, rx) = mpsc::unbounded_channel();
-            self.app.tasks.spawn(run_lane(
-                self.app.clone(),
-                self.caller.clone(),
-                self.client_id.clone(),
-                rx,
-                self.replies.clone(),
-            ));
-            tx
-        });
-        lane.send((id, command))
-            .expect("a lane outlives its session");
+    fn push(&mut self, request: Request) {
+        let lane = self
+            .open
+            .entry(discriminant(&request.command))
+            .or_insert_with(|| {
+                let (tx, rx) = mpsc::unbounded_channel();
+                self.app.tasks.spawn(run_lane(
+                    self.app.clone(),
+                    self.caller.clone(),
+                    self.client_id.clone(),
+                    rx,
+                    self.replies.clone(),
+                ));
+                tx
+            });
+        lane.send(request).expect("a lane outlives its session");
     }
 }
 
@@ -269,16 +280,20 @@ async fn run_lane(
     app: Arc<App>,
     caller: Caller,
     client_id: Arc<str>,
-    mut commands: mpsc::UnboundedReceiver<(u64, Command)>,
+    mut requests: mpsc::UnboundedReceiver<Request>,
     replies: mpsc::UnboundedSender<Reply>,
 ) {
-    while let Some((id, command)) = commands.recv().await {
+    while let Some(request) = requests.recv().await {
+        let id = request.id;
         let outcome = match app.allows(&caller) {
-            Ok(true) => run_once(&app, &client_id, id, command).await,
-            Ok(false) => Ok(Some("this device was revoked".into())),
+            Ok(true) => run_once(&app, &client_id, request).await,
+            Ok(false) => Ok(Some(REVOKED.into())),
             Err(error) => Err(error),
         };
-        let error = outcome.unwrap_or_else(|error| Some(error.to_string()));
+        let error = outcome.unwrap_or_else(|error| {
+            tracing::error!(%error, "cannot record a command");
+            Some(NOT_SAVED.into())
+        });
         let _ = replies.send((id, error));
     }
 }
@@ -286,9 +301,9 @@ async fn run_lane(
 async fn run_once(
     app: &Arc<App>,
     client_id: &str,
-    id: u64,
-    command: Command,
+    request: Request,
 ) -> Result<Option<String>, StoreError> {
+    let id = request.id;
     loop {
         let settled = app.settled.notified();
         tokio::pin!(settled);
@@ -300,13 +315,13 @@ async fn run_once(
         }
     }
     let handler = app.clone();
-    let handled = tokio::spawn(async move { handler.domains.handle(command).await }).await;
+    let handled = tokio::spawn(async move { request.run(&handler).await }).await;
     let outcome = match handled {
-        Ok(Ok(())) => app.store.failure(),
+        Ok(Ok(())) => app.store.failure().map(|_| NOT_SAVED.into()),
         Ok(Err(error)) => Some(error.to_string()),
         Err(panic) => {
             tracing::error!(%panic, "a command handler panicked");
-            Some("internal error".into())
+            Some(INTERNAL.into())
         }
     };
     app.store.settle(client_id, id, outcome.as_deref())?;
@@ -314,7 +329,28 @@ async fn run_once(
     Ok(outcome)
 }
 
+struct Request {
+    id: u64,
+    command: Command,
+    sent_settings: Option<Value>,
+}
+
+impl Request {
+    async fn run(self, app: &App) -> anyhow::Result<()> {
+        let Some(sent) = self.sent_settings else {
+            return Ok(app.domains.handle(self.command).await?);
+        };
+        let _turn = app.settings_turn.lock().await;
+        let command = partial::complete(sent, &app.hub.snapshot().settings).map_err(|error| {
+            tracing::warn!(kind = ?error.classify(), "cannot complete a settings command");
+            anyhow!(UNKNOWN_REQUEST)
+        })?;
+        Ok(app.domains.handle(Command::Settings(command)).await?)
+    }
+}
+
 enum Incoming {
+    Request(Request),
     Message(ClientMsg),
     Unknown { id: Option<u64> },
     Control,
@@ -324,10 +360,25 @@ fn parse(message: &Message) -> serde_json::Result<Incoming> {
     let Message::Text(text) = message else {
         return Ok(Incoming::Control);
     };
-    if let Ok(message) = serde_json::from_str(text) {
-        return Ok(Incoming::Message(message));
+    match serde_json::from_str(text) {
+        Ok(ClientMsg::Command { id, command }) => {
+            let sent_settings = match command {
+                Command::Settings(_) => {
+                    let mut message: Value = serde_json::from_str(text)?;
+                    Some(message["command"]["command"].take())
+                }
+                _ => None,
+            };
+            return Ok(Incoming::Request(Request {
+                id,
+                command,
+                sent_settings,
+            }));
+        }
+        Ok(message) => return Ok(Incoming::Message(message)),
+        Err(_) => {}
     }
-    let message: serde_json::Value = serde_json::from_str(text)?;
+    let message: Value = serde_json::from_str(text)?;
     let id = message["id"].as_u64();
     let kind: Option<String> = message["type"]
         .as_str()
@@ -340,24 +391,33 @@ fn parse(message: &Message) -> serde_json::Result<Incoming> {
     Ok(Incoming::Unknown { id })
 }
 
-async fn send(socket: &mut WebSocket, message: &ServerMsg) -> anyhow::Result<()> {
-    deliver(socket, Message::text(serde_json::to_string(message)?)).await
+struct Peer {
+    socket: WebSocket,
+    connection: Connection,
 }
 
-async fn deliver(socket: &mut WebSocket, message: Message) -> anyhow::Result<()> {
-    timeout(SEND_TIMEOUT, socket.send(message))
-        .await
-        .context("client stopped reading")??;
-    Ok(())
-}
+impl Peer {
+    async fn send(&mut self, message: &ServerMsg) -> anyhow::Result<()> {
+        self.deliver(Message::text(serde_json::to_string(message)?))
+            .await
+    }
 
-async fn close(socket: &mut WebSocket, reason: &'static str) -> anyhow::Result<()> {
-    let frame = CloseFrame {
-        code: close_code::NORMAL,
-        reason: reason.into(),
-    };
-    deliver(socket, Message::Close(Some(frame))).await?;
-    let farewell = async { while let Some(Ok(_)) = socket.recv().await {} };
-    let _ = timeout(FAREWELL_TIMEOUT, farewell).await;
-    Ok(())
+    async fn deliver(&mut self, message: Message) -> anyhow::Result<()> {
+        self.connection
+            .while_it_moves(SEND_TIMEOUT, self.socket.send(message))
+            .await
+            .context("client stopped reading")??;
+        Ok(())
+    }
+
+    async fn close(&mut self, reason: &'static str) -> anyhow::Result<()> {
+        let frame = CloseFrame {
+            code: close_code::NORMAL,
+            reason: reason.into(),
+        };
+        self.deliver(Message::Close(Some(frame))).await?;
+        let farewell = async { while let Some(Ok(_)) = self.socket.recv().await {} };
+        let _ = timeout(FAREWELL_TIMEOUT, farewell).await;
+        Ok(())
+    }
 }

@@ -1,8 +1,12 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use mh_update::{ANY_PLATFORM, Releases, SecretKey, SignedManifest, Source, UpdateError, bundle};
+use mh_update::{
+    ANY_PLATFORM, Releases, SecretKey, SignedManifest, Source, UpdateError, bundle, launch_path,
+};
 
 struct Bench {
     dir: tempfile::TempDir,
@@ -90,15 +94,122 @@ fn a_new_release_swaps_in_and_old_ones_are_pruned() {
     let bench = Bench::new();
     for (build, release) in [("b1", 1), ("b2", 2), ("b3", 3)] {
         bench.install(build, release);
+        bench.releases().prune(build).unwrap();
     }
     let releases = bench.releases();
     let key = bench.key.public();
     let current = releases.current(&key).unwrap().unwrap();
     assert_eq!(current.manifest().build, "b3");
-    releases.prune("b2").unwrap();
     assert!(!releases.dir("b1").exists());
     assert!(releases.dir("b2").exists());
     assert!(releases.dir("b3").exists());
+}
+
+#[test]
+fn a_release_that_keeps_failing_gives_way_to_the_previous_one() {
+    let bench = Bench::new();
+    let releases = bench.releases();
+    bench.install("b1", 1);
+    for _ in 0..9 {
+        assert_eq!(releases.count_start("b1").unwrap(), None);
+    }
+    releases.trust("b1").unwrap();
+    bench.install("b2", 2);
+    for _ in 0..3 {
+        assert_eq!(releases.count_start("b2").unwrap(), None);
+    }
+    assert_eq!(releases.count_start("b2").unwrap(), Some("b1".into()));
+    releases.roll_back("b1", 2).unwrap();
+    assert_eq!(releases.current_build().unwrap(), "b1");
+    assert_eq!(releases.refused().unwrap(), 2);
+    assert_eq!(releases.count_start("b1").unwrap(), None);
+
+    bench.install("b3", 3);
+    releases.trust("b3").unwrap();
+    for _ in 0..9 {
+        assert_eq!(releases.count_start("b3").unwrap(), None);
+    }
+}
+
+#[test]
+fn a_build_published_again_replaces_the_copy_on_disk() {
+    let bench = Bench::new();
+    bench.install("b1", 1);
+    let refused = bench.publish("b2", 2);
+    let releases = bench.releases();
+    let release = releases.install(&bench.source(), &refused).unwrap();
+    let daemon = release.join("bin/mango-harnessd");
+    fs::write(&daemon, "a copy that was refused").unwrap();
+    releases.install(&bench.source(), &refused).unwrap();
+    assert_eq!(
+        fs::read_to_string(&daemon).unwrap(),
+        "a copy that was refused"
+    );
+    let fixed = bench.publish("b2", 3);
+    releases.install(&bench.source(), &fixed).unwrap();
+    assert_eq!(fs::read_to_string(&daemon).unwrap(), "daemon b2");
+}
+
+#[test]
+fn a_program_inside_a_release_starts_from_the_current_one() {
+    let bench = Bench::new();
+    bench.install("b1", 1);
+    let release = bench.releases().dir("b1").join("bin/mango-harness");
+    bench.install("b2", 2);
+    let current = bench.releases().current_dir().join("bin/mango-harness");
+    assert_eq!(launch_path(release), current);
+    let elsewhere = bench.dir.path().join("app/bin/mango-harness");
+    assert_eq!(launch_path(elsewhere.clone()), elsewhere);
+}
+
+#[test]
+fn two_windows_that_update_at_once_leave_a_whole_program() {
+    let bench = Bench::new();
+    let signed = bench.publish("b2", 2);
+    let client = signed.manifest().local_file("bin/mango-harness").unwrap();
+    let app = bench.dir.path().join("app");
+    let target = app.join("mango-harness");
+    executable(&target, "client b1");
+    let body = fs::read(bench.feed().join(&client.sha256)).unwrap();
+
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let source = Source::Http {
+        url: format!("http://{}", server.local_addr().unwrap()),
+        token: None,
+    };
+    let accept = || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut request = BufReader::new(&stream);
+        let mut line = String::new();
+        while line != "\r\n" {
+            line.clear();
+            request.read_line(&mut line).unwrap();
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream
+    };
+    let staged = |count| while fs::read_dir(&app).unwrap().count() <= count {};
+    std::thread::scope(|threads| {
+        let update = || mh_update::replace(&source, client, &target);
+        let first = threads.spawn(update);
+        let mut first_stream = accept();
+        first_stream.write_all(&body[..5]).unwrap();
+        staged(1);
+        let second = threads.spawn(update);
+        let second_stream = accept();
+        staged(2);
+        first_stream.write_all(&body[5..]).unwrap();
+        first.join().unwrap().unwrap();
+        drop(second_stream);
+        assert!(second.join().unwrap().is_err());
+    });
+    assert_eq!(fs::read_to_string(&target).unwrap(), "client b2");
+    assert_eq!(fs::read_dir(&app).unwrap().count(), 1);
 }
 
 #[test]

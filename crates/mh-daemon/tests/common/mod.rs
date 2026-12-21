@@ -12,8 +12,9 @@ use mh_daemon::{Config, Daemon};
 use mh_protocol::connectors::GatewayStatus;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{
-    ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, settings,
+    ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, chat, settings,
 };
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -34,6 +35,12 @@ pub fn config(dir: &Path) -> Config {
             listen: (Ipv4Addr::LOCALHOST, 0).into(),
             binary: "mcpjungle".into(),
             login_timeout: PATIENCE,
+        },
+        update: None,
+        runtime: mh_runtime::Options {
+            env: Some(Vec::new()),
+            gateway_wait: Duration::ZERO,
+            ..mh_runtime::Options::default()
         },
     }
 }
@@ -107,6 +114,13 @@ pub fn project(id: &str) -> settings::Project {
     }
 }
 
+pub fn say(text: &str) -> Command {
+    Command::Chat(chat::Command::Send {
+        text: text.into(),
+        reply_to: None,
+    })
+}
+
 pub fn add_project(id: &str) -> Command {
     Command::Settings(settings::Command::UpsertProject(project(id)))
 }
@@ -126,6 +140,10 @@ impl Device {
     pub fn connect(addr: SocketAddr, kind: ClientKind) -> Self {
         let mut config = mh_client::Config::new(endpoint(addr), kind);
         config.build = BUILD.into();
+        Self::with_config(config)
+    }
+
+    pub fn with_config(config: mh_client::Config) -> Self {
         let (wake, woken) = mpsc::channel();
         let waker = Arc::new(move || {
             let _ = wake.send(());
@@ -235,6 +253,15 @@ impl Wire {
         }
     }
 
+    pub async fn until_idle(&mut self, state: &mut WorkspaceState) {
+        while state.chat.chief_busy {
+            match self.next().await {
+                Some(ServerMsg::Event { event, .. }) => state.apply(&event),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
     pub async fn close(mut self) {
         self.0.close(None).await.unwrap();
         while self.0.next().await.is_some() {}
@@ -249,6 +276,17 @@ impl Wire {
 
     pub async fn send_text(&mut self, text: &str) {
         self.0.send(Message::text(text)).await.unwrap();
+    }
+
+    pub async fn send_slowly(&mut self, message: &ClientMsg, parts: usize, pause: Duration) {
+        let text = serde_json::to_string(message).unwrap();
+        let length = u16::try_from(text.len()).unwrap().to_be_bytes();
+        let mut frame = vec![0x81, 0x80 | 126, length[0], length[1], 0, 0, 0, 0];
+        frame.extend(text.into_bytes());
+        for part in frame.chunks(frame.len().div_ceil(parts)) {
+            self.0.get_mut().write_all(part).await.unwrap();
+            tokio::time::sleep(pause).await;
+        }
     }
 
     pub async fn until_dropped(&mut self) {
@@ -285,7 +323,7 @@ pub async fn http(
     bearer: Option<&str>,
     body: &str,
 ) -> (u16, String) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncReadExt;
     let auth = bearer.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: mango\r\n{auth}Connection: close\r\n\

@@ -1,8 +1,10 @@
+use std::io::ErrorKind;
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::{PublicKey, SecretKey, UpdateError, hex, platform};
+use crate::{FileContext, PublicKey, SecretKey, UpdateError, hex, platform};
 
 pub const ANY_PLATFORM: &str = "any";
 
@@ -20,6 +22,16 @@ pub struct BundledFile {
     pub sha256: String,
     pub size: u64,
     pub executable: bool,
+}
+
+impl BundledFile {
+    pub fn is_at(&self, path: &Path) -> Result<bool, UpdateError> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(hex::encode(&Sha256::digest(&bytes)) == self.sha256),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).at(path),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

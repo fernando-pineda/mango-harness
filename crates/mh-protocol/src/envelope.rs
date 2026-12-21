@@ -5,6 +5,8 @@ use crate::{
     state::WorkspaceState,
 };
 
+pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
+
 pub const BUILD: &str = match option_env!("MH_BUILD") {
     Some(build) => build,
     None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),

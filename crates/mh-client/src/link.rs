@@ -1,33 +1,56 @@
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use mh_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
+use anyhow::{Context, ensure};
+use futures_util::future::BoxFuture;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{FutureExt, SinkExt, StreamExt};
+use mh_protocol::envelope::MAX_MESSAGE_BYTES;
+use mh_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg, UnixMs};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::timeout;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message, protocol::WebSocketConfig};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+use tokio_tungstenite::{WebSocketStream, client_async_with_config};
+use tokio_util::io::InspectReader;
 
+use crate::outbox::{Outbox, Saved, Shelf, now_ms, waits_forever};
+use crate::update::was_updated_to;
 use crate::{Config, Failure, Pairing, Update, Waker};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
+const LINK_PATIENCE: Duration = Duration::from_secs(30);
+const FAREWELL_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const LAST_RETRY: Duration = Duration::from_secs(10);
-const MAX_MESSAGE: usize = 256 << 20;
+const MAX_ATTEMPTS: u32 = 5;
+const MAX_INCOMING: usize = 256 << 20;
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+type Socket = WebSocketStream<Box<dyn Stream>>;
+type Clock = Arc<dyn Fn() -> UnixMs + Send + Sync>;
+type Dial =
+    Arc<dyn Fn(String, u16) -> BoxFuture<'static, io::Result<Box<dyn Stream>>> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 enum LinkError {
     #[error("no answer from the daemon")]
-    Silent(#[from] tokio::time::error::Elapsed),
+    Silent,
+    #[error("cannot reach the daemon: {0}")]
+    Unreachable(#[from] io::Error),
     #[error(transparent)]
     Socket(#[from] tungstenite::Error),
     #[error("unreadable message: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("this client only speaks http")]
+    Encrypted,
     #[error("the daemon closed the connection")]
     Closed,
     #[error("this build is out of date, the daemon runs {0}")]
@@ -35,6 +58,45 @@ enum LinkError {
 }
 
 struct Dropped;
+
+#[derive(Clone)]
+struct World {
+    dial: Dial,
+    now: Clock,
+}
+
+#[derive(Clone)]
+struct Activity {
+    last: Arc<Mutex<(Instant, UnixMs)>>,
+    now: Clock,
+}
+
+impl Activity {
+    fn new(now: Clock) -> Self {
+        Self {
+            last: Arc::new(Mutex::new((Instant::now(), now()))),
+            now,
+        }
+    }
+
+    fn touch(&self) {
+        *self.last() = (Instant::now(), (self.now)());
+    }
+
+    fn last(&self) -> MutexGuard<'_, (Instant, UnixMs)> {
+        self.last.lock().expect("no code panics with the activity")
+    }
+
+    async fn stops(&self) {
+        loop {
+            let last = self.last().0;
+            if last.elapsed() >= SILENCE_LIMIT {
+                return;
+            }
+            sleep_until(last + SILENCE_LIMIT).await;
+        }
+    }
+}
 
 pub(crate) struct Outlet {
     updates: mpsc::Sender<Update>,
@@ -53,17 +115,12 @@ impl Outlet {
     }
 }
 
-pub(crate) fn spawn(config: Config, outgoing: UnboundedReceiver<ClientMsg>, outlet: Outlet) {
-    let link = Link {
-        client_id: new_client_id(),
-        config,
-        outgoing,
-        outlet,
-        last_seq: None,
-        active: false,
-        in_flight: BTreeMap::new(),
-        retry: FIRST_RETRY,
-    };
+pub(crate) fn spawn(
+    config: Config,
+    outbox: Outbox,
+    outgoing: UnboundedReceiver<ClientMsg>,
+    outlet: Outlet,
+) {
     std::thread::Builder::new()
         .name("mh-sync".into())
         .spawn(move || {
@@ -71,125 +128,285 @@ pub(crate) fn spawn(config: Config, outgoing: UnboundedReceiver<ClientMsg>, outl
                 .enable_all()
                 .build()
                 .expect("the sync runtime starts")
-                .block_on(link.run());
+                .block_on(async {
+                    let world = World {
+                        dial: Arc::new(|host, port| dial_tcp(host, port).boxed()),
+                        now: Arc::new(now_ms),
+                    };
+                    Link::new(config, world, outbox, outgoing, outlet)
+                        .run()
+                        .await;
+                });
         })
         .expect("the sync thread starts");
 }
 
+struct Request {
+    message: ClientMsg,
+    issued_at: UnixMs,
+    attempts: u32,
+}
+
 struct Link {
-    client_id: String,
     config: Config,
+    world: World,
+    client_id: String,
+    shelf: Shelf,
     outgoing: UnboundedReceiver<ClientMsg>,
     outlet: Outlet,
     last_seq: Option<u64>,
+    online: bool,
     active: bool,
-    in_flight: BTreeMap<u64, ClientMsg>,
+    in_flight: BTreeMap<u64, Request>,
+    linked_until: UnixMs,
     retry: Duration,
+    max_message: usize,
 }
 
 impl Link {
+    fn new(
+        config: Config,
+        world: World,
+        outbox: Outbox,
+        outgoing: UnboundedReceiver<ClientMsg>,
+        outlet: Outlet,
+    ) -> Self {
+        let restore = |(id, saved): (u64, Saved)| {
+            let request = Request {
+                message: ClientMsg::Command {
+                    id,
+                    command: saved.command,
+                },
+                issued_at: saved.issued_at,
+                attempts: 0,
+            };
+            (id, request)
+        };
+        Self {
+            config,
+            world,
+            client_id: outbox.client_id,
+            shelf: outbox.shelf,
+            outgoing,
+            outlet,
+            last_seq: None,
+            online: false,
+            active: false,
+            in_flight: outbox.saved.into_iter().map(restore).collect(),
+            linked_until: 0,
+            retry: FIRST_RETRY,
+            max_message: MAX_MESSAGE_BYTES,
+        }
+    }
+
     async fn run(mut self) {
-        while !self.outgoing.is_closed() {
-            match self.session().await {
+        loop {
+            let hello = ClientMsg::Hello {
+                protocol: PROTOCOL_VERSION,
+                build: self.config.build.clone(),
+                client: self.config.kind.clone(),
+                client_id: self.client_id.clone(),
+                last_seq: self.last_seq,
+            };
+            let connecting = connect(self.world.clone(), self.config.endpoint.ws("/v1/ws"), hello);
+            let ended = match self.while_offline(connecting).await {
+                Err(Dropped) => return,
+                Ok(Err(error)) => Err(error),
+                Ok(Ok((socket, activity))) => {
+                    let ended = self.session(socket, &activity).await;
+                    self.linked_until = activity.last().1;
+                    if ended.is_err() {
+                        self.count_attempt();
+                    }
+                    ended
+                }
+            };
+            self.set_online(false);
+            match ended {
                 Ok(Dropped) => return,
+                Err(LinkError::UpdateRequired(build)) => {
+                    if let Err(error) = self.update(&build).await {
+                        tracing::warn!(build, %error, "cannot update this program");
+                    }
+                }
                 Err(error) => tracing::debug!(%error, "sync link lost"),
             }
-            self.outlet.push(Update::Online(false));
-            tokio::time::sleep(self.retry).await;
+            if self.while_offline(sleep(self.retry)).await.is_err() {
+                return;
+            }
             self.retry = (self.retry * 2).min(LAST_RETRY);
         }
     }
 
-    async fn session(&mut self) -> Result<Dropped, LinkError> {
-        let mut socket = self.open().await?;
+    async fn while_offline<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Dropped> {
+        tokio::pin!(work);
+        loop {
+            self.fail_expired();
+            let now = (self.world.now)();
+            let requests = self.in_flight.values();
+            let deadline = requests.filter_map(|r| self.deadline(r)).min();
+            let left = deadline.map_or(0, |at| (at - now).max(0) as u64);
+            tokio::select! {
+                output = &mut work => return Ok(output),
+                message = self.outgoing.recv() => self.remember(&message.ok_or(Dropped)?),
+                () = sleep(Duration::from_millis(left)), if deadline.is_some() => {}
+            }
+        }
+    }
+
+    fn deadline(&self, request: &Request) -> Option<UnixMs> {
+        if matches!(&request.message, ClientMsg::Command { command, .. } if waits_forever(command))
+        {
+            return None;
+        }
+        Some(request.issued_at.max(self.linked_until) + LINK_PATIENCE.as_millis() as UnixMs)
+    }
+
+    fn fail_expired(&mut self) {
+        let now = (self.world.now)();
+        let expired: Vec<u64> = self
+            .in_flight
+            .iter()
+            .filter(|(_, request)| self.deadline(request).is_some_and(|at| at <= now))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.settle(id, Some("no hubo conexión con el daemon".into()));
+        }
+    }
+
+    fn count_attempt(&mut self) {
+        let Some((&id, oldest)) = self.in_flight.iter_mut().next() else {
+            return;
+        };
+        oldest.attempts += 1;
+        if oldest.attempts >= MAX_ATTEMPTS {
+            let error = format!("la conexión se cortó {MAX_ATTEMPTS} veces al enviarlo");
+            self.settle(id, Some(error));
+        }
+    }
+
+    async fn update(&mut self, build: &str) -> anyhow::Result<()> {
+        let updater = self.config.updater.clone();
+        let updater = updater.context("it was started without an updater")?;
+        ensure!(
+            !was_updated_to(build),
+            "it was already replaced and still is another build"
+        );
+        let endpoint = self.config.endpoint.clone();
+        let installer = updater.clone();
+        let wanted = build.to_string();
+        let installing = tokio::task::spawn_blocking(move || installer.install(&endpoint, &wanted));
+        let Ok(installed) = self.while_offline(installing).await else {
+            return Ok(());
+        };
+        installed??;
+        while let Ok(message) = self.outgoing.try_recv() {
+            self.remember(&message);
+        }
+        self.save_all();
+        Err((updater.relaunch)(&updater.exe, build).into())
+    }
+
+    fn save_all(&self) {
+        for (&id, request) in &self.in_flight {
+            if let ClientMsg::Command { command, .. } = &request.message {
+                let saved = Saved {
+                    command: command.clone(),
+                    issued_at: request.issued_at.max(self.linked_until),
+                };
+                self.shelf.save(id, &saved);
+            }
+        }
+    }
+
+    async fn session(&mut self, socket: Socket, activity: &Activity) -> Result<Dropped, LinkError> {
+        self.fail_expired();
+        let (sink, mut incoming) = socket.split();
+        let (writes, queue) = unbounded_channel();
+        let writer = write_all(sink, queue);
+        tokio::pin!(writer);
+
         self.retry = FIRST_RETRY;
         if self.last_seq.is_some() {
-            self.outlet.push(Update::Online(true));
+            self.set_online(true);
         }
+        let mut unsent = Vec::new();
         if self.active {
-            send(&mut socket, &ClientMsg::SetActive { active: true }).await?;
+            unsent.push(ClientMsg::SetActive { active: true });
         }
-        for request in self.in_flight.values() {
-            send(&mut socket, request).await?;
-        }
+        unsent.extend(
+            self.in_flight
+                .values()
+                .map(|request| request.message.clone()),
+        );
         loop {
+            for message in unsent.drain(..) {
+                if let Some(text) = self.encode(&message)? {
+                    let _ = writes.send(text);
+                }
+            }
             tokio::select! {
-                message = timeout(SILENCE_LIMIT, receive(&mut socket)) => {
-                    if let Some(message) = message?? {
+                ended = &mut writer => return Err(ended.err().unwrap_or(LinkError::Closed)),
+                () = activity.stops() => return Err(LinkError::Silent),
+                message = receive(&mut incoming) => {
+                    if let Some(message) = message? {
                         self.accept(message)?;
                     }
                 }
                 message = self.outgoing.recv() => {
                     let Some(message) = message else {
-                        socket.close(None).await?;
+                        drop(writes);
+                        let _ = timeout(FAREWELL_TIMEOUT, writer).await;
                         return Ok(Dropped);
                     };
                     self.remember(&message);
-                    send(&mut socket, &message).await?;
+                    unsent.push(message);
                 }
             }
         }
+    }
+
+    fn encode(&mut self, message: &ClientMsg) -> Result<Option<String>, LinkError> {
+        let text = serde_json::to_string(message)?;
+        if text.len() <= self.max_message {
+            return Ok(Some(text));
+        }
+        if let ClientMsg::Command { id, .. } = message {
+            self.settle(*id, Some("es demasiado grande para enviarlo".into()));
+        }
+        Ok(None)
     }
 
     fn remember(&mut self, message: &ClientMsg) {
-        match message {
-            ClientMsg::Command { id, .. } | ClientMsg::RequestPairing { id } => {
-                self.in_flight.insert(*id, message.clone());
+        let id = match message {
+            ClientMsg::Command { id, .. } | ClientMsg::RequestPairing { id } => *id,
+            ClientMsg::SetActive { active } => {
+                self.active = *active;
+                return;
             }
-            ClientMsg::SetActive { active } => self.active = *active,
-            ClientMsg::Hello { .. } => {}
-        }
-    }
-
-    async fn open(&self) -> Result<Socket, LinkError> {
-        let url = self.config.endpoint.ws("/v1/ws");
-        let limits = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
-        let connect = connect_async_with_config(url, Some(limits), true);
-        let (mut socket, _) = timeout(CONNECT_TIMEOUT, connect).await??;
-        let hello = ClientMsg::Hello {
-            protocol: PROTOCOL_VERSION,
-            build: self.config.build.clone(),
-            client: self.config.kind.clone(),
-            client_id: self.client_id.clone(),
-            last_seq: self.last_seq,
+            ClientMsg::Hello { .. } => return,
         };
-        send(&mut socket, &hello).await?;
-        loop {
-            match timeout(SILENCE_LIMIT, receive(&mut socket)).await?? {
-                Some(ServerMsg::Welcome { .. }) => return Ok(socket),
-                Some(ServerMsg::UpdateRequired { build }) => {
-                    return Err(LinkError::UpdateRequired(build));
-                }
-                _ => {}
-            }
-        }
+        let request = Request {
+            message: message.clone(),
+            issued_at: (self.world.now)(),
+            attempts: 0,
+        };
+        self.in_flight.insert(id, request);
     }
 
     fn accept(&mut self, message: ServerMsg) -> Result<(), LinkError> {
         match message {
             ServerMsg::Snapshot { seq, state } => {
+                self.last_seq = Some(seq);
                 self.outlet.push(Update::Snapshot(state));
-                if self.last_seq.replace(seq).is_none() {
-                    self.outlet.push(Update::Online(true));
-                }
+                self.set_online(true);
             }
             ServerMsg::Event { seq, event } => {
                 self.last_seq = Some(seq);
                 self.outlet.push(Update::Event(Box::new(event)));
             }
-            ServerMsg::Reply { id, error } => match self.in_flight.remove(&id) {
-                Some(ClientMsg::Command { command, .. }) => {
-                    let failure = error.map(|error| Box::new(Failure { command, error }));
-                    self.outlet.push(Update::Settled { id, failure });
-                }
-                Some(ClientMsg::RequestPairing { .. }) => {
-                    let pairing = Pairing::Failed(error.unwrap_or_default());
-                    self.outlet.push(Update::Pairing(pairing));
-                }
-                _ => {}
-            },
+            ServerMsg::Reply { id, error } => self.settle(id, error),
             ServerMsg::PairingLink {
                 id,
                 link,
@@ -204,23 +421,100 @@ impl Link {
         }
         Ok(())
     }
+
+    fn settle(&mut self, id: u64, error: Option<String>) {
+        match self.in_flight.remove(&id).map(|request| request.message) {
+            Some(ClientMsg::Command { command, .. }) => {
+                self.shelf.remove(id);
+                let failure = error.map(|error| Box::new(Failure { command, error }));
+                self.outlet.push(Update::Settled { id, failure });
+            }
+            Some(ClientMsg::RequestPairing { .. }) => {
+                let pairing = Pairing::Failed(error.unwrap_or_default());
+                self.outlet.push(Update::Pairing(pairing));
+            }
+            _ => {}
+        }
+    }
+
+    fn set_online(&mut self, online: bool) {
+        if self.online != online {
+            self.online = online;
+            self.outlet.push(Update::Online(online));
+        }
+    }
 }
 
-fn new_client_id() -> String {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).expect("the system has randomness");
-    mh_update::hex::encode(&bytes)
+async fn dial_tcp(host: String, port: u16) -> io::Result<Box<dyn Stream>> {
+    let tcp = TcpStream::connect((host, port)).await?;
+    tcp.set_nodelay(true)?;
+    Ok(Box::new(tcp))
 }
 
-async fn receive(socket: &mut Socket) -> Result<Option<ServerMsg>, LinkError> {
-    match socket.next().await.ok_or(LinkError::Closed)?? {
+async fn connect(
+    world: World,
+    url: String,
+    hello: ClientMsg,
+) -> Result<(Socket, Activity), LinkError> {
+    let activity = Activity::new(world.now);
+    let opening = async {
+        let request = url.into_client_request()?;
+        if request.uri().scheme_str() != Some("ws") {
+            return Err(LinkError::Encrypted);
+        }
+        let host = request.uri().host().unwrap_or_default();
+        let port = request.uri().port_u16().unwrap_or(80);
+        let stream = (world.dial)(host.trim_matches(['[', ']']).into(), port).await?;
+        let heard = activity.clone();
+        let stream: Box<dyn Stream> = Box::new(InspectReader::new(stream, move |bytes| {
+            if !bytes.is_empty() {
+                heard.touch();
+            }
+        }));
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_INCOMING))
+            .max_frame_size(Some(MAX_INCOMING));
+        let (mut socket, _) = client_async_with_config(request, stream, Some(limits)).await?;
+        let hello = serde_json::to_string(&hello)?;
+        socket.send(Message::text(hello)).await?;
+        loop {
+            match socket.next().await.ok_or(LinkError::Closed)?? {
+                Message::Text(text) => match serde_json::from_str(&text)? {
+                    ServerMsg::Welcome { .. } => return Ok(socket),
+                    ServerMsg::UpdateRequired { build } => {
+                        return Err(LinkError::UpdateRequired(build));
+                    }
+                    _ => {}
+                },
+                Message::Close(_) => return Err(LinkError::Closed),
+                _ => {}
+            }
+        }
+    };
+    let socket = timeout(CONNECT_TIMEOUT, opening)
+        .await
+        .map_err(|_| LinkError::Silent)??;
+    Ok((socket, activity))
+}
+
+async fn write_all(
+    mut sink: SplitSink<Socket, Message>,
+    mut queue: UnboundedReceiver<String>,
+) -> Result<(), LinkError> {
+    while let Some(text) = queue.recv().await {
+        sink.send(Message::text(text)).await?;
+    }
+    Ok(sink.close().await?)
+}
+
+async fn receive(incoming: &mut SplitStream<Socket>) -> Result<Option<ServerMsg>, LinkError> {
+    match incoming.next().await.ok_or(LinkError::Closed)?? {
         Message::Text(text) => Ok(Some(serde_json::from_str(&text)?)),
         Message::Close(_) => Err(LinkError::Closed),
         _ => Ok(None),
     }
 }
 
-async fn send(socket: &mut Socket, message: &ClientMsg) -> Result<(), LinkError> {
-    let text = serde_json::to_string(message)?;
-    Ok(socket.send(Message::text(text)).await?)
-}
+#[cfg(test)]
+#[path = "link_tests.rs"]
+mod tests;

@@ -15,8 +15,12 @@ pub struct Domains {
 }
 
 impl Domains {
-    pub fn new(ctx: &Ctx, connectors: mh_connectors::Options) -> Self {
-        let runtime = Arc::new(mh_runtime::Runtime::new(ctx.clone()));
+    pub fn new(
+        ctx: &Ctx,
+        connectors: mh_connectors::Options,
+        runtime: mh_runtime::Options,
+    ) -> Self {
+        let runtime = Arc::new(mh_runtime::Runtime::with_options(ctx.clone(), runtime));
         Self {
             chat: mh_runtime::Chat(runtime.clone()),
             agents: mh_runtime::Agents(runtime.clone()),

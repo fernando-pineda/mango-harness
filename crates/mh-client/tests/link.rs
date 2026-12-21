@@ -6,7 +6,8 @@ use futures_util::{SinkExt, StreamExt};
 use mh_client::{Client, Config, Endpoint, Pairing};
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{
-    ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, settings,
+    ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, chat, providers,
+    settings,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -143,6 +144,32 @@ async fn a_lost_reply_is_asked_for_again_with_the_same_id() {
         c.online() && c.state().settings.general.theme == settings::Theme::Dark
     });
     assert!(device.client.take_failures().is_empty());
+}
+
+#[test]
+fn a_message_is_on_disk_when_send_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint {
+        url: "http://127.0.0.1:1".into(),
+        token: "token".into(),
+    };
+    let connect = || {
+        let mut config = Config::new(endpoint.clone(), ClientKind::Desktop);
+        config.outbox = Some(dir.path().join("outbox"));
+        Client::connect(config, Arc::new(|| {}))
+    };
+    let message = Command::Chat(chat::Command::Send {
+        text: "hola".into(),
+        reply_to: None,
+    });
+    let mut client = connect();
+    let revision = client.revision();
+    client.send(Command::Providers(providers::Command::RefreshUsage));
+    assert_eq!(client.revision(), revision);
+    client.send(message.clone());
+    assert!(client.revision() > revision);
+    let restarted = connect();
+    assert_eq!(restarted.queued().collect::<Vec<_>>(), [&message]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

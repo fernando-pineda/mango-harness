@@ -5,20 +5,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use mh_core::{Hub, now_ms};
 use mh_protocol::{Event, UnixMs, WorkspaceState, settings};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokio::sync::broadcast::{
     self,
     error::{RecvError, TryRecvError},
 };
 use tokio::sync::watch;
 
+const DATABASE: &str = "workspace.sqlite3";
 const SNAPSHOT_EVERY: u64 = 500;
 const RETAINED_EVENTS: u64 = 10_000;
 const REPLAY_LIMIT: u64 = 1_000;
 const LIVE_CAPACITY: usize = 1_024;
 const RESTART_GAP: u64 = 1_000_000;
 const COMMAND_MEMORY_MS: UnixMs = 30 * 24 * 60 * 60 * 1_000;
-const INTERRUPTED: &str = "the daemon stopped before this command finished";
+const INTERRUPTED: &str = "el daemon se detuvo antes de terminar, revisa si el cambio quedó hecho";
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS events (
@@ -95,7 +96,28 @@ pub struct Store {
     log: Mutex<Log>,
     live: broadcast::Sender<Arc<(u64, Event)>>,
     failure: watch::Sender<Option<String>>,
-    _lock: Option<File>,
+    _folder_lock: Option<FolderLock>,
+}
+
+struct FolderLock(File);
+
+impl FolderLock {
+    fn take(folder: &Path) -> Result<Self, StoreError> {
+        let path = folder.join("daemon.lock");
+        let file = File::create(&path).map_err(|source| StoreError::Create {
+            path: path.clone(),
+            source,
+        })?;
+        file.try_lock()
+            .map_err(|source| StoreError::Locked { path, source })?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 struct Log {
@@ -108,27 +130,30 @@ struct Log {
 
 impl Store {
     pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
-        let path = data_dir.join("daemon.lock");
-        let lock = File::create(&path).map_err(|source| StoreError::Create {
-            path: path.clone(),
-            source,
-        })?;
-        lock.try_lock()
-            .map_err(|source| StoreError::Locked { path, source })?;
-        let db = Connection::open(data_dir.join("workspace.sqlite3"))?;
+        let lock = FolderLock::take(data_dir)?;
+        let db = Connection::open(data_dir.join(DATABASE))?;
         Self::new(db, Some(lock))
+    }
+
+    pub fn check(data_dir: &Path) -> Result<(), StoreError> {
+        let path = data_dir.join(DATABASE);
+        if path.exists() {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            read_state(&db)?;
+        }
+        Ok(())
     }
 
     pub fn in_memory() -> Result<Self, StoreError> {
         Self::new(Connection::open_in_memory()?, None)
     }
 
-    fn new(db: Connection, lock: Option<File>) -> Result<Self, StoreError> {
+    fn new(db: Connection, lock: Option<FolderLock>) -> Result<Self, StoreError> {
         Ok(Self {
             log: Mutex::new(Log::load(db)?),
             live: broadcast::Sender::new(LIVE_CAPACITY),
             failure: watch::Sender::new(None),
-            _lock: lock,
+            _folder_lock: lock,
         })
     }
 
@@ -316,13 +341,8 @@ impl Log {
             params![INTERRUPTED],
         )?;
 
-        let stored = db
-            .query_row("SELECT seq, state FROM snapshot", [], |row| {
-                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
-            })
-            .optional()?;
         let now = now_ms() as u64;
-        let Some((snapshot_seq, state)) = stored else {
+        let Some(stored) = read_state(&db)? else {
             let mut log = Self {
                 db,
                 state: WorkspaceState {
@@ -336,23 +356,12 @@ impl Log {
             log.checkpoint()?;
             return Ok(log);
         };
-
-        let mut state: WorkspaceState =
-            serde_json::from_str(&state).map_err(|source| StoreError::Snapshot {
-                seq: snapshot_seq,
-                source,
-            })?;
-        let pending = events_after(&db, snapshot_seq)?;
-        for (_, event) in &pending {
-            state.apply(event);
-        }
-        let seq = pending.last().map_or(snapshot_seq, |(seq, _)| *seq);
         Ok(Self {
             db,
-            state,
-            seq,
-            next: now.max(seq + RESTART_GAP),
-            since_snapshot: pending.len() as u64,
+            state: stored.state,
+            seq: stored.seq,
+            next: now.max(stored.seq + RESTART_GAP),
+            since_snapshot: stored.since_snapshot,
         })
     }
 
@@ -427,6 +436,34 @@ impl Log {
         }
         events_after(&self.db, seq).map(Some)
     }
+}
+
+struct StoredState {
+    state: WorkspaceState,
+    seq: u64,
+    since_snapshot: u64,
+}
+
+fn read_state(db: &Connection) -> Result<Option<StoredState>, StoreError> {
+    let snapshot = db
+        .query_row("SELECT seq, state FROM snapshot", [], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let Some((seq, state)) = snapshot else {
+        return Ok(None);
+    };
+    let mut state: WorkspaceState =
+        serde_json::from_str(&state).map_err(|source| StoreError::Snapshot { seq, source })?;
+    let pending = events_after(db, seq)?;
+    for (_, event) in &pending {
+        state.apply(event);
+    }
+    Ok(Some(StoredState {
+        state,
+        seq: pending.last().map_or(seq, |(seq, _)| *seq),
+        since_snapshot: pending.len() as u64,
+    }))
 }
 
 fn events_after(db: &Connection, seq: u64) -> Result<Vec<(u64, Event)>, StoreError> {
@@ -593,6 +630,24 @@ mod tests {
     }
 
     #[test]
+    fn a_check_reads_the_data_of_a_running_store() {
+        let dir = tempfile::tempdir().unwrap();
+        Store::check(dir.path()).unwrap();
+        let store = open(&dir);
+        store.emit(message(1));
+        Store::check(dir.path()).unwrap();
+        store
+            .log()
+            .db
+            .execute("UPDATE events SET event = '{\"domain\":\"weather\"}'", [])
+            .unwrap();
+        assert!(matches!(
+            Store::check(dir.path()),
+            Err(StoreError::Event { .. })
+        ));
+    }
+
+    #[test]
     fn one_store_owns_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir);
@@ -600,8 +655,10 @@ mod tests {
             Store::open(dir.path()),
             Err(StoreError::Locked { .. })
         ));
+        let copy_a_child_may_hold = store._folder_lock.as_ref().unwrap().0.try_clone().unwrap();
         drop(store);
         open(&dir);
+        drop(copy_a_child_may_hold);
     }
 
     #[test]

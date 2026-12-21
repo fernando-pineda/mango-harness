@@ -4,22 +4,30 @@ use mh_protocol::envelope::{BUILD, ClientKind};
 use mh_update::paths;
 use serde::Deserialize;
 
+use crate::update::Updater;
+
 const DEFAULT_URL: &str = "http://127.0.0.1:4870";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("HOME is not set")]
     NoHome,
-    #[error("cannot read {path}: {source}")]
+    #[error("no se pudo leer {path}: {source}")]
     Read {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("invalid {path}: {source}")]
+    #[error("{path} no es válido: {source}")]
     Parse {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error("{0} debe empezar con http://, usa la dirección del propio daemon")]
+    Url(String),
+    #[error("la clave de actualización no es válida: {0}")]
+    UpdateKey(#[from] mh_update::UpdateError),
+    #[error("no se encontró el archivo de este programa: {0}")]
+    Program(std::io::Error),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -53,12 +61,15 @@ pub struct Config {
     pub endpoint: Endpoint,
     pub kind: ClientKind,
     pub build: String,
+    pub updater: Option<Updater>,
+    pub outbox: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     url: Option<String>,
+    update_key: Option<String>,
 }
 
 impl Config {
@@ -67,6 +78,8 @@ impl Config {
             endpoint,
             kind,
             build: BUILD.into(),
+            updater: None,
+            outbox: None,
         }
     }
 
@@ -84,6 +97,9 @@ impl Config {
             .ok()
             .or(file.url)
             .unwrap_or_else(|| DEFAULT_URL.into());
+        if !url.starts_with("http://") {
+            return Err(ConfigError::Url(url));
+        }
         let token = match std::env::var("MANGO_HARNESS_TOKEN") {
             Ok(token) => token,
             Err(_) => read(paths::token_file().ok_or(ConfigError::NoHome)?)?,
@@ -92,7 +108,20 @@ impl Config {
             url,
             token: token.trim().into(),
         };
-        Ok(Self::new(endpoint, kind))
+        let key = file.update_key.as_deref().or(mh_update::PUBLIC_KEY);
+        let updater = match key {
+            Some(key) if kind == ClientKind::Desktop => {
+                let updater = Updater::for_this_program(key.parse()?);
+                Some(updater.map_err(ConfigError::Program)?)
+            }
+            _ => None,
+        };
+        let outbox = paths::data_dir().map(|dir| dir.join("outbox"));
+        Ok(Self {
+            updater,
+            outbox: outbox.filter(|_| kind == ClientKind::Desktop),
+            ..Self::new(endpoint, kind)
+        })
     }
 }
 

@@ -8,13 +8,11 @@ mod releases;
 mod source;
 
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub use key::{PublicKey, SecretKey};
 pub use manifest::{ANY_PLATFORM, BundledFile, Manifest, SignedManifest};
-pub use releases::Releases;
+pub use releases::{Releases, launch_path};
 pub use source::Source;
 
 pub const BUNDLE_FILE: &str = "bundle.json";
@@ -60,11 +58,16 @@ pub fn platform() -> String {
 }
 
 pub fn replace(source: &Source, file: &BundledFile, target: &Path) -> Result<(), UpdateError> {
-    let staged = target.with_extension("update");
-    source.download(file, &staged)?;
-    std::fs::rename(&staged, target).at(target)
-}
-
-pub fn relaunch(exe: &Path) -> io::Error {
-    Command::new(exe).args(std::env::args_os().skip(1)).exec()
+    let mut suffix = [0; 8];
+    getrandom::fill(&mut suffix)
+        .map_err(io::Error::from)
+        .at(target)?;
+    let staged = target.with_extension(format!("{}.update", hex::encode(&suffix)));
+    let replaced = source
+        .download(file, &staged)
+        .and_then(|()| std::fs::rename(&staged, target).at(target));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    replaced
 }

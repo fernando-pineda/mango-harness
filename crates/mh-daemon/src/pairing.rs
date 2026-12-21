@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::uri::Authority;
 use axum::http::{StatusCode, header};
@@ -111,12 +112,14 @@ impl IntoResponse for Refusal {
         match self {
             Self::UnknownCode => (
                 StatusCode::FORBIDDEN,
-                "the code expired or was already used",
+                "El código venció o ya se usó. Genera otro en la computadora.",
             )
                 .into_response(),
-            Self::TooManyMisses => {
-                (StatusCode::TOO_MANY_REQUESTS, "too many wrong codes").into_response()
-            }
+            Self::TooManyMisses => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Demasiados códigos equivocados. Espera un minuto.",
+            )
+                .into_response(),
         }
     }
 }
@@ -125,10 +128,20 @@ pub fn route() -> MethodRouter<Arc<App>> {
     post(pair).layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
-async fn pair(State(app): State<Arc<App>>, Json(request): Json<PairRequest>) -> Response {
+async fn pair(
+    State(app): State<Arc<App>>,
+    request: Result<Json<PairRequest>, JsonRejection>,
+) -> Response {
+    let request = match request {
+        Ok(Json(request)) => request,
+        Err(rejection) => {
+            let status = rejection.status();
+            return (status, "La solicitud para vincular no es válida.").into_response();
+        }
+    };
     let name: String = request.name.trim().chars().take(MAX_NAME).collect();
     if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, "name is required").into_response();
+        return (StatusCode::BAD_REQUEST, "Falta el nombre del teléfono.").into_response();
     }
     if let Err(refusal) = app.codes.redeem(&request.code) {
         return refusal.into_response();
