@@ -5,7 +5,7 @@ use rune::{Cursor, El, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_i
 use super::{learning, picker, recording};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, sans};
+use crate::ui::{self, CloseSize, icons, sans};
 
 pub const COMPOSER: &str = "composer-input";
 pub const COMPOSER_BOX: &str = "composer";
@@ -163,7 +163,7 @@ fn toolbar(t: &Tokens) -> El {
                         "composer-add",
                         "Insertar # de proyecto",
                         &icons::PLUS,
-                        14.0,
+                        16.0,
                         24.0,
                     )
                     .radius(12.0)
@@ -180,7 +180,7 @@ fn toolbar(t: &Tokens) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(
-                    ui::icon_button(t, "composer-mic", "Enviar audio", &icons::MIC, 15.0, 28.0)
+                    ui::icon_button(t, "composer-mic", "Enviar audio", &icons::MIC, 16.0, 28.0)
                         .radius(14.0)
                         .on_press(recording::start),
                 )
@@ -198,7 +198,7 @@ fn toolbar(t: &Tokens) -> El {
                         .cursor(Cursor::Pointer)
                         .focusable(true)
                         .focus_ring(2.0, 2.0, t.blue)
-                        .child(icon(&icons::SEND, 15.0).color(t.blue_btn_text))
+                        .child(icon(&icons::SEND, 18.0).color(t.blue_btn_text))
                         .on_press(send),
                 ),
         )
@@ -256,15 +256,9 @@ fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
                     ),
             )
             .child(
-                ui::icon_button(
-                    t,
-                    "reply-close",
-                    "Cancelar respuesta",
-                    &icons::CLOSE_SMALL,
-                    12.0,
-                    22.0,
-                )
-                .on_press(|s: &mut AppState| s.shell.reply_to = None),
+                ui::close_button(t, "reply-close", "Cancelar respuesta", CloseSize::Xs)
+                    .help("Cancelar respuesta")
+                    .on_press(|s: &mut AppState| s.shell.reply_to = None),
             ),
     )
 }

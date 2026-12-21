@@ -102,7 +102,7 @@ pub fn search_field<S: 'static>(
         .fill(t.search_bg)
         .focus_within_ring(1.0, -1.0, t.line_strong)
         .child(
-            icon(&icons::SEARCH, 12.0)
+            icon(&icons::SEARCH, 14.0)
                 .color(t.muted.alpha(0.85))
                 .a11y_hidden(),
         )

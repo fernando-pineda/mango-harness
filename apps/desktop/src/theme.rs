@@ -1,7 +1,12 @@
 use rune::Color;
 
+mod board;
+
+pub use board::{Board, ButtonGradient, Gradient};
+
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
+    pub board: &'static Board,
     pub canvas: Color,
     pub panel: Color,
     pub line: Color,
@@ -78,8 +83,10 @@ fn ink(a: f32) -> Color {
 }
 
 pub fn tokens(dark: bool) -> Tokens {
+    let board = board::board(dark);
     if dark {
         Tokens {
+            board,
             canvas: rgb(0x1c1c1c),
             panel: rgb(0x181818),
             line: rgb(0x2a2a2a),
@@ -129,6 +136,7 @@ pub fn tokens(dark: bool) -> Tokens {
         }
     } else {
         Tokens {
+            board,
             canvas: rgb(0xffffff),
             panel: rgb(0xf6f6f7),
             line: rgb(0xe5e5e5),

@@ -1,7 +1,7 @@
 use mh_protocol::settings::Theme;
 
 use crate::app::AppState;
-use crate::{journeys, panel, settings, shell};
+use crate::{journeys, panel, settings, shell, ui};
 
 type Scene = (&'static str, fn(&mut AppState));
 
@@ -48,4 +48,5 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-connector-tools" => settings::scenes::settings_connector_tools,
     "settings-browser-session" => settings::scenes::settings_browser_session,
     "settings-shortcuts" => settings::scenes::settings_shortcuts,
+    "ui-gallery" => ui::gallery::scene,
 };

@@ -81,6 +81,7 @@ pub struct AppState {
     pub images: ImageCache,
     pub frozen_now: Option<UnixMs>,
     pub toast: Option<Toast>,
+    pub gallery: bool,
     system_dark: Cell<bool>,
     pub nav: Nav,
     pub shell: shell::ShellState,
@@ -116,6 +117,7 @@ impl AppState {
             images: ImageCache::new(Arc::new(|| {})),
             frozen_now: Some(mh_fixtures::NOW_MS),
             toast: None,
+            gallery: false,
             system_dark: Cell::new(true),
             nav: Nav::default(),
             shell: shell::ShellState::default(),
@@ -278,6 +280,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.tokens();
     cx.help_look(ui::tooltip_look(&t, s.dark()));
     cx.press_on_return();
+    if s.gallery {
+        return ui::gallery::view(&t);
+    }
     let mut body = row().w_full().grow(1.0).min_h(0.0).child(
         col()
             .grow(64.0)
