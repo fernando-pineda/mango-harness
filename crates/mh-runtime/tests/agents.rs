@@ -648,20 +648,30 @@ async fn decided_mid_turn(world: &World, change: Option<&str>) -> (String, std::
     world.agent(&agent.id, Status::Running).await;
     open_gate(world, &agent.id).await;
     let gate = world.agent(&agent.id, Status::Gate).await.gate_id();
-    let agent = agent.id;
-    let decision = match change.map(str::to_owned) {
-        Some(note) => Command::RequestChanges {
-            agent: agent.clone(),
-            gate,
-            note,
-        },
-        None => Command::ApproveGate {
-            agent: agent.clone(),
-            gate,
-        },
-    };
+    world
+        .agents(decision(&agent.id, gate, change))
+        .await
+        .unwrap();
+    (agent.id, flag)
+}
+
+fn decision(agent: &str, gate: Option<String>, change: Option<&str>) -> Command {
+    let agent = agent.to_owned();
+    match change.map(str::to_owned) {
+        Some(note) => Command::RequestChanges { agent, gate, note },
+        None => Command::ApproveGate { agent, gate },
+    }
+}
+
+async fn decided_at_rest(world: &World, change: Option<&str>, answer: &str) -> String {
+    let id = world.dispatch("!say Listo.").await.id;
+    answered(world, "Listo.").await;
+    open_gate(world, &id).await;
+    let gate = world.agent(&id, Status::Gate).await.gate_id();
+    world.script(answer);
+    let decision = decision(&id, gate, change);
     world.agents(decision).await.unwrap();
-    (agent, flag)
+    id
 }
 
 const APPROVED: &str = "Approved: Borrar tabla. You can continue.";
@@ -696,7 +706,7 @@ async fn a_decision_made_before_a_restart_is_the_first_thing_the_agent_hears() {
     }
 }
 
-const CLOSED: &str = "The gate \"Borrar tabla\" was closed before a decision on it reached you. This message does not approve it.\n\n";
+const CLOSED: &str = "The gate \"Borrar tabla\" was closed before you acted on a decision. No earlier message approves it, and this one does not either.\n\n";
 
 #[tokio::test]
 async fn a_note_that_waited_for_a_failed_turn_says_that_its_gate_was_closed() {
@@ -787,6 +797,115 @@ async fn a_closed_gate_is_forgotten_only_when_the_agent_has_answered() {
     world.agent(&id, Status::Failed).await;
     world.agents(write(&id, "sigue")).await.unwrap();
     answered(&world, &format!("got: {CLOSED}sigue")).await;
+}
+
+async fn after_a_decision_that_failed(answer: &str, line: &str) {
+    let change = Some("No, falta el respaldo.");
+    for (change, restarts) in [(None, false), (None, true), (change, false), (change, true)] {
+        let mut world = World::new("resume").await;
+        let id = decided_at_rest(&world, change, answer).await;
+        world.agent(&id, Status::Failed).await;
+        world.script("");
+        if restarts {
+            world = world.restart(|_| {}).await;
+        }
+        world.agents(write(&id, "ya, sigue")).await.unwrap();
+        answered(&world, &format!("got: {line}ya, sigue")).await;
+    }
+}
+
+#[tokio::test]
+async fn a_decision_that_the_provider_refused_leaves_the_gate_undecided() {
+    after_a_decision_that_failed("!refuse no quota", CLOSED).await;
+}
+
+#[tokio::test]
+async fn the_words_of_the_refusal_are_not_a_sign_of_the_agent() {
+    let refused = "!busy\n!notice No tools.\n!say no quota\n!result error no quota\n!idle\n!refuse Internal error: no quota";
+    after_a_decision_that_failed(refused, CLOSED).await;
+}
+
+#[tokio::test]
+async fn a_message_that_the_model_declined_is_not_heard() {
+    after_a_decision_that_failed("!say I cannot help.\n!decline", CLOSED).await;
+}
+
+#[tokio::test]
+async fn a_decision_counts_when_the_agent_used_a_tool_before_it_failed() {
+    after_a_decision_that_failed("!run true\n!refuse no quota", "").await;
+}
+
+#[tokio::test]
+async fn a_decision_counts_when_the_agent_spoke_before_it_failed() {
+    after_a_decision_that_failed("!say Voy.\n!say no quota\n!refuse no quota", "").await;
+}
+
+#[tokio::test]
+async fn a_restart_gives_a_decision_again_unless_the_agent_had_acted_on_it() {
+    for (work, heard) in [("", APPROVED), ("!run true\n", "Continue.")] {
+        let world = World::new("resume").await;
+        let answer = format!("{work}!until never");
+        let id = decided_at_rest(&world, None, &answer).await;
+        let papers = world.data().join("sessions").join(&id).join("agent.json");
+        world
+            .until("the agent to have the decision", |_| {
+                let papers = std::fs::read(&papers).unwrap();
+                let papers: serde_json::Value = serde_json::from_slice(&papers).unwrap();
+                let waits = !papers["asked"].is_null();
+                (world.prompts().len() == 2 && waits == work.is_empty()).then_some(())
+            })
+            .await;
+        world.script("");
+        let world = world.restart(|_| {}).await;
+        answered(&world, &format!("got: {heard}")).await;
+        assert_eq!(world.prompts()[2..], [heard]);
+    }
+}
+
+#[tokio::test]
+async fn a_restart_while_the_provider_opens_does_not_deny_an_approval() {
+    let world = World::new("resume,hold").await;
+    world.open_the_provider();
+    let id = world.dispatch("!say Listo.").await.id;
+    answered(&world, "Listo.").await;
+    open_gate(&world, &id).await;
+    let gate = world.agent(&id, Status::Gate).await.gate_id();
+    let world = world.restart(|_| {}).await;
+    world.hold_the_provider();
+    world.agents(decision(&id, gate, None)).await.unwrap();
+    world
+        .until("the approval to be kept", |_| {
+            let kept = world.transcript(&id);
+            (kept.last().map(String::as_str) == Some(APPROVED)).then_some(())
+        })
+        .await;
+    let world = world.restart(|_| {}).await;
+    world.open_the_provider();
+    answered(&world, &format!("got: {APPROVED}")).await;
+    assert_eq!(world.prompts()[1..], [APPROVED]);
+}
+
+#[tokio::test]
+async fn work_that_began_before_a_decision_is_not_a_sign_of_it() {
+    let world = World::new("resume").await;
+    let task = "!busy\n!say Listo.\n!result\n!answer\n!idle\n!until more\n!busy\n!say Sigo.\n!result\n!until never";
+    let id = world.dispatch(task).await.id;
+    answered(&world, "Listo.").await;
+    open_gate(&world, &id).await;
+    let gate = world.agent(&id, Status::Gate).await.gate_id();
+    world.reach("more");
+    world
+        .until("the agent to go on by itself", |state| {
+            (state.agents.agents[0].answer == "Sigo.").then_some(())
+        })
+        .await;
+    world.script("!run true\n!refuse no quota");
+    let denied = decision(&id, gate, Some("No, falta el respaldo."));
+    world.agents(denied).await.unwrap();
+    world.agent(&id, Status::Failed).await;
+    world.script("");
+    world.agents(write(&id, "ya, sigue")).await.unwrap();
+    answered(&world, &format!("got: {CLOSED}ya, sigue")).await;
 }
 
 #[tokio::test]

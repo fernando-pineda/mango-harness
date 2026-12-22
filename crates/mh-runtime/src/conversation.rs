@@ -6,7 +6,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::acp::Response;
 use crate::context::{self, Line, Speaker};
-use crate::error::{ProviderError, because};
+use crate::error::{Early, ProviderError, because};
 use crate::host::{Host, Pass};
 use crate::rules::Permissions;
 use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
@@ -41,6 +41,9 @@ pub(crate) struct Turn {
 #[derive(Default)]
 struct Heard {
     failures: Vec<String>,
+    words: String,
+    shared: bool,
+    acted: bool,
     reply: String,
     last: usize,
     fresh: bool,
@@ -48,6 +51,17 @@ struct Heard {
 }
 
 impl Heard {
+    fn is_answer(&self, end: &Result<End, ProviderError>) -> bool {
+        let words = self.words.trim();
+        match end {
+            Ok(End::Done | End::Open) => true,
+            _ if self.shared => false,
+            Err(ProviderError::EndedEarly(Early::Refused)) => false,
+            Err(ProviderError::Refused { message, .. }) => !message.contains(words),
+            _ => !words.is_empty(),
+        }
+    }
+
     fn store(&mut self, thread: &mut Thread) -> std::io::Result<()> {
         let line = |speaker, text| Line {
             id: String::new(),
@@ -172,25 +186,43 @@ impl Conversation {
             return Err(ProviderError::Stopped);
         };
         let thread = &mut self.thread;
-        let mut heard = Heard::default();
+        let mut heard = Heard {
+            shared: live.session.is_working(),
+            ..Heard::default()
+        };
         let mut kept = Ok(());
         let mut message: Option<String> = None;
         let mut rejected = None;
         let mut observe = |step: Step<'_>| {
+            let acts = matches!(
+                step,
+                Step::Tool { .. } | Step::Plan { .. } | Step::Rejected { .. } | Step::Answered
+            );
+            if acts && !heard.shared && !std::mem::replace(&mut heard.acted, true) {
+                on(Step::Acted);
+            }
             match &step {
                 Step::Rejected { tool } => rejected = Some(tool.clone()),
                 Step::Tool { .. } => {
                     rejected = None;
                     heard.fresh = true;
                 }
-                Step::Text { message: id, text } => {
+                Step::Text {
+                    message: id,
+                    text,
+                    notice,
+                } => {
                     rejected = None;
+                    if !notice {
+                        heard.words.push_str(text);
+                    }
                     let changed = message.as_deref() != *id;
                     if changed && !heard.reply.is_empty() {
                         heard.reply.push_str("\n\n");
                         on(Step::Text {
                             message: *id,
                             text: "\n\n",
+                            notice: *notice,
                         });
                     }
                     message = id.map(str::to_owned);
@@ -227,6 +259,9 @@ impl Conversation {
             .session
             .finish(prompt, options, stop, news, &mut observe)
             .await;
+        if !heard.acted && heard.is_answer(&end) {
+            on(Step::Acted);
+        }
         let (compacted, usage) = (live.session.compacted, live.session.context);
         let kept_commands = live.session.keeps_commands();
         kept.and_then(|()| heard.store(&mut self.thread))
@@ -247,11 +282,15 @@ impl Conversation {
     }
 
     pub(crate) fn keep(&mut self, input: Input) -> Result<(), ProviderError> {
-        if let Input::Say { id, speaker, text } = input {
-            let line = Line { id, speaker, text };
-            self.thread.push(line).map_err(stored)?;
+        let Input::Say { id, speaker, text } = input else {
+            return Ok(());
+        };
+        let thread = &mut self.thread;
+        if thread.lines.last().is_some_and(|line| line.id == id) {
+            thread.record.delivered = thread.record.delivered.min(thread.lines.len() - 1);
+            return Ok(());
         }
-        Ok(())
+        thread.push(Line { id, speaker, text }).map_err(stored)
     }
 
     async fn send(

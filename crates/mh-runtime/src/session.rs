@@ -17,6 +17,7 @@ const QUOTA_LIMIT: Duration = Duration::from_secs(45);
 const DELETE_LIMIT: Duration = Duration::from_secs(10);
 const FAILURE_CHARS: usize = 400;
 const OWN_MESSAGE: &str = "_claude/sdkMessage";
+const NOTICE: &str = "\n\n> ";
 const LIGHT: &[&str] = &["nano", "lite", "mini", "haiku", "flash", "small", "low"];
 
 pub(crate) struct Setup<'a> {
@@ -52,6 +53,7 @@ struct Activity {
     tasks: Vec<Task>,
     left: Option<Instant>,
     failure: Option<String>,
+    refused: bool,
 }
 
 #[derive(Debug)]
@@ -89,7 +91,8 @@ impl Activity {
                     self.left = None;
                     return None;
                 }
-                std::mem::take(&mut self.speaking).then_some(Step::Answered)
+                let answered = !self.refused && std::mem::take(&mut self.speaking);
+                answered.then_some(Step::Answered)
             }
             ("system", Some("background_tasks_changed")) => {
                 let tasks = message["tasks"].as_array()?.iter();
@@ -110,11 +113,13 @@ impl Activity {
                 let alive = !self.tasks.is_empty();
                 (alive == before.is_empty()).then_some(Step::Background(alive))
             }
+            ("result", _) if refuses(message) => {
+                self.refused = true;
+                None
+            }
             ("result", _) if message["is_error"] == true => {
-                if message["origin"]["kind"] != "human" {
-                    self.speaking = false;
-                    self.failure = Some(said(message));
-                }
+                self.speaking = false;
+                self.failure = Some(said(message));
                 None
             }
             ("result", _) if message["num_turns"] != 0 => {
@@ -125,6 +130,11 @@ impl Activity {
             _ => None,
         }
     }
+}
+
+fn refuses(result: &Value) -> bool {
+    let failed = result["is_error"] == true || result["stop_reason"] == "refusal";
+    failed && result["origin"]["kind"] == "human"
 }
 
 fn said(result: &Value) -> String {
@@ -155,7 +165,9 @@ pub(crate) enum Step<'a> {
     Text {
         message: Option<&'a str>,
         text: &'a str,
+        notice: bool,
     },
+    Acted,
     Tool {
         kind: &'a str,
     },
@@ -333,6 +345,10 @@ impl Session {
         self.connection.start("session/prompt", params)
     }
 
+    pub(crate) fn is_working(&self) -> bool {
+        self.activity.working
+    }
+
     pub(crate) fn at_work(&self) -> bool {
         !self.activity.is_over()
     }
@@ -415,6 +431,7 @@ impl Session {
                     }
                     check_reason(&reply?)?;
                     prompt = None;
+                    self.activity.refused = false;
                     if std::mem::take(&mut self.activity.speaking) && self.at_work() {
                         on(Step::Answered);
                     }
@@ -511,6 +528,8 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
         "agent_message_chunk" => Some(Step::Text {
             message: update["messageId"].as_str(),
             text: update["content"]["text"].as_str()?,
+            notice: update["messageId"].is_null()
+                && update["content"]["text"].as_str()?.starts_with(NOTICE),
         }),
         "tool_call_update" if update["status"] == "failed" => Some(Step::ToolFailed {
             text: failure(update),
@@ -795,7 +814,8 @@ mod tests {
             step("root", &update("root", text.clone())),
             Some(Step::Text {
                 message: Some("m"),
-                text: "hola"
+                text: "hola",
+                notice: false,
             })
         );
         assert_eq!(step("root", &update("child", text)), None);
