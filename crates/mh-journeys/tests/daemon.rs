@@ -33,6 +33,7 @@ async fn boot(dir: &Path) -> (Daemon, Endpoint) {
             gateway_wait: Duration::ZERO,
             ..mh_runtime::Options::default()
         },
+        push: None,
     };
     let daemon = Daemon::start(config).await.unwrap();
     let url = format!("http://{}", daemon.addr());

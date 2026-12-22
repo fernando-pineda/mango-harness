@@ -15,6 +15,7 @@ const SETTINGS: &str = "agents cannot change settings";
 const CONNECTORS: &str = "agents cannot change connectors";
 const PROVIDERS: &str = "agents cannot refresh providers";
 const BROWSER: &str = "agents cannot send browser commands";
+const PUSH: &str = "agents cannot change which phones are notified";
 const FORGET: &str = "only the owner and the Chief delete what was learned";
 const REMOVE_JOURNEY: &str = "only the owner and the Chief delete a journey";
 const CHAT: &str = "only the owner writes in the chat";
@@ -57,6 +58,7 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
         Command::Connectors(_) => Some(CONNECTORS),
         Command::Providers(_) => Some(PROVIDERS),
         Command::Browser(_) => Some(BROWSER),
+        Command::Push(_) => Some(PUSH),
         Command::Chat(_) => Some(CHAT),
         Command::Learning(learning::Command::Forget { .. }) => (!is_chief).then_some(FORGET),
         Command::Journeys(command) => match command {
@@ -95,7 +97,7 @@ mod tests {
     use axum::body::Body;
     use axum::middleware::from_fn;
     use axum::routing::{any, get};
-    use mh_protocol::{browser, chat, connectors, providers, settings};
+    use mh_protocol::{browser, chat, connectors, providers, push, settings};
     use tower::ServiceExt;
 
     use super::*;
@@ -168,6 +170,7 @@ mod tests {
             Command::Browser(browser::Command::Close {
                 agent: "nico".into(),
             }),
+            Command::Push(push::Command::Unregister { device: "a".into() }),
         ]
     }
 

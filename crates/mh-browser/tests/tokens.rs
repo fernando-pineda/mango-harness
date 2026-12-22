@@ -26,6 +26,7 @@ async fn an_agent_token_opens_its_own_tools_and_no_stream() {
             gateway_wait: Duration::ZERO,
             ..mh_runtime::Options::default()
         },
+        push: None,
     };
     let daemon = Daemon::start(config).await.unwrap();
     let nico = daemon.hub().issue_agent_token("nico").unwrap();

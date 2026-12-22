@@ -1421,6 +1421,7 @@ dependencies = [
  "mh-i18n",
  "mh-journeys",
  "mh-protocol",
+ "mh-push",
  "mh-runtime",
  "mh-store",
  "mh-update",

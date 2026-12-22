@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    UnixMs, agents, browser, chat, connectors, journeys, learning, providers, settings,
+    UnixMs, agents, browser, chat, connectors, journeys, learning, providers, push, settings,
     state::WorkspaceState,
 };
 
@@ -23,6 +23,7 @@ pub enum Command {
     Browser(browser::Command),
     Settings(settings::Command),
     Journeys(journeys::Command),
+    Push(push::Command),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -12,6 +12,7 @@ pub struct Domains {
     browser: mh_browser::Service,
     settings: mh_store::Service,
     journeys: mh_journeys::Service,
+    push: mh_push::Service,
 }
 
 impl Domains {
@@ -19,6 +20,7 @@ impl Domains {
         ctx: &Ctx,
         connectors: mh_connectors::Options,
         runtime: mh_runtime::Options,
+        relay: Option<mh_push::Relay>,
     ) -> Self {
         let reviews = runtime.clone();
         let runtime = Arc::new(mh_runtime::Runtime::with_options(ctx.clone(), runtime));
@@ -31,6 +33,7 @@ impl Domains {
             browser: mh_browser::Service::new(ctx.clone()),
             settings: mh_store::Service::new(ctx.clone()),
             journeys: mh_journeys::Service::new(ctx.clone()),
+            push: mh_push::Service::new(ctx.clone(), relay),
         }
     }
 
@@ -44,6 +47,7 @@ impl Domains {
             .merge(self.browser.routes())
             .merge(self.settings.routes())
             .merge(self.journeys.routes())
+            .merge(self.push.routes())
     }
 
     pub async fn start(&self) {
@@ -56,6 +60,7 @@ impl Domains {
             start("agents", &self.agents),
             start("learning", &self.learning),
             start("journeys", &self.journeys),
+            start("push", &self.push),
         );
     }
 
@@ -69,6 +74,7 @@ impl Domains {
             self.browser.stop(),
             self.settings.stop(),
             self.journeys.stop(),
+            self.push.stop(),
         );
     }
 
@@ -82,6 +88,7 @@ impl Domains {
             Command::Browser(c) => self.browser.handle_from(sender, c).await,
             Command::Settings(c) => self.settings.handle_from(sender, c).await,
             Command::Journeys(c) => self.journeys.handle_from(sender, c).await,
+            Command::Push(c) => self.push.handle_from(sender, c).await,
         }
     }
 }
