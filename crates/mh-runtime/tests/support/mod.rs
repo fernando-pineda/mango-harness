@@ -317,6 +317,20 @@ impl World {
         std::fs::write(self.dir.path().join("fake/open"), "").unwrap();
     }
 
+    pub fn reach(&self, point: &str) {
+        std::fs::write(self.dir.path().join("fake").join(point), "").unwrap();
+    }
+
+    pub fn record(&self, key: &str) -> Value {
+        let record = self.data().join("sessions").join(key).join("session.json");
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap()
+    }
+
+    pub fn transcript(&self, key: &str) -> Vec<String> {
+        let lines = mh_runtime::transcript(&self.data(), key).unwrap();
+        lines.into_iter().map(|line| line.text).collect()
+    }
+
     pub fn hold_the_provider(&self) {
         std::fs::remove_file(self.dir.path().join("fake/open")).unwrap();
     }

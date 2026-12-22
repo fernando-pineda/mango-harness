@@ -1,10 +1,10 @@
-use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep_until};
 
+use crate::acp::Response;
 use crate::context::{self, Line, Speaker};
 use crate::error::{ProviderError, because};
 use crate::host::{Host, Pass};
@@ -13,6 +13,7 @@ use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
 use crate::thread::Thread;
 
 const CONTINUE: &str = "Continue.";
+const CUT: &str = "The subagents and commands you had left working in the background were stopped before they ended, so their work is not finished. Check what they left before you count on it.";
 const MAX_FAILURES: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +36,40 @@ pub(crate) enum Input {
 pub(crate) struct Turn {
     pub end: End,
     pub text: String,
+}
+
+#[derive(Default)]
+struct Heard {
+    failures: Vec<String>,
+    reply: String,
+    closing: String,
+}
+
+impl Heard {
+    fn store(&mut self, thread: &mut Thread) -> std::io::Result<()> {
+        let line = |speaker, text| Line {
+            id: String::new(),
+            speaker,
+            text,
+        };
+        for text in self.failures.drain(..) {
+            thread.push(line(Speaker::Failure, text))?;
+        }
+        let reply = std::mem::take(&mut self.reply);
+        if !reply.trim().is_empty() {
+            thread.push(line(Speaker::Agent, reply.clone()))?;
+            self.closing = reply;
+        }
+        thread.record.delivered = thread.lines.len();
+        thread.save()
+    }
+}
+
+fn put_down(thread: &mut Thread) {
+    thread.record.in_flight = false;
+    if let Err(error) = thread.save() {
+        tracing::error!(%error, "cannot store a stopped turn");
+    }
 }
 
 struct Live {
@@ -76,49 +111,147 @@ impl Conversation {
         self.thread.rewind(dropped).map_err(stored)
     }
 
+    pub(crate) fn at_work(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.session.at_work())
+    }
+
+    pub(crate) fn halt(&mut self) {
+        self.live = None;
+        put_down(&mut self.thread);
+    }
+
     pub(crate) async fn turn(
         &mut self,
-        need: Need,
-        input: Input,
+        asked: Option<(Need, Input)>,
         stop: &mut watch::Receiver<u64>,
+        news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
-        let result = self.run(need, input, stop, on).await;
+        let result = self.run(asked, stop, news, on).await;
         self.idle_since = Instant::now();
-        self.thread.record.in_flight = false;
-        self.thread.save().map_err(stored)?;
-        if !matches!(&result, Ok(turn) if turn.end == End::Done) {
+        self.thread.record.in_flight = matches!(&result, Ok(turn) if turn.end == End::Open);
+        let saved = self.thread.save().map_err(stored);
+        if saved.is_err() || !matches!(&result, Ok(turn) if turn.end != End::Cancelled) {
             self.live = None;
         }
-        result
+        saved.and(result)
     }
 
     async fn run(
         &mut self,
+        asked: Option<(Need, Input)>,
+        stop: &mut watch::Receiver<u64>,
+        news: &Notify,
+        on: &mut (dyn FnMut(Step<'_>) + Send),
+    ) -> Result<Turn, ProviderError> {
+        self.thread.record.in_flight = true;
+        let prompt = match asked {
+            None => {
+                self.thread.save().map_err(stored)?;
+                None
+            }
+            Some((need, input)) => {
+                let sent = self.send(need, input, stop).await?;
+                if sent.is_none() {
+                    return Ok(Turn {
+                        end: End::Cancelled,
+                        text: String::new(),
+                    });
+                }
+                sent
+            }
+        };
+        let Some(live) = self.live.as_mut() else {
+            return Err(ProviderError::Stopped);
+        };
+        let thread = &mut self.thread;
+        let mut heard = Heard::default();
+        let mut kept = Ok(());
+        let mut message: Option<String> = None;
+        let mut rejected = None;
+        let mut observe = |step: Step<'_>| {
+            match &step {
+                Step::Rejected { tool } => rejected = Some(tool.clone()),
+                Step::Tool { .. } => rejected = None,
+                Step::Text { message: id, text } => {
+                    rejected = None;
+                    let changed = message.as_deref() != *id;
+                    if changed && !heard.reply.is_empty() {
+                        heard.reply.push_str("\n\n");
+                        on(Step::Text {
+                            message: *id,
+                            text: "\n\n",
+                        });
+                    }
+                    message = id.map(str::to_owned);
+                    heard.reply.push_str(text);
+                }
+                Step::ToolFailed { text } if heard.failures.len() < MAX_FAILURES => {
+                    heard.failures.push(text.clone());
+                }
+                Step::Background(alive) => {
+                    thread.record.background = *alive;
+                    if let Err(error) = thread.save() {
+                        kept = Err(error);
+                    }
+                }
+                Step::Answered => {
+                    if let Err(error) = heard.store(thread) {
+                        kept = Err(error);
+                    }
+                    on(Step::Said(&heard.closing));
+                    return;
+                }
+                Step::Stopping => put_down(thread),
+                _ => {}
+            }
+            on(step);
+        };
+        let options = &self.host.options;
+        let end = live
+            .session
+            .finish(prompt, options, stop, news, &mut observe)
+            .await;
+        let (compacted, usage) = (live.session.compacted, live.session.context);
+        kept.and_then(|()| heard.store(&mut self.thread))
+            .map_err(stored)?;
+        let end = match (end, rejected) {
+            (Ok(End::Done) | Err(ProviderError::EndedEarly(_)), Some(tool)) => {
+                return Err(ProviderError::Rejected(tool));
+            }
+            (end, _) => end?,
+        };
+        if end != End::Open {
+            self.compact_if_full(compacted, usage)?;
+        }
+        Ok(Turn {
+            end,
+            text: heard.closing,
+        })
+    }
+
+    async fn send(
+        &mut self,
         need: Need,
         input: Input,
         stop: &mut watch::Receiver<u64>,
-        on: &mut (dyn FnMut(Step<'_>) + Send),
-    ) -> Result<Turn, ProviderError> {
+    ) -> Result<Option<Response>, ProviderError> {
         if let Input::Say { id, speaker, text } = input {
             let line = Line { id, speaker, text };
             self.thread.push(line).map_err(stored)?;
         }
-        self.thread.record.in_flight = true;
         self.thread.save().map_err(stored)?;
 
         let known_system = self.thread.record.system.clone();
-        let cancelled = Turn {
-            end: End::Cancelled,
-            text: String::new(),
-        };
-        tokio::select! {
+        let opened = tokio::select! {
             biased;
-            () = stopped(stop) => return Ok(cancelled),
+            () = stopped(stop) => return Ok(None),
             opened = self.ensure(&need) => opened?,
-        }
+        };
         if stop.has_changed().unwrap_or(false) {
-            return Ok(cancelled);
+            return Ok(None);
         }
         let Some(live) = self.live.as_mut() else {
             return Err(ProviderError::Stopped);
@@ -134,89 +267,25 @@ impl Conversation {
             }
             _ => (CONTINUE, count),
         };
-        let prompt = context::prompt(system, self.thread.unheard(end).as_deref(), said);
+        let cut = opened && self.thread.record.background;
+        let said = match cut {
+            true => format!("{CUT}\n\n{said}"),
+            false => said.to_owned(),
+        };
+        let prompt = context::prompt(system, self.thread.unheard(end).as_deref(), &said);
         let response = live.session.send(text_blocks(&prompt))?;
         self.thread.record.delivered = count;
+        self.thread.record.background &= !cut;
         self.thread.save().map_err(stored)?;
-
-        let mut reply = String::new();
-        let mut message: Option<String> = None;
-        let mut failures = Vec::new();
-        let mut compacted = false;
-        let mut rejected = None;
-        let mut observe = |step: Step<'_>| {
-            match &step {
-                Step::Rejected { tool } => rejected = Some(tool.clone()),
-                Step::Tool { .. } => rejected = None,
-                Step::Text { message: id, text } => {
-                    rejected = None;
-                    let changed = message.as_deref() != *id;
-                    if changed && !reply.is_empty() {
-                        reply.push_str("\n\n");
-                        on(Step::Text {
-                            message: *id,
-                            text: "\n\n",
-                        });
-                    }
-                    message = id.map(str::to_owned);
-                    reply.push_str(text);
-                }
-                Step::ToolFailed { text } if failures.len() < MAX_FAILURES => {
-                    failures.push(text.clone());
-                }
-                Step::Compacted => compacted = true,
-                Step::Stopping => {
-                    self.thread.record.in_flight = false;
-                    if let Err(error) = self.thread.save() {
-                        tracing::error!(%error, "cannot store a stopped turn");
-                    }
-                }
-                _ => {}
-            }
-            on(step);
-        };
-        let end = live
-            .session
-            .finish(
-                response,
-                self.host.options.turn_idle_timeout,
-                stop,
-                &mut observe,
-            )
-            .await;
-        let usage = live.session.context;
-        for text in failures {
-            self.say(Speaker::Failure, text)?;
-        }
-        if !reply.trim().is_empty() {
-            self.say(Speaker::Agent, reply.clone())?;
-        }
-        self.thread.record.delivered = self.thread.lines.len();
-        let end = match (end, rejected) {
-            (Ok(End::Done) | Err(ProviderError::EndedEarly(_)), Some(tool)) => {
-                return Err(ProviderError::Rejected(tool));
-            }
-            (end, _) => end?,
-        };
-        self.compact_if_full(compacted, usage)?;
-        Ok(Turn { end, text: reply })
+        Ok(Some(response))
     }
 
-    fn say(&mut self, speaker: Speaker, text: String) -> Result<(), ProviderError> {
-        let line = Line {
-            id: String::new(),
-            speaker,
-            text,
-        };
-        self.thread.push(line).map_err(stored)
-    }
-
-    async fn ensure(&mut self, need: &Need) -> Result<(), ProviderError> {
+    async fn ensure(&mut self, need: &Need) -> Result<bool, ProviderError> {
         if let Some(live) = &self.live
             && !live.session.is_stopped()
-            && live.need == *need
+            && (live.need == *need || live.session.at_work())
         {
-            return Ok(());
+            return Ok(false);
         }
         self.live = None;
         let pass = self.host.pass(&self.key)?;
@@ -256,7 +325,11 @@ impl Conversation {
             session,
             need: need.clone(),
         });
-        Ok(())
+        Ok(true)
+    }
+
+    pub(crate) fn provider(&self) -> &str {
+        &self.thread.record.provider
     }
 
     pub(crate) fn model(&self) -> Option<String> {
@@ -296,27 +369,39 @@ impl Conversation {
         }
     }
 
-    pub(crate) async fn rest(&mut self) -> Infallible {
+    pub(crate) async fn rest(&mut self) {
         let stop = self.idle_since + self.host.options.idle_stop;
         let compact = self.idle_since + self.host.options.compact_after;
         if stop < compact {
-            self.wait(stop).await;
+            if self.wakes_before(stop).await {
+                return;
+            }
             self.live = None;
         }
-        self.wait(compact).await;
+        if self.wakes_before(compact).await {
+            return;
+        }
         self.compact_idle();
-        self.wait(stop).await;
+        if self.wakes_before(stop).await {
+            return;
+        }
         self.live = None;
         std::future::pending().await
     }
 
-    async fn wait(&mut self, until: Instant) {
-        if let Some(live) = &self.live {
+    async fn wakes_before(&mut self, until: Instant) -> bool {
+        if let Some(live) = &mut self.live {
             tokio::select! {
-                () = sleep_until(until) => return,
-                () = live.session.closed() => self.live = None,
+                () = sleep_until(until) => return false,
+                woke = live.session.wakes() => {
+                    if woke {
+                        return true;
+                    }
+                    self.live = None;
+                }
             }
         }
         sleep_until(until).await;
+        false
     }
 }

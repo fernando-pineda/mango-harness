@@ -8,6 +8,7 @@ use crate::texts;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Early {
     Silent,
+    Background,
     Refused,
     Requests,
     Cancelled,

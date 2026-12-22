@@ -706,7 +706,7 @@ impl Runtime {
 }
 
 enum Next {
-    Turn(Input),
+    Turn(Option<Input>),
     Rest { checks: bool },
 }
 
@@ -732,10 +732,10 @@ impl Worker {
         }
         while let Some(next) = self.next(&mut cut) {
             match next {
-                Next::Turn(input) => self.turn(input).await,
+                Next::Turn(asked) => self.turn(asked).await,
                 Next::Rest { checks } => tokio::select! {
                     () = self.wake.notified() => {}
-                    never = self.conversation.rest() => match never {},
+                    () = self.conversation.rest() => {}
                     () = tokio::time::sleep(checks_every), if checks => self.look_for_pr().await,
                 },
             }
@@ -752,16 +752,36 @@ impl Worker {
     }
 
     fn next(&mut self, cut: &mut bool) -> Option<Next> {
-        let desk = lock(&self.desk);
+        let mut desk = lock(&self.desk);
         if desk.dismissed {
             return None;
         }
+        let stopped = self.stop.has_changed().unwrap_or(false);
         self.stop.borrow_and_update();
+        if stopped && self.conversation.at_work() {
+            self.conversation.halt();
+            self.runtime
+                .release(&mut self.children, &desk, Status::Failed);
+        }
         if std::mem::take(cut) && working(&desk.agent) {
-            return Some(Next::Turn(Input::Continue));
+            if !desk.papers.pending.is_empty() {
+                self.wake.notify_one();
+            }
+            return Some(Next::Turn(Some(Input::Continue)));
+        }
+        if desk.papers.pending.len() > 1 {
+            self.wake.notify_one();
         }
         Some(match desk.papers.pending.first().cloned() {
-            Some(Note { id, speaker, text }) => Next::Turn(Input::Say { id, speaker, text }),
+            Some(Note { id, speaker, text }) => Next::Turn(Some(Input::Say { id, speaker, text })),
+            None if self.conversation.at_work() => {
+                if desk.agent.status == Status::Done {
+                    desk.agent.status = Status::Running;
+                    desk.agent.finished_at = None;
+                    self.runtime.show(&mut desk);
+                }
+                Next::Turn(None)
+            }
             None => Next::Rest {
                 checks: desk.papers.checks_pending,
             },
@@ -835,17 +855,25 @@ impl Worker {
         })
     }
 
-    async fn turn(&mut self, input: Input) {
-        let heard = match &input {
-            Input::Say { id, .. } => Some(id.clone()),
-            Input::Continue => None,
+    async fn turn(&mut self, asked: Option<Input>) {
+        let heard = match &asked {
+            Some(Input::Say { id, .. }) => Some(id.clone()),
+            Some(Input::Continue) | None => None,
         };
-        let result = match self.prepare().await {
-            Ok(need) => self.run(need, input).await,
-            Err(error) => Err(error),
+        let result = match asked {
+            None => self.run(None).await,
+            Some(input) => match self.prepare().await {
+                Ok(need) => self.run(Some((need, input))).await,
+                Err(error) => Err(error),
+            },
         };
-        let done = matches!(&result, Ok(turn) if turn.end == End::Done);
-        self.release_children(if done { Status::Done } else { Status::Failed });
+        let ended = |end| matches!(&result, Ok(turn) if turn.end == end);
+        let (done, open) = (ended(End::Done), ended(End::Open));
+        if !open {
+            let status = if done { Status::Done } else { Status::Failed };
+            self.runtime
+                .release(&mut self.children, &lock(&self.desk), status);
+        }
         if done {
             self.look_for_pr().await;
         }
@@ -857,6 +885,7 @@ impl Worker {
             return;
         }
         match result {
+            Ok(_) if open => self.runtime.show(&mut desk),
             Ok(turn) => self.runtime.settle(&mut desk, Status::Done, &turn.text),
             Err(error) => {
                 let note = error.say(self.runtime.host.ctx.hub.lang());
@@ -865,25 +894,14 @@ impl Worker {
         }
     }
 
-    fn release_children(&mut self, status: Status) {
-        let desk = lock(&self.desk);
-        for (_, child) in self.children.drain() {
-            if child.status == Status::Running && self.runtime.still_shown(&desk, &child) {
-                self.runtime
-                    .emit_agent(Event::AgentUpserted(Box::new(Agent {
-                        status,
-                        finished_at: Some(now_ms()),
-                        ..child
-                    })));
-            }
-        }
-    }
-
-    async fn run(&mut self, need: Need, input: Input) -> Result<Turn, ProviderError> {
+    async fn run(&mut self, asked: Option<(Need, Input)>) -> Result<Turn, ProviderError> {
         let runtime = self.runtime.clone();
         let desk = self.desk.clone();
         let children = &mut self.children;
-        let provider = need.provider.clone();
+        let provider = asked
+            .as_ref()
+            .map_or(self.conversation.provider(), |(need, _)| &need.provider);
+        let provider = provider.to_owned();
         let stop = self.stop.clone();
         let mut on = |step: Step<'_>| match step {
             _ if stop.has_changed().unwrap_or(true) => {}
@@ -906,13 +924,17 @@ impl Worker {
             Step::Subagent { id, title, state } => {
                 runtime.follow(&desk, children, id, title, state);
             }
+            Step::Background(true) => runtime.advance(&desk, Status::Running, None),
+            Step::Said(text) if !text.is_empty() => runtime.update(&desk, |desk| {
+                desk.papers.note = truncate(text.trim(), NOTE_CHARS);
+            }),
             Step::Quota(status) => runtime.observe_quota(&provider, status),
             _ => {}
         };
         let mut stop = self.stop.clone();
         let turn = self
             .conversation
-            .turn(need, input, &mut stop, &mut on)
+            .turn(asked, &mut stop, &self.wake, &mut on)
             .await?;
         if let Some(model) = self.conversation.model() {
             lock(&self.desk).agent.model = Some(model);
@@ -930,6 +952,18 @@ impl Worker {
 impl Runtime {
     fn still_shown(&self, desk: &Desk, child: &Agent) -> bool {
         !desk.dismissed && self.known_agents().iter().any(|a| a.id == child.id)
+    }
+
+    fn release(&self, children: &mut HashMap<String, Agent>, desk: &Desk, status: Status) {
+        for (_, child) in children.drain() {
+            if child.status == Status::Running && self.still_shown(desk, &child) {
+                self.emit_agent(Event::AgentUpserted(Box::new(Agent {
+                    status,
+                    finished_at: Some(now_ms()),
+                    ..child
+                })));
+            }
+        }
     }
 
     fn follow(
