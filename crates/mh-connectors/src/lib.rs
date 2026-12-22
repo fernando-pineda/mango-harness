@@ -4,6 +4,7 @@ mod door;
 mod gateway;
 mod jungle;
 pub mod policy;
+mod redact;
 mod relay;
 mod session;
 mod store;
@@ -463,11 +464,9 @@ impl Inner {
     }
 
     async fn background_ended(&self) {
-        let mut background = std::mem::take(&mut *lock(&self.background));
-        let ended = async { while background.join_next().await.is_some() {} };
-        if timeout(BACKGROUND_LIMIT, ended).await.is_err() {
+        let background = std::mem::take(&mut *lock(&self.background));
+        if !ended_within(BACKGROUND_LIMIT, background).await {
             tracing::warn!("a login was still being renewed");
-            background.shutdown().await;
         }
     }
 
@@ -1200,6 +1199,13 @@ fn new_key() -> String {
     let mut key = [0; 32];
     getrandom::fill(&mut key).expect("the system has randomness");
     key.map(|byte| format!("{byte:02x}")).concat()
+}
+
+async fn ended_within(limit: Duration, mut tasks: JoinSet<()>) -> bool {
+    let ended = async { while tasks.join_next().await.is_some() {} };
+    let in_time = timeout(limit, ended).await.is_ok();
+    tasks.shutdown().await;
+    in_time
 }
 
 fn loopback_client() -> reqwest::Client {

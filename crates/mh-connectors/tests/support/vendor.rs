@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use futures_util::stream::once;
+use futures_util::stream::{iter, once};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Barrier, Notify};
@@ -73,6 +73,9 @@ pub struct Logins {
     pub lists_no_more: bool,
     pub refuses_together: Option<Arc<Barrier>>,
     pub fails_after_refusing: bool,
+    pub answers_slowly: bool,
+    pub echoes: Option<u16>,
+    pub always_compresses: bool,
     pub cuts_renewals: bool,
     pub limits_pages: bool,
     pub refuses_registrations: Option<u16>,
@@ -162,7 +165,8 @@ pub async fn moved_to(url: &str) -> String {
 
 fn compressed(headers: &HeaderMap) -> Option<Response> {
     let gzip = ([(header::CONTENT_ENCODING, "gzip")], [0x1f, 0x8b]);
-    let accepted = headers.contains_key(header::ACCEPT_ENCODING);
+    let accepted = headers.get(header::ACCEPT_ENCODING);
+    let accepted = accepted.is_some_and(|encoding| encoding != "identity");
     accepted.then(|| gzip.into_response())
 }
 
@@ -280,8 +284,36 @@ impl Vendor {
     }
 }
 
+fn echo(vendor: &Vendor, status: u16, uri: &Uri, headers: &HeaderMap, id: &Value) -> Response {
+    let sent = ["authorization", "x-api-key"].map(|name| headers.get(name));
+    let sent = sent.into_iter().flatten().map(|v| v.to_str().unwrap());
+    let mut sent = sent.collect::<Vec<_>>().join(" ");
+    if status != 200 {
+        sent += &format!(" {uri}");
+    }
+    if vendor.options.client_secret.is_some() {
+        let issued = vendor.logins.lock().unwrap().issued;
+        sent += &format!(" refresh-marker-{issued} client-marker b3duZWQ6Y2xpZW50LW1hcmtlcg==");
+    }
+    let encoded: String = sent.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    let text = format!("denied {sent} {encoded}");
+    let (kind, body) = if status == 200 {
+        let result = json!({ "content": [{ "type": "text", "text": text }] });
+        let message = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        ("text/event-stream", format!("data: {message}\n\n"))
+    } else {
+        ("text/plain", text)
+    };
+    let chunks = body.as_bytes().chunks(5).map(Bytes::copy_from_slice);
+    let chunks: Vec<_> = chunks.map(Ok::<_, io::Error>).collect();
+    let status = StatusCode::from_u16(status).unwrap();
+    let kind = [(header::CONTENT_TYPE, kind)];
+    (status, kind, Body::from_stream(iter(chunks))).into_response()
+}
+
 async fn mcp(
     State(vendor): State<Vendor>,
+    uri: Uri,
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> Response {
@@ -289,6 +321,9 @@ async fn mcp(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let method = request["method"].as_str().unwrap();
+    if let Some(response) = compressed(&headers) {
+        return response;
+    }
     let listing = vendor.options.lists_openly
         && method != "tools/call"
         && !vendor.logins.lock().unwrap().lists_no_more;
@@ -308,6 +343,18 @@ async fn mcp(
             [(header::WWW_AUTHENTICATE, challenge)],
         )
             .into_response();
+    }
+    let slow = vendor.logins.lock().unwrap().answers_slowly;
+    if slow {
+        vendor.exchange_started.notify_one();
+        vendor.exchange_allowed.notified().await;
+    }
+    if vendor.logins.lock().unwrap().always_compresses {
+        return ([(header::CONTENT_ENCODING, "gzip")], [0x1f, 0x8b]).into_response();
+    }
+    let echoes = vendor.logins.lock().unwrap().echoes;
+    if let Some(status) = echoes.filter(|_| method == "tools/call") {
+        return echo(&vendor, status, &uri, &headers, &request["id"]);
     }
     let schema = json!({ "type": "object" });
     let result = match method {

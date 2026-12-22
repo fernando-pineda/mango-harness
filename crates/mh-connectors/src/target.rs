@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::texts;
 
-const TOKEN_LENGTH: usize = 20;
+pub const TOKEN_LENGTH: usize = 20;
 const RUNNERS: [&str; 6] = ["npx", "uvx", "bunx", "node", "python", "python3"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

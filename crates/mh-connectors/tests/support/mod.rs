@@ -90,6 +90,12 @@ impl Harness {
         Self::start_in(self.dir, options).await
     }
 
+    pub async fn stop_releases_the_store(self) -> bool {
+        self.service.stop().await;
+        drop(self.service);
+        Arc::strong_count(&self.hub) == 1
+    }
+
     pub async fn send(&self, command: Command) -> Result<(), DomainError> {
         self.service.handle(command).await
     }

@@ -18,6 +18,7 @@ agents ──> http://127.0.0.1:8080/mcp ──> mcpjungle (private port) ──
 - `mcpjungle` listens on a random loopback port. The daemon checks `/health` every 10 s, restarts it
   after a crash or three missed checks (backoff from 500 ms to 32 s), and stops a process left
   behind by a killed daemon. `Domain::stop` ends it gracefully before the daemon exits or updates.
+  Requests in progress at the endpoint get half a second to finish and are then cut.
 - `connectors::Event::Gateway` carries the URL and status. `Ready` also covers a gateway that is
   idle and will start on demand.
 
@@ -197,6 +198,14 @@ disk before it is used. `Disconnect` deletes the login of any server. On every s
 the files of servers that are not in `connectors.json` and the logins of servers that are not connected.
 A damaged file counts as empty, so the row asks for its credentials or its login again. A server that redirects to another origin fails to connect, because the
 credentials would go with the request; add it with its final URL.
+
+A server can repeat a credential in its answer, for example in the text of a 403. The daemon replaces
+every credential of that server with `[redacted]` before MCPJungle and the agent see the answer, also
+percent-encoded, escaped in JSON, or as the parts of a `Basic` header, and also when it arrives split.
+That covers the user, the password and long path segments of its URL, and in an error the query too.
+Some values stay, because they also match ordinary data: under 4 characters, and in a successful answer
+numbers and values under 8. The answer of a command server is not checked. A compressed answer cannot
+be checked, so the daemon asks for none and refuses one.
 
 Secrets do not go into events, logs, errors, the commands table or the desktop's outbox. The client id
 and the scopes are not secret: both are part of the login page's address.
