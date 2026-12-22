@@ -12,7 +12,7 @@ RUST_LOG=mh_daemon=debug cargo run -p mh-daemon
 ```
 
 SIGTERM or Ctrl-C stops it: it waits up to 10 seconds for the commands in flight, except a voice note
-for an agent, which it ends. Then it calls `Domain::stop` on every service (stop your child processes
+that is still being heard, which it ends. Then it calls `Domain::stop` on every service (stop your child processes
 there, 10 seconds at most) and writes a snapshot.
 
 ## Config
@@ -113,7 +113,12 @@ JSON text frames, `ClientMsg` one way and `ServerMsg` the other.
    the daemon restarts. Never treat a jump as a missing event.
 5. `Command { id, command }` gets one `Reply { id, error }`, sent after the events it caused.
    Commands of one domain run in order per connection. A slow domain does not hold back another, and
-   neither does a voice note for an agent, which takes as long as its transcription.
+   neither does a voice note for an agent, which takes as long as its transcription. A voice note in the
+   chat may first ask the providers who can hear it. The messages after it wait, so their order holds,
+   but a `Stop` acts at once and the note still goes through. If messages wait between the two, the
+   `Stop` acts again in its place, so what was sent before it ends stopped. If the daemon stops during
+   that question, the note and what follows get no `Reply`, and the client sends them again: the note
+   comes back with an error that says so, and the rest runs.
 
 A command runs once per `(client_id, id)`. If the link drops before the `Reply`, connect again with
 the same `client_id` and send the same command with the same `id`: the daemon answers with the

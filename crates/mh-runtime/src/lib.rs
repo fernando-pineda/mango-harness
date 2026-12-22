@@ -146,7 +146,8 @@ impl Domain for Providers {
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async {
-            self.0.host.spawn(self.0.clone().watch_providers());
+            let events = self.0.host.ctx.hub.subscribe();
+            self.0.host.spawn(self.0.clone().watch_providers(events));
             Ok(())
         })
     }

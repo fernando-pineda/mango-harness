@@ -6,6 +6,7 @@ use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{Event as AnyEvent, UnixMs};
 use serde_json::Value;
 use tokio::sync::Notify;
+use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
@@ -170,8 +171,10 @@ impl Runtime {
         presence.iter().any(|client| client.active)
     }
 
-    pub(crate) async fn watch_providers(self: Arc<Self>) {
-        let mut events = self.host.ctx.hub.subscribe();
+    pub(crate) async fn watch_providers(
+        self: Arc<Self>,
+        mut events: Receiver<Arc<(u64, AnyEvent)>>,
+    ) {
         let every = self.host.options.usage_every;
         let clock = self.host.options.clock;
         let mut read: Option<(Instant, UnixMs)> = None;
