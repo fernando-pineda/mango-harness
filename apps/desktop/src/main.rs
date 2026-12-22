@@ -40,6 +40,7 @@ fn spec(init: fn() -> app::AppState) -> AppSpec<app::AppState> {
 
 fn app(init: fn() -> app::AppState) -> App<app::AppState> {
     App::new(spec(init))
+        .app_id("mango-harness")
         .on_focus(app::focus_changed)
         .on_visibility(app::visibility_changed)
         .on_quit(shell::keep_draft)
