@@ -271,6 +271,7 @@ fn provider_events() -> Vec<Event> {
             used_pct,
             window: s("5 h"),
             resets_at,
+            windows: Vec::new(),
         })
     };
     vec![

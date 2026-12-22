@@ -855,8 +855,8 @@ fn draw_face_into(
         eye_gap: eye_gap_base,
     } = style;
     let small = ((64.0 - css_size) / 40.0).clamp(0.0, 1.0);
-    let eye_size = (eye_size_base * (1.0 + small * 0.35)).min(36.0);
-    let eye_gap = eye_gap_base * (1.0 + small * 0.14);
+    let eye_size = (eye_size_base * (1.0 + small * 0.22)).min(30.0);
+    let eye_gap = eye_gap_base * (1.0 + small * 0.1);
     let [yaw, pitch] = angles;
     let tilt = rig.head_tilt + yaw * pitch * 0.8;
     let (sin_t, cos_t) = tilt.sin_cos();
@@ -870,7 +870,7 @@ fn draw_face_into(
         hsl_to_color(240.0, 15.0, 8.0, 1.0)
     };
     let minimum_lid = if css_size <= 48.0 {
-        90.0 / css_size.max(12.0)
+        (56.0 / css_size.max(16.0)).min(3.5)
     } else {
         1.2
     };
@@ -938,22 +938,49 @@ fn draw_face_into(
         if rig.brow > 0.01 {
             let brow_color = ink.alpha(rig.brow.clamp(0.0, 1.0));
             let y = -eye_size * 0.95 - 6.0 - rig.brow_lift + side * rig.brow_asymmetry * 0.5;
-            let stroke_w = (eye_size * 0.2).max(2.5) * (xf.a.hypot(xf.b)).max(0.25);
-            let mut brow = Path::new();
-            for i in 0..=12 {
-                let f = i as f32 / 12.0;
+            let half_t = ((eye_size * 0.2).max(2.5) * 0.5).min(3.2);
+            let samples = 8usize;
+            let mut center_pts = Vec::with_capacity(samples + 1);
+            for i in 0..=samples {
+                let f = i as f32 / samples as f32;
                 let x = (f * 2.0 - 1.0) * (w + 1.0);
-                let pt = project(
+                center_pts.push(project(
                     center + x,
                     y - side * x * rig.brow_angle - (f * PI).sin() * 1.5,
-                );
-                brow = if i == 0 {
-                    brow.move_to(pt)
-                } else {
-                    brow.line_to(pt)
-                };
+                ));
             }
-            out = out.stroke_path(&brow, stroke_w, LineCap::Round, brow_color);
+            let mut upper = Vec::with_capacity(samples + 1);
+            let mut lower = Vec::with_capacity(samples + 1);
+            for i in 0..=samples {
+                let prev = center_pts[i.saturating_sub(1)];
+                let next = center_pts[(i + 1).min(samples)];
+                let dx = next[0] - prev[0];
+                let dy = next[1] - prev[1];
+                let len = dx.hypot(dy).max(1e-4);
+                let nx = -dy / len * half_t;
+                let ny = dx / len * half_t;
+                let p = center_pts[i];
+                upper.push([p[0] + nx, p[1] + ny]);
+                lower.push([p[0] - nx, p[1] - ny]);
+            }
+            let mut poly = Vec::with_capacity((samples + 1) * 2 + 12);
+            poly.extend(upper.iter().copied());
+            let end_p = center_pts[samples];
+            let end_prev = center_pts[samples - 1];
+            let end_a = (end_p[1] - end_prev[1]).atan2(end_p[0] - end_prev[0]);
+            for k in 1..6 {
+                let a = end_a + FRAC_PI_2 - (k as f32 / 6.0) * PI;
+                poly.push([end_p[0] + a.cos() * half_t, end_p[1] + a.sin() * half_t]);
+            }
+            poly.extend(lower.into_iter().rev());
+            let start_p = center_pts[0];
+            let start_next = center_pts[1];
+            let start_a = (start_p[1] - start_next[1]).atan2(start_p[0] - start_next[0]);
+            for k in 1..6 {
+                let a = start_a + FRAC_PI_2 - (k as f32 / 6.0) * PI;
+                poly.push([start_p[0] + a.cos() * half_t, start_p[1] + a.sin() * half_t]);
+            }
+            out = out.fill_path(&Path::new().polygon(poly), brow_color);
         }
     }
     out

@@ -957,7 +957,8 @@
               "usage": {
                 "used_pct": 69,
                 "window": "5 h",
-                "resets_at": null
+                "resets_at": null,
+                "windows": []
               }
             },
             {

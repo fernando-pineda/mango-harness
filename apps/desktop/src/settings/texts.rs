@@ -22,7 +22,33 @@ pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
 pub const RULES: Text = Text::new("Rules and skill", "Reglas y skill");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
 pub const CONNECTORS: Text = Text::new("Connectors", "Conectores");
+pub const MACHINES: Text = Text::new("Machines", "Máquinas");
 pub const BREADCRUMB: Text = Text::new("Breadcrumb", "Ruta de navegación");
+
+pub const BROWSE: Text = Text::new("Browse", "Explorar");
+pub const CHOOSE_FOLDER: Text = Text::new("Choose folder", "Elegir carpeta");
+pub const SEARCH_FOLDERS: Text = Text::new("Search folders...", "Buscar carpetas...");
+pub const PARENT_FOLDER: Text = Text::new("Parent folder", "Carpeta superior");
+pub const USE_THIS_FOLDER: Text = Text::new("Use this folder", "Usar esta carpeta");
+pub const NO_FOLDERS: Text = Text::new("No subfolders here", "No hay subcarpetas aquí");
+pub const LOADING: Text = Text::new("Loading...", "Cargando...");
+
+pub const MACHINES_ABOUT: Text = Text::new(
+    "Where the daemon is running and which clients are connected right now.",
+    "Dónde corre el daemon y qué clientes están conectados ahora mismo.",
+);
+pub const REFRESH: Text = Text::new("Refresh", "Actualizar");
+pub const DAEMON_HOST: Text = Text::new("Daemon host", "Servidor del daemon");
+pub const CONNECTED_CLIENTS: Text = Text::new("Connected clients", "Clientes conectados");
+pub const PAIRED_DEVICES: Text = Text::new("Paired devices", "Dispositivos vinculados");
+pub const NO_CLIENTS: Text = Text::new(
+    "No active client sessions reported.",
+    "No hay sesiones de clientes conectadas.",
+);
+pub const CLIENT_ACTIVE: Text = Text::new("Active", "Activo");
+pub const CLIENT_CONNECTED: Text = Text::new("Connected", "Conectado");
+pub const DAEMON_RUNNING: Text = Text::new("Running", "En ejecución");
+pub const DAEMON_OFFLINE: Text = Text::new("Offline", "Sin conexión");
 
 pub const GENERAL_ABOUT: Text = Text::new(
     "Appearance, updates and sync for Mango Harness.",

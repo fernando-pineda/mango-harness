@@ -1,8 +1,34 @@
+use std::f32::consts::PI;
+
 use rune::{Color, Cursor, El, el, icon, row, text};
 
-use super::button::COLOR;
+use super::button::{COLOR, shadowed};
 use super::{body_medium, icons};
 use crate::theme::Tokens;
+
+pub fn radio_dot(t: &Tokens, selected: bool) -> El {
+    let b = t.board;
+    if selected {
+        shadowed(
+            el().size(14.0, 14.0)
+                .radius(7.0)
+                .linear_gradient(PI, [(0.0, b.accent_500), (1.0, b.accent_600)])
+                .center()
+                .a11y_hidden()
+                .child(el().size(5.0, 5.0).radius(2.5).fill(b.text_white)),
+            &b.shadow_checkbox_selected,
+        )
+    } else {
+        shadowed(
+            el().size(14.0, 14.0)
+                .radius(7.0)
+                .fill(b.background_primary_default)
+                .border(1.0, b.border_checkbox_default)
+                .a11y_hidden(),
+            &b.shadow_xs,
+        )
+    }
+}
 
 pub fn menu_label(t: &Tokens, label: &str) -> El {
     el().pt(4.0).pl(8.0).child(

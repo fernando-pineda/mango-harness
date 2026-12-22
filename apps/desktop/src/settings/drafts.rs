@@ -87,6 +87,11 @@ pub fn edit(s: &AppState, field: Field) -> TextEdit {
     }
 }
 
+pub fn set_field(s: &mut AppState, field: Field, value: String) {
+    let edit = edit_mut(field)(s);
+    edit.replace_text_recorded(&value);
+}
+
 pub fn edit_mut(field: Field) -> impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static {
     move |s| {
         let stored = stored(s, field);

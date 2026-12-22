@@ -791,10 +791,10 @@ fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState))
 #[test]
 fn a_window_that_already_reset_shows_only_its_length() {
     let expected = [
-        ("5 h window", "5 h window · resets in 2h 10m"),
-        ("Ventana 5 h", "Ventana 5 h · reinicia en 2 h 10 m"),
+        ("5-hour 68% · Weekly 34%", "Gemini · 5-hour 42%"),
+        ("5 horas 68% · Semanal 34%", "Gemini · 5 horas 42%"),
     ];
-    for (lang, (passed, ahead)) in Lang::ALL.into_iter().zip(expected) {
+    for (lang, (anthropic_line, google_line)) in Lang::ALL.into_iter().zip(expected) {
         let mut state = AppState::demo_in(lang);
         let now = state.frozen_now.unwrap();
         state.edit_offline(|state| {
@@ -811,10 +811,33 @@ fn a_window_that_already_reset_shows_only_its_length() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            all_text.contains(passed) && all_text.contains(ahead),
+            all_text.contains(anthropic_line) && all_text.contains(google_line),
             "{lang:?}: {all_text}"
         );
     }
+}
+
+#[test]
+fn machines_tab_lists_daemon_and_clients_and_projects_opens_folder_modal() {
+    let mut rt = at(SettingsSection::Machines);
+    let text: String = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("Daemon host") && text.contains("Connected clients"),
+        "{text}"
+    );
+
+    click(&mut rt, "settings-nav-projects");
+    click(&mut rt, "project-path-browse");
+    assert!(rt.state.settings.folder_browser.open);
+    assert!(rt.find("project-folder-modal").is_some());
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.settings.folder_browser.open);
+    assert_eq!(rt.state.nav.settings, Some(SettingsSection::Projects));
 }
 
 #[test]

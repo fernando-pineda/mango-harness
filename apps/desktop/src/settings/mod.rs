@@ -12,6 +12,7 @@ mod credentials;
 mod drafts;
 mod general;
 mod login;
+mod machines;
 mod mobile;
 mod parts;
 mod projects;
@@ -24,7 +25,7 @@ mod texts;
 
 pub use texts::NO_BROWSER;
 
-const NAV: [(SettingsSection, &str, Text, &Icon); 6] = [
+const NAV: [(SettingsSection, &str, Text, &Icon); 7] = [
     (
         SettingsSection::General,
         "general",
@@ -61,6 +62,12 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 6] = [
         texts::CONNECTORS,
         &icons::NAV_CONNECTORS,
     ),
+    (
+        SettingsSection::Machines,
+        "machines",
+        texts::MACHINES,
+        &icons::NAV_MACHINES,
+    ),
 ];
 
 #[derive(Default)]
@@ -85,6 +92,8 @@ pub struct SettingsState {
     server_name: TextEdit,
     server_target: TextEdit,
     pub(super) avatar_anim: chief::AvatarCreatorState,
+    pub(super) machines: machines::MachinesState,
+    pub(super) folder_browser: projects::FolderBrowser,
 }
 
 impl SettingsState {
@@ -104,11 +113,14 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     s.settings.open_popover = None;
     s.settings.tools_of = None;
     s.settings.avatar_anim.color_open = false;
+    s.settings.folder_browser.close();
     servers::close_form(s);
     s.settings.awaiting.clear();
     s.nav.settings = Some(section);
     if section == SettingsSection::Chief {
         chief::sync_state(s);
+    } else if section == SettingsSection::Machines {
+        machines::refresh(s);
     }
 }
 
@@ -118,13 +130,18 @@ pub fn close(s: &mut AppState) {
 }
 
 pub fn setup(s: &mut AppState, waker: Waker) {
-    s.settings.logins.wake_with(waker);
+    s.settings.logins.wake_with(waker.clone());
+    s.settings.machines.wake_with(waker.clone());
+    s.settings.folder_browser.wake_with(waker);
 }
 
 pub fn poll(s: &mut AppState, events: &[Event], clock: f64, tx: &mut Tx) -> bool {
     servers::follow(s, events);
     servers::forward_logins(s);
-    chief::tick(s, clock, tx)
+    let mut changed = chief::tick(s, clock, tx);
+    changed |= s.settings.machines.poll();
+    changed |= s.settings.folder_browser.poll();
+    changed
 }
 
 pub fn restore(s: &mut AppState, command: &Command) {
@@ -136,6 +153,9 @@ pub fn restore(s: &mut AppState, command: &Command) {
 }
 
 fn step_back(s: &mut AppState, tx: &mut Tx) {
+    if s.settings.folder_browser.close() {
+        return;
+    }
     let is_new = s.settings.adding_project;
     if is_new && s.nav.settings == Some(SettingsSection::Projects) {
         projects::cancel(s, tx);
@@ -191,10 +211,11 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
         ),
         SettingsSection::General => general::general(s, cx, t),
         SettingsSection::Chief => chief::view(s, cx, t),
-        SettingsSection::Projects => projects::view(s, t),
+        SettingsSection::Projects => projects::view(s, cx, t),
         SettingsSection::Rules => rules::view(s, t),
         SettingsSection::Providers => general::providers(s, cx, t),
         SettingsSection::Connectors => servers::view(s, t),
+        SettingsSection::Machines => machines::view(s, cx, t),
     }
 }
 
@@ -261,5 +282,14 @@ pub mod scenes {
         open(s, SettingsSection::Connectors);
         s.settings.add_server = true;
         s.settings.add_credentials = true;
+    }
+
+    pub fn settings_machines(s: &mut AppState) {
+        open(s, SettingsSection::Machines);
+    }
+
+    pub fn settings_projects_folder(s: &mut AppState) {
+        open(s, SettingsSection::Projects);
+        super::projects::open_folder_browser(s);
     }
 }

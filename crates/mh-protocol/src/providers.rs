@@ -2,11 +2,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::UnixMs;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    pub label: String,
+    pub used_pct: u8,
+    pub window: String,
+    pub resets_at: Option<UnixMs>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub used_pct: u8,
     pub window: String,
     pub resets_at: Option<UnixMs>,
+    #[serde(default)]
+    pub windows: Vec<UsageWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

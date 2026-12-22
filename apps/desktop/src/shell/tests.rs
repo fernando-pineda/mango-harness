@@ -756,8 +756,8 @@ fn the_usage_popover_toggles_and_closes() {
 #[test]
 fn a_usage_window_that_already_reset_says_nothing_about_it() {
     let expected = [
-        ["5 h window", "Provider usage: anthropic · 68% used"],
-        ["Ventana 5 h", "Uso de anthropic · 68% usado"],
+        ["5-hour", "Provider usage: Anthropic · 68% used"],
+        ["5 horas", "Uso de Anthropic · 68% usado"],
     ];
     for (lang, [window, ring]) in Lang::ALL.into_iter().zip(expected) {
         let mut rt = demo(|s| {
@@ -765,7 +765,11 @@ fn a_usage_window_that_already_reset_says_nothing_about_it() {
             s.edit_offline(|w| {
                 w.settings.general.language = lang.code().into();
                 let anthropic = &mut w.providers.providers[0];
-                anthropic.usage.as_mut().unwrap().resets_at = Some(now - 1);
+                let usage = anthropic.usage.as_mut().unwrap();
+                usage.resets_at = Some(now - 1);
+                if let Some(first) = usage.windows.first_mut() {
+                    first.resets_at = Some(now - 1);
+                }
             });
         });
         assert!(rt.find_by_role("button", ring).is_ok(), "{lang:?}");

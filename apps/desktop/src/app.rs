@@ -15,6 +15,7 @@ const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
 const RECONNECT_GRACE_SECS: f64 = 5.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
+const AVATAR_FRAME_SECS: f64 = 1.0 / 60.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -25,6 +26,7 @@ pub enum SettingsSection {
     Rules,
     Providers,
     Connectors,
+    Machines,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +66,7 @@ pub struct AppState {
     pub link_lost: bool,
     pub images: ImageCache,
     pub frozen_now: Option<UnixMs>,
+    pub avatar_clock: f64,
     pub toasts: ui::Toasts,
     pub gallery: ui::gallery::Gallery,
     system_dark: Cell<bool>,
@@ -112,6 +115,7 @@ impl AppState {
             link_lost: true,
             images: ImageCache::new(Arc::new(|| {})),
             frozen_now: Some(mh_fixtures::NOW_MS),
+            avatar_clock: 0.0,
             toasts: ui::Toasts::default(),
             gallery: ui::gallery::Gallery::default(),
             system_dark: Cell::new(true),
@@ -317,6 +321,20 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed |= panel::poll(s, tx);
     tell_use(s);
     changed |= s.toasts.poll(clock, tx);
+    if s.frozen_now.is_none() && s.visible && s.ready && s.nav.settings.is_none() {
+        let has_chief_avatar = s.client.state().chat.messages.is_empty()
+            || s.client
+                .state()
+                .chat
+                .messages
+                .iter()
+                .any(|m| m.role == mh_protocol::chat::Role::Chief);
+        if has_chief_avatar {
+            s.avatar_clock = clock;
+            tx.wake_at(clock + AVATAR_FRAME_SECS);
+            changed = true;
+        }
+    }
     changed
 }
 

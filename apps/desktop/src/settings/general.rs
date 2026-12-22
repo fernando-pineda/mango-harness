@@ -1,13 +1,15 @@
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::providers::Provider;
 use mh_protocol::settings::{Command, General, Theme};
-use rune::{Cx, El, col, el, icon, row};
+use rune::{Cx, El, col, el, row};
 
 use super::parts::{head, help, item, line, list, page, value};
 use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{DotTone, body_regular, provider_logo, segment, segmented_control, status_dot};
+use crate::ui::{
+    DotTone, body_regular, provider_icon, provider_label, segment, segmented_control, status_dot,
+};
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
@@ -136,10 +138,30 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     }
     let (usage_note, right_text) = match &provider.usage {
         Some(usage) => {
-            let mut detail = window(t.lang, &usage.window);
-            if let Some(reset) = usage.resets_at.and_then(|at| reset_note(t.lang, at, now)) {
-                detail = format!("{detail} · {reset}");
-            }
+            let detail = if usage.windows.len() > 1 {
+                usage
+                    .windows
+                    .iter()
+                    .map(|w| {
+                        let label = if t.lang == Lang::Es {
+                            w.label
+                                .replace("5-hour", "5 horas")
+                                .replace("Weekly", "Semanal")
+                                .replace("Monthly", "Mensual")
+                        } else {
+                            w.label.clone()
+                        };
+                        format!("{label} {}%", w.used_pct)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                let mut detail = window(t.lang, &usage.window);
+                if let Some(reset) = usage.resets_at.and_then(|at| reset_note(t.lang, at, now)) {
+                    detail = format!("{detail} · {reset}");
+                }
+                detail
+            };
             (Some(detail), used(t.lang, usage.used_pct))
         }
         None => (None, status.to_owned()),
@@ -160,9 +182,9 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
         ))
         .child(value(t, right_text));
     let title = if provider.label.is_empty() {
-        provider.id.as_str()
+        provider_label(&provider.id)
     } else {
-        provider.label.as_str()
+        provider_label(&provider.label)
     };
     row()
         .min_h(58.0)
@@ -175,7 +197,7 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
                 .fill(t.search_bg)
                 .center()
                 .a11y_hidden()
-                .child(icon(provider_logo(&provider.id), 16.0).color(t.provider(&provider.id))),
+                .child(provider_icon(t, &provider.id, 18.0)),
         )
         .child(
             col()

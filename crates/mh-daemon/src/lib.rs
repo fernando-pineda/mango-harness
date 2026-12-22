@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod domains;
 mod hub;
+mod info;
 mod pairing;
 mod partial;
 mod permissions;
@@ -45,6 +46,8 @@ pub(crate) struct App {
     codes: pairing::Codes,
     public_url: Option<String>,
     addrs: Vec<SocketAddr>,
+    data_dir: PathBuf,
+    started_at: mh_protocol::UnixMs,
     domains: Domains,
     token: String,
     build: String,
@@ -58,6 +61,7 @@ pub(crate) struct App {
 impl App {
     fn new(config: Config, store: Arc<Store>, addrs: Vec<SocketAddr>) -> Self {
         let hub = Arc::new(DaemonHub::new(store.clone()));
+        let data_dir = config.data_dir.clone();
         let ctx = Ctx {
             data_dir: config.data_dir,
             hub: hub.clone(),
@@ -70,6 +74,8 @@ impl App {
             codes: pairing::Codes::default(),
             public_url: config.public_url,
             addrs,
+            data_dir,
+            started_at: mh_core::now_ms(),
             domains: Domains::new(&ctx, config.connectors, runtime, config.push),
             token: config.token,
             build: config.build,
@@ -212,6 +218,8 @@ impl Daemon {
 fn router(app: &Arc<App>, feed: &Path) -> Router {
     Router::new()
         .route("/v1/ws", get(sync::upgrade))
+        .route("/v1/machines", get(info::machines))
+        .route("/v1/fs/list", get(info::fs_list))
         .with_state(app.clone())
         .nest_service("/v1/update", ServeDir::new(feed))
         .merge(app.domains.routes())

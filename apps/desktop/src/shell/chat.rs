@@ -115,8 +115,8 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
             );
         }
         let gap = match message.role {
-            Role::Owner => 14.0,
-            Role::Chief if index + 1 < total => 22.0,
+            Role::Owner => 2.0,
+            Role::Chief if index + 1 < total => 6.0,
             Role::Chief => 0.0,
         };
         let last = index + 1 == messages.len();
@@ -216,10 +216,8 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             item = item
                 .items_end()
                 .child(owner_bubble(t, message))
-                .children(failure(t, message));
-            if shown {
-                item = item.child(actions(s, t, message).pr(1.0));
-            }
+                .children(failure(t, message))
+                .child(actions_slot(shown, || actions(s, t, message).pr(1.0)));
         }
         Role::Chief => {
             let chat = &s.client.state().chat;
@@ -228,11 +226,9 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             item = item
                 .items_start()
                 .child(chief_head(s, t, beside))
-                .child(ui::markdown(t, &message.text, writing).max_w(632.0));
-            item = item.children(failure(t, message));
-            if shown {
-                item = item.child(actions(s, t, message));
-            }
+                .child(ui::markdown(t, &message.text, writing).max_w(632.0))
+                .children(failure(t, message))
+                .child(actions_slot(shown, || actions(s, t, message)));
             let routed: Vec<&Agent> = message
                 .routed
                 .iter()
@@ -299,6 +295,23 @@ fn owner_bubble(t: &Tokens, message: &Message) -> El {
         )
 }
 
+fn actions_slot(shown: bool, build: impl FnOnce() -> El) -> El {
+    let slot = el().h(26.0);
+    if shown {
+        slot.child(build())
+    } else {
+        slot.a11y_hidden()
+    }
+}
+
+fn chief_pose(s: &AppState) -> avatar::AvatarPose {
+    if s.frozen_now.is_some() {
+        avatar::AvatarPose::default()
+    } else {
+        avatar::AvatarPose::at(s.avatar_clock)
+    }
+}
+
 fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
     let chief = &s.client.state().settings.chief;
     let head = row()
@@ -306,7 +319,7 @@ fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
         .h(21.0)
         .center_y()
         .gap(5.0)
-        .child(avatar::chief(&chief.avatar, 20.0))
+        .child(avatar::chief_posed(&chief.avatar, 20.0, chief_pose(s)))
         .child(
             text(chief.name.clone())
                 .font(sans(11.5, 600.0, 20.0, -0.004))
@@ -610,7 +623,10 @@ fn welcome(s: &AppState, t: &Tokens) -> El {
         .justify_center()
         .px(36.0)
         .pb(34.0)
-        .child(el().mb(20.0).child(avatar::chief(&chief.avatar, 64.0)))
+        .child(
+            el().mb(20.0)
+                .child(avatar::chief_posed(&chief.avatar, 64.0, chief_pose(s))),
+        )
         .child(
             text(texts::WELCOME.get(t.lang))
                 .font(sans(26.0, 600.0, 31.2, -0.025))

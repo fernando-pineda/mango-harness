@@ -15,6 +15,7 @@ const LIST_MAX_H: f32 = 232.0;
 
 type Handler<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type Choose<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+type LeadingIcon = Rc<dyn Fn(&str, &Tokens) -> El>;
 
 pub struct Select<S: 'static> {
     key: String,
@@ -24,6 +25,7 @@ pub struct Select<S: 'static> {
     open: bool,
     disabled: bool,
     menu_width: f32,
+    leading: Option<LeadingIcon>,
     toggle: Handler<S>,
     choose: Choose<S>,
 }
@@ -45,6 +47,7 @@ impl<S: 'static> Select<S> {
             open: false,
             disabled: false,
             menu_width: 0.0,
+            leading: None,
             toggle: Rc::new(toggle),
             choose: Rc::new(choose),
         }
@@ -65,6 +68,11 @@ impl<S: 'static> Select<S> {
         self
     }
 
+    pub fn leading_icon(mut self, icon_fn: impl Fn(&str, &Tokens) -> El + 'static) -> Self {
+        self.leading = Some(Rc::new(icon_fn));
+        self
+    }
+
     pub fn build(self, t: &Tokens) -> El {
         let b = t.board;
         let shown = self
@@ -79,11 +87,33 @@ impl<S: 'static> Select<S> {
         } else {
             (b.background_primary_default, b.text_primary)
         };
+        let trigger_content = match &self.leading {
+            Some(make_icon) => row()
+                .grow(1.0)
+                .min_w(0.0)
+                .center_y()
+                .gap(7.0)
+                .child(make_icon(&self.current, t))
+                .child(
+                    text(shown.clone())
+                        .font(body_medium())
+                        .color(ink)
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+            None => row().grow(1.0).min_w(0.0).center_y().child(
+                text(shown.clone())
+                    .font(body_medium())
+                    .color(ink)
+                    .truncate()
+                    .a11y_hidden(),
+            ),
+        };
         let trigger = row()
             .key(self.key.clone())
             .role("combobox")
             .label(self.label.clone())
-            .a11y_value(shown.clone())
+            .a11y_value(shown)
             .has_popup(HasPopup::Listbox)
             .expanded(self.open)
             .h(32.0)
@@ -94,13 +124,7 @@ impl<S: 'static> Select<S> {
             .radius(RADIUS)
             .fill(fill)
             .border(1.0, b.border_button_default)
-            .child(
-                text(shown)
-                    .font(body_medium())
-                    .color(ink)
-                    .truncate()
-                    .a11y_hidden(),
-            )
+            .child(trigger_content)
             .child(
                 icon(&icons::CHEVRON_DOWN_SMALL, 16.0)
                     .color(b.text_secondary)
@@ -138,17 +162,21 @@ impl<S: 'static> Select<S> {
         if !self.open {
             return trigger;
         }
+        let leading = self.leading.clone();
         let options = self.options.iter().map(|(id, label)| {
             let choose = Rc::clone(&self.choose);
             let chosen = id.clone();
-            menu_item(t, option_key(id), label.clone(), *id == self.current)
-                .child(
-                    text(label.clone())
-                        .font(body_medium())
-                        .color(b.text_primary)
-                        .a11y_hidden(),
-                )
-                .on_press(move |s: &mut S, tx: &mut Tx| choose(s, &chosen, tx))
+            let mut item = menu_item(t, option_key(id), label.clone(), *id == self.current);
+            if let Some(make_icon) = &leading {
+                item = item.child(make_icon(id, t));
+            }
+            item.child(
+                text(label.clone())
+                    .font(body_medium())
+                    .color(b.text_primary)
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut S, tx: &mut Tx| choose(s, &chosen, tx))
         });
         let list = menu(t, menu_key, self.label.clone())
             .role("listbox")

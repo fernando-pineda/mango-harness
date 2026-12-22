@@ -1,6 +1,7 @@
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::UnixMs;
-use rune::{Align, Color, El, Side, Tx, el, row, text};
+use mh_protocol::providers::{Provider, Usage, UsageWindow};
+use rune::{Align, Color, El, Side, Tx, col, el, row, text};
 
 use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
@@ -14,9 +15,7 @@ const POPOVER: &str = "usage-popover";
 pub fn topbar(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
     let mut halos = row().key(HALOS).center_y().gap(1.0).mr(5.0);
-    for (id, used, title) in
-        usage(s).map(|(p, u)| (&p.id, u.used_pct, title(t.lang, &p.id, u, now)))
-    {
+    for (id, used, title) in usage(s).map(|(p, u)| (&p.id, u.used_pct, title(t.lang, p, u, now))) {
         let provider = id.clone();
         halos = halos.child(
             el().key(format!("usage-{id}"))
@@ -124,14 +123,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
         )
 }
 
-fn usage(
-    s: &AppState,
-) -> impl Iterator<
-    Item = (
-        &mh_protocol::providers::Provider,
-        &mh_protocol::providers::Usage,
-    ),
-> {
+fn usage(s: &AppState) -> impl Iterator<Item = (&Provider, &Usage)> {
     s.client
         .state()
         .providers
@@ -140,17 +132,39 @@ fn usage(
         .filter_map(|p| Some((p, p.usage.as_ref()?)))
 }
 
-fn title(lang: Lang, id: &str, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
-    let used = used(lang, usage.used_pct);
-    format!("{id} · {used}{}", resets(lang, usage, now))
+fn display_name(provider: &Provider) -> String {
+    if provider.label.is_empty() {
+        ui::provider_label(&provider.id)
+    } else {
+        ui::provider_label(&provider.label)
+    }
 }
 
-fn resets(lang: Lang, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
-    usage
-        .resets_at
-        .and_then(|at| reset_note(lang, at, now))
+fn title(lang: Lang, provider: &Provider, usage: &Usage, now: UnixMs) -> String {
+    let name = display_name(provider);
+    let used = used(lang, usage.used_pct);
+    format!("{name} · {used}{}", resets_at(lang, usage.resets_at, now))
+}
+
+fn resets_at(lang: Lang, at: Option<UnixMs>, now: UnixMs) -> String {
+    at.and_then(|at| reset_note(lang, at, now))
         .map(|note| format!(" · {note}"))
         .unwrap_or_default()
+}
+
+fn localize_window_label(lang: Lang, raw: &str, fallback_win: &str) -> String {
+    let source = if raw.trim().is_empty() {
+        return window(lang, fallback_win);
+    } else {
+        raw.trim()
+    };
+    if lang == Lang::En {
+        return source.to_owned();
+    }
+    source
+        .replace("5-hour", "5 horas")
+        .replace("Weekly", "Semanal")
+        .replace("Monthly", "Mensual")
 }
 
 fn active(t: &Tokens, on: bool) -> Color {
@@ -192,6 +206,76 @@ fn window_controls(t: &Tokens) -> El {
         ))
 }
 
+fn bar_color(t: &Tokens, provider: &str, used_pct: u8) -> Color {
+    if used_pct >= 90 {
+        t.red
+    } else if used_pct >= 70 {
+        t.amber
+    } else {
+        t.provider(provider)
+    }
+}
+
+fn window_row(t: &Tokens, provider: &str, entry: &UsageWindow, now: UnixMs) -> El {
+    let b = t.board;
+    let label = localize_window_label(t.lang, &entry.label, &entry.window);
+    let pct_text = format!("{}%", entry.used_pct);
+    let pct_color = if entry.used_pct >= 90 {
+        b.text_destructive
+    } else if entry.used_pct >= 70 {
+        t.amber
+    } else {
+        b.text_primary
+    };
+    let reset = entry
+        .resets_at
+        .and_then(|at| reset_note(t.lang, at, now))
+        .unwrap_or_default();
+    let frac = (f32::from(entry.used_pct.min(100)) / 100.0).clamp(0.0, 1.0);
+    let fill_w = (264.0 * frac).max(if entry.used_pct > 0 { 4.0 } else { 0.0 });
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .items_baseline()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(label)
+                        .font(ui::body_2_medium())
+                        .color(b.text_secondary)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .shrink()
+                        .center_y()
+                        .gap(6.0)
+                        .children((!reset.is_empty()).then(|| {
+                            text(reset)
+                                .font(ui::caption_1_regular())
+                                .color(b.text_tertiary)
+                        }))
+                        .child(text(pct_text).font(ui::body_2_medium()).color(pct_color)),
+                ),
+        )
+        .child(
+            el().w(264.0)
+                .h(4.0)
+                .radius(2.0)
+                .fill(b.background_secondary_default)
+                .clip_rounded(2.0)
+                .a11y_hidden()
+                .child(el().h(4.0).w(fill_w).radius(2.0).fill(bar_color(
+                    t,
+                    provider,
+                    entry.used_pct,
+                ))),
+        )
+}
+
 fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
     let b = t.board;
     let line = || row().items_baseline().justify_between().gap(12.0);
@@ -207,49 +291,46 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                 .color(b.text_tertiary),
         );
     let mut surface = ui::popover(t, POPOVER, texts::PROVIDER_USAGE.get(t.lang))
-        .w(332.0)
+        .w(348.0)
+        .gap(12.0)
         .child(head);
-    for (provider, usage) in usage(s) {
-        surface = surface.child(
-            row()
-                .key(format!("usage-row-{}", provider.id))
-                .center_y()
-                .gap(12.0)
-                .child(ui::usage_ring(
-                    t,
-                    &provider.id,
-                    usage.used_pct,
-                    RingSize::Lg,
-                ))
-                .child(
-                    rune::col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            line()
-                                .child(
-                                    text(provider.id.clone())
-                                        .font(ui::body_medium())
-                                        .color(b.text_primary),
-                                )
-                                .child(
-                                    text(used(t.lang, usage.used_pct))
-                                        .font(ui::body_medium())
-                                        .color(b.text_primary),
-                                ),
-                        )
-                        .child(
-                            text(format!(
-                                "{}{}",
-                                window(t.lang, &usage.window),
-                                resets(t.lang, usage, now)
-                            ))
-                            .font(ui::body_regular())
-                            .color(b.text_tertiary)
-                            .truncate(),
-                        ),
-                ),
+    for (idx, (provider, usage)) in usage(s).enumerate() {
+        let windows: Vec<UsageWindow> = if usage.windows.is_empty() {
+            vec![UsageWindow {
+                label: window(t.lang, &usage.window),
+                used_pct: usage.used_pct,
+                window: usage.window.clone(),
+                resets_at: usage.resets_at,
+            }]
+        } else {
+            usage.windows.clone()
+        };
+        let mut details = col().grow(1.0).min_w(0.0).gap(8.0).child(
+            text(display_name(provider))
+                .font(ui::body_medium())
+                .color(b.text_primary),
         );
+        for win in &windows {
+            details = details.child(window_row(t, &provider.id, win, now));
+        }
+        let mut block = row()
+            .key(format!("usage-row-{}", provider.id))
+            .items_start()
+            .gap(12.0)
+            .child(ui::usage_ring(
+                t,
+                &provider.id,
+                usage.used_pct,
+                RingSize::Lg,
+            ))
+            .child(details);
+        if idx > 0 {
+            block = block
+                .pt(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], b.separator_border)
+                .border_layout();
+        }
+        surface = surface.child(block);
     }
     let surface = ui::attach(surface, HALOS, Side::Bottom, Align::End, ui::POPOVER_GAP);
     ui::dismissable(surface, HALOS, |s: &mut AppState, _| s.shell.usage = None)

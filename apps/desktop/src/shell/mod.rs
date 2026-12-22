@@ -41,6 +41,7 @@ pub struct ShellState {
     more: Option<MessageId>,
     usage: Option<String>,
     provider_open: bool,
+    model_query: TextEdit,
     learning_open: bool,
     learning_tab: Store,
     focus_composer: bool,
@@ -65,6 +66,7 @@ impl Default for ShellState {
             more: None,
             usage: None,
             provider_open: false,
+            model_query: TextEdit::default(),
             learning_open: false,
             learning_tab: Store::Memorias,
             focus_composer: false,
@@ -205,6 +207,15 @@ pub mod scenes {
 
     pub fn usage_popover(s: &mut AppState) {
         s.shell.usage = Some("anthropic".into());
+    }
+
+    pub fn composer_provider(s: &mut AppState) {
+        s.edit_offline(|state| {
+            state.settings.chief.avatar.shape = "shield".into();
+            state.settings.chief.avatar.expression = "thinking".into();
+            state.settings.chief.avatar.color = "#b494f0".into();
+        });
+        s.shell.provider_open = true;
     }
 
     pub fn chief_learning_bg(s: &mut AppState) {

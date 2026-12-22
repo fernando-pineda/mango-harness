@@ -160,11 +160,7 @@ fn effort_trigger(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .child(
-            icon(ui::provider_logo(&agent.provider), 12.0)
-                .color(t.provider(&agent.provider))
-                .a11y_hidden(),
-        )
+        .child(ui::provider_icon(t, &agent.provider, 12.0))
         .child(
             text(shown)
                 .font(ui::body_2_medium())
@@ -191,14 +187,14 @@ fn effort_trigger(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         let agent_id = agent.id.clone();
         let panel = ui::popover(t, "drawer-effort-menu", effort_title)
             .w(248.0)
-            .padding(10.0)
-            .child(ui::effort_bar(
+            .padding(6.0)
+            .child(ui::effort_slider(
                 t,
                 "drawer-effort-step",
                 &levels,
                 current,
+                220.0,
                 move |s: &mut AppState, effort: String| {
-                    s.panel.effort_open = false;
                     s.client.send(Workspace::Agents(AgentCommand::SetEffort {
                         agent: agent_id.clone(),
                         effort,

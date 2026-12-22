@@ -114,6 +114,32 @@ impl Runtime {
             usage::fireworks(env).await
         } else if program.rsplit('/').next() == Some("agy") {
             usage::antigravity(program, env).await
+        } else if id == "anthropic" {
+            let from_acp = if session.quota {
+                session
+                    .quota()
+                    .await
+                    .map(|status| usage::from_quota(&status))
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if from_acp.as_ref().is_some_and(|u| u.windows.len() >= 2) {
+                Ok(from_acp)
+            } else {
+                match usage::claude(env).await {
+                    Ok(Some(cli)) => Ok(Some(cli)),
+                    Ok(None) => Ok(from_acp),
+                    Err(error) => {
+                        if from_acp.is_some() {
+                            Ok(from_acp)
+                        } else {
+                            Err(error)
+                        }
+                    }
+                }
+            }
         } else if session.quota {
             session
                 .quota()

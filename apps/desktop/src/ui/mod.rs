@@ -46,13 +46,13 @@ pub use chip::{ChipColor, chip, chip_button};
 pub use composer::{composer_add, composer_card, composer_mic, composer_send, with_tokens};
 use drawer::drawer_shape;
 pub use drawer::{DRAWER_INSET, drawer, drawer_backdrop};
-pub use effort::{effort_bar, effort_label, effort_levels};
+pub use effort::{effort_label, effort_levels, effort_slider};
 pub use field::{
     FieldSize, area_box, field_label, input, search_field, secret_field, text_area, text_field,
 };
 pub use kbd::kbd;
 pub use markdown::{markdown, plain};
-pub use menu::{MenuItem, menu_divider, menu_item, menu_label};
+pub use menu::{MenuItem, menu_divider, menu_item, menu_label, radio_dot};
 pub use modal::{
     MODAL_RADIUS, modal, modal_backdrop, modal_header, modal_page, modal_rail, modal_title,
     rail_item, rail_row,
@@ -69,4 +69,4 @@ pub use text::*;
 use toast::toast_sample;
 pub use toast::{ToastStatus, Toasts};
 pub use tree::{Elbow, Guides, UNFOLD, tree_group, tree_guides, tree_row};
-pub use usage::{RingSize, provider_logo, usage_ring};
+pub use usage::{RingSize, provider_icon, provider_label, usage_ring};

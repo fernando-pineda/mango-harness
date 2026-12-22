@@ -5,37 +5,31 @@ use super::icons;
 use crate::theme::Tokens;
 
 const BUTTON: f32 = 36.0;
-const GLYPH: f32 = 20.0;
+const GLYPH: f32 = 18.0;
 
 pub fn composer_card(t: &Tokens) -> El {
+    let b = t.board;
     let card = col()
         .w_full()
         .padding(10.0)
         .radius(24.0)
-        .fill(t.board.background_primary_default);
+        .fill(b.background_primary_default)
+        .border(1.0, b.border_button_default);
     let layer = |y: f32, blur: f32| Shadow {
         y,
         blur,
-        color: Color::BLACK.alpha(0.02),
+        color: Color::BLACK.alpha(0.04),
         ..Shadow::default()
     };
-    shadowed(card, &[layer(1.0, 0.5), layer(4.0, 2.0)])
+    shadowed(card, &[layer(1.0, 1.0), layer(4.0, 6.0)])
 }
 
 pub fn composer_add(t: &Tokens, key: &str, label: &str) -> El {
-    let b = t.board;
-    round(t, key, label, &icons::PLUS)
-        .fill(b.composer_panel_add_background)
-        .hover_fill(b.composer_panel_add_hover_background)
+    ghost_round(t, key, label, &icons::PLUS)
 }
 
 pub fn composer_mic(t: &Tokens, key: &str, label: &str) -> El {
-    let b = t.board;
-    let button = round(t, key, label, &icons::MIC)
-        .fill(b.background_primary_default)
-        .hover_fill(b.background_primary_hover)
-        .border(1.0, b.border_button_default);
-    shadowed(button, &b.shadow_xs)
+    ghost_round(t, key, label, &icons::MIC)
 }
 
 pub fn composer_send(t: &Tokens, key: &str, label: &str, disabled: bool) -> El {
@@ -55,17 +49,19 @@ pub fn composer_send(t: &Tokens, key: &str, label: &str, disabled: bool) -> El {
     pressable(button, key.into(), label.into(), disabled).press_group()
 }
 
-fn round(t: &Tokens, key: &str, label: &str, glyph: &'static Icon) -> El {
+fn ghost_round(t: &Tokens, key: &str, label: &str, glyph: &'static Icon) -> El {
     let b = t.board;
     let button = el()
         .size(BUTTON, BUTTON)
         .center()
         .radius(BUTTON / 2.0)
         .help(label.to_string())
+        .fill(Color::TRANSPARENT)
+        .hover_fill(b.background_primary_hover)
         .hover_motion(COLOR, COLOR)
         .child(
             icon(glyph, GLYPH)
-                .color(b.foreground_icon_primary)
+                .color(b.foreground_icon_secondary)
                 .a11y_hidden(),
         );
     pressable(button, key.into(), label.into(), false).focus_ring(2.0, 0.0, b.border_focus_ring)

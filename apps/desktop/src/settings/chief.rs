@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use mh_protocol::settings::{Chief, Command, ProviderConfig};
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Phase, Shadow, Side, TextEdit, Tx, col, el,
-    icon, row,
+    row,
 };
 
 use super::drafts::{self, Field};
@@ -30,8 +30,8 @@ const ARC_W: f32 = 340.0;
 const ARC_H: f32 = 104.0;
 const ARC_ITEM: f32 = 54.0;
 const ARC_REACH: f32 = 2.25;
-const FRAME_SECS: f64 = 1.0 / 30.0;
-const ORBIT_DEG_PER_SEC: f32 = 3.0;
+const FRAME_SECS: f64 = 1.0 / 60.0;
+const ORBIT_DEG_PER_SEC: f32 = 10.0;
 
 const COLOR_WELL_KEY: &str = "chief-color-custom";
 const COLOR_PICKER_KEY: &str = "chief-color-picker";
@@ -215,11 +215,7 @@ fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
                 .gap(5.0)
                 .child(line(name, body_2_medium(), t.board.text_primary))
                 .child(line("·", body_2_regular(), t.board.text_tertiary).a11y_hidden())
-                .child(
-                    icon(ui::provider_logo(provider_id), 13.0)
-                        .color(t.provider(provider_id))
-                        .a11y_hidden(),
-                )
+                .child(ui::provider_icon(t, provider_id, 13.0))
                 .child(line(meta, body_2_regular(), t.board.text_secondary)),
         )
 }
@@ -692,16 +688,11 @@ fn provider_name(s: &AppState, id: &str) -> String {
         .providers
         .iter()
         .find(|p| p.id == id)
+        .filter(|p| !p.label.is_empty())
     {
-        return p.label.clone();
+        return ui::provider_label(&p.label);
     }
-    match id {
-        "anthropic" => "Anthropic".into(),
-        "google" => "Google".into(),
-        "openai" => "OpenAI".into(),
-        "fireworks" => "Fireworks".into(),
-        other => other.to_owned(),
-    }
+    ui::provider_label(id)
 }
 
 fn active_model_label(s: &AppState, id: &str) -> String {
@@ -755,6 +746,7 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         provider_options,
         |s, id| update(s, |chief| chief.provider = id.into()),
     )
+    .leading_icon(|id, t| ui::provider_icon(t, id, 14.0))
     .build(t);
 
     let chosen_model = chosen_model(s, chief).to_owned();
@@ -854,13 +846,21 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
     let toggle_name = texts::LEARNING_TOGGLE.get(t.lang);
     let learning = &chief.self_learning;
     let off = !learning.enabled;
+    let learning_providers: Vec<(String, String)> = provider_ids(s)
+        .into_iter()
+        .filter(|id| !models_of(s, id).is_empty())
+        .map(|id| {
+            let label = provider_name(s, &id);
+            (id, label)
+        })
+        .collect();
     let provider = select(
         s,
         cx,
         "learning-provider",
         texts::LEARNING_PROVIDER.get(t.lang),
         &learning.provider,
-        named_by_id(provider_ids(s)).filter(|(id, _)| !models_of(s, id).is_empty()),
+        learning_providers,
         |s, id| {
             let models = models_of(s, id);
             update(s, |chief| {
@@ -872,6 +872,7 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
             });
         },
     )
+    .leading_icon(|id, t| ui::provider_icon(t, id, 14.0))
     .disabled(off)
     .build(t);
     let model = select(

@@ -27,6 +27,7 @@ fn show(s: &mut AppState, theme: Theme, apply: fn(&mut AppState)) {
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
     "composer-dispatch" => shell::scenes::composer_dispatch,
+    "composer-provider" => shell::scenes::composer_provider,
     "empty-idle" => shell::scenes::empty_idle,
     "first-start" => shell::scenes::first_start,
     "chief-working" => shell::scenes::chief_working,
@@ -56,6 +57,8 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-connector-asks" => settings::scenes::settings_connector_asks,
     "settings-connector-refused" => settings::scenes::settings_connector_refused,
     "settings-add-connector" => settings::scenes::settings_add_connector,
+    "settings-machines" => settings::scenes::settings_machines,
+    "settings-projects-folder" => settings::scenes::settings_projects_folder,
     "ui-gallery" => ui::gallery::buttons_scene,
     "ui-gallery-fields" => ui::gallery::fields_scene,
     "ui-gallery-overlays" => ui::gallery::overlays_scene,

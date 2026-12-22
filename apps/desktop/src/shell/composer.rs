@@ -3,17 +3,23 @@ use std::f32::consts::PI;
 use mh_protocol::chat::{Command, Role};
 use mh_protocol::settings::{self, Chief, ProviderConfig};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
-use rune::{Align, Cursor, El, HasPopup, Side, TextEdit, Tx, auto_grow, col, el, icon, row, text};
+use rune::{
+    Align, Color, Cursor, El, HasPopup, Side, TextEdit, Tx, auto_grow, col, el, icon, row, text,
+};
 
 use super::{learning, picker, recording, texts, working};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, CloseSize, body_medium, icons, menu_divider, menu_item, menu_label, sans};
+use crate::ui::{
+    self, CloseSize, body_medium, body_regular, icons, menu_divider, menu_item, menu_label,
+    radio_dot, sans,
+};
 
 pub const COMPOSER: &str = "composer-input";
 pub const COMPOSER_BOX: &str = "composer";
 pub const PROVIDER_TRIGGER: &str = "composer-provider";
 pub const PROVIDER_MENU: &str = "composer-provider-menu";
+pub const MODEL_SEARCH: &str = "composer-model-search";
 const MAX_LINES: usize = 10;
 
 pub fn add_above(edit: &mut TextEdit, content: &str) {
@@ -128,7 +134,7 @@ fn composer(s: &AppState, t: &Tokens) -> El {
     let card = ui::composer_card(t)
         .key(COMPOSER_BOX)
         .children(reply_strip(s, t));
-    let content = col().pt(6.0).gap(20.0);
+    let content = col().pt(2.0).gap(16.0);
     if let Some(active) = &s.shell.recording {
         return card.child(
             content
@@ -157,7 +163,7 @@ fn composer(s: &AppState, t: &Tokens) -> El {
             .child(
                 row()
                     .w_full()
-                    .px(6.0)
+                    .px(4.0)
                     .child(auto_grow(prompt, 1, MAX_LINES)),
             )
             .child(toolbar(s, t)),
@@ -171,19 +177,14 @@ fn toolbar(s: &AppState, t: &Tokens) -> El {
         .justify_between()
         .gap(8.0)
         .child(
-            row()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    ui::composer_add(t, "composer-add", texts::INSERT_PROJECT.get(t.lang))
-                        .on_press(insert_hash),
-                )
-                .child(provider_trigger(s, t)),
+            ui::composer_add(t, "composer-add", texts::INSERT_PROJECT.get(t.lang))
+                .on_press(insert_hash),
         )
         .child(
             row()
                 .center_y()
-                .gap(8.0)
+                .gap(6.0)
+                .child(provider_trigger(s, t))
                 .child(
                     ui::composer_mic(t, "composer-mic", texts::SEND_AUDIO.get(t.lang))
                         .on_press(recording::start),
@@ -203,17 +204,11 @@ fn provider_name(s: &AppState, id: &str) -> String {
         .providers
         .iter()
         .find(|p| p.id == id)
+        .filter(|p| !p.label.is_empty())
     {
-        return found.label.clone();
+        return ui::provider_label(&found.label);
     }
-    match id {
-        "anthropic" => "Anthropic".into(),
-        "google" => "Google".into(),
-        "openai" => "OpenAI".into(),
-        "fireworks" => "Fireworks".into(),
-        "" => "Anthropic".into(),
-        other => other.to_owned(),
-    }
+    ui::provider_label(id)
 }
 
 fn active_model_label(s: &AppState, id: &str) -> String {
@@ -240,6 +235,13 @@ fn active_model_label(s: &AppState, id: &str) -> String {
         return model.to_owned();
     }
     provider_name(s, id)
+}
+
+fn matches_query(model: &str, query: &str) -> bool {
+    let haystack = model.to_ascii_lowercase();
+    query
+        .split_whitespace()
+        .all(|token| haystack.contains(&token.to_ascii_lowercase()))
 }
 
 fn provider_trigger(s: &AppState, t: &Tokens) -> El {
@@ -272,26 +274,22 @@ fn provider_trigger(s: &AppState, t: &Tokens) -> El {
         .has_popup(HasPopup::Menu)
         .expanded(open)
         .h(32.0)
-        .max_w(300.0)
+        .max_w(280.0)
         .pl(8.0)
-        .pr(6.0)
+        .pr(4.0)
         .gap(5.0)
         .center_y()
         .radius(12.0)
         .fill(if open {
             b.background_primary_hover
         } else {
-            rune::Color::TRANSPARENT
+            Color::TRANSPARENT
         })
         .hover_fill(b.background_primary_hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .child(
-            icon(ui::provider_logo(provider_id), 14.0)
-                .color(t.provider(provider_id))
-                .a11y_hidden(),
-        )
+        .child(ui::provider_icon(t, provider_id, 14.0))
         .child(
             text(label_text)
                 .font(body_medium())
@@ -305,7 +303,12 @@ fn provider_trigger(s: &AppState, t: &Tokens) -> El {
                 .rotate(if open { PI } else { 0.0 })
                 .a11y_hidden(),
         )
-        .on_press(|s: &mut AppState| s.shell.provider_open = !s.shell.provider_open);
+        .on_press(|s: &mut AppState| {
+            s.shell.provider_open = !s.shell.provider_open;
+            if !s.shell.provider_open {
+                s.shell.model_query = TextEdit::default();
+            }
+        });
     if open {
         trigger = trigger.portal(ui::POPOVERS, provider_menu(s, t, provider_id));
     }
@@ -333,14 +336,17 @@ fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
     }
     let mut panel = ui::menu(t, PROVIDER_MENU, texts::PROVIDER_AND_EFFORT.get(t.lang))
         .w(272.0)
-        .padding(6.0)
+        .radius(14.0)
+        .padding(4.0)
         .gap(4.0)
         .child(menu_label(t, texts::PROVIDER.get(t.lang)));
+
+    let mut provider_list = col().w_full().gap(2.0);
     for id in ids {
         let label = provider_name(s, &id);
         let selected = id == current_provider;
         let chosen = id.clone();
-        panel = panel.child(
+        provider_list = provider_list.child(
             menu_item(
                 t,
                 format!("composer-provider-{id}"),
@@ -348,30 +354,33 @@ fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
                 selected,
             )
             .role("menuitemradio")
+            .justify_between()
             .child(
                 row()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .center_y()
                     .gap(8.0)
-                    .child(
-                        icon(ui::provider_logo(&id), 14.0)
-                            .color(t.provider(&id))
-                            .a11y_hidden(),
-                    )
+                    .child(ui::provider_icon(t, &id, 14.0))
                     .child(
                         text(label)
                             .font(body_medium())
                             .color(b.text_primary)
+                            .truncate()
                             .a11y_hidden(),
                     ),
             )
+            .child(radio_dot(t, selected))
             .on_press(move |s: &mut AppState| {
                 let mut next: Chief = s.client.state().settings.chief.clone();
                 next.provider = chosen.clone();
+                s.shell.model_query = TextEdit::default();
                 s.client
                     .send(Workspace::Settings(settings::Command::SetChief(next)));
             }),
         );
     }
+    panel = panel.child(provider_list);
 
     let info = state
         .providers
@@ -386,32 +395,91 @@ fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
 
     if let Some(models) = info.map(|p| &p.models).filter(|m| !m.is_empty()) {
         let chosen_model = config.map(|c| c.default_model.as_str()).unwrap_or("");
-        panel = panel
-            .child(menu_divider(t))
-            .child(menu_label(t, texts::MODEL.get(t.lang)));
-        let mut model_list = col()
-            .max_h(160.0)
-            .gap(2.0)
-            .scroll(rune::ScrollSpec::default());
-        let default_label = texts::OWN_MODEL.get(t.lang).to_owned();
-        let pid = current_provider.to_owned();
-        model_list = model_list.child(
-            menu_item(
-                t,
-                "composer-model-default",
-                default_label.clone(),
-                chosen_model.is_empty(),
-            )
-            .role("menuitemradio")
+        let query = s.shell.model_query.text.trim();
+        let search_input = ui::input(
+            t,
+            &s.shell.model_query,
+            body_regular(),
+            texts::SEARCH_MODELS.get(t.lang),
+            texts::SEARCH_MODELS.get(t.lang),
+        )
+        .key(MODEL_SEARCH)
+        .w_full()
+        .on_edit(|s: &mut AppState| &mut s.shell.model_query);
+        let mut search_bar = row()
+            .w_full()
+            .h(32.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(8.0)
+            .fill(b.background_primary_default)
+            .border(1.0, b.border_button_default)
             .child(
-                text(default_label)
-                    .font(body_medium())
-                    .color(b.text_primary)
+                icon(&icons::SEARCH, 15.0)
+                    .color(b.foreground_icon_tertiary)
                     .a11y_hidden(),
             )
-            .on_press(move |s: &mut AppState| set_provider_model(s, &pid, "")),
-        );
+            .child(el().grow(1.0).min_w(0.0).child(search_input));
+        if !query.is_empty() {
+            search_bar = search_bar.child(
+                el().key("composer-model-search-clear")
+                    .role("button")
+                    .label(texts::CLEAR_SEARCH.get(t.lang))
+                    .size(20.0, 20.0)
+                    .radius(6.0)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(b.background_primary_hover)
+                    .child(
+                        icon(&icons::CLOSE, 14.0)
+                            .color(b.foreground_icon_tertiary)
+                            .a11y_hidden(),
+                    )
+                    .on_press(|s: &mut AppState| s.shell.model_query = TextEdit::default()),
+            );
+        }
+
+        panel = panel
+            .child(menu_divider(t))
+            .child(menu_label(t, texts::MODEL.get(t.lang)))
+            .child(el().w_full().px(4.0).pb(2.0).child(search_bar));
+
+        let mut model_list = col()
+            .w_full()
+            .max_h(216.0)
+            .gap(2.0)
+            .scroll(rune::ScrollSpec::default());
+        let mut shown_count = 0usize;
+
+        let default_label = texts::OWN_MODEL.get(t.lang).to_owned();
+        if query.is_empty() || matches_query(&default_label, query) {
+            shown_count += 1;
+            let selected = chosen_model.is_empty();
+            let pid = current_provider.to_owned();
+            model_list = model_list.child(
+                menu_item(t, "composer-model-default", default_label.clone(), selected)
+                    .role("menuitemradio")
+                    .justify_between()
+                    .child(
+                        text(default_label)
+                            .font(body_medium())
+                            .color(b.text_primary)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate()
+                            .a11y_hidden(),
+                    )
+                    .child(radio_dot(t, selected))
+                    .on_press(move |s: &mut AppState| set_provider_model(s, &pid, "")),
+            );
+        }
+
         for model in models {
+            if !query.is_empty() && !matches_query(model, query) {
+                continue;
+            }
+            shown_count += 1;
             let selected = chosen_model == model;
             let pid = current_provider.to_owned();
             let chosen = model.clone();
@@ -423,14 +491,27 @@ fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
                     selected,
                 )
                 .role("menuitemradio")
+                .justify_between()
                 .child(
                     text(model.clone())
                         .font(body_medium())
                         .color(b.text_primary)
+                        .grow(1.0)
+                        .min_w(0.0)
                         .truncate()
                         .a11y_hidden(),
                 )
+                .child(radio_dot(t, selected))
                 .on_press(move |s: &mut AppState| set_provider_model(s, &pid, &chosen)),
+            );
+        }
+        if shown_count == 0 {
+            model_list = model_list.child(
+                el().px(8.0).py(6.0).child(
+                    text(texts::NO_MATCHING_MODELS.get(t.lang))
+                        .font(body_medium())
+                        .color(b.text_tertiary),
+                ),
             );
         }
         panel = panel.child(model_list);
@@ -449,11 +530,12 @@ fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
     let pid = current_provider.to_owned();
     panel = panel
         .child(menu_divider(t))
-        .child(el().pt(2.0).pb(4.0).child(ui::effort_bar(
+        .child(el().w_full().pt(4.0).child(ui::effort_slider(
             t,
             "composer-effort",
             &levels,
             current_effort,
+            246.0,
             move |s: &mut AppState, effort: String| {
                 let mut next = s.client.state().settings.chief.clone();
                 next.effort = effort.clone();
@@ -467,11 +549,12 @@ fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
         panel,
         PROVIDER_TRIGGER,
         Side::Top,
-        Align::Start,
+        Align::End,
         ui::POPOVER_GAP,
     );
     ui::dismissable(panel, PROVIDER_TRIGGER, |s: &mut AppState, _| {
         s.shell.provider_open = false;
+        s.shell.model_query = TextEdit::default();
     })
 }
 
