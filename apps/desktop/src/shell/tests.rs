@@ -917,15 +917,33 @@ fn the_panel_toggle_and_settings_button_change_navigation() {
 #[test]
 fn the_composer_switches_provider_model_and_effort() {
     let mut rt = demo(|_| {});
+    assert!(
+        rt.find_by_role("button", "Provider and effort: claude-haiku-4.5 · High")
+            .is_ok()
+    );
     rt.click(composer::PROVIDER_TRIGGER);
     rt.frame(FRAME);
     assert!(shown(&rt, composer::PROVIDER_MENU));
+    rt.click("composer-model-claude-sonnet-4.6");
+    rt.frame(FRAME);
+    assert!(
+        rt.find_by_role("button", "Provider and effort: claude-sonnet-4.6 · High")
+            .is_ok()
+    );
     rt.click("composer-provider-google");
     rt.frame(FRAME);
     assert_eq!(rt.state.client.state().settings.chief.provider, "google");
+    assert!(
+        rt.find_by_role("button", "Provider and effort: gemini-3-flash · High")
+            .is_ok()
+    );
     rt.click("composer-effort-low");
     rt.frame(FRAME);
     assert_eq!(rt.state.client.state().settings.chief.effort, "low");
+    assert!(
+        rt.find_by_role("button", "Provider and effort: gemini-3-flash · Low")
+            .is_ok()
+    );
 }
 #[test]
 fn a_route_chip_opens_its_agent() {

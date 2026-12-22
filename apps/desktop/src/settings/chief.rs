@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use mh_protocol::settings::{Chief, Command, ProviderConfig};
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Phase, Shadow, Side, TextEdit, Tx, col, el,
-    row,
+    icon, row,
 };
 
 use super::drafts::{self, Field};
@@ -186,12 +186,17 @@ fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
             el().absolute((STAGE_W - ORBIT) / 2.0, 18.0)
                 .child(orbit(s, t, chief, &hex)),
         );
-    let provider_label = provider_name(s, &chief.provider);
+    let provider_id = if chief.provider.is_empty() {
+        "anthropic"
+    } else {
+        chief.provider.as_str()
+    };
+    let model_label = active_model_label(s, provider_id);
     let meta = if chief.effort.is_empty() {
-        provider_label
+        model_label
     } else {
         format!(
-            "{provider_label} · {}",
+            "{model_label} · {}",
             ui::effort_label(t.lang, &chief.effort)
         )
     };
@@ -210,6 +215,11 @@ fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
                 .gap(5.0)
                 .child(line(name, body_2_medium(), t.board.text_primary))
                 .child(line("·", body_2_regular(), t.board.text_tertiary).a11y_hidden())
+                .child(
+                    icon(ui::provider_logo(provider_id), 13.0)
+                        .color(t.provider(provider_id))
+                        .a11y_hidden(),
+                )
                 .child(line(meta, body_2_regular(), t.board.text_secondary)),
         )
 }
@@ -692,6 +702,32 @@ fn provider_name(s: &AppState, id: &str) -> String {
         "fireworks" => "Fireworks".into(),
         other => other.to_owned(),
     }
+}
+
+fn active_model_label(s: &AppState, id: &str) -> String {
+    let state = s.client.state();
+    if let Some(model) = state
+        .settings
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.default_model.trim())
+        .filter(|m| !m.is_empty())
+    {
+        return model.to_owned();
+    }
+    if let Some(model) = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.models.first())
+        .map(|m| m.trim())
+        .filter(|m| !m.is_empty())
+    {
+        return model.to_owned();
+    }
+    provider_name(s, id)
 }
 
 fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {

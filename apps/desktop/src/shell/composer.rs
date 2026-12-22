@@ -216,6 +216,32 @@ fn provider_name(s: &AppState, id: &str) -> String {
     }
 }
 
+fn active_model_label(s: &AppState, id: &str) -> String {
+    let state = s.client.state();
+    if let Some(model) = state
+        .settings
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.default_model.trim())
+        .filter(|m| !m.is_empty())
+    {
+        return model.to_owned();
+    }
+    if let Some(model) = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.models.first())
+        .map(|m| m.trim())
+        .filter(|m| !m.is_empty())
+    {
+        return model.to_owned();
+    }
+    provider_name(s, id)
+}
+
 fn provider_trigger(s: &AppState, t: &Tokens) -> El {
     let b = t.board;
     let chief = &s.client.state().settings.chief;
@@ -224,11 +250,12 @@ fn provider_trigger(s: &AppState, t: &Tokens) -> El {
     } else {
         chief.provider.as_str()
     };
-    let name = provider_name(s, provider_id);
+    let provider = provider_name(s, provider_id);
+    let model = active_model_label(s, provider_id);
     let label_text = if chief.effort.is_empty() {
-        name.clone()
+        model
     } else {
-        format!("{name} · {}", ui::effort_label(t.lang, &chief.effort))
+        format!("{model} · {}", ui::effort_label(t.lang, &chief.effort))
     };
     let open = s.shell.provider_open;
     let mut trigger = row()
@@ -238,10 +265,14 @@ fn provider_trigger(s: &AppState, t: &Tokens) -> El {
             "{}: {label_text}",
             texts::PROVIDER_AND_EFFORT.get(t.lang)
         ))
-        .help(texts::PROVIDER_AND_EFFORT.get(t.lang))
+        .help(format!(
+            "{provider} · {}",
+            texts::PROVIDER_AND_EFFORT.get(t.lang)
+        ))
         .has_popup(HasPopup::Menu)
         .expanded(open)
         .h(32.0)
+        .max_w(300.0)
         .pl(8.0)
         .pr(6.0)
         .gap(5.0)
