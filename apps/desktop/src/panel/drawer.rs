@@ -1,5 +1,7 @@
+use std::iter;
+
 use mh_i18n::{Text, Units, ago};
-use mh_protocol::agents::{Agent, Gate, Inspector, PullRequest, Shot, VisualEvidence};
+use mh_protocol::agents::{Agent, Gate, Inspector, PullRequest, Shot, Status, VisualEvidence};
 use rune::{
     Color, Cx, El, ScrollSpec, Span, SpanBox, SpanStyle, Tx, col, el, icon, rich, row, text,
 };
@@ -39,7 +41,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let requesting = matches!(s.nav.drawer, Some(Drawer::RequestChanges(_)));
     let now = time::ticking_now(s, cx, [agent]);
     let (body, foot) = match agent.inspector.as_ref() {
-        Some(Inspector::Pr(pr)) => pr_inspector(&t, s, pr, now),
+        Some(Inspector::Pr(pr)) => pr_inspector(&t, s, agent, pr, now),
         Some(Inspector::Visual(evidence)) => visual_inspector(&t, s, agent, evidence),
         Some(Inspector::Gate(gate)) => gate_inspector(&t, s, agent, gate, now),
         Some(Inspector::Task { note }) => task_inspector(&t, s, agent, note, now),
@@ -112,7 +114,51 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         )
 }
 
-fn foot(t: &Tokens, note: String, actions: impl IntoIterator<Item = El>) -> El {
+pub fn has_review(agent: &Agent) -> bool {
+    !matches!(agent.inspector, None | Some(Inspector::Task { .. }))
+}
+
+pub fn takes_messages(agent: &Agent) -> bool {
+    let works = matches!(agent.status, Status::Planning | Status::Running);
+    has_review(agent) || !works && agent.parent.is_none()
+}
+
+fn answer(t: &Tokens, agent: &Agent) -> Option<El> {
+    (!agent.answer.is_empty()).then(|| {
+        col()
+            .key("drawer-answer")
+            .mt(18.0)
+            .mb(7.0)
+            .gap(6.0)
+            .child(eyebrow(t, texts::LAST_ANSWER.get(t.lang)))
+            .child(ui::markdown(t, &agent.answer, false))
+    })
+}
+
+fn approved(t: &Tokens, agent: &Agent) -> Option<El> {
+    agent.approved.then(|| {
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                icon(&icons::CHECK_CIRCLE, 16.0)
+                    .color(t.green)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(texts::APPROVED.get(t.lang))
+                    .font(sans(12.0, 600.0, 17.4, -0.005))
+                    .color(t.green),
+            )
+    })
+}
+
+fn foot(
+    t: &Tokens,
+    decision: Option<El>,
+    note: String,
+    actions: impl IntoIterator<Item = El>,
+) -> El {
     row()
         .h(62.0)
         .px(28.0)
@@ -122,11 +168,19 @@ fn foot(t: &Tokens, note: String, actions: impl IntoIterator<Item = El>) -> El {
         .fill(t.drawer)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
         .child(
-            text(note)
-                .font(sans(11.0, 400.0, 16.0, 0.0))
-                .color(t.muted)
+            row()
                 .shrink()
-                .truncate(),
+                .min_w(0.0)
+                .gap(10.0)
+                .center_y()
+                .children(decision)
+                .child(
+                    text(note)
+                        .font(sans(11.0, 400.0, 16.0, 0.0))
+                        .color(t.muted)
+                        .shrink()
+                        .truncate(),
+                ),
         )
         .child(row().gap(8.0).children(actions))
 }
@@ -149,7 +203,12 @@ fn close_button(t: &Tokens) -> El {
 
 fn request_button(t: &Tokens, agent: &Agent) -> El {
     let (id, gate) = (agent.id.clone(), agent.gate_id());
-    foot_button(t, REQUEST_KEY, texts::REQUEST, ButtonKind::Secondary)
+    let label = if has_review(agent) {
+        texts::REQUEST
+    } else {
+        texts::REPLY
+    };
+    foot_button(t, REQUEST_KEY, label, ButtonKind::Secondary)
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             actions::request_changes(s, id.clone(), gate.clone(), tx);
@@ -242,7 +301,7 @@ fn check_tone(t: &Tokens, passed: u32, total: u32) -> Color {
     }
 }
 
-fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El) {
+fn pr_inspector(t: &Tokens, s: &AppState, agent: &Agent, pr: &PullRequest, now: i64) -> (El, El) {
     let meta = row()
         .mt(7.0)
         .h(18.0)
@@ -288,6 +347,7 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
                 .child(diff::stat(t, pr.additions, pr.deletions, 12.0, 8.0).pt(13.0)),
         )
         .child(meta)
+        .children(answer(t, agent))
         .child(
             col()
                 .mt(14.0)
@@ -314,8 +374,9 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
         body,
         foot(
             t,
-            texts::branch_updated(t.lang, &updated),
-            [close_button(t), open],
+            approved(t, agent),
+            review_note(s, agent, texts::branch_updated(t.lang, &updated)),
+            [close_button(t), request_button(t, agent), open],
         ),
     )
 }
@@ -381,6 +442,7 @@ fn visual_inspector(
         .child(head)
         .child(title(t, &evidence.title))
         .child(summary(t, &evidence.summary))
+        .children(answer(t, agent))
         .child(shots);
     let notes = evidence.notes.join(" · ");
     if evidence.checks_total > 0 {
@@ -425,11 +487,10 @@ fn visual_inspector(
         body,
         foot(
             t,
+            approved(t, agent),
             review_note(s, agent, note),
-            [
-                request_button(t, agent),
-                approve_button(t, agent, approve, done),
-            ],
+            iter::once(request_button(t, agent))
+                .chain((!agent.approved).then(|| approve_button(t, agent, approve, done))),
         ),
     )
 }
@@ -576,6 +637,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
         .child(title(t, &gate.title))
         .child(summary(t, &gate.summary))
         .child(meta)
+        .children(answer(t, agent))
         .child(
             col()
                 .mt(12.0)
@@ -598,6 +660,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
         body,
         foot(
             t,
+            None,
             review_note(s, agent, texts::GATE_NOTE.get(t.lang).into()),
             [
                 request_button(t, agent),
@@ -608,6 +671,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
 }
 
 fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, now: i64) -> (El, El) {
+    let is_repeated = agent.answer.starts_with(note.trim_end_matches("..."));
     let value = |content: String| {
         text(content)
             .font(mono(10.5, 400.0, 16.0, -0.02))
@@ -654,10 +718,17 @@ fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, now: i64)
                 .child(eyebrow(t, &agent.folder)),
         )
         .child(title(t, &agent.task))
-        .child(summary(t, note))
+        .children((!is_repeated).then(|| summary(t, note)))
+        .children(answer(t, agent))
         .child(col().mt(18.0).children(facts));
+    let reply = takes_messages(agent).then(|| request_button(t, agent));
     (
         body,
-        foot(t, texts::TASK_NOTE.get(t.lang).into(), [close_button(t)]),
+        foot(
+            t,
+            None,
+            review_note(s, agent, texts::TASK_NOTE.get(t.lang).into()),
+            iter::once(close_button(t)).chain(reply),
+        ),
     )
 }

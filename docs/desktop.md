@@ -61,7 +61,8 @@ itself with `pin` relative to the window.
   While the client configuration cannot be read there is no data folder, and nothing is saved.
 - A recorded change request follows the rule of the note, in its own file `request-voices.json`, mode
   0600, so that typing does not write megabytes. It gets there when the recording ends, and it goes away
-  when the daemon confirms it, the owner deletes it, or its gate or its agent no longer exists. A refused
+  when the daemon confirms it, the owner deletes it, or its gate or its agent no longer exists. A reply
+  to an agent with nothing to review has no gate, so it stays when that agent opens one. A refused
   one stays with its reason. Leaving the composer, covering it with Settings, Journeys or an enlarged
   image, or closing the window stops the microphone and keeps what was said.
 - `panel::enlargeable` makes a capture open over the window with one image pixel per point. Evidence and

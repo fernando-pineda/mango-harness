@@ -1,3 +1,4 @@
+mod answer;
 mod confirm;
 mod enlarged;
 mod options;
