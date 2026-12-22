@@ -5,13 +5,15 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::acp::ProviderError;
-use crate::host::{Host, Options};
+use crate::host::{Host, Options, Pass};
 use crate::rules::Permissions;
 use crate::session::{Session, Setup, Step, Wish, scratch, text_blocks};
+use crate::unique;
 
 pub struct OneShots(Arc<Host>);
 
 pub struct OneShot {
+    _pass: Pass,
     session: Session,
     host: Arc<Host>,
 }
@@ -45,8 +47,9 @@ impl OneShots {
         let host = &self.0;
         let cwd = scratch(&host.ctx.data_dir, "scratch")
             .map_err(|error| ProviderError::Setup(error.to_string()))?;
+        let pass = host.pass(&unique("oneshot"))?;
         let session = Session::open(Setup {
-            launch: host.launch(provider, "", cwd, Permissions::Deny).await?,
+            launch: host.launch(provider, &pass, cwd, Permissions::Deny).await?,
             system: "",
             model,
             servers: Vec::new(),
@@ -55,6 +58,7 @@ impl OneShots {
         })
         .await?;
         Ok(OneShot {
+            _pass: pass,
             session,
             host: host.clone(),
         })

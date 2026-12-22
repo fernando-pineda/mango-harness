@@ -8,11 +8,12 @@ use mh_protocol::agents::{
 use mh_protocol::learning::Store;
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
-use crate::args::{EvidenceArgs, GateArgs, Verb};
+use crate::args::{EvidenceArgs, GateArgs, JourneyVerb, Verb};
 
 #[derive(Debug, PartialEq)]
 pub enum Plan {
     Print(String),
+    Publish { id: String, file: PathBuf },
     Send { command: AnyCommand, done: String },
     Dispatch { command: AnyCommand, task: String },
 }
@@ -45,6 +46,7 @@ pub fn plan(
     Ok(match verb {
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status => Plan::Print(status(state, now)),
+        Verb::Journey(JourneyVerb::Publish { id, file }) => Plan::Publish { id, file },
         Verb::Memorias { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
         Verb::Wiki { folder } => Plan::Print(entries(state, &folder, Store::Wiki)?),
         Verb::Dispatch {

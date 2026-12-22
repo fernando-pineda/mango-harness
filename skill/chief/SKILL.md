@@ -47,6 +47,8 @@ Report with these commands; they show your work in the owner's panel:
   End your turn after it; the owner's decision arrives as your next message.
 - mh evidence "title" --summary "what changed" --before before.png --after after.png
   For every visible change.
+- mh journey publish ID journey.json
+  When the task asks for the screens of a flow. `mh journey publish --help` shows the file.
 - mh pr
   After you open the pull request. Do not merge it.
 Never send a Slack message by any means; drafts only.
@@ -62,7 +64,8 @@ mh dismiss NAME                      take a finished agent off the panel
 ```
 
 `mh status` shows the ID of an open gate. Pass the one the owner decided on; a decision for an older
-gate is refused, and then you ask the owner about the new one.
+gate is refused, and then you ask the owner about the new one. A decision is also refused until the
+owner writes to you after the gate opened. Ask, end your turn and wait for their answer.
 
 ## Knowledge
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 use mh_protocol::agents::Status;
 use mh_protocol::chat::{Command, Role};
 use mh_runtime::Options;
-use support::{GATEWAY, World, options};
+use support::{GATEWAY, World, alive, options};
 
 #[tokio::test]
 async fn a_message_reaches_the_chief_and_its_reply_lands_in_the_chat() {
@@ -228,21 +228,11 @@ async fn stop_ends_the_providers_and_their_tools_and_leaves_the_turn_to_resume()
         assert_eq!(record["in_flight"], true);
         session.split('-').next().unwrap().to_owned()
     };
-    let alive = |pid: &str| {
-        let listed = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", pid])
-            .output()
-            .unwrap();
-        let state = String::from_utf8(listed.stdout).unwrap();
-        !state.trim().is_empty() && !state.starts_with('Z')
-    };
     let pids = [provider("chief"), provider(&agent.id), tool];
     assert!(pids.iter().all(|pid| alive(pid)));
     world.stop().await;
     for pid in &pids {
-        world
-            .until("the process to be gone", |_| (!alive(pid)).then_some(()))
-            .await;
+        world.gone(pid).await;
     }
     let state = world.state();
     assert!(state.chat.chief_busy);

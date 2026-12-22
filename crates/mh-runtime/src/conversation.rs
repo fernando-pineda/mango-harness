@@ -7,7 +7,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::acp::ProviderError;
 use crate::context::{self, Line, Speaker};
-use crate::host::Host;
+use crate::host::{Host, Pass};
 use crate::rules::Permissions;
 use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
 use crate::thread::Thread;
@@ -24,7 +24,11 @@ pub(crate) struct Need {
 }
 
 pub(crate) enum Input {
-    Say { id: String, text: String },
+    Say {
+        id: String,
+        speaker: Speaker,
+        text: String,
+    },
     Continue,
 }
 
@@ -34,6 +38,7 @@ pub(crate) struct Turn {
 }
 
 struct Live {
+    _pass: Pass,
     session: Session,
     need: Need,
 }
@@ -95,12 +100,8 @@ impl Conversation {
         stop: &mut watch::Receiver<u64>,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
-        if let Input::Say { id, text } = input {
-            let line = Line {
-                id,
-                speaker: Speaker::Owner,
-                text,
-            };
+        if let Input::Say { id, speaker, text } = input {
+            let line = Line { id, speaker, text };
             self.thread.push(line).map_err(stored)?;
         }
         self.thread.record.in_flight = true;
@@ -128,7 +129,7 @@ impl Conversation {
         .then_some(need.system.as_str());
         let count = self.thread.lines.len();
         let (said, end) = match self.thread.lines.last() {
-            Some(line) if delivered < count && line.speaker == Speaker::Owner => {
+            Some(line) if delivered < count && line.speaker.instructs() => {
                 (line.text.as_str(), count - 1)
             }
             _ => (CONTINUE, count),
@@ -218,6 +219,7 @@ impl Conversation {
             return Ok(());
         }
         self.live = None;
+        let pass = self.host.pass(&self.key)?;
         let record = &self.thread.record;
         let resume = record
             .session
@@ -226,16 +228,11 @@ impl Conversation {
         let setup = Setup {
             launch: self
                 .host
-                .launch(
-                    &need.provider,
-                    &self.key,
-                    need.cwd.clone(),
-                    Permissions::Allow,
-                )
+                .launch(&need.provider, &pass, need.cwd.clone(), Permissions::Allow)
                 .await?,
             system: &need.system,
             model: Wish::Model(&need.model),
-            servers: self.host.servers(&self.key).await,
+            servers: self.host.servers(&pass).await,
             resume: resume.as_deref(),
             limit: self.host.options.open_timeout,
         };
@@ -249,6 +246,7 @@ impl Conversation {
         record.system = Some(need.system.clone());
         self.thread.save().map_err(stored)?;
         self.live = Some(Live {
+            _pass: pass,
             session,
             need: need.clone(),
         });
@@ -296,13 +294,23 @@ impl Conversation {
         let stop = self.idle_since + self.host.options.idle_stop;
         let compact = self.idle_since + self.host.options.compact_after;
         if stop < compact {
-            sleep_until(stop).await;
+            self.wait(stop).await;
             self.live = None;
         }
-        sleep_until(compact).await;
+        self.wait(compact).await;
         self.compact_idle();
-        sleep_until(stop).await;
+        self.wait(stop).await;
         self.live = None;
         std::future::pending().await
+    }
+
+    async fn wait(&mut self, until: Instant) {
+        if let Some(live) = &self.live {
+            tokio::select! {
+                () = sleep_until(until) => return,
+                () = live.session.closed() => self.live = None,
+            }
+        }
+        sleep_until(until).await;
     }
 }

@@ -119,6 +119,8 @@ The gateway applies the same policy to every connector behind it.
 ## Chief
 
 - `#folder` picks the project. `@` is never used.
+- Only the owner writes in the chat. The daemon refuses a chat command from any session, the Chief's
+  included.
 - The Chief dispatches by running `mh dispatch`. The runtime adds the new agent's id to `routed` of
   the reply being written.
 - Edit and regenerate rewind the conversation to that message and start a new provider session with
@@ -139,6 +141,7 @@ in `mh-protocol`, the list every client draws. Subagents of the provider show ne
 |---|---|
 | `OpenGate` | Status `gate`, with the real diff of the given paths. Paths without changes are refused |
 | `ApproveGate`, `RequestChanges` | Sent to the agent as its next message |
+| `RequestChangesAudio` | The same with a voice note, sent as its transcript. The command is answered after the transcript, within 2 minutes. On a failure the gate stays open |
 | `AttachPr` | Reads the branch's pull request with `gh pr view`, again every minute while checks run |
 | `AttachEvidence` | Copies PNG, JPEG or WebP files |
 | `Stop` | Cancels the turn and drops what was waiting. A later note starts it again |
@@ -147,6 +150,10 @@ in `mh-protocol`, the list every client draws. Subagents of the provider show ne
 A decision must carry the id of the open gate. Another id, or none while a gate is open, is refused.
 `gate: null` is valid only for a pull request or evidence. A decision is saved before it is answered,
 so it survives a restart. In `mh`, a deployed agent cannot approve, request changes, stop or dismiss.
+
+The Chief's decision counts only when the owner has written in the chat, or edited a message, after the
+gate opened. For a pull request or evidence, after the agent finished. The daemon does not judge what
+the owner wrote.
 
 Diffs start where the branch left its target, so a rebase does not show other people's changes.
 
@@ -197,11 +204,35 @@ mh evidence "title" --after FILE [--before FILE] [--summary S] [--note N]...
 mh approve NAME [--gate ID]
 mh changes NAME "note" [--gate ID]
 mh stop NAME | dismiss NAME
+mh journey publish ID FILE
 mh memorias '#folder' | wiki '#folder'
 ```
 
-It reads the URL and token like any other client (`docs/daemon.md`). `MH_AGENT`, set in each
-session, tells the daemon who is calling.
+`mh journey publish` sends a `journey.json` and its captures (`docs/journeys.md`). A refusal of the
+daemon is printed as it comes.
+
+It reads the URL and token like any other client (`docs/daemon.md`).
+
+## Identity
+
+Each provider session starts with its own token in `MANGO_HARNESS_TOKEN`, from
+`Hub::issue_agent_token`, and with the daemon's address in `MANGO_HARNESS_URL`. The id is `chief`, the
+agent's own, or a new `oneshot-…` for a review or a transcription. The same token goes in the header
+of its browser tools. The connectors gateway takes no token from a session. The daemon knows who is
+calling from the token; `MH_AGENT` only tells `mh` its own id.
+
+The token is revoked when the session ends: stopped, dismissed, failed, compacted, idle or closed by
+its CLI. The next session gets another one.
+
+No provider process receives the owner's token. The runtime never hands it over and takes it out of
+the environment it passes on. A process of the same user can still read the owner's token file, so
+this names who acts and is not a wall against a hostile process.
+
+The address comes from `client.toml` or `MANGO_HARNESS_URL` of the daemon's own process, and is
+`http://127.0.0.1:4870` by default. A daemon that listens somewhere else needs one of them.
+
+What an agent gets from the Chief, or from the agent that dispatched it, is kept as `lead` in its
+transcript and never as the owner's words.
 
 ## Data
 
@@ -219,5 +250,6 @@ Under the daemon's data directory:
 
 `cargo test -p mh-runtime -p mh-curator -p mh-cli`. The integration tests drive a small fake provider
 (`crates/mh-runtime/tests/support/fake_agent.rs`) over the same protocol as the real CLIs, and use no
-account or network. It plays each CLI by its program name and refuses to open a session without the
-Slack rules of that CLI.
+account or network. It plays each CLI by its program name, refuses to open a session without the
+Slack rules of that CLI, and stops if it receives the owner's token. `crates/mh-cli/tests/journey.rs`
+goes from the chat to an approval on the phone with a real daemon and the real `mh`.

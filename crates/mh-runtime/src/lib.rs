@@ -18,7 +18,7 @@ mod usage;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mh_core::{BoxFuture, Ctx, Domain, DomainError};
+use mh_core::{BoxFuture, Ctx, Domain, DomainError, Sender};
 use mh_protocol::{UnixMs, providers as providers_protocol};
 
 pub use acp::ProviderError;
@@ -63,7 +63,15 @@ impl Domain for Chat {
     type Command = mh_protocol::chat::Command;
 
     fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(async move { self.0.chat(command) })
+        self.handle_from(Sender::Owner, command)
+    }
+
+    fn handle_from(
+        &self,
+        sender: Sender,
+        command: Self::Command,
+    ) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async move { self.0.chat(&sender, command) })
     }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
@@ -79,7 +87,15 @@ impl Domain for Agents {
     type Command = mh_protocol::agents::Command;
 
     fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(self.0.clone().agents(command))
+        self.handle_from(Sender::Owner, command)
+    }
+
+    fn handle_from(
+        &self,
+        sender: Sender,
+        command: Self::Command,
+    ) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(self.0.clone().agents(sender, command))
     }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {

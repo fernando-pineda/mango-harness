@@ -250,6 +250,13 @@ pub enum Command {
         gate: Option<String>,
         note: String,
     },
+    RequestChangesAudio {
+        agent: AgentId,
+        #[serde(default)]
+        gate: Option<String>,
+        mime: String,
+        data_b64: String,
+    },
     Stop {
         agent: AgentId,
     },

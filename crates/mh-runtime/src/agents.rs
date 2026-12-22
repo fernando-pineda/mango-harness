@@ -6,7 +6,7 @@ use axum::extract::{Path as UrlPath, State as Shared};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use mh_core::DomainError;
+use mh_core::{DomainError, Sender};
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
     AGENT_SHAPES, Agent, AgentAvatar, Command, Event, Gate, Inspector, PullRequest, Shot, ShotFile,
@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 use crate::acp::ProviderError;
-use crate::context::{agent_system, collapse, truncate};
+use crate::chief::Voice;
+use crate::context::{Speaker, agent_system, collapse, truncate};
 use crate::conversation::{Conversation, Input, Need, Turn};
 use crate::host::expand_home;
 use crate::session::{End, Step, SubagentState};
@@ -44,13 +45,16 @@ struct Handle {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Note {
     id: String,
+    #[serde(default)]
+    speaker: Speaker,
     text: String,
 }
 
 impl Note {
-    fn new(text: String) -> Self {
+    fn new(sender: &Sender, text: String) -> Self {
         Self {
             id: unique("n"),
+            speaker: sender.into(),
             text,
         }
     }
@@ -259,17 +263,24 @@ impl Runtime {
         });
     }
 
-    pub(crate) async fn agents(self: Arc<Self>, command: Command) -> Result<(), DomainError> {
+    pub(crate) async fn agents(
+        self: Arc<Self>,
+        sender: Sender,
+        command: Command,
+    ) -> Result<(), DomainError> {
         match command {
             Command::Dispatch {
                 project,
                 task,
                 provider,
                 parent,
-            } => self.dispatch(&project, task, provider, parent).await,
+            } => {
+                let task = Note::new(&sender, task);
+                self.dispatch(&project, task, provider, parent).await
+            }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
-                self.decide(&handle, gate.as_deref(), |subject| {
+                self.decide(&handle, &sender, gate.as_deref(), |subject| {
                     format!("Aprobado: {subject}. Puedes continuar.")
                 })
             }
@@ -278,7 +289,19 @@ impl Runtime {
                     return Err(DomainError::Invalid("la nota está vacía".to_owned()));
                 }
                 let handle = self.handle(&agent)?;
-                self.decide(&handle, gate.as_deref(), |_| note)
+                self.decide(&handle, &sender, gate.as_deref(), |_| note)
+            }
+            Command::RequestChangesAudio {
+                agent,
+                gate,
+                mime,
+                data_b64,
+            } => {
+                let voice = Voice::new(mime, data_b64)?;
+                let handle = self.handle(&agent)?;
+                self.reviewed(&lock(&handle.desk), &sender, gate.as_deref())?;
+                let note = self.listen(voice).await?;
+                self.decide(&handle, &sender, gate.as_deref(), |_| note)
             }
             Command::Stop { agent } => {
                 let handle = self.handle(&agent)?;
@@ -376,13 +399,13 @@ impl Runtime {
     async fn dispatch(
         self: &Arc<Self>,
         folder: &str,
-        task: String,
+        task: Note,
         provider: Option<String>,
         parent: Option<AgentId>,
     ) -> Result<(), DomainError> {
         let settings = self.host.settings();
         let project = routing::resolve(&settings.projects, folder)?;
-        if task.trim().is_empty() {
+        if task.text.trim().is_empty() {
             return Err(DomainError::Invalid("la tarea está vacía".to_owned()));
         }
         let provider = provider
@@ -402,7 +425,7 @@ impl Runtime {
             Papers {
                 repo: expand_home(&project.path),
                 model: model.clone(),
-                pending: vec![Note::new(task.clone())],
+                pending: vec![task.clone()],
                 ..Papers::default()
             },
             |name, avatar| Agent {
@@ -411,7 +434,7 @@ impl Runtime {
                 folder: project.id.clone(),
                 provider,
                 model: (!model.is_empty()).then_some(model),
-                task: title(&task),
+                task: title(&task.text),
                 status: Status::Planning,
                 started_at: now_ms(),
                 finished_at: None,
@@ -511,13 +534,12 @@ impl Runtime {
         Ok(self.hire(live, self.desk(agent, papers), conversation, resumed))
     }
 
-    fn decide(
+    fn reviewed(
         &self,
-        handle: &Handle,
+        desk: &Desk,
+        sender: &Sender,
         seen: Option<&str>,
-        note: impl FnOnce(&str) -> String,
-    ) -> Result<(), DomainError> {
-        let mut desk = lock(&handle.desk);
+    ) -> Result<String, DomainError> {
         if desk.dismissed {
             return Err(DomainError::NotFound(format!(
                 "el agente {}",
@@ -528,8 +550,29 @@ impl Runtime {
         let subject = under_review(&desk.papers).ok_or_else(|| {
             DomainError::Invalid(format!("{} no tiene nada por revisar", desk.agent.name))
         })?;
+        let asked = match &desk.papers.gate {
+            Some(gate) => Some(gate.requested_at),
+            None => desk.agent.finished_at,
+        };
+        if *sender != Sender::Owner && !asked.is_some_and(|at| self.owner_spoke_since(at)) {
+            return Err(DomainError::Invalid(format!(
+                "the owner has not written since \"{subject}\" was ready for review; ask them and wait for their answer"
+            )));
+        }
+        Ok(subject)
+    }
+
+    fn decide(
+        &self,
+        handle: &Handle,
+        sender: &Sender,
+        seen: Option<&str>,
+        note: impl FnOnce(&str) -> String,
+    ) -> Result<(), DomainError> {
+        let mut desk = lock(&handle.desk);
+        let subject = self.reviewed(&desk, sender, seen)?;
         let before = (desk.agent.clone(), desk.papers.clone());
-        desk.papers.pending.push(Note::new(note(&subject)));
+        desk.papers.pending.push(Note::new(sender, note(&subject)));
         desk.papers.gate = None;
         desk.papers.said.clear();
         desk.agent.status = Status::Running;
@@ -730,7 +773,7 @@ impl Worker {
             return Some(Next::Turn(Input::Continue));
         }
         Some(match desk.papers.pending.first().cloned() {
-            Some(Note { id, text }) => Next::Turn(Input::Say { id, text }),
+            Some(Note { id, speaker, text }) => Next::Turn(Input::Say { id, speaker, text }),
             None => Next::Rest {
                 checks: desk.papers.checks_pending,
             },

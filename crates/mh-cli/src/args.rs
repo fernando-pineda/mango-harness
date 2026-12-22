@@ -62,11 +62,46 @@ pub enum Verb {
     Stop { agent: String },
     /// Quita del panel un agente terminado
     Dismiss { agent: String },
+    /// Publish screen captures for the owner to review
+    #[command(subcommand)]
+    Journey(JourneyVerb),
     /// Lee las memorias de una carpeta
     Memorias { folder: String },
     /// Lee la wiki de una carpeta
     Wiki { folder: String },
 }
+
+#[derive(Debug, Subcommand)]
+pub enum JourneyVerb {
+    /// Create a journey, or a new version of the one with that id
+    #[command(after_long_help = JOURNEY_FILE)]
+    Publish {
+        /// Lowercase letters, digits and hyphens, for example kinal-onboarding
+        id: String,
+        /// The journey.json file; its captures are relative to its folder
+        file: PathBuf,
+    },
+}
+
+const JOURNEY_FILE: &str = r#"The file lists the screens in order and the PNG captures of each one:
+
+{
+  "title": "Onboarding web",
+  "platform": "desktop-web",
+  "nodes": [
+    { "id": "account", "title": "Account", "subtitle": "Step 1", "screen": "account" },
+    { "id": "team", "title": "Team", "screen": "team" }
+  ],
+  "branches": [{ "nodes": [{ "id": "error", "title": "Wrong email", "screen": "error" }] }],
+  "screens": {
+    "account": { "dark": "shots/account-dark.png", "light": "shots/account-light.png" },
+    "team": { "dark": "shots/team.png" },
+    "error": { "dark": "shots/error.png" }
+  }
+}
+
+platform is desktop-web or mobile. Each screen needs a dark or a light capture. status is optional:
+published, review or changes. Only the owner approves a journey."#;
 
 #[derive(Debug, Args)]
 pub struct GateArgs {
