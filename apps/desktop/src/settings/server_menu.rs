@@ -1,14 +1,14 @@
 use mh_i18n::Text;
 use mh_protocol::connectors::Server;
-use rune::{Align, El, HasPopup, Side, Tx, row, text};
+use rune::{Align, El, HasPopup, Side, Tx, text};
 
-use super::parts::help;
+use super::parts::{confirmation as confirm, secondary};
 use super::{servers, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, MENU_GAP, POPOVER_GAP, POPOVERS, attach, body_medium,
-    dismissable, icon_button, icons, menu, menu_item, popover,
+    MENU_GAP, POPOVER_GAP, POPOVERS, attach, body_medium, dismissable, icon_button, icons, menu,
+    menu_item,
 };
 
 const CHANGE: &str = "server-change";
@@ -112,28 +112,16 @@ fn confirmation(t: &Tokens, server: &Server) -> El {
         texts::STAYS_WITH_DETAILS
     };
     let disconnected = server.clone();
-    let cancel = Button::new(CANCEL, texts::CANCEL.get(t.lang))
-        .kind(ButtonKind::Secondary)
-        .size(ButtonSize::Small)
-        .build(t)
-        .on_press(close);
-    let disconnect = Button::new("disconnect-confirm", texts::DISCONNECT.get(t.lang))
-        .kind(ButtonKind::Danger)
-        .size(ButtonSize::Small)
-        .build(t)
-        .on_press(move |s: &mut AppState| {
+    confirm(
+        t,
+        "server-disconnects",
+        title,
+        outcome.get(t.lang).into(),
+        secondary(t, CANCEL, texts::CANCEL.get(t.lang)).on_press(close),
+        ("disconnect-confirm", texts::DISCONNECT),
+        move |s, _| {
             s.settings.acting = None;
             servers::disconnect(s, &disconnected);
-        });
-    popover(t, "server-disconnects", title.clone())
-        .role("alertdialog")
-        .w(320.0)
-        .child(
-            text(title)
-                .font(body_medium())
-                .color(t.board.text_primary)
-                .wrap(),
-        )
-        .child(help(outcome.get(t.lang), t))
-        .child(row().gap(8.0).justify_end().child(cancel).child(disconnect))
+        },
+    )
 }

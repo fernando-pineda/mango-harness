@@ -1,14 +1,17 @@
 use std::collections::BTreeSet;
 
 use mh_i18n::{Lang, reset_note, used, window};
-use mh_protocol::settings::{Command, General, Theme};
-use rune::{Cx, El, row};
+use mh_protocol::providers::Provider;
+use mh_protocol::settings::{Command, General, ProviderConfig, Theme};
+use rune::{Cx, El, col, row};
 
-use super::parts::{head, item, list, page, value};
+use super::parts::{head, help, item, list, named_by_id, page, select, value};
 use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{DotTone, kbd, segment, segmented_control, status_dot};
+
+const MODEL_W: f32 = 210.0;
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
@@ -124,7 +127,12 @@ pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
                 texts::NO_DATA.get(t.lang).into(),
             ),
         };
-        item(t, &provider.id, Some(detail), value(t, used))
+        let used = value(t, used);
+        let control = match model(s, cx, t, provider) {
+            Some(model) => row().center_y().gap(16.0).child(used).child(model),
+            None => used,
+        };
+        item(t, &provider.id, Some(detail), control)
     });
     page(
         "settings-providers",
@@ -134,8 +142,46 @@ pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
             texts::PROVIDERS_ABOUT.get(t.lang),
             None,
         ),
-        list(t, rows),
+        col()
+            .gap(12.0)
+            .child(list(t, rows))
+            .child(help(texts::MODELS_ABOUT.get(t.lang), t)),
     )
+}
+
+fn model(s: &AppState, cx: &Cx<AppState>, t: &Tokens, provider: &Provider) -> Option<El> {
+    if provider.models.is_empty() {
+        return None;
+    }
+    let mut configs = s.client.state().settings.providers.iter();
+    let config = configs.find(|config| config.id == provider.id)?;
+    let chosen = &config.default_model;
+    let mut models = provider.models.clone();
+    if !chosen.is_empty() && !models.contains(chosen) {
+        models.push(chosen.clone());
+    }
+    let own = (String::new(), texts::OWN_MODEL.get(t.lang).into());
+    let config = config.clone();
+    let select = select(
+        s,
+        cx,
+        &format!("model-{}", provider.id),
+        &texts::model_of(t.lang, &provider.id),
+        chosen,
+        std::iter::once(own).chain(named_by_id(models)),
+        move |s, model| {
+            let default_model = model.into();
+            let config = config.clone();
+            drafts::send(
+                s,
+                Command::SetProvider(ProviderConfig {
+                    default_model,
+                    ..config
+                }),
+            );
+        },
+    );
+    Some(select.build(t).w(MODEL_W))
 }
 
 pub fn browser(s: &AppState, t: &Tokens) -> El {

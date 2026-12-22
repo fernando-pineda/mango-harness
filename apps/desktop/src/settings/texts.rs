@@ -113,6 +113,22 @@ pub const LEARNING_ABOUT: Text = Text::new(
 pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
 pub const MODEL: Text = Text::new("Model", "Modelo");
 
+pub fn model_of(lang: Lang, provider: &str) -> String {
+    match lang {
+        En => format!("Model of {provider}"),
+        Es => format!("Modelo de {provider}"),
+    }
+}
+
+pub fn uses_model(lang: Lang, model: &str) -> String {
+    match (lang, model) {
+        (En, "") => "It uses the provider's default model. Change it in Providers.".into(),
+        (En, _) => format!("It uses the model {model}. Change it in Providers."),
+        (Es, "") => "Usa el modelo por defecto del proveedor. Se cambia en Proveedores.".into(),
+        (Es, _) => format!("Usa el modelo {model}. Se cambia en Proveedores."),
+    }
+}
+
 pub fn expression(lang: Lang, name: &str) -> String {
     match lang {
         En => format!("{name} expression"),
@@ -152,6 +168,19 @@ pub const PROJECTS_ABOUT: Text = Text::new(
 );
 pub const ADD_PROJECT: Text = Text::new("+ Add project", "+ Añadir proyecto");
 pub const NEW_PROJECT: Text = Text::new("New project", "Nuevo proyecto");
+pub const FOLDER_ABOUT: Text = Text::new(
+    "The folder must exist on the computer where the daemon runs.",
+    "La carpeta debe existir en la computadora donde corre el daemon.",
+);
+pub const REMOVE_PROJECT: Text = Text::new("Remove project", "Quitar proyecto");
+pub const REMOVES_PROJECT: Text = Text::new(
+    "Its instructions are deleted here. The folder on disk is not touched.",
+    "Aquí se borran sus instrucciones. La carpeta en disco no se toca.",
+);
+pub const AGENTS_STAY: Text = Text::new(
+    "Its agents stay in the panel and can finish, without these instructions.",
+    "Sus agentes siguen en el panel y pueden terminar, ya sin estas instrucciones.",
+);
 pub const EDIT_PROJECT: Text = Text::new("Edit project", "Editar proyecto");
 pub const PROJECT_LIST: Text = Text::new("Registered projects", "Proyectos registrados");
 pub const FOLDERS: Text = Text::new("Registered folders", "Carpetas registradas");
@@ -163,11 +192,18 @@ pub const PROJECT_INSTRUCTIONS_ABOUT: Text = Text::new(
     "Texto plano · se aplica a todos los agentes del proyecto.",
 );
 pub const PROJECT_SAVE_ABOUT: Text = Text::new(
-    "Changes are saved straight to the project folder.",
-    "Los cambios se guardan directo en la carpeta del proyecto.",
+    "Saved in the daemon, not in the folder.",
+    "Se guarda en el daemon, no en la carpeta.",
 );
 pub const SAVE_INSTRUCTIONS: Text = Text::new("Save instructions", "Guardar instrucciones");
 pub const INSTRUCTIONS_SAVED: Text = Text::new("Instructions saved", "Instrucciones guardadas");
+
+pub fn removes(lang: Lang, project: &str) -> String {
+    match lang {
+        En => format!("Remove {project}?"),
+        Es => format!("¿Quitar {project}?"),
+    }
+}
 
 pub fn folders(lang: Lang, count: usize) -> String {
     match (lang, count) {
@@ -215,9 +251,14 @@ pub fn skill_note(lang: Lang, state: &str) -> String {
 }
 
 pub const PROVIDERS_ABOUT: Text = Text::new(
-    "Usage per provider in the current window.",
-    "Consumo por proveedor en la ventana actual.",
+    "Usage in the current window and model of each provider.",
+    "Consumo en la ventana actual y modelo de cada proveedor.",
 );
+pub const MODELS_ABOUT: Text = Text::new(
+    "The Chief and the agents use this model. An agent that is already working keeps the one it started with.",
+    "El Chief y los agentes usan este modelo. Un agente que ya trabaja sigue con el modelo con el que empezó.",
+);
+pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
 pub const NO_USAGE: Text = Text::new("No usage data", "Sin datos de consumo");
 pub const NO_DATA: Text = Text::new("No data", "Sin datos");
 

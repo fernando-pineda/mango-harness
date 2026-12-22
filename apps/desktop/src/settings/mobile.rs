@@ -36,7 +36,7 @@ fn toggle(s: &mut AppState, tx: &mut Tx) {
 }
 
 pub fn connect(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
-    let open = s.settings.open_popover == Some(TRIGGER);
+    let open = s.settings.open_popover.as_deref() == Some(TRIGGER);
     let mut trigger = Button::new(TRIGGER, texts::SHOW_CODE.get(t.lang))
         .kind(ButtonKind::Secondary)
         .size(ButtonSize::Small)

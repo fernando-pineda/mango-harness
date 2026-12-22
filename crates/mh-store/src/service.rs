@@ -1,4 +1,4 @@
-use mh_core::{BoxFuture, Ctx, Domain, DomainError};
+use mh_core::{BoxFuture, Ctx, Domain, DomainError, under_home};
 use mh_i18n::{Lang, Text};
 use mh_protocol::{Event, settings};
 
@@ -49,7 +49,13 @@ impl Service {
                 ensure(
                     project.path.starts_with('/') || project.path.starts_with("~/"),
                     texts::PROJECT_PATH,
-                )
+                )?;
+                let folder = under_home(&project.path);
+                let projects = self.ctx.hub.snapshot().settings.projects;
+                let is_saved = projects
+                    .iter()
+                    .any(|p| p.id == project.id && under_home(&p.path) == folder);
+                ensure(is_saved || folder.is_dir(), texts::NO_FOLDER)
             }
             Command::RemoveProject { id } => {
                 let projects = self.ctx.hub.snapshot().settings.projects;
@@ -123,7 +129,7 @@ mod tests {
         settings::Project {
             id: "kinal-web".into(),
             name: "Kinal web".into(),
-            path: "~/code/kinal/kinal-web".into(),
+            path: "~/".into(),
             instructions: "# Kinal web".into(),
         }
     }
@@ -151,6 +157,55 @@ mod tests {
         assert!(store.snapshot().settings.projects.is_empty());
         let error = service.handle(remove).await.unwrap_err();
         assert_eq!(error.to_string(), texts::NO_PROJECT.get(Lang::En));
+    }
+
+    #[tokio::test]
+    async fn a_project_needs_a_folder_that_exists() {
+        let (store, service) = service();
+        let home = tempfile::tempdir().unwrap();
+        let at = |path: &std::path::Path| settings::Project {
+            path: path.display().to_string(),
+            ..project()
+        };
+        let file = home.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for missing in [home.path().join("missing"), file] {
+            let add = Command::UpsertProject(at(&missing));
+            let error = service.handle(add).await.unwrap_err();
+            assert_eq!(error.to_string(), texts::NO_FOLDER.get(Lang::En));
+        }
+        assert!(store.snapshot().settings.projects.is_empty());
+        let add = Command::UpsertProject(at(home.path()));
+        service.handle(add).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_whose_folder_is_gone_can_still_be_edited() {
+        let (store, service) = service();
+        let old = settings::Project {
+            path: "~/mango-harness-test/gone".into(),
+            ..project()
+        };
+        store.emit(Event::Settings(settings::Event::ProjectUpserted(
+            old.clone(),
+        )));
+        let same = under_home(&old.path).display().to_string();
+        for path in [old.path.clone(), same] {
+            let edited = settings::Project {
+                name: format!("Now at {path}"),
+                path,
+                ..old.clone()
+            };
+            let edit = Command::UpsertProject(edited.clone());
+            service.handle(edit).await.unwrap();
+            assert_eq!(store.snapshot().settings.projects, vec![edited]);
+        }
+        let moved = Command::UpsertProject(settings::Project {
+            path: "~/mango-harness-test/gone-too".into(),
+            ..old
+        });
+        let error = service.handle(moved).await.unwrap_err();
+        assert_eq!(error.to_string(), texts::NO_FOLDER.get(Lang::En));
     }
 
     #[tokio::test]

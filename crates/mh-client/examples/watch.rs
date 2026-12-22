@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         client.send(Command::Settings(settings::Command::UpsertProject(
             settings::Project {
                 name: id.clone(),
-                path: format!("~/code/{id}"),
+                path: "~/".into(),
                 id,
                 ..settings::Project::default()
             },
