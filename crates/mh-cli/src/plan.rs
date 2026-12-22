@@ -347,7 +347,6 @@ mod tests {
                 shape: "bean".to_owned(),
                 color: "menta".to_owned(),
             },
-            browser_active: false,
             inspector: Some(Inspector::Gate(Gate {
                 id: "g-7".to_owned(),
                 title: "Políticas RLS".to_owned(),

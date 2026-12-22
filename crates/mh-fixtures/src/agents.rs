@@ -114,7 +114,6 @@ pub fn demo() -> State {
                 task: "Simplify onboarding flow".into(),
                 progress: Some(34),
                 output: "34%".into(),
-                browser_active: true,
                 inspector: note(
                     "Nico está simplificando el onboarding de Kinal web en su worktree.",
                 ),
@@ -144,7 +143,6 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
             shape: id.into(),
             color: color.into(),
         },
-        browser_active: false,
         inspector: None,
     }
 }

@@ -931,7 +931,6 @@ fn a_route_chip_opens_its_agent() {
                     shape: "brisa".into(),
                     color: String::new(),
                 },
-                browser_active: false,
                 inspector: None,
             }];
         });
