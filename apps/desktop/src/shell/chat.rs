@@ -198,7 +198,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
         Role::Owner => texts::your_message(t.lang, &content),
         Role::Chief => {
             let chief = &s.client.state().settings.chief.name;
-            texts::message_from(t.lang, chief, &content)
+            texts::message_from(t.lang, chief, &ui::plain(&content))
         }
     };
     let shown = s.shell.active_message.as_ref() == Some(&message.id)
@@ -222,15 +222,13 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             }
         }
         Role::Chief => {
-            item = item.items_start().child(chief_head(s, t, beside)).child(
-                text(message.text.clone())
-                    .font(sans(13.5, 400.0, 22.275, 0.001))
-                    .color(t.text)
-                    .max_w(632.0)
-                    .wrap()
-                    .wrap_anywhere()
-                    .selectable(true),
-            );
+            let chat = &s.client.state().chat;
+            let last = chat.messages.iter().rfind(|m| m.role == Role::Chief);
+            let writing = chat.chief_busy && last.is_some_and(|last| last.id == message.id);
+            item = item
+                .items_start()
+                .child(chief_head(s, t, beside))
+                .child(ui::markdown(t, &message.text, writing).max_w(632.0));
             item = item.children(failure(t, message));
             if shown {
                 item = item.child(actions(s, t, message));

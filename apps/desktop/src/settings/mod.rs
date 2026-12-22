@@ -22,6 +22,8 @@ mod servers;
 mod tests;
 mod texts;
 
+pub use texts::NO_BROWSER;
+
 const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
     (
         SettingsSection::General,

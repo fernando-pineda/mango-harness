@@ -7,6 +7,7 @@ mod field;
 pub mod gallery;
 pub mod icons;
 mod kbd;
+mod markdown;
 mod menu;
 mod modal;
 mod popover;
@@ -27,6 +28,8 @@ mod button_tests;
 #[cfg(test)]
 mod field_tests;
 #[cfg(test)]
+mod markdown_tests;
+#[cfg(test)]
 mod overlay_tests;
 #[cfg(test)]
 mod settings_tests;
@@ -46,6 +49,7 @@ pub use field::{
     FieldSize, area_box, field_label, input, search_field, secret_field, text_area, text_field,
 };
 pub use kbd::kbd;
+pub use markdown::{markdown, plain};
 pub use menu::{MenuItem, menu_divider, menu_item, menu_label};
 pub use modal::{
     MODAL_RADIUS, modal, modal_backdrop, modal_header, modal_page, modal_rail, modal_title,
