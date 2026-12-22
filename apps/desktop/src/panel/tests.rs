@@ -1,4 +1,6 @@
 mod confirm;
+mod enlarged;
+mod options;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -403,6 +405,21 @@ fn a_note_waits_for_the_first_snapshot_to_look_for_its_agent() {
         dismiss_everyone(s);
     });
     assert!(file.exists());
+}
+
+#[test]
+fn a_long_warning_of_a_gate_is_read_whole() {
+    let ui = opened("nori");
+    let elements = ui.0.elements();
+    let warning = elements.iter().find(|e| {
+        let text = e.text.as_deref();
+        text.is_some_and(|text| text.starts_with("audit_exports no tiene"))
+    });
+    let [x, _, w, h] = warning.unwrap().rect;
+    let drawer = elements.iter().find(|e| e.key.as_deref() == Some("drawer"));
+    let [left, _, width, _] = drawer.unwrap().rect;
+    assert!(x + w <= left + width - 28.0, "{x} + {w}");
+    assert!(h >= 32.0, "{h}");
 }
 
 #[test]

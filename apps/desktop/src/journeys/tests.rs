@@ -56,6 +56,22 @@ fn escape_unwinds_reply_viewer_and_list() {
 }
 
 #[test]
+fn a_screen_opens_at_its_real_size_and_escape_goes_back_to_the_journey() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    let screen = &super::shown(ui.state()).unwrap().screens[0];
+    let opener = format!("enlarge-{}-{}", screen.id, screen.dark.as_deref().unwrap());
+    ui.click(&opener);
+    let elements = ui.0.elements();
+    let image = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("enlarged-image"));
+    assert_eq!(image.unwrap().rect[2..], [612.0, 384.0]);
+    ui.escape();
+    assert!(!ui.shows("enlarged") && ui.shows("journey-viewer"));
+    assert_eq!(ui.focused(), Some(opener));
+}
+
+#[test]
 fn an_empty_list_stays_quiet_until_the_workspace_arrives() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| state.journeys.journeys.clear());

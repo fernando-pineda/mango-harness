@@ -317,6 +317,13 @@ fn node(
         .border_layout()
         .shadow(y * k, blur * k, shade)
         .children(art);
+    let frame = match path {
+        Some(path) => {
+            let opener = format!("enlarge-{}-{path}", screen.id);
+            panel::enlargeable(s, frame, opener, path, &screen.title)
+        }
+        None => frame,
+    };
     let frame = match open.first() {
         Some(comment) => frame.child(pin(t, stage, screen, comment, open.len(), inner)),
         None => frame,

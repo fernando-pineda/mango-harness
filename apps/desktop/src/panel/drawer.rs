@@ -4,7 +4,7 @@ use rune::{
     Color, Cx, El, ScrollSpec, Span, SpanBox, SpanStyle, Tx, col, el, icon, rich, row, text,
 };
 
-use super::{actions, diff, images, list, request, texts, time, voice};
+use super::{actions, diff, enlarged, images, list, options, request, texts, time, voice};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::{TOPBAR_H, Tokens};
@@ -53,7 +53,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     )
     .w(WIDTH.min(room))
     .on_escape(actions::close_drawer)
-    .child(head(&t, agent))
+    .child(head(&t, s, agent))
     .child(
         col()
             .key("drawer-body")
@@ -74,7 +74,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     layer.child(backdrop).child(drawer)
 }
 
-fn head(t: &Tokens, agent: &Agent) -> El {
+fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     row()
         .h(54.0)
         .pl(28.0)
@@ -96,13 +96,19 @@ fn head(t: &Tokens, agent: &Agent) -> El {
                 .child(list::folder(t, &agent.folder, 10.0)),
         )
         .child(
-            ui::close_button(
-                t,
-                CLOSE_KEY,
-                texts::CLOSE_INSPECTOR.get(t.lang),
-                CloseSize::Sm,
-            )
-            .on_press(actions::close_drawer),
+            row()
+                .gap(8.0)
+                .center_y()
+                .children(options::button(t, s, agent))
+                .child(
+                    ui::close_button(
+                        t,
+                        CLOSE_KEY,
+                        texts::CLOSE_INSPECTOR.get(t.lang),
+                        CloseSize::Sm,
+                    )
+                    .on_press(actions::close_drawer),
+                ),
         )
 }
 
@@ -359,12 +365,17 @@ fn visual_inspector(
         shots
             .mt(if requesting { 3.0 } else { 11.0 })
             .children(pair.into_iter().flatten().map(|(key, word, tone, shot)| {
-                let column = if wide {
-                    shot_column(t, word, tone, shot, wide_shot(t, s, shot)).w(WIDE_SHOT_W)
+                let (frame, width) = if wide {
+                    (wide_shot(t, s, shot), WIDE_SHOT_W)
                 } else {
-                    shot_column(t, word, tone, shot, phone_shot(s, key, shot)).w(PHONE_W)
+                    (phone_shot(s, key, shot), PHONE_W)
                 };
-                column.key(format!("shot-{key}"))
+                let opener = format!("enlarge-{key}-{}", shot.path);
+                let caption = format!("{}: {}", word.get(t.lang), shot.caption);
+                let frame = enlarged::opener(s, frame, opener, &shot.path, &caption);
+                shot_column(t, word, tone, shot, frame)
+                    .w(width)
+                    .key(format!("shot-{key}"))
             }));
     let mut body = col()
         .child(head)
@@ -542,18 +553,22 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
             texts::files(t.lang, gate.files.len())
         }));
     let facts = gate.facts.iter().map(|fact| {
+        let mark = if fact.warn {
+            ui::status_dot(t, DotTone::Yellow)
+        } else {
+            icon(&icons::CHECK, 14.0).color(t.muted).a11y_hidden()
+        };
         row()
+            .max_w_frac(1.0)
             .gap(6.0)
-            .center_y()
-            .child(if fact.warn {
-                ui::status_dot(t, DotTone::Yellow)
-            } else {
-                icon(&icons::CHECK, 14.0).color(t.muted).a11y_hidden()
-            })
+            .items_start()
+            .child(row().h(16.0).center_y().child(mark))
             .child(
                 text(fact.text.clone())
                     .font(sans(11.0, 400.0, 16.0, 0.0))
-                    .color(t.muted),
+                    .color(t.muted)
+                    .shrink()
+                    .wrap(),
             )
     });
     let cut = gate.files.iter().any(|f| diff::hidden_lines(f) > 0);

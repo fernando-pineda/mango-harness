@@ -309,6 +309,10 @@ fn rls_gate() -> Gate {
             fact("2 tablas con RLS", false),
             fact("3 políticas nuevas", false),
             fact("1 política permisiva eliminada", true),
+            fact(
+                "audit_exports no tiene política de DELETE y no se añadió: hasta decidir quién borra, solo service_role puede borrar exportaciones, y las de más de 90 días se quedan en la tabla",
+                true,
+            ),
         ],
         files: vec![file(
             "supabase/migrations/20261221_rls_audit.sql",
