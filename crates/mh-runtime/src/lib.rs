@@ -7,6 +7,7 @@ mod conversation;
 mod error;
 mod git;
 mod host;
+mod journeys;
 mod names;
 mod oneshot;
 mod providers;
@@ -117,6 +118,7 @@ impl Domain for Agents {
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async {
             self.0.clone().resume_agents();
+            self.0.host.spawn(self.0.clone().deliver_comments());
             Ok(())
         })
     }

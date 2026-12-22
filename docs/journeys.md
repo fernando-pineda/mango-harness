@@ -10,7 +10,7 @@ A journey is a set of screen captures the owner reviews, with comments pinned on
 | Command | What it does |
 |---|---|
 | `AddComment { journey, screen, pin_x, pin_y, body }` | Pins a comment. The pin goes from 0 to 1 on each axis of the capture |
-| `Reply { journey, comment, body }` | Answers a comment |
+| `Reply { journey, comment, body }` | Answers a comment. A reply of the owner opens a resolved one again |
 | `Resolve { journey, comment }`, `Reopen { journey, comment }` | Closes or opens a comment |
 | `Remove { journey }` | Deletes the journey, its comments and its captures |
 
@@ -34,6 +34,22 @@ mh journey resolve kinal-onboarding c-1f
 
 `comments` shows the id, the screen, the place on it and the whole conversation of each comment. With an id
 that does not exist, it lists the journeys.
+
+## Comments reach the agent
+
+A comment or a reply of the owner goes to the agent in `published_by`, as the owner's words in the same
+session, with the journey, the screen and the commands to answer (`crates/mh-runtime/src/journeys.rs`). An agent
+that finished works again.
+
+- While the agent works, the comments that arrive on a journey wait together and reach it as one message.
+- Each one is delivered once, also after a restart. `<data_dir>/journey-notes.json` keeps what was delivered.
+  Without that file, the comments that already exist count as delivered.
+- What an agent or the Chief writes is not delivered. A comment resolved before its turn to wait is not either.
+- With a gate open, new comments wait for the decision, because a comment never decides a gate.
+- Stopping the agent drops the ones that wait, like any other note. The ones that waited for a gate go with the
+  next comment.
+- If that agent was removed, or the owner or the Chief published the journey, nobody gets them. They stay in
+  the journey, and the Chief reads them with `mh` when the owner asks.
 
 ## Publish
 
