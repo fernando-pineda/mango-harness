@@ -71,7 +71,7 @@ fn themes(s: &AppState, t: &Tokens) -> El {
             (Theme::Dark, "dark", texts::DARK.get(t.lang)),
             (Theme::Light, "light", texts::LIGHT.get(t.lang)),
         ],
-        s.client.state().settings.general.theme,
+        s.look().theme,
         |general, theme| general.theme = theme,
     )
 }

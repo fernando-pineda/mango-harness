@@ -126,6 +126,18 @@ fn theme_choice_is_sent() {
 }
 
 #[test]
+fn the_marked_theme_is_the_one_on_screen_before_the_first_snapshot() {
+    let mut rt = at(SettingsSection::General);
+    rt.state.ready = false;
+    rt.state.shell.last_look.look.theme = Theme::Light;
+    rt.invalidate();
+    rt.frame(STEP.into());
+    assert!(!rt.state.dark());
+    let marked = r#""key":"theme-light","name":"Light","role":"radio-button","states":["checked"]"#;
+    assert!(rt.accessibility_json().to_string().contains(marked));
+}
+
+#[test]
 fn the_language_applies_at_once() {
     let mut rt = at(SettingsSection::General);
     assert!(shows(&rt, "Theme") && shows(&rt, "Paired 12d ago"));
