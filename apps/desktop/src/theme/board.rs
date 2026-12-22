@@ -38,6 +38,7 @@ pub mod palette {
         BLUE_800 = Shade::Oklch(0.424, 0.199, 265.638);
         BLUE_900 = Shade::Oklch(0.379, 0.146, 265.522);
         BLUE_950 = Shade::Oklch(0.282, 0.091, 267.935);
+        GREEN_500 = Shade::Oklch(0.723, 0.219, 149.579);
         LIME_100 = Shade::Oklch(0.967, 0.067, 122.328);
         LIME_200 = Shade::Oklch(0.938, 0.127, 124.321);
         LIME_300 = Shade::Oklch(0.897, 0.196, 126.665);
@@ -251,6 +252,10 @@ board! {
     status_rose_text = ROSE_800, ROSE_500;
     status_blue_background = BLUE_200, alpha(BLUE_950, 0.6);
     status_blue_text = BLUE_800, BLUE_300;
+    status_dot_green = GREEN_500, GREEN_500;
+    status_dot_yellow = YELLOW_500, YELLOW_500;
+    status_dot_red = ROSE_500, ROSE_500;
+    skeleton_sheen = alpha(Color::WHITE, 0.75), alpha(Color::WHITE, 0.075);
     text_error_placeholder = RED_400, RED_400;
     chart_track = NEUTRAL_200, NEUTRAL_800;
     chart_cursor = NEUTRAL_300, NEUTRAL_700;
@@ -356,6 +361,10 @@ mod tests {
             switch_on_chip_end = 0x144be9ff, 0x144be9ff;
             notification_error_background = 0xffe4e6ff, 0xa5003680;
             status_lime_text = 0x3c6300ff, 0x7ccf00ff;
+            status_dot_green = 0x00c950ff, 0x00c950ff;
+            status_dot_yellow = 0xf0b100ff, 0xf0b100ff;
+            status_dot_red = 0xff2056ff, 0xff2056ff;
+            skeleton_sheen = 0xffffffbf, 0xffffff13;
         }
     }
 }

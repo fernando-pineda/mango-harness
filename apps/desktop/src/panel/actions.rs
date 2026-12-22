@@ -5,6 +5,7 @@ use rune::Tx;
 
 use super::{Draft, browser, drawer, list, request, texts};
 use crate::app::{AppState, Drawer};
+use crate::ui::UNFOLD;
 
 fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
     if s.disconnected() {
@@ -14,8 +15,11 @@ fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
     }
 }
 
-pub fn toggle_menu(s: &mut AppState) {
+pub fn toggle_menu(s: &mut AppState, tx: &mut Tx) {
     s.panel.menu_open = !s.panel.menu_open;
+    if s.panel.menu_open {
+        tx.focus_when_shown(list::status_key(s.panel.filter.status), tx.by_keys());
+    }
 }
 
 pub fn close_menu(s: &mut AppState, _: &mut Tx) {
@@ -27,7 +31,8 @@ pub fn clear_filters(s: &mut AppState) {
     s.panel.query.clear();
 }
 
-pub fn toggle_subagents(s: &mut AppState, agent: &str) {
+pub fn toggle_subagents(s: &mut AppState, agent: &str, tx: &mut Tx) {
+    tx.motion_curve(UNFOLD);
     if !s.panel.expanded.remove(agent) {
         s.panel.expanded.insert(agent.to_string());
     }

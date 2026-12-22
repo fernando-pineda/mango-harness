@@ -1,37 +1,105 @@
-use rune::{Cursor, El, el, row, text};
+use rune::{Color, Cursor, El, el, icon, row, text};
 
-use super::sans;
+use super::button::COLOR;
+use super::{body_medium, icons};
 use crate::theme::Tokens;
 
 pub fn menu_label(t: &Tokens, label: &str) -> El {
-    el().pt(6.0).px(8.0).pb(4.0).child(
-        text(label.to_uppercase())
-            .font(sans(9.5, 600.0, 14.0, 0.09))
-            .color(t.muted),
+    el().pt(4.0).pl(8.0).child(
+        text(label.to_string())
+            .font(body_medium())
+            .color(t.board.text_secondary),
     )
 }
 
+pub fn menu_divider(t: &Tokens) -> El {
+    el().h(1.0)
+        .mx(-4.0)
+        .fill(t.board.border_button_default)
+        .a11y_hidden()
+}
+
 pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, active: bool) -> El {
+    let lit = t.board.dropdown_item_hover_background;
+    let face = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(10.0)
+        .fill(if active { lit } else { Color::TRANSPARENT })
+        .group_fill(lit)
+        .group_motion(COLOR, COLOR)
+        .a11y_hidden();
     row()
         .key(key.into())
         .role("option")
         .label(label.into())
         .checked(active)
         .h(32.0)
-        .px(9.0)
+        .px(8.0)
         .gap(8.0)
         .center_y()
-        .radius(7.0)
-        .fill(if active {
-            t.selected
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .hover(t.hover)
+        .radius(10.0)
         .hover_group()
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_selected(active)
-        .focus_ring(2.0, -2.0, t.blue)
+        .focus_ring(0.0, 0.0, Color::TRANSPARENT)
         .press_on_return()
+        .child(face)
+}
+
+pub struct MenuItem {
+    key: String,
+    label: String,
+    leading: Option<El>,
+    detail: Option<String>,
+    checked: bool,
+}
+
+impl MenuItem {
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            leading: None,
+            detail: None,
+            checked: false,
+        }
+    }
+
+    pub fn leading(mut self, mark: El) -> Self {
+        self.leading = Some(mark);
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn build(self, t: &Tokens) -> El {
+        let b = t.board;
+        let label = |label: String, ink| text(label).font(body_medium()).color(ink).a11y_hidden();
+        let name = match &self.detail {
+            Some(detail) => format!("{} {detail}", self.label),
+            None => self.label.clone(),
+        };
+        let words = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(6.0)
+            .child(label(self.label, b.text_primary).shrink().truncate())
+            .children(self.detail.map(|detail| label(detail, b.text_secondary)));
+        menu_item(t, self.key, name, self.checked)
+            .children(self.leading)
+            .child(words)
+            .children(
+                self.checked
+                    .then(|| icon(&icons::CHECK, 16.0).color(b.accent_500).a11y_hidden()),
+            )
+    }
 }

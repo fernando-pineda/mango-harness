@@ -9,19 +9,49 @@ pub fn roots(state: &State) -> impl Iterator<Item = &Agent> {
     })
 }
 
-pub fn descendants<'a>(state: &'a State, root: &str) -> Vec<&'a Agent> {
-    fn collect<'a>(state: &'a State, root: &str, parent: &str, found: &mut Vec<&'a Agent>) {
-        for agent in &state.agents {
-            let child = agent.parent.as_deref() == Some(parent) && agent.id != root;
-            if child && found.iter().all(|a| a.id != agent.id) {
-                found.push(agent);
-                collect(state, root, &agent.id, found);
-            }
+#[derive(Debug)]
+pub struct Branch<'a> {
+    pub agent: &'a Agent,
+    pub lasts: Vec<bool>,
+    pub parent: bool,
+}
+
+pub fn branches<'a>(state: &'a State, root: &str) -> Vec<Branch<'a>> {
+    fn collect<'a>(
+        state: &'a State,
+        root: &str,
+        parent: &str,
+        above: &[bool],
+        found: &mut Vec<Branch<'a>>,
+    ) {
+        let children: Vec<_> = state
+            .agents
+            .iter()
+            .filter(|a| a.parent.as_deref() == Some(parent) && a.id != parent && a.id != root)
+            .collect();
+        for (at, agent) in children.iter().enumerate() {
+            let mut lasts = above.to_vec();
+            lasts.push(at + 1 == children.len());
+            let place = found.len();
+            found.push(Branch {
+                agent,
+                lasts: lasts.clone(),
+                parent: false,
+            });
+            collect(state, root, &agent.id, &lasts, found);
+            found[place].parent = found.len() > place + 1;
         }
     }
     let mut found = Vec::new();
-    collect(state, root, root, &mut found);
+    collect(state, root, root, &[], &mut found);
     found
+}
+
+pub fn descendants<'a>(state: &'a State, root: &str) -> Vec<&'a Agent> {
+    branches(state, root)
+        .into_iter()
+        .map(|branch| branch.agent)
+        .collect()
 }
 
 pub fn waits_for_owner(state: &State, root: &str) -> bool {
@@ -53,6 +83,18 @@ mod tests {
         let state = state(|s| agent(s, "vera").parent = Some("duna".into()));
         assert_eq!(ids(descendants(&state, "milo")), ["duna", "vera", "rolo"]);
         assert_eq!(roots(&state).count(), 10);
+    }
+
+    #[test]
+    fn a_branch_knows_which_guides_go_on_below_it() {
+        let state = state(|s| agent(s, "vera").parent = Some("duna".into()));
+        let branches = branches(&state, "milo");
+        let lasts: Vec<_> = branches.iter().map(|b| b.lasts.as_slice()).collect();
+        assert_eq!(lasts, [&[false][..], &[false, true], &[true]]);
+        assert_eq!(
+            branches.iter().map(|b| b.parent).collect::<Vec<_>>(),
+            [true, false, false]
+        );
     }
 
     #[test]

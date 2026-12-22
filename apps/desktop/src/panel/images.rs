@@ -4,7 +4,7 @@ use rune::{El, Image, ImageError, ImageId, SurfaceFit, el, text};
 
 use super::{demo, texts};
 use crate::app::AppState;
-use crate::ui::sans;
+use crate::ui::{self, sans};
 
 const DENSITY: f32 = 2.0;
 const SMALLEST_PX: f32 = 256.0;
@@ -12,6 +12,7 @@ const SMALLEST_PX: f32 = 256.0;
 pub struct Held {
     image: Image,
     drawn: bool,
+    settled: bool,
 }
 
 fn id(path: &str) -> ImageId {
@@ -34,9 +35,18 @@ fn load(s: &AppState, path: &str, longest_side: f32) -> Image {
         .or_insert_with(|| Held {
             image: open(s, path, pixels),
             drawn: true,
+            settled: false,
         });
     held.drawn = true;
+    held.settled = held.image.is_ready();
     held.image.clone()
+}
+
+pub fn poll(s: &AppState) -> bool {
+    let images = s.panel.images.borrow();
+    images
+        .values()
+        .any(|held| !held.settled && held.image.is_ready())
 }
 
 fn open(s: &AppState, path: &str, pixels: f32) -> Image {
@@ -76,6 +86,9 @@ pub fn image(s: &AppState, path: &str, width: f32, height: f32) -> El {
                 .color(s.tokens().muted),
         );
     }
+    if !image.is_ready() {
+        return frame.child(ui::skeleton(&s.tokens()).size(width, height));
+    }
     frame
         .pixels_fit(image.pixels(), SurfaceFit::Fill)
         .a11y_hidden()
@@ -83,6 +96,10 @@ pub fn image(s: &AppState, path: &str, width: f32, height: f32) -> El {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
+
+    use rune::Env;
+
     use super::*;
 
     const DEMO: &str = "demo:rls-dark";
@@ -110,6 +127,30 @@ mod tests {
         release_undrawn(&s);
         release_undrawn(&s);
         assert_eq!(held(&s), 0);
+    }
+
+    #[test]
+    fn the_view_is_drawn_again_when_a_download_ends() {
+        let env = Env::new(true, 1.0);
+        let mut rt = crate::app_with(AppState::demo()).headless_runtime((1440.0, 900.0), env);
+        rt.frame(0.0);
+        rt.click("agent-row-tito");
+        rt.frame(1.0);
+        let (finish, finished) = channel::<()>();
+        let slow = rt.state.images.fetch_keyed(id("slow"), move |_| {
+            finished.recv().ok();
+            Err(ImageError("gone".into()))
+        });
+        for held in rt.state.panel.images.borrow_mut().values_mut() {
+            (held.image, held.settled) = (slow.clone(), false);
+        }
+        let settled = |s: &AppState| s.panel.images.borrow().values().all(|held| held.settled);
+        rt.frame(1.0);
+        assert!(!settled(&rt.state));
+        finish.send(()).unwrap();
+        assert!(slow.wait().is_err());
+        rt.frame(0.1);
+        assert!(settled(&rt.state));
     }
 
     #[test]

@@ -6,14 +6,25 @@ use rune::{
 };
 
 use super::filter::{PROVIDERS, StatusFilter, provider_count};
+use super::tree::Branch;
 use super::{actions, browser, drawer, texts, time, tree};
 use crate::app::AppState;
 use crate::avatar;
 use crate::theme::{ROW_H, Tokens};
-use crate::ui::{self, ButtonSize, LinkButton, LinkKind, icons, mono, sans};
+use crate::ui::{
+    self, Button, ButtonKind, ButtonSize, DotTone, Elbow, Guides, LinkButton, LinkKind, MenuItem,
+    caption_1_regular, icons, mono, sans, skeleton_circle, skeleton_text, tree_group, tree_guides,
+    tree_row,
+};
 
 pub const FILTER_KEY: &str = "agents-filter";
 const PANEL_SHARE: f32 = 0.36;
+const LIST_GAP: f32 = 2.0;
+const AVATAR: f32 = 38.0;
+const SUB_AVATAR: f32 = 24.0;
+const AXIS: f32 = 10.0 + AVATAR / 2.0;
+const REACH: f32 = 16.0;
+const STEP: f32 = REACH + SUB_AVATAR / 2.0;
 
 pub fn row_key(agent: &str) -> String {
     format!("agent-row-{agent}")
@@ -56,7 +67,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .border_layout()
         .child(title_row(&t, s, agents, idle));
     if idle {
-        return pane.children(s.ready.then(|| no_agents(&t)));
+        let waiting = s.startup_notice.is_none().then(|| placeholders(&t));
+        return pane.children(if s.ready {
+            Some(no_agents(&t))
+        } else {
+            waiting
+        });
     }
     let shown = s.panel.filter.apply(&s.panel.query.text, agents);
     let pane = pane.child(
@@ -88,7 +104,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .key("agents-list")
             .role("list")
             .mt(8.0)
-            .gap(2.0)
+            .gap(LIST_GAP)
             .min_h(0.0)
             .shrink()
             .scroll(ScrollSpec::default())
@@ -99,41 +115,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
     let open = s.panel.menu_open && !idle;
-    let button = row()
-        .key(FILTER_KEY)
-        .role("button")
+    let button = Button::new(FILTER_KEY, s.panel.filter.label(agents))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
+        .trailing_icon(&icons::CHEVRON_DOWN)
+        .disabled(idle)
+        .build(t)
         .label(texts::filter_by(t.lang, &s.panel.filter.label(agents)))
         .has_popup(HasPopup::Menu)
-        .expanded(open)
-        .h(26.0)
-        .pl(10.0)
-        .pr(8.0)
-        .gap(6.0)
-        .center_y()
-        .radius(8.0)
-        .border(1.0, t.line_strong)
-        .border_layout()
-        .fill(if open { t.selected } else { Color::TRANSPARENT })
-        .hover(t.hover)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 2.0, t.blue)
-        .child(
-            text(s.panel.filter.label(agents))
-                .font(sans(11.5, 500.0, 16.7, -0.002))
-                .color(if open { t.text } else { t.text_2 })
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .child(
-            icon(&icons::CHEVRON_DOWN, 16.0)
-                .color(t.muted)
-                .icon_rotation(if open { std::f32::consts::PI } else { 0.0 })
-                .a11y_hidden(),
-        );
+        .expanded(open);
     let button = if idle {
-        button.opacity(0.55).disabled(true)
+        button
     } else {
         button.on_press(actions::toggle_menu)
     };
@@ -160,17 +152,15 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
 fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
     let filter = &s.panel.filter;
     let statuses = StatusFilter::EVERY.map(|status| {
-        menu_item(
-            t,
-            &format!("filter-{}", status.name().to_lowercase()),
-            status.label(agents),
-            None,
-            filter.status == status,
-        )
-        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            s.panel.filter.status = status;
-            actions::close_menu(s, tx);
-        })
+        MenuItem::new(status_key(status), status.name())
+            .detail(status.count(agents).to_string())
+            .checked(filter.status == status)
+            .build(t)
+            .role("menuitemradio")
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                s.panel.filter.status = status;
+                actions::close_menu(s, tx);
+            })
     });
     let any = provider_item(
         t,
@@ -187,15 +177,11 @@ fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
         )
     });
     let foot = row()
-        .mt(4.0)
-        .pt(8.0)
         .px(8.0)
-        .pb(3.0)
+        .py(6.0)
         .gap(10.0)
         .center_y()
         .justify_between()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
-        .border_layout()
         .child(clear_button(
             t,
             "filter-clear",
@@ -204,87 +190,48 @@ fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
         ))
         .child(
             text(texts::agents(t.lang, tree::roots(agents).count()))
-                .font(mono(10.0, 400.0, 14.5, 0.0))
-                .color(t.muted),
+                .font(caption_1_regular())
+                .color(t.board.text_tertiary),
         );
-    let surface = ui::popover_surface(t, "agents-menu", texts::FILTER.get(t.lang), 12.0)
-        .role("menu")
-        .w(260.0)
-        .padding(6.0)
-        .border_layout()
+    let surface = ui::menu(t, "agents-menu", texts::FILTER.get(t.lang))
+        .w(266.0)
         .child(ui::menu_label(t, texts::STATUS.get(t.lang)))
         .children(statuses)
-        .child(
-            el().h(1.0)
-                .mt(6.0)
-                .mx(6.0)
-                .mb(4.0)
-                .fill(t.line_soft)
-                .a11y_hidden(),
-        )
+        .child(ui::menu_divider(t))
         .child(ui::menu_label(t, texts::PROVIDER.get(t.lang)))
         .child(any)
         .children(providers)
-        .child(foot)
-        .anchored(FILTER_KEY, Side::Bottom, Align::End, 8.0);
+        .child(ui::menu_divider(t))
+        .child(foot);
+    let surface = ui::attach(surface, FILTER_KEY, Side::Bottom, Align::End, ui::MENU_GAP);
     ui::dismissable(surface, FILTER_KEY, actions::close_menu)
+}
+
+pub fn status_key(status: StatusFilter) -> String {
+    format!("filter-{}", status.name().to_lowercase())
 }
 
 fn provider_item(t: &Tokens, provider: Option<&'static str>, count: usize, active: bool) -> El {
     let name = provider.unwrap_or(texts::ANY.get(t.lang));
-    let swatch = provider.map_or(t.muted.alpha(0.7), |p| t.provider(p));
-    menu_item(
-        t,
-        &format!("filter-{}", provider.unwrap_or("any")),
-        name.to_string(),
-        Some((swatch, count)),
-        active,
-    )
-    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-        s.panel.filter.provider = provider;
-        actions::close_menu(s, tx);
-    })
-}
-
-fn menu_item(
-    t: &Tokens,
-    key: &str,
-    label: String,
-    swatch: Option<(Color, usize)>,
-    active: bool,
-) -> El {
-    let weight = if active { 500.0 } else { 400.0 };
-    let style = |weight| sans(12.0, weight, 17.4, 0.0);
-    let ink = if active { t.text } else { t.text_2 };
-    let item = ui::menu_item(t, key, label.clone(), active)
+    let swatch = provider.map_or(t.board.foreground_icon_tertiary, |p| t.provider(p));
+    MenuItem::new(format!("filter-{}", provider.unwrap_or("any")), name)
+        .leading(ui::dot(swatch, 6.0))
+        .detail(count.to_string())
+        .checked(active)
+        .build(t)
         .role("menuitemradio")
-        .pr(8.0)
-        .gap(7.0)
-        .children(swatch.map(|(color, _)| ui::dot(color, 6.0)))
-        .child(
-            text(label)
-                .font(style(weight))
-                .color(ink)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .children(
-            swatch.map(|(_, count)| text(format!("({count})")).font(style(400.0)).color(t.muted)),
-        )
-        .child(spacer());
-    if active {
-        item.child(icon(&icons::CHECK, 14.0).color(t.blue).a11y_hidden())
-    } else {
-        item
-    }
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.panel.filter.provider = provider;
+            actions::close_menu(s, tx);
+        })
 }
 
-pub fn status_color(t: &Tokens, status: Status) -> Color {
+pub fn status_tone(status: Status) -> DotTone {
     match status {
-        Status::Done => t.green,
-        Status::Running | Status::Planning => t.blue,
-        Status::Gate => t.amber,
-        Status::Failed => t.red,
+        Status::Done => DotTone::Green,
+        Status::Running | Status::Planning => DotTone::Blue,
+        Status::Gate => DotTone::Yellow,
+        Status::Failed => DotTone::Red,
     }
 }
 
@@ -344,6 +291,7 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             status_line(agent)
         ))
         .a11y_selected(selected)
+        .radius(12.0)
         .fill(if selected {
             t.selected
         } else {
@@ -353,7 +301,7 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
-        .focus_ring(2.0, -2.0, t.blue)
+        .focus_ring(2.0, -2.0, t.board.border_focus_ring)
         .on_press(move |s: &mut AppState, tx: &mut Tx| actions::open_agent(s, id.clone(), tx))
 }
 
@@ -380,7 +328,7 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
         .h(15.0)
         .gap(6.0)
         .center_y()
-        .child(ui::dot(status_color(t, agent.status), 5.0))
+        .child(ui::status_dot(t, status_tone(agent.status)))
         .child(
             text(status_line(agent))
                 .font(sans(10.75, 400.0, 15.0, 0.002))
@@ -399,8 +347,7 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
         .px(10.0)
         .gap(12.0)
         .center_y()
-        .radius(11.0)
-        .child(avatar::agent(&agent.avatar, 38.0))
+        .child(avatar::agent(&agent.avatar, AVATAR))
         .child(
             col()
                 .grow(1.0)
@@ -420,14 +367,24 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
                 .browser_active
                 .then(|| browser::thumbnail(t, s, agent, cx)),
         )
+        .children((subs > 0 && expanded(s, agent)).then(|| bridge(t)))
+}
+
+fn bridge(t: &Tokens) -> El {
+    let bridge = Some((AXIS, (ROW_H + AVATAR) / 2.0));
+    let guides = Guides {
+        bridge,
+        ..Guides::default()
+    };
+    tree_guides(t, guides).key("bridge")
 }
 
 fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
     let open = expanded(s, agent);
     let ink = if tree::waits_for_owner(&s.client.state().agents, &agent.id) {
-        t.amber
+        t.board.status_dot_yellow
     } else {
-        t.muted
+        t.board.text_secondary
     };
     let help = if open {
         texts::HIDE_SUBAGENTS
@@ -441,23 +398,22 @@ fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
         .label(texts::toggle_subagents(t.lang, open, count, &agent.name))
         .help(help.get(t.lang))
         .expanded(open)
-        .h(16.0)
-        .pl(3.0)
+        .h(18.0)
+        .pl(1.0)
         .pr(5.0)
-        .gap(3.0)
+        .gap(2.0)
         .center_y()
-        .radius(5.0)
-        .hover(t.hover)
+        .radius(6.0)
         .hover_group()
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
-        .focus_ring(2.0, 2.0, t.blue)
-        .on_press(move |s: &mut AppState| actions::toggle_subagents(s, &id))
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| actions::toggle_subagents(s, &id, tx))
         .child(
-            icon(&icons::CHEVRON_RIGHT, 14.0)
+            icon(&icons::CHEVRON_RIGHT, 16.0)
                 .color(ink)
-                .group_color(t.text)
+                .group_color(t.board.foreground_icon_primary)
                 .icon_rotation(if open {
                     std::f32::consts::FRAC_PI_2
                 } else {
@@ -467,40 +423,58 @@ fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
         )
         .child(
             text(format!("{count} sub"))
-                .font(mono(9.0, 400.0, 9.0, -0.02))
+                .font(caption_1_regular())
                 .color(ink)
-                .group_color(t.text)
+                .group_color(t.board.text_primary)
                 .a11y_hidden(),
         )
 }
 
 fn subagents(t: &Tokens, s: &AppState, parent: &Agent, now: i64) -> El {
-    let children = tree::descendants(&s.client.state().agents, &parent.id);
-    col()
+    let branches = tree::branches(&s.client.state().agents, &parent.id);
+    let rows = branches
+        .iter()
+        .map(|branch| tree_row(subagent(t, s, branch, now)).child(guides(t, branch)));
+    tree_group(rows)
         .key(format!("agent-children-{}", parent.id))
-        .role("group")
         .label(texts::subagents_of(t.lang, &parent.name))
-        .mt(-1.0)
-        .ml(29.0)
-        .mb(5.0)
-        .pl(14.0)
-        .py(2.0)
-        .gap(2.0)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.line)
-        .border_layout()
-        .children(children.into_iter().map(|a| subagent(t, s, a, now)))
+        .mt(-LIST_GAP)
+        .mb(4.0)
 }
 
-fn subagent(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
+fn axis(level: usize) -> f32 {
+    AXIS + STEP * level as f32
+}
+
+fn guides(t: &Tokens, branch: &Branch) -> El {
+    let level = branch.lasts.len() - 1;
+    let top = 5.0;
+    let guides = Guides {
+        trunks: (0..level)
+            .filter(|above| !branch.lasts[*above])
+            .map(axis)
+            .collect(),
+        elbow: Some(Elbow {
+            axis: axis(level),
+            reach: REACH,
+            middle: top + SUB_AVATAR / 2.0,
+            last: branch.lasts[level],
+        }),
+        bridge: branch.parent.then(|| (axis(level + 1), top + SUB_AVATAR)),
+    };
+    tree_guides(t, guides)
+}
+
+fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
+    let agent = branch.agent;
     pressable_row(t, s, agent)
         .items_start()
         .gap(8.0)
         .pt(4.0)
         .pr(8.0)
         .pb(4.0)
-        .pl(2.0)
-        .radius(8.0)
-        .child(avatar::agent(&agent.avatar, 24.0))
+        .pl(axis(branch.lasts.len() - 1) + REACH)
+        .child(avatar::agent(&agent.avatar, SUB_AVATAR))
         .child(
             col()
                 .grow(1.0)
@@ -532,7 +506,7 @@ fn subagent(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
                         .h(13.0)
                         .gap(6.0)
                         .center_y()
-                        .child(ui::dot(status_color(t, agent.status), 4.0))
+                        .child(ui::status_dot(t, status_tone(agent.status)))
                         .child(
                             text(status_name(agent.status))
                                 .font(sans(10.0, 400.0, 13.0, 0.0))
@@ -545,6 +519,33 @@ fn subagent(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
                                 .color(t.muted),
                         ),
                 ),
+        )
+}
+
+fn placeholders(t: &Tokens) -> El {
+    let row = |name: f32, task: f32| {
+        row()
+            .h(ROW_H)
+            .px(10.0)
+            .gap(12.0)
+            .center_y()
+            .child(skeleton_circle(t, AVATAR))
+            .child(
+                col()
+                    .gap(8.0)
+                    .child(skeleton_text(t, name, 14.0))
+                    .child(skeleton_text(t, task, 12.0)),
+            )
+    };
+    col()
+        .key("agents-loading")
+        .role("status")
+        .label(texts::LOADING.get(t.lang))
+        .busy(true)
+        .mt(8.0)
+        .gap(LIST_GAP)
+        .children(
+            [(96.0, 260.0), (72.0, 220.0), (110.0, 240.0), (84.0, 180.0)].map(|(a, b)| row(a, b)),
         )
 }
 

@@ -10,10 +10,11 @@ use std::collections::HashMap;
 
 use mh_protocol::Command;
 use mh_protocol::journeys::{Command as JourneyCommand, Journey, JourneyStatus, Screen};
-use rune::{Color, Cx, El, TextEdit, TxHandler, col, el};
+use rune::{Cx, El, TextEdit, TxHandler, col, el};
 
 use crate::app::{AppState, JourneysView};
-use crate::theme::{TOPBAR_H, Tokens};
+use crate::theme::TOPBAR_H;
+use crate::ui::DotTone;
 
 pub struct JourneysState {
     query: TextEdit,
@@ -75,12 +76,12 @@ fn shown(s: &AppState) -> Option<&Journey> {
     journeys.find(|journey| &journey.id == id)
 }
 
-fn status_color(t: &Tokens, status: JourneyStatus) -> Color {
+fn status_tone(status: JourneyStatus) -> DotTone {
     match status {
-        JourneyStatus::Published => t.muted,
-        JourneyStatus::Review => t.blue,
-        JourneyStatus::Approved => t.green,
-        JourneyStatus::Changes => t.amber,
+        JourneyStatus::Published => DotTone::Gray,
+        JourneyStatus::Review => DotTone::Blue,
+        JourneyStatus::Approved => DotTone::Green,
+        JourneyStatus::Changes => DotTone::Yellow,
     }
 }
 
