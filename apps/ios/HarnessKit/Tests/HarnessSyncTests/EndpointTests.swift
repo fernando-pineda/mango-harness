@@ -48,6 +48,16 @@ struct EndpointTests {
         }
     }
 
+    @Test(arguments: [("204 No Content", true), ("404 Not Found", false), ("403 Forbidden", false)])
+    func onlyADaemonWithARelayCanNotify(status: String, canNotify: Bool) async throws {
+        let (requests, seen) = AsyncStream<String>.makeStream()
+        let (listener, daemon) = try await answer(status) { seen.yield($0) }
+        defer { listener.cancel() }
+        #expect(try await Endpoint(url: daemon, token: "t-1").canNotify() == canNotify)
+        let request = try #require(await requests.first { _ in true })
+        #expect(request.hasPrefix("GET /v1/push HTTP/1.1") && request.contains("Bearer t-1"))
+    }
+
     @Test(arguments: ["http://100.64.0.7:4870", "http://mac.ts.net/harness", "http://mac.ts.net/"])
     func requestsKeepTheBasePathAndCarryTheToken(base: String) throws {
         let endpoint = Endpoint(url: try #require(URL(string: base)), token: "abc")

@@ -18,6 +18,11 @@ public struct Endpoint: Codable, Equatable, Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
     }
+
+    public func canNotify(session: URLSession = .shared) async throws -> Bool {
+        let (_, response) = try await session.data(for: request("/v1/push"))
+        return (response as? HTTPURLResponse)?.statusCode == 204
+    }
 }
 
 public struct PairingLink: Equatable, Sendable {
