@@ -94,6 +94,7 @@ mod tests {
 
     #[test]
     fn an_unknown_code_is_english() {
+        assert_eq!(Lang::ALL.map(Lang::code), ["en", "es"]);
         for lang in Lang::ALL {
             assert_eq!(Lang::from_code(lang.code()), lang);
         }

@@ -2,7 +2,7 @@ mod catalog;
 mod door;
 mod gateway;
 mod jungle;
-mod policy;
+pub mod policy;
 mod relay;
 mod store;
 mod target;

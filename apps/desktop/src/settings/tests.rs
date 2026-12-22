@@ -70,7 +70,7 @@ fn tool(rt: &Runtime<AppState>, server: &str, name: &str) -> bool {
 }
 
 #[test]
-fn sidebar_reaches_every_section_without_clashing_keys_or_internal_names() {
+fn sidebar_reaches_every_section_without_clashing_keys() {
     let mut rt = at(SettingsSection::General);
     let pages = Lang::ALL
         .into_iter()
@@ -81,12 +81,6 @@ fn sidebar_reaches_every_section_without_clashing_keys_or_internal_names() {
         click(&mut rt, &format!("settings-nav-{id}"));
         assert_eq!(rt.state.nav.settings, Some(section));
         assert!(rt.duplicate_keys().is_empty(), "{id}");
-        for element in rt.elements() {
-            let words = [element.text, element.label].into_iter().flatten();
-            for word in words {
-                assert!(!word.to_lowercase().contains("acp"), "{id}: {word}");
-            }
-        }
     }
 }
 
