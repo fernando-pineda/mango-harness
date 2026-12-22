@@ -112,7 +112,7 @@ When a server needs OAuth, `Connect` succeeds with `connected: false` and sets
 
 The `redirect_uri` and `state` stay readable in `authorization_url`. A login that is denied,
 rejected by the vendor or older than 10 minutes clears `authorization_url`, and completing it returns
-an error in Spanish.
+an error.
 
 MCPJungle 0.4.7 cannot find the OAuth metadata of some vendors, such as Slack and Atlassian
 ([issue 292](https://github.com/mcpjungle/MCPJungle/issues/292)). The daemon detects this and

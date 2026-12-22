@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
+use mh_i18n::Lang;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
@@ -14,6 +15,7 @@ use tokio::time::sleep;
 use url::{Host, Url};
 
 use crate::Inner;
+use crate::texts;
 
 pub const CALLBACK_PATH: &str = "/oauth/callback";
 pub const RELAY_PATH: &str = "/upstream";
@@ -43,12 +45,7 @@ impl Message {
         if body.is_empty() {
             return Ok(Self::default());
         }
-        let invalid = || {
-            (
-                StatusCode::BAD_REQUEST,
-                "solicitud MCP no válida".to_owned(),
-            )
-        };
+        let invalid = || (StatusCode::BAD_REQUEST, "invalid MCP request".to_owned());
         let message: Map<String, Value> = serde_json::from_slice(body).map_err(|_| invalid())?;
         let method = match exact(&message, "method").ok_or_else(invalid)? {
             Some(Value::String(method)) => method.clone(),
@@ -137,10 +134,13 @@ async fn forward(inner: &Inner, request: Request) -> Result<Response, Failure> {
     let body = read(body).await?;
     let message = Message::parse(&body)?;
     let unavailable = |reason: String| (StatusCode::SERVICE_UNAVAILABLE, reason);
-    let api = inner.api().await.map_err(|e| unavailable(e.to_string()))?;
+    let api = inner
+        .api()
+        .await
+        .map_err(|e| unavailable(e.get(Lang::En).into()))?;
     let token = inner
         .agent_token()
-        .ok_or_else(|| unavailable("gateway no listo".into()))?;
+        .ok_or_else(|| unavailable("the gateway is not ready".into()))?;
     if let Some(name) = &message.tool {
         let (server, tool) = name.split_once("__").unwrap_or(("", name));
         if let Some(reason) = inner.refusal(server, tool) {
@@ -242,20 +242,19 @@ async fn callback(
     State(inner): State<Arc<Inner>>,
     Query(callback): Query<Callback>,
 ) -> (StatusCode, String) {
+    let lang = inner.ctx.hub.lang();
     let completed = tokio::spawn(async move {
         inner
             .complete_authorization(callback.code, callback.state)
             .await
     });
     match completed.await {
-        Ok(Ok(name)) => (
-            StatusCode::OK,
-            format!("{name} conectado. Ya puedes cerrar esta pestaña."),
-        ),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()),
+        Ok(Ok(name)) => (StatusCode::OK, texts::connected(lang, &name)),
+        Ok(Err(problem)) => (StatusCode::BAD_REQUEST, problem.get(lang).into()),
         Err(e) => {
             tracing::error!("login: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, "error interno".into())
+            let text = texts::INTERNAL.get(lang).into();
+            (StatusCode::INTERNAL_SERVER_ERROR, text)
         }
     }
 }

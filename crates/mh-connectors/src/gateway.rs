@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use mh_i18n::Text;
 use reqwest::Client;
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::process::{Child, Command};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use url::Url;
 
+use crate::failed;
 use crate::jungle::Jungle;
 use crate::store::{create_private_dir, write_private};
+use crate::texts;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const START_POLL: Duration = Duration::from_millis(25);
@@ -32,18 +35,32 @@ const DATABASE_ENV: [&str; 8] = [
 
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
-    #[error("no se pudo iniciar {path}")]
+    #[error("could not start {path}")]
     Spawn { path: String, source: io::Error },
-    #[error("no se pudo preparar la carpeta del gateway")]
+    #[error("could not prepare the gateway's folder")]
     Io(#[from] io::Error),
-    #[error("mcpjungle terminó al iniciar; revisa mcpjungle.log")]
+    #[error("mcpjungle stopped while starting")]
     Exited(String),
-    #[error("mcpjungle no respondió al iniciar")]
+    #[error("mcpjungle did not answer while starting")]
     Timeout,
-    #[error("se perdió la credencial del gateway; se recrea su base de datos")]
+    #[error("the gateway's own credential was lost")]
     LostCredential,
-    #[error("mcpjungle rechazó la configuración inicial")]
+    #[error("mcpjungle refused the initial setup")]
     Api(#[from] crate::jungle::Error),
+}
+
+impl From<LaunchError> for Text {
+    fn from(error: LaunchError) -> Self {
+        let problem = match &error {
+            LaunchError::Spawn { .. } => texts::GATEWAY_MISSING,
+            LaunchError::Io(_) => texts::GATEWAY_FOLDER,
+            LaunchError::Exited(_) => texts::GATEWAY_EXITED,
+            LaunchError::Timeout => texts::GATEWAY_SILENT,
+            LaunchError::LostCredential => texts::GATEWAY_LOST,
+            LaunchError::Api(_) => texts::GATEWAY_REFUSED,
+        };
+        failed(problem, format!("{error:?}"))
+    }
 }
 
 pub struct Process {
@@ -141,7 +158,7 @@ impl Process {
             misses += 1;
             if misses == HEALTH_MISSES {
                 let killed = self.child.kill().await;
-                return format!("sin respuesta de salud ({killed:?})");
+                return format!("no answer to the health check ({killed:?})");
             }
         }
     }
