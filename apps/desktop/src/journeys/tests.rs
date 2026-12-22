@@ -170,6 +170,18 @@ fn a_pin_focuses_its_comment() {
 }
 
 #[test]
+fn dragging_the_canvas_reaches_the_screens_out_of_sight() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.drag_left(600.0, 300.0, 300.0);
+    assert_eq!(ui.scrolled("journey-canvas"), 0.0);
+    for _ in 0..5 {
+        ui.click("journey-zoom-in");
+    }
+    ui.drag_left(600.0, 300.0, 300.0);
+    assert!(ui.scrolled("journey-canvas") > 200.0);
+}
+
+#[test]
 fn zoom_stays_in_range_and_resets_with_each_journey() {
     let mut ui = Harness::new(scenes::journey_viewer);
     for _ in 0..7 {

@@ -35,6 +35,18 @@ impl Harness {
         self.0.frame(1.0);
     }
 
+    pub fn drag_left(&mut self, x: f32, y: f32, distance: f32) {
+        self.0.pointer_down(x, y);
+        self.0.pointer_move(x - distance / 2.0, y);
+        self.0.pointer_move(x - distance, y);
+        self.0.pointer_up(x - distance, y);
+        self.0.frame(1.0);
+    }
+
+    pub fn scrolled(&self, key: &str) -> f64 {
+        self.0.scroll_offset_f64(key).unwrap().0
+    }
+
     pub fn press(&mut self, key: Key) {
         self.0.key(KeyEvent {
             key,
