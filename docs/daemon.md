@@ -196,7 +196,8 @@ content hash.
    and links the ones for its own platform into `releases/<build>/bin`.
 3. It runs `mango-harnessd check` from the new release, which has to read the current config and data
    and print its build. If that fails, the build is refused and the running one stays.
-4. It waits until the Chief, every agent and self-learning are idle, and until no client of the owner
+4. It waits until the Chief, every agent and self-learning are idle, until no command that one of them left
+   alive is running (its process closes 2 hours after its last turn), and until no client of the owner
    was in use for 60 seconds: the desktop starts again with the update, and an open edit, a voice note
    being recorded or an unsaved form would be lost. In use means what each connection says with
    `SetActive`, so a window left open behind others does not count unless it is recording. The start of the daemon counts as a

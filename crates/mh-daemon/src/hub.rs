@@ -19,6 +19,7 @@ pub struct DaemonHub {
     seats: Mutex<Seats>,
     unused_since: watch::Sender<Option<Instant>>,
     grants: Mutex<Grants>,
+    commands: watch::Sender<HashSet<AgentId>>,
 }
 
 #[derive(Default)]
@@ -52,7 +53,12 @@ impl DaemonHub {
             seats: Mutex::default(),
             unused_since: watch::Sender::new(Some(Instant::now())),
             grants: Mutex::default(),
+            commands: watch::Sender::default(),
         }
+    }
+
+    pub fn commands(&self) -> watch::Receiver<HashSet<AgentId>> {
+        self.commands.subscribe()
     }
 
     pub fn join(self: &Arc<Self>, presence: Presence) -> Seat {
@@ -192,6 +198,13 @@ impl Hub for DaemonHub {
         self.sockets.cut(&Caller::Agent {
             id: agent.into(),
             grant: revoked.number,
+        });
+    }
+
+    fn keeps_a_command(&self, agent: &str, alive: bool) {
+        self.commands.send_if_modified(|commands| match alive {
+            true => commands.insert(agent.into()),
+            false => commands.remove(agent),
         });
     }
 }

@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,6 +50,8 @@ pub struct OwnerHub {
     looks: AtomicUsize,
     tokens: Mutex<HashMap<String, String>>,
     issued: AtomicUsize,
+    kept: Mutex<HashSet<String>>,
+    let_go: Mutex<Option<WorkspaceState>>,
 }
 
 impl OwnerHub {
@@ -60,7 +62,17 @@ impl OwnerHub {
             looks: AtomicUsize::new(0),
             tokens: Mutex::default(),
             issued: AtomicUsize::new(0),
+            kept: Mutex::default(),
+            let_go: Mutex::default(),
         }
+    }
+
+    pub fn state_when_let_go(&self) -> WorkspaceState {
+        self.let_go.lock().unwrap().clone().unwrap()
+    }
+
+    pub fn keeps(&self, agent: &str) -> bool {
+        self.kept.lock().unwrap().contains(agent)
     }
 
     pub fn token(&self, agent: &str) -> Option<String> {
@@ -108,6 +120,16 @@ impl Hub for OwnerHub {
 
     fn revoke_agent_token(&self, agent: &str) {
         self.tokens.lock().unwrap().remove(agent);
+    }
+
+    fn keeps_a_command(&self, agent: &str, alive: bool) {
+        let mut kept = self.kept.lock().unwrap();
+        if alive {
+            kept.insert(agent.to_owned());
+        } else {
+            kept.remove(agent);
+            *self.let_go.lock().unwrap() = Some(self.snapshot());
+        }
     }
 }
 

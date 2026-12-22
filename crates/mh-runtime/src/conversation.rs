@@ -7,7 +7,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::acp::Response;
 use crate::context::{self, Line, Speaker};
 use crate::error::{Early, ProviderError, because};
-use crate::host::{Host, Pass};
+use crate::host::{Host, Kept, Pass};
 use crate::rules::Permissions;
 use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
 use crate::thread::Thread;
@@ -93,6 +93,7 @@ struct Live {
     _pass: Pass,
     session: Session,
     need: Need,
+    kept: Option<Kept>,
 }
 
 pub(crate) struct Conversation {
@@ -154,7 +155,20 @@ impl Conversation {
         if saved.is_err() || !matches!(&result, Ok(turn) if turn.end != End::Cancelled) {
             self.live = None;
         }
+        self.tell_kept_commands();
         saved.and(result)
+    }
+
+    fn tell_kept_commands(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        if live.session.keeps_commands() {
+            live.kept
+                .get_or_insert_with(|| self.host.keep_a_command(&self.key));
+        } else {
+            live.kept = None;
+        }
     }
 
     async fn run(
@@ -237,6 +251,10 @@ impl Conversation {
                     heard.failures.push(text.clone());
                 }
                 Step::Background(alive) => {
+                    if *alive {
+                        live.kept
+                            .get_or_insert_with(|| self.host.keep_a_command(&self.key));
+                    }
                     thread.record.background = *alive;
                     if let Err(error) = thread.save() {
                         kept = Err(error);
@@ -387,6 +405,7 @@ impl Conversation {
             _pass: pass,
             session,
             need: need.clone(),
+            kept: None,
         });
         Ok(true)
     }
@@ -440,6 +459,14 @@ impl Conversation {
                 return;
             }
             self.live = None;
+        } else if live.is_some_and(|live| live.kept.is_some()) {
+            let limit = self.idle_since + self.host.options.follow_up_wait;
+            if self.wakes_before(limit).await {
+                return;
+            }
+            if !self.at_work() {
+                self.tell_kept_commands();
+            }
         }
         let stop = self.idle_since + self.host.options.idle_stop;
         let compact = self.idle_since + self.host.options.compact_after;

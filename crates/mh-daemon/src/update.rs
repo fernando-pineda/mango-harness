@@ -233,16 +233,17 @@ async fn wait_until_idle(
 ) -> Result<(), StoreError> {
     let mut follower = store.follow(None)?;
     let mut state = store.snapshot();
+    let mut commands = hub.commands();
     loop {
+        let idle = commands.borrow_and_update().is_empty() && is_idle(&state);
         tokio::select! {
             biased;
             update = follower.next() => match update? {
                 Update::Snapshot { state: fresh, .. } => state = *fresh,
                 Update::Event(event) => state.apply(&event.1),
             },
-            _ = timeout_at(deadline, hub.until_unused_for(quiet)), if is_idle(&state) => {
-                return Ok(());
-            }
+            Ok(()) = commands.changed() => {}
+            _ = timeout_at(deadline, hub.until_unused_for(quiet)), if idle => return Ok(()),
         }
     }
 }
@@ -258,7 +259,7 @@ fn is_idle(state: &WorkspaceState) -> bool {
 mod tests {
     use std::pin::pin;
 
-    use mh_core::Presence;
+    use mh_core::{Hub, Presence};
     use mh_protocol::envelope::ClientKind;
     use mh_protocol::{Event, chat};
     use tokio::time::sleep;
@@ -333,6 +334,20 @@ mod tests {
         ] {
             assert_eq!(is_news(running, current, &latest), news, "{latest:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_waits_while_a_command_is_alive() {
+        let bench = Bench::new();
+        sleep(QUIET).await;
+        bench.hub.keeps_a_command("nico", true);
+        bench.hub.keeps_a_command("chief", true);
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, LONGEST_HOLD * 2).await;
+        bench.hub.keeps_a_command("nico", false);
+        holds_for(&mut waiting, QUIET).await;
+        bench.hub.keeps_a_command("chief", false);
+        ends_now(waiting).await;
     }
 
     #[tokio::test(start_paused = true)]

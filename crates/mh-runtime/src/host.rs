@@ -157,6 +157,17 @@ impl Drop for Pass {
     }
 }
 
+pub(crate) struct Kept {
+    hub: Arc<dyn Hub>,
+    agent: String,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.hub.keeps_a_command(&self.agent, false);
+    }
+}
+
 pub(crate) struct Host {
     pub ctx: Ctx,
     pub options: Options,
@@ -178,6 +189,15 @@ impl Host {
         self.stopping.cancel();
         self.tasks.close();
         self.tasks.wait().await;
+    }
+
+    pub(crate) fn keep_a_command(&self, agent: &str) -> Kept {
+        let hub = self.ctx.hub.clone();
+        hub.keeps_a_command(agent, true);
+        Kept {
+            hub,
+            agent: agent.to_owned(),
+        }
     }
 
     pub(crate) fn new(ctx: Ctx, options: Options) -> Self {
