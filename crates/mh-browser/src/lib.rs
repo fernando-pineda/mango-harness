@@ -17,12 +17,13 @@ mod texts;
 mod tools;
 mod voxl;
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use mh_core::{BoxFuture, Ctx, Domain, DomainError};
 use mh_protocol::browser::{Command, Controller, Event};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinSet;
 
 use browsers::Browsers;
 use programs::Programs;
@@ -32,6 +33,7 @@ const MCP_PATH: &str = "/v1/browser/{agent}/mcp";
 pub struct Service {
     ctx: Ctx,
     browsers: Arc<Browsers>,
+    watching: Mutex<JoinSet<()>>,
 }
 
 impl Service {
@@ -39,6 +41,7 @@ impl Service {
         Self {
             browsers: Arc::new(Browsers::new(ctx.clone())),
             ctx,
+            watching: Mutex::default(),
         }
     }
 }
@@ -76,13 +79,18 @@ impl Domain for Service {
             };
             self.browsers.emit(Event::McpPublished { path });
             let events = self.ctx.hub.subscribe();
-            tokio::spawn(close_with_agents(events, Arc::downgrade(&self.browsers)));
+            let watch = close_with_agents(events, Arc::downgrade(&self.browsers));
+            self.watching.lock().unwrap().spawn(watch);
             Ok(())
         })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(self.browsers.stop())
+        Box::pin(async move {
+            let mut watching = std::mem::take(&mut *self.watching.lock().unwrap());
+            watching.shutdown().await;
+            self.browsers.stop().await;
+        })
     }
 
     fn routes(&self) -> axum::Router {
@@ -115,7 +123,41 @@ async fn close_with_agents(
 
 #[cfg(test)]
 mod tests {
+    use mh_protocol::WorkspaceState;
+
     use super::*;
+
+    struct Bus(broadcast::Sender<Arc<(u64, mh_protocol::Event)>>);
+
+    impl mh_core::Hub for Bus {
+        fn emit(&self, event: mh_protocol::Event) {
+            let _ = self.0.send(Arc::new((0, event)));
+        }
+
+        fn snapshot(&self) -> WorkspaceState {
+            WorkspaceState::default()
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, mh_protocol::Event)>> {
+            self.0.subscribe()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_service_holds_nothing_of_the_hub() {
+        let events = broadcast::Sender::new(8);
+        let hub = Arc::new(Bus(events.clone()));
+        let service = Service::new(Ctx {
+            data_dir: std::env::temp_dir(),
+            hub: hub.clone(),
+        });
+        service.start().await.unwrap();
+        assert_eq!(events.receiver_count(), 1);
+        service.stop().await;
+        assert_eq!(events.receiver_count(), 0);
+        drop(service);
+        assert_eq!(Arc::strong_count(&hub), 1);
+    }
 
     #[tokio::test]
     async fn a_stopped_service_opens_nothing() {
