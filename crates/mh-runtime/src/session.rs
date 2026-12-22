@@ -1,20 +1,22 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
-use tokio::time::Instant;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::time::{Instant, sleep_until};
 
 use crate::acp::{ASK, Connection, Launch, Notice, Response};
 use crate::context::truncate;
 use crate::error::{Early, ProviderError};
-use crate::host::{Server, kind};
+use crate::host::{Options, Server, kind};
 use crate::slack::tool_name;
 
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const QUOTA_LIMIT: Duration = Duration::from_secs(45);
 const DELETE_LIMIT: Duration = Duration::from_secs(10);
 const FAILURE_CHARS: usize = 400;
+const OWN_MESSAGE: &str = "_claude/sdkMessage";
 const LIGHT: &[&str] = &["nano", "lite", "mini", "haiku", "flash", "small", "low"];
 
 pub(crate) struct Setup<'a> {
@@ -29,6 +31,8 @@ pub(crate) struct Setup<'a> {
 pub(crate) struct Session {
     connection: Connection,
     notices: mpsc::UnboundedReceiver<Notice>,
+    held: VecDeque<Notice>,
+    activity: Activity,
     pub id: String,
     pub resumed: bool,
     pub system_delivered: bool,
@@ -37,7 +41,69 @@ pub(crate) struct Session {
     pub audio: bool,
     pub quota: bool,
     pub context: Option<(u64, u64)>,
+    pub compacted: bool,
     delete: bool,
+}
+
+#[derive(Debug, Default)]
+struct Activity {
+    working: bool,
+    speaking: bool,
+    tasks: usize,
+    left: Option<Instant>,
+    failure: Option<String>,
+}
+
+impl Activity {
+    fn is_over(&self) -> bool {
+        !self.working && self.tasks == 0 && self.left.is_none()
+    }
+
+    fn take(&mut self, message: &Value) -> Option<Step<'static>> {
+        match (message["type"].as_str()?, message["subtype"].as_str()) {
+            ("system", Some("session_state_changed")) => {
+                self.working = message["state"] != "idle";
+                if self.working {
+                    self.left = None;
+                    return None;
+                }
+                std::mem::take(&mut self.speaking).then_some(Step::Answered)
+            }
+            ("system", Some("background_tasks_changed")) => {
+                let tasks = message["tasks"].as_array()?;
+                let before = self.tasks;
+                self.tasks = tasks.iter().filter(|task| task["ambient"] != true).count();
+                if self.tasks == 0 && before > 0 && !self.working {
+                    self.left = Some(Instant::now());
+                }
+                let alive = self.tasks > 0;
+                (alive != (before > 0)).then_some(Step::Background(alive))
+            }
+            ("result", _) if message["is_error"] == true => {
+                if message["origin"]["kind"] != "human" {
+                    self.speaking = false;
+                    self.failure = Some(said(message));
+                }
+                None
+            }
+            ("result", _) if message["num_turns"] != 0 => {
+                self.speaking = false;
+                self.failure = None;
+                Some(Step::Answered)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn said(result: &Value) -> String {
+    let errors = result["errors"].as_array().into_iter().flatten();
+    let errors: Vec<_> = result["result"]
+        .as_str()
+        .into_iter()
+        .chain(errors.filter_map(Value::as_str))
+        .collect();
+    errors.join(", ")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +115,7 @@ pub(crate) enum Wish<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End {
     Done,
+    Open,
     Cancelled,
 }
 
@@ -78,8 +145,17 @@ pub(crate) enum Step<'a> {
         state: SubagentState,
     },
     Compacted,
+    Background(bool),
+    Answered,
+    Said(&'a str),
     Stopping,
     Quota(&'a Value),
+}
+
+impl Step<'_> {
+    fn is_own_work(&self) -> bool {
+        matches!(self, Self::Text { .. } | Self::Tool { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +227,8 @@ impl Session {
         let mut opened = Self {
             connection,
             notices,
+            held: VecDeque::new(),
+            activity: Activity::default(),
             id,
             resumed: is_resumed,
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
@@ -159,10 +237,15 @@ impl Session {
             audio: capabilities["promptCapabilities"]["audio"] == true,
             quota: capabilities["quota"].is_object(),
             context: None,
+            compacted: false,
             delete: capabilities["sessionCapabilities"]["delete"].is_object(),
         };
         opened.choose_model(&choice, setup.model).await?;
-        while opened.notices.try_recv().is_ok() {}
+        while let Ok(notice) = opened.notices.try_recv() {
+            if notice.method == OWN_MESSAGE {
+                opened.take(&notice, &mut |_| {});
+            }
+        }
         Ok(opened)
     }
 
@@ -193,10 +276,6 @@ impl Session {
         self.connection.is_stopped()
     }
 
-    pub(crate) async fn closed(&self) {
-        self.connection.closed().await;
-    }
-
     pub(crate) async fn quota(&self) -> Result<Value, ProviderError> {
         let request = self.connection.request("quota/status", json!({}));
         tokio::time::timeout(QUOTA_LIMIT, request)
@@ -223,82 +302,149 @@ impl Session {
         self.connection.start("session/prompt", params)
     }
 
+    pub(crate) fn at_work(&self) -> bool {
+        !self.activity.is_over()
+    }
+
+    pub(crate) async fn wakes(&mut self) -> bool {
+        while let Some(notice) = self.notices.recv().await {
+            if notice.method == OWN_MESSAGE {
+                self.take(&notice, &mut |_| {});
+                continue;
+            }
+            let speaks = step(&self.id, &notice.params).is_some_and(|step| step.is_own_work());
+            self.held.push_back(notice);
+            if speaks && self.activity.working {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) async fn finish(
         &mut self,
-        mut response: Response,
-        idle: Duration,
+        mut prompt: Option<Response>,
+        options: &Options,
         stop: &mut watch::Receiver<u64>,
+        news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<End, ProviderError> {
-        let mut deadline = Instant::now() + idle;
+        let mut last_sign = Instant::now();
         let mut cancelled = false;
-        let result = loop {
+        for notice in std::mem::take(&mut self.held) {
+            self.take(&notice, on);
+        }
+        loop {
+            if prompt.is_none() && self.activity.is_over() {
+                return match self.activity.failure.take() {
+                    Some(message) => Err(ProviderError::Refused { code: 0, message }),
+                    None => Ok(End::Done),
+                };
+            }
+            let (limit, early) = match self.activity.tasks {
+                _ if cancelled => (CANCEL_GRACE, Early::Cancelled),
+                0 => (options.turn_idle_timeout, Early::Silent),
+                _ => (options.background_timeout, Early::Background),
+            };
+            let deadline = last_sign + limit;
+            let follow_up = self.activity.left.map(|left| left + options.follow_up_wait);
             tokio::select! {
                 biased;
                 () = stopped(stop), if !cancelled => {
                     cancelled = true;
-                    deadline = Instant::now() + CANCEL_GRACE;
+                    last_sign = Instant::now();
                     self.connection.notify("session/cancel", json!({ "sessionId": self.id }));
                     on(Step::Stopping);
+                    if prompt.is_none() {
+                        return Ok(End::Cancelled);
+                    }
                 }
                 Some(notice) = self.notices.recv() => {
                     if !cancelled {
-                        deadline = Instant::now() + idle;
+                        last_sign = Instant::now();
                     }
-                    take(&self.id, &mut self.context, &notice, on);
+                    self.take(&notice, on);
                 }
-                result = &mut response => break result.unwrap_or(Err(ProviderError::Stopped)),
-                () = tokio::time::sleep_until(deadline) => {
+                reply = answer(&mut prompt) => {
+                    while let Ok(notice) = self.notices.try_recv() {
+                        self.take(&notice, on);
+                    }
                     if cancelled {
                         return Ok(End::Cancelled);
                     }
-                    return Err(ProviderError::EndedEarly(Early::Silent));
+                    check_reason(&reply?)?;
+                    prompt = None;
+                    if std::mem::take(&mut self.activity.speaking) && self.at_work() {
+                        on(Step::Answered);
+                    }
+                }
+                () = self.connection.closed(), if prompt.is_none() => {
+                    return Err(ProviderError::Stopped);
+                }
+                () = news.notified(), if prompt.is_none() && !self.activity.speaking => {
+                    return Ok(End::Open);
+                }
+                () = sleep_until(follow_up.unwrap_or(deadline)), if follow_up.is_some() => {
+                    self.activity.left = None;
+                }
+                () = sleep_until(deadline) => {
+                    if cancelled {
+                        return Ok(End::Cancelled);
+                    }
+                    return Err(ProviderError::EndedEarly(early));
                 }
             }
-        };
-        while let Ok(notice) = self.notices.try_recv() {
-            take(&self.id, &mut self.context, &notice, on);
         }
-        match (result, cancelled) {
-            (_, true) => Ok(End::Cancelled),
-            (Ok(reply), false) => match reply["stopReason"].as_str() {
-                Some("refusal") => Err(ProviderError::EndedEarly(Early::Refused)),
-                Some("max_turn_requests") => Err(ProviderError::EndedEarly(Early::Requests)),
-                Some("cancelled") => Err(ProviderError::EndedEarly(Early::Cancelled)),
-                _ => Ok(End::Done),
-            },
-            (Err(error), false) => Err(error),
+    }
+
+    fn take(&mut self, notice: &Notice, on: &mut (dyn FnMut(Step<'_>) + Send)) {
+        if notice.method == OWN_MESSAGE {
+            if let Some(step) = self.activity.take(&notice.params["message"]) {
+                on(step);
+            }
+            return;
+        }
+        if notice.method == "quota/status_update" {
+            on(Step::Quota(&notice.params));
+            return;
+        }
+        if notice.method == ASK {
+            let tool = tool_name(&notice.params["toolCall"]);
+            on(Step::Rejected {
+                tool: tool.unwrap_or_else(|| "a command".to_owned()),
+            });
+            return;
+        }
+        let update = &notice.params["update"];
+        if notice.params["sessionId"] == self.id.as_str()
+            && update["sessionUpdate"] == "usage_update"
+            && let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64())
+        {
+            self.context = Some((used, size));
+        }
+        if let Some(step) = step(&self.id, &notice.params) {
+            self.activity.speaking |= step.is_own_work();
+            self.compacted |= step == Step::Compacted;
+            on(step);
         }
     }
 }
 
-fn take(
-    root: &str,
-    context: &mut Option<(u64, u64)>,
-    notice: &Notice,
-    on: &mut (dyn FnMut(Step<'_>) + Send),
-) {
-    if notice.method == "quota/status_update" {
-        on(Step::Quota(&notice.params));
-        return;
+async fn answer(prompt: &mut Option<Response>) -> Result<Value, ProviderError> {
+    match prompt {
+        Some(response) => response.await.unwrap_or(Err(ProviderError::Stopped)),
+        None => std::future::pending().await,
     }
-    if notice.method == ASK {
-        let tool = tool_name(&notice.params["toolCall"]);
-        on(Step::Rejected {
-            tool: tool.unwrap_or_else(|| "a command".to_owned()),
-        });
-        return;
-    }
-    let update = &notice.params["update"];
-    if notice.params["sessionId"] == root
-        && update["sessionUpdate"] == "usage_update"
-        && let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64())
-    {
-        *context = Some((used, size));
-    }
-    if let Some(step) = step(root, &notice.params) {
-        on(step);
-    }
+}
+
+fn check_reason(reply: &Value) -> Result<(), ProviderError> {
+    let early = match reply["stopReason"].as_str() {
+        Some("refusal") => Early::Refused,
+        Some("max_turn_requests") => Early::Requests,
+        Some("cancelled") => Early::Cancelled,
+        _ => return Ok(()),
+    };
+    Err(ProviderError::EndedEarly(early))
 }
 
 fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
@@ -401,7 +547,14 @@ fn session_params(setup: &Setup<'_>, capabilities: &Value, system: SystemPrompt)
         .collect();
     let mut params = json!({ "cwd": setup.launch.cwd, "mcpServers": servers });
     if let Some(options) = &setup.launch.rules.options {
-        params["_meta"]["claudeCode"]["options"] = options.clone();
+        params["_meta"]["claudeCode"] = json!({
+            "options": options,
+            "emitRawSDKMessages": [
+                { "type": "system", "subtype": "session_state_changed" },
+                { "type": "system", "subtype": "background_tasks_changed" },
+                { "type": "result" },
+            ],
+        });
     }
     if !setup.system.is_empty() {
         match system {

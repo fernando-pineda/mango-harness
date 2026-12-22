@@ -85,6 +85,32 @@ async fn a_finished_task_leaves_memorias_and_wiki_without_blocking_the_chat() {
 }
 
 #[tokio::test]
+async fn a_task_is_reviewed_once_and_only_after_its_background_work() {
+    let (world, _service) = world(REVIEW, learning).await;
+    let agent = world
+        .dispatch("!busy\n!tasks a\n!say Working.\n!result\n!answer\n!idle\n!until a\n!tasks\n!busy\n!say It is true now.\n!result\n!idle")
+        .await;
+    world
+        .until("the first answer", |_| {
+            (world.transcript(&agent.id).len() == 2).then_some(())
+        })
+        .await;
+    world.reach("a");
+    world.agent(&agent.id, Status::Done).await;
+    world
+        .until("the review", |state| {
+            (state.learning.entries.len() == 2).then_some(())
+        })
+        .await;
+    let prompts = world.prompts();
+    let mut reviews = prompts
+        .iter()
+        .filter(|p| p.contains("Answer with JSON only"));
+    assert!(reviews.next().unwrap().contains("It is true now."));
+    assert_eq!(reviews.next(), None);
+}
+
+#[tokio::test]
 async fn off_reviews_nothing_and_on_reviews_only_what_finishes_later() {
     let (world, _service) = world(REVIEW, |state| {
         learning(state);

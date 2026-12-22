@@ -1,6 +1,8 @@
-use std::io::{Lines, StdinLock, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -16,9 +18,12 @@ struct Fake {
     flags: Vec<String>,
     home: PathBuf,
     caps: String,
-    input: Lines<StdinLock<'static>>,
+    input: Receiver<String>,
     model: String,
     next: u64,
+    asked: Value,
+    unanswered: Option<Value>,
+    message: u64,
     leaving: bool,
 }
 
@@ -40,12 +45,12 @@ fn update(session: &str, update: Value) {
     }));
 }
 
-fn say(session: &str, text: &str) {
+fn say(session: &str, message: &str, text: &str) {
     update(
         session,
         json!({
             "sessionUpdate": "agent_message_chunk",
-            "messageId": "m1",
+            "messageId": message,
             "content": { "type": "text", "text": text },
         }),
     );
@@ -73,11 +78,71 @@ impl Fake {
     }
 
     fn read(&mut self) -> Option<Value> {
-        let line = self.input.next()?.ok()?;
-        refuse_the_owners_token(&self.home, &line);
-        let message: Value = serde_json::from_str(&line).expect("the client sends JSON");
+        let line = self.input.recv().ok()?;
+        Some(self.received(&line))
+    }
+
+    fn received(&self, line: &str) -> Value {
+        refuse_the_owners_token(&self.home, line);
+        let message: Value = serde_json::from_str(line).expect("the client sends JSON");
         self.log(&message);
-        Some(message)
+        message
+    }
+
+    fn until(&mut self, file: &str) -> bool {
+        while !self.home.join(file).exists() {
+            match self.input.recv_timeout(Duration::from_millis(5)) {
+                Ok(line) => {
+                    let message = self.received(&line);
+                    if message["method"] == "session/cancel" {
+                        return false;
+                    }
+                    self.handle(&message);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
+            }
+        }
+        true
+    }
+
+    fn own(&self, session: &str, message: Value) {
+        let mut filter = json!({ "type": message["type"] });
+        if let Some(subtype) = message.get("subtype") {
+            filter["subtype"] = subtype.clone();
+        }
+        if lists(&self.asked, &filter) {
+            send(&json!({
+                "jsonrpc": "2.0",
+                "method": "_claude/sdkMessage",
+                "params": { "sessionId": session, "message": message },
+            }));
+        }
+    }
+
+    fn state(&self, session: &str, state: &str) {
+        self.own(
+            session,
+            json!({ "type": "system", "subtype": "session_state_changed", "state": state }),
+        );
+    }
+
+    fn result(&mut self, session: &str, kind: &str, text: &str) {
+        self.message += 1;
+        self.own(
+            session,
+            json!({
+                "type": "result",
+                "origin": { "kind": if self.unanswered.is_some() { "human" } else { "task-notification" } },
+                "num_turns": if kind == "empty" { 0 } else { 1 },
+                "is_error": kind == "error",
+                "result": text,
+            }),
+        );
+    }
+
+    fn say(&self, session: &str, text: &str) {
+        say(session, &format!("m{}", self.message), text);
     }
 
     fn capabilities(&self) -> Value {
@@ -202,6 +267,7 @@ impl Fake {
     fn answer(&mut self, method: &str, params: &Value) -> Result<Value, Value> {
         let opens = matches!(method, "session/new" | "session/load" | "session/resume");
         if opens {
+            self.asked = params["_meta"]["claudeCode"]["emitRawSDKMessages"].clone();
             let Some(rules) = self.rules(params) else {
                 return Err(
                     json!({ "code": -32602, "message": "started without the Slack rules" }),
@@ -241,7 +307,7 @@ impl Fake {
                     return Err(json!({ "code": -32002, "message": "Session not found" }));
                 }
                 if method == "session/load" {
-                    say(id, "replayed history");
+                    self.say(id, "replayed history");
                 }
                 Ok(json!({ "configOptions": self.options() }))
             }
@@ -266,13 +332,13 @@ impl Fake {
             if self.has("mute") {
                 while self.read().is_some() {}
             }
-            say(&session, " arregla el onboarding ");
+            self.say(&session, " arregla el onboarding ");
             return Ok(json!({ "stopReason": "end_turn" }));
         }
         let text = blocks[0]["text"].as_str().unwrap_or_default().to_owned();
         if text.contains("Answer with JSON only") {
             let review = std::fs::read_to_string(self.home.join("review"));
-            say(&session, &review.expect("the test writes a review"));
+            self.say(&session, &review.expect("the test writes a review"));
             return Ok(json!({ "stopReason": "end_turn" }));
         }
         let script = std::fs::read_to_string(self.home.join("script")).unwrap_or_default();
@@ -286,7 +352,7 @@ impl Fake {
             };
             match verb {
                 "say" => {
-                    say(&session, &rest.replace("\\n", "\n"));
+                    self.say(&session, &rest.replace("\\n", "\n"));
                     spoke = true;
                 }
                 "usage" => {
@@ -382,11 +448,11 @@ impl Fake {
                     if !allowed && self.has("quits") {
                         return Ok(json!({ "stopReason": "end_turn" }));
                     }
-                    say(&session, if allowed { "allowed" } else { "rejected" });
+                    self.say(&session, if allowed { "allowed" } else { "rejected" });
                     spoke = true;
                 }
                 "wait" => {
-                    say(&session, "working");
+                    self.say(&session, "working");
                     while let Some(message) = self.read() {
                         if message["method"] == "session/cancel" {
                             return Ok(json!({ "stopReason": "cancelled" }));
@@ -395,7 +461,7 @@ impl Fake {
                     std::process::exit(0);
                 }
                 "stubborn" => {
-                    say(&session, "working");
+                    self.say(&session, "working");
                     while self
                         .read()
                         .is_some_and(|message| message["method"] != "session/cancel")
@@ -415,15 +481,51 @@ impl Fake {
                     );
                     return Ok(json!({ "stopReason": "cancelled" }));
                 }
-                "child" => update(
+                "child" | "grown" => update(
                     &session,
                     json!({
                         "sessionUpdate": "subagent_update",
                         "sessionId": format!("child-{rest}"),
                         "title": rest,
-                        "state": { "state": "running" },
+                        "state": match verb {
+                            "child" => json!({ "state": "running" }),
+                            _ => json!({ "state": "idle", "stopReason": "end_turn" }),
+                        },
                     }),
                 ),
+                "spawn" => {
+                    let command = rest.to_owned();
+                    std::thread::spawn(move || Command::new("sh").args(["-c", &command]).output());
+                }
+                "busy" => self.state(&session, "running"),
+                "idle" => self.state(&session, "idle"),
+                "tasks" => {
+                    let tasks: Vec<_> = rest
+                        .split_whitespace()
+                        .map(|id| json!({ "task_id": id, "ambient": id == "ambient" }))
+                        .collect();
+                    self.own(
+                        &session,
+                        json!({
+                            "type": "system", "subtype": "background_tasks_changed", "tasks": tasks,
+                        }),
+                    );
+                }
+                "result" => {
+                    let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                    self.result(&session, kind, text);
+                }
+                "answer" => {
+                    if let Some(id) = self.unanswered.take() {
+                        let end = json!({ "stopReason": "end_turn" });
+                        send(&json!({ "jsonrpc": "2.0", "id": id, "result": end }));
+                    }
+                }
+                "until" => {
+                    if !self.until(rest) {
+                        return Ok(json!({ "stopReason": "cancelled" }));
+                    }
+                }
                 "crash" => std::process::exit(3),
                 "leave" => self.leaving = true,
                 "refuse" => return Err(json!({ "code": -32603, "message": rest })),
@@ -431,22 +533,32 @@ impl Fake {
             }
         }
         if !spoke {
-            say(&session, &format!("got: {text}"));
+            self.say(&session, &format!("got: {text}"));
+        }
+        if self.unanswered.is_some() {
+            self.result(&session, "", "");
         }
         Ok(json!({ "stopReason": "end_turn" }))
     }
 
-    fn serve(&mut self) {
-        while let Some(message) = self.read() {
-            let Some(id) = message.get("id").cloned() else {
-                continue;
-            };
-            let method = message["method"].as_str().unwrap_or_default().to_owned();
-            let reply = match self.answer(&method, &message["params"]) {
+    fn handle(&mut self, message: &Value) {
+        let Some(id) = message.get("id").cloned() else {
+            return;
+        };
+        let method = message["method"].as_str().unwrap_or_default().to_owned();
+        let outer = self.unanswered.replace(id);
+        let reply = self.answer(&method, &message["params"]);
+        if let Some(id) = std::mem::replace(&mut self.unanswered, outer) {
+            send(&match reply {
                 Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                 Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
-            };
-            send(&reply);
+            });
+        }
+    }
+
+    fn serve(&mut self) {
+        while let Some(message) = self.read() {
+            self.handle(&message);
             if self.leaving {
                 return;
             }
@@ -485,6 +597,15 @@ fn main() {
     }
     let home = PathBuf::from(args.next().expect("usage: CLI [acp] HOME CAPS [FLAGS]"));
     let caps = args.next().unwrap_or_default();
+    let (lines, input) = mpsc::channel();
+    std::thread::spawn(move || {
+        let received = std::io::stdin().lines().map_while(Result::ok);
+        for line in received {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
     let env: Vec<_> = std::env::vars().collect();
     let started: Vec<_> = std::env::args().collect();
     refuse_the_owners_token(&home, &format!("{env:?} {started:?}"));
@@ -493,9 +614,12 @@ fn main() {
         flags: args.collect(),
         home,
         caps,
-        input: std::io::stdin().lines(),
+        input,
         model: "fake-large".to_owned(),
         next: 0,
+        asked: Value::Null,
+        unanswered: None,
+        message: 0,
         leaving: false,
     }
     .serve();

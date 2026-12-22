@@ -221,6 +221,10 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
             "the provider stopped answering",
             "el proveedor dejó de responder",
         ),
+        (ProviderError::EndedEarly(Early::Background), _) => Text::new(
+            "the work left in the background never ended",
+            "el trabajo que quedó en segundo plano nunca terminó",
+        ),
         (ProviderError::EndedEarly(Early::Refused), _) => Text::new(
             "the model chose not to continue",
             "el modelo no quiso continuar",
@@ -285,6 +289,7 @@ mod tests {
     fn provider_errors() -> Vec<ProviderError> {
         let early = [
             Early::Silent,
+            Early::Background,
             Early::Refused,
             Early::Requests,
             Early::Cancelled,

@@ -169,13 +169,44 @@ Diffs start where the branch left its target, so a rebase does not show other pe
 
 `GET /v1/agents/{agent}/evidence/{file}` serves the evidence images.
 
+## Background work
+
+Claude's CLI answers a message while its subagents and background commands still work, and starts a turn
+of its own when one of them ends. The task is not over at that answer. The runtime asks
+`claude-agent-acp` (`emitRawSDKMessages`) for three of the CLI's own messages: whether the session is
+idle, which background work is alive, and the result of each turn. No prompt, hook or variable
+changes how the CLI works.
+
+- An agent is `running`, and the Chief is busy, while the CLI works, a subagent or a background command is
+  alive, or the turn that follows them has not ended. Only then is the agent `done` and its task reviewed.
+- Each turn is a line of the transcript, and in the chat a message of the Chief. The last one is the
+  agent's final message.
+- A message or a decision that arrives meanwhile goes to the same session, without waiting for that work.
+  Changed settings wait for it. If the provider refuses that message, the work ends too.
+- `Stop` ends that work with the provider's process.
+- A turn that the CLI starts later by itself, while its process is still open, makes the agent run again.
+- Whenever that work was cut, by a restart, a stop or a failure, the reopened session is told, so it can
+  finish it. Subagents cut by a restart are failed.
+- A command that detaches from its shell (`nohup … &`) is not in the CLI's list, so nobody waits for it.
+
+| Without any sign from the provider for | Ends as failed |
+|---|---|
+| 30 minutes | A turn with nothing in the background |
+| 2 hours | A turn or a wait with something alive in the background |
+
+A background command writes to a file, so it gives no sign until it ends. 2 hours leaves room for a long
+build or test run and still ends a server that nobody stopped.
+
+Google's CLI answers only when that work has ended. OpenCode answers before and does not report the work, so
+its tasks still end with the answer.
+
 ## Restart and resume
 
 On `Domain::stop` every provider process ends, with the tools it was running, and the unfinished
-turn stays recorded. On start, the Chief and each agent cut in the middle of a turn reopen the same
-provider session and continue. A message that had not reached the provider yet is sent then. One
-that failed or was stopped before it got there goes along with the next message, as context. If the
-provider cannot reopen the session, a new session gets the summary and
+turn stays recorded. On start, the Chief and each agent cut in the middle of a turn, or with work in
+the background, reopen the same provider session and continue. A message that had not reached the
+provider yet is sent then. One that failed or was stopped before it got there goes along with the next
+message, as context. If the provider cannot reopen the session, a new session gets the summary and
 the recent messages. Agents waiting on a gate keep waiting.
 
 Run the daemon so that only it gets the stop signal (`KillMode=mixed` in a systemd unit). If the

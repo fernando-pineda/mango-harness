@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mh_core::Ctx;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::error::{ProviderError, because};
 use crate::host::{Host, Options, Pass};
@@ -91,9 +91,10 @@ impl OneShot {
         let response = self.session.send(blocks)?;
         self.session
             .finish(
-                response,
-                self.host.options.turn_idle_timeout,
+                Some(response),
+                &self.host.options,
                 &mut stop,
+                &Notify::new(),
                 &mut collect,
             )
             .await?;

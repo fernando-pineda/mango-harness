@@ -19,6 +19,7 @@ pub(crate) struct Record {
     pub system: Option<String>,
     pub compaction: Option<Compaction>,
     pub in_flight: bool,
+    pub background: bool,
     pub delivered: usize,
 }
 
@@ -67,6 +68,7 @@ impl Thread {
         self.lines.truncate(at);
         self.record.session = None;
         self.record.in_flight = false;
+        self.record.background = false;
         self.record.compaction.take_if(|made| made.upto > at);
         let text = self
             .lines

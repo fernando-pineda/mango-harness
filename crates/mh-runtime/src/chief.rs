@@ -6,7 +6,7 @@ use mh_core::Sender;
 use mh_protocol::chat::{Audio, Command, Event, Message, Role, State};
 use mh_protocol::{AgentId, MessageId, UnixMs};
 use serde_json::json;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::context::{self, Speaker, chief_system};
 use crate::conversation::{Conversation, Input, Need};
@@ -47,18 +47,23 @@ enum Ask {
         dropped: Vec<MessageId>,
     },
     Continue,
+    Listen {
+        epoch: u64,
+    },
 }
 
 #[derive(Default)]
 struct Reply {
     epoch: u64,
     active: bool,
+    answered: bool,
     message: Option<Message>,
 }
 
 pub(crate) struct Chief {
     inbox: mpsc::UnboundedSender<Ask>,
     waiting: Mutex<Option<mpsc::UnboundedReceiver<Ask>>>,
+    news: Notify,
     stop: watch::Sender<u64>,
     reply: Mutex<Reply>,
 }
@@ -69,6 +74,7 @@ impl Default for Chief {
         Self {
             inbox,
             waiting: Mutex::new(Some(waiting)),
+            news: Notify::new(),
             stop: watch::Sender::new(0),
             reply: Mutex::default(),
         }
@@ -221,7 +227,9 @@ impl Runtime {
         self.chief
             .inbox
             .send(ask)
-            .map_err(|_| failed("the Chief is not running"))
+            .map_err(|_| failed("the Chief is not running"))?;
+        self.chief.news.notify_one();
+        Ok(())
     }
 
     fn interrupt(&self, reply: &mut Reply) -> u64 {
@@ -269,9 +277,21 @@ impl Runtime {
         }
     }
 
+    fn said(&self, epoch: u64) {
+        let mut reply = lock(&self.chief.reply);
+        if reply.epoch != epoch {
+            return;
+        }
+        if let Some(message) = reply.message.take() {
+            reply.answered = true;
+            self.emit_chat(Event::MessageUpserted(message));
+        }
+    }
+
     fn finish(&self, epoch: u64, result: Result<End, ProviderError>) {
         let mut reply = lock(&self.chief.reply);
         reply.active = false;
+        let answered = std::mem::take(&mut reply.answered);
         let live = reply.message.take();
         if reply.epoch != epoch {
             return;
@@ -279,7 +299,9 @@ impl Runtime {
         let lang = self.host.ctx.hub.lang();
         let error = match result {
             Ok(End::Cancelled) => return,
-            Ok(End::Done) if live.is_some() => None,
+            Ok(_) if live.is_some() => None,
+            Ok(End::Open) => return,
+            Ok(End::Done) if answered => return,
             Ok(End::Done) => Some(ProviderError::NoAnswer.say(lang)),
             Err(error) => Some(error.say(lang)),
         };
@@ -326,43 +348,60 @@ impl Runtime {
         mut conversation: Conversation,
         mut inbox: mpsc::UnboundedReceiver<Ask>,
     ) {
+        let mut epoch = 0;
         loop {
-            let ask = tokio::select! {
-                ask = inbox.recv() => ask,
-                never = conversation.rest() => match never {},
+            let ask = if conversation.at_work() {
+                inbox.try_recv().unwrap_or(Ask::Listen { epoch })
+            } else {
+                tokio::select! {
+                    ask = inbox.recv() => match ask {
+                        Some(ask) => ask,
+                        None => return,
+                    },
+                    () = conversation.rest() => Ask::Listen {
+                        epoch: *self.chief.stop.borrow(),
+                    },
+                }
             };
-            let Some(ask) = ask else {
-                return;
-            };
+            if !inbox.is_empty() {
+                self.chief.news.notify_one();
+            }
             self.emit_chat(Event::ChiefBusy(true));
-            self.answer(&mut conversation, ask).await;
-            if inbox.is_empty() {
+            epoch = self.answer(&mut conversation, ask).await;
+            if inbox.is_empty() && !conversation.at_work() {
                 self.emit_chat(Event::ChiefBusy(false));
             }
         }
     }
 
-    async fn answer(&self, conversation: &mut Conversation, ask: Ask) {
+    async fn answer(&self, conversation: &mut Conversation, ask: Ask) -> u64 {
         let mut stop = self.chief.stop.subscribe();
         let current = *stop.borrow_and_update();
         let epoch = match &ask {
-            Ask::Say { epoch, .. } | Ask::Again { epoch, .. } => *epoch,
+            Ask::Say { epoch, .. } | Ask::Again { epoch, .. } | Ask::Listen { epoch } => *epoch,
             Ask::Continue => current,
         };
         let mut cut_short = false;
         {
             let mut reply = lock(&self.chief.reply);
             if reply.epoch != epoch {
-                return;
+                if conversation.at_work() {
+                    conversation.halt();
+                }
+                return epoch;
             }
             reply.active = true;
+            reply.answered = matches!(ask, Ask::Listen { .. });
             if matches!(ask, Ask::Continue) {
                 let chat = self.host.ctx.hub.snapshot().chat;
+                let last = conversation.thread.lines.last();
+                let finished = last.filter(|line| line.speaker == Speaker::Agent);
+                let finished = finished.map(|line| line.text.trim());
                 reply.message = chat
                     .messages
                     .into_iter()
                     .last()
-                    .filter(|m| m.role == Role::Chief);
+                    .filter(|m| m.role == Role::Chief && Some(m.text.trim()) != finished);
                 cut_short = reply.message.as_ref().is_some_and(|m| !m.text.is_empty());
             }
         }
@@ -370,6 +409,7 @@ impl Runtime {
             .reply_to(conversation, ask, epoch, cut_short, &mut stop)
             .await;
         self.finish(epoch, result);
+        epoch
     }
 
     async fn reply_to(
@@ -381,7 +421,8 @@ impl Runtime {
         stop: &mut watch::Receiver<u64>,
     ) -> Result<End, ProviderError> {
         let input = match ask {
-            Ask::Continue => Input::Continue,
+            Ask::Listen { .. } => None,
+            Ask::Continue => Some(Input::Continue),
             Ask::Say { id, voice, .. } => {
                 if let Some(voice) = voice {
                     tokio::select! {
@@ -390,15 +431,21 @@ impl Runtime {
                         heard = self.hear(&id, voice) => heard?,
                     }
                 }
-                self.input(id)?
+                Some(self.input(id)?)
             }
             Ask::Again { id, dropped, .. } => {
                 conversation.rewind(&dropped)?;
-                self.input(id)?
+                Some(self.input(id)?)
             }
         };
-        let need = self.chief_need()?;
-        let provider = need.provider.clone();
+        let asked = match input {
+            Some(input) => Some((self.chief_need()?, input)),
+            None => None,
+        };
+        let provider = asked
+            .as_ref()
+            .map_or(conversation.provider(), |(need, _)| &need.provider);
+        let provider = provider.to_owned();
         let mut on = |step: Step<'_>| match step {
             Step::Text { text, .. } => {
                 if std::mem::take(&mut cut_short) {
@@ -406,10 +453,12 @@ impl Runtime {
                 }
                 self.write(epoch, text);
             }
+            Step::Said(_) => self.said(epoch),
             Step::Quota(status) => self.observe_quota(&provider, status),
             _ => {}
         };
-        let turn = conversation.turn(need, input, stop, &mut on).await?;
+        let news = &self.chief.news;
+        let turn = conversation.turn(asked, stop, news, &mut on).await?;
         Ok(turn.end)
     }
 
