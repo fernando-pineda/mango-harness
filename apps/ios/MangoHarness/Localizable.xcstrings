@@ -975,6 +975,16 @@
         }
       }
     },
+    "Attach files" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adjuntar archivos"
+          }
+        }
+      }
+    },
     "Attention" : {
       "localizations" : {
         "es" : {
@@ -1595,6 +1605,16 @@
         }
       }
     },
+    "Could not load %@." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo cargar %@."
+          }
+        }
+      }
+    },
     "Could not open the saved session." : {
       "localizations" : {
         "es" : {
@@ -1605,12 +1625,42 @@
         }
       }
     },
+    "Could not open the selected file." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo abrir el archivo seleccionado."
+          }
+        }
+      }
+    },
+    "Could not read %@." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer %@."
+          }
+        }
+      }
+    },
     "Could not read the recording." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se pudo leer la grabación."
+          }
+        }
+      }
+    },
+    "Could not read the selected media." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer el archivo multimedia seleccionado."
           }
         }
       }
@@ -1671,6 +1721,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se pudo guardar el estado."
+          }
+        }
+      }
+    },
+    "Could not upload %@." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo subir %@."
           }
         }
       }
@@ -1911,6 +1971,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Failed"
+          }
+        }
+      }
+    },
+    "Files" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivos"
           }
         }
       }
@@ -2265,26 +2335,6 @@
         }
       }
     },
-    "Mango exposes the allowed tools to every agent in the workspace." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mango expone las herramientas permitidas a todos los agentes del workspace."
-          }
-        }
-      }
-    },
-    "Mango · one global endpoint shared by every agent" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mango · un solo endpoint global compartido por todos los agentes"
-          }
-        }
-      }
-    },
     "Main agent" : {
       "localizations" : {
         "es" : {
@@ -2351,6 +2401,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mango Harness te deja hablar con tus agentes de código y aprobar su trabajo desde el teléfono. Se conecta a tu propio daemon de Mango Harness, el programa que los ejecuta en tu computadora o servidor. Instálalo ahí primero. No necesitas una cuenta."
+          }
+        }
+      }
+    },
+    "Mango exposes the allowed tools to every agent in the workspace." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mango expone las herramientas permitidas a todos los agentes del workspace."
+          }
+        }
+      }
+    },
+    "Mango · one global endpoint shared by every agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mango · un solo endpoint global compartido por todos los agentes"
           }
         }
       }
@@ -2815,6 +2885,16 @@
         }
       }
     },
+    "Photos & Videos" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos y videos"
+          }
+        }
+      }
+    },
     "Plain text · applies to every agent of the project." : {
       "localizations" : {
         "es" : {
@@ -3021,6 +3101,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "URL remota o stdio"
+          }
+        }
+      }
+    },
+    "Remove %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar %@"
           }
         }
       }
@@ -3951,6 +4041,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Wait for attachments to finish uploading." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Espera a que terminen de subirse los archivos adjuntos."
           }
         }
       }
