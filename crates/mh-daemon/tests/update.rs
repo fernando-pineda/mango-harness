@@ -262,14 +262,25 @@ async fn an_old_desktop_replaces_itself_before_it_syncs() {
     old.client.send(Command::Settings(queued.clone()));
     let message = say("hola");
     old.client.send(message.clone());
-    old.client
-        .send(Command::Connectors(connectors::Command::Connect {
+    for secret in [
+        connectors::Command::Connect {
             server: "github".into(),
             credentials: connectors::Credentials {
                 token: Some("marker-secret".into()),
                 ..Default::default()
             },
-        }));
+        },
+        connectors::Command::AddServer {
+            name: None,
+            target: "https://mcp.example.com/mcp?key=marker-secret".into(),
+            credentials: Default::default(),
+        },
+        connectors::Command::CompleteAuthorization {
+            callback_url: "http://localhost:8080/oauth/callback?code=marker-secret".into(),
+        },
+    ] {
+        old.client.send(Command::Connectors(secret));
+    }
     let (relaunched_exe, build) = relaunched.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!((relaunched_exe, build.as_str()), (exe.clone(), "b2"));
     assert_eq!(fs::read_to_string(&exe).unwrap(), "desktop b2");

@@ -54,7 +54,9 @@ that never answers, because a hung registration restarts the gateway.
 | Off, the owner may turn it on | | Every other tool that changes something (canvases, lists, to-dos, reactions, pins, new channels) and every tool that appears after the first connection |
 | On | Everything else, including tools that only create or edit drafts | Tools that read, search, list or get, and `slack_send_message_draft` |
 
-Blocked tools show `Bloqueada en gateway` and `SetToolEnabled` rejects them.
+`SetToolEnabled` rejects a blocked tool. Tool descriptions come from the server itself. The state has no
+text for the owner: clients write the summary and the reason of a blocked tool in the owner's language.
+A catalog row has no tools until its first connection.
 
 A Slack server is one whose URL is on `slack.com`, or that has a tool named `slack_*` or
 `chat_postMessage`. Its row name does not matter.
@@ -134,20 +136,22 @@ servers need a new login if `MANGO_HARNESS_GATEWAY_ADDR` changes.
 }
 ```
 
+The key is the server id. Catalog rows use `slack`, `github`, `linear`, `jira`, `notion`, `gcal`,
+`gmail`, `sentry` and `postgres`. The id of an added server is its name in lowercase, with dashes
+instead of spaces.
+
 `Connect` and `AddServer` also take these values in an optional `credentials` field, so the owner can
 type them in Settings: `client_id`, `client_secret`, `token`, `headers`, `variables` and `scopes`.
 The daemon does not use that field yet. Until it does, write the file.
 
 - An omitted field keeps the stored value and an empty one deletes it.
 - Values only travel from the client to the daemon. A server shows the names of what it has in
-  `credentials` and of what it needs in `missing`, never a value. Values do not go into events, logs,
-  errors, the commands table or the desktop's outbox. A desktop that updates itself while it sends one
-  drops that command, and the owner types it again.
+  `credentials` and of what it needs in `missing`, never a value.
+- Secrets do not go into events, logs, errors, the commands table or the desktop's outbox. The client
+  id and the scopes are not secret: both are part of the vendor's login page address.
+- A desktop that updates itself drops any `Connect` with credentials, `AddServer` or
+  `CompleteAuthorization` it had not finished sending, so the owner repeats it.
 - Credentials typed on a phone travel over the tailnet link, like everything else.
-
-The key is the server id. Catalog rows use `slack`, `github`, `linear`, `jira`, `notion`, `gcal`,
-`gmail`, `sentry` and `postgres`. The id of an added server is its name in lowercase, with dashes
-instead of spaces.
 
 `postgres-mcp` 0.3.0 pins a dependency that no longer exists on PyPI. This install works:
 

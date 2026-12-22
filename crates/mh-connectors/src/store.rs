@@ -5,7 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use mh_core::DomainError;
-use mh_protocol::connectors::{Server, Tool, Transport, policy_summary};
+use mh_protocol::connectors::{Server, Tool, Transport};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog;
@@ -18,7 +18,6 @@ pub struct Record {
     pub id: String,
     pub name: String,
     pub endpoint: String,
-    pub summary: Option<String>,
     pub target: Option<Target>,
     pub connected: bool,
     pub exposed: bool,
@@ -32,13 +31,12 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn custom(id: String, name: String, target: Target) -> Self {
+    pub fn new(id: &str, name: &str, target: Option<Target>) -> Self {
         Self {
-            id,
-            name,
-            endpoint: target.endpoint(),
-            summary: None,
-            target: Some(target),
+            id: id.into(),
+            name: name.into(),
+            endpoint: target.as_ref().map(Target::endpoint).unwrap_or_default(),
+            target,
             connected: false,
             exposed: true,
             tools: Vec::new(),
@@ -77,9 +75,6 @@ impl Record {
             let toggle = self.toggles.get(&tool.name);
             tool.blocked = rule == Rule::Blocked;
             tool.enabled = !tool.blocked && *toggle.unwrap_or(&(rule == Rule::On));
-            if tool.blocked {
-                tool.description = policy::BLOCKED_REASON.into();
-            }
         }
     }
 
@@ -101,13 +96,8 @@ impl Record {
     }
 
     pub fn discovered(&mut self, tools: impl IntoIterator<Item = (String, String)>) {
-        let seeds = self.tools.clone();
         self.list(tools.into_iter().map(|(name, description)| {
-            let seed = seeds.iter().find(|t| t.name == name);
-            let description = seed
-                .map(|t| t.description.clone())
-                .filter(|d| !d.is_empty())
-                .unwrap_or_else(|| description.lines().next().unwrap_or_default().to_owned());
+            let description = description.lines().next().unwrap_or_default().to_owned();
             (name, description)
         }));
         let slack = self.is_slack();
@@ -133,22 +123,12 @@ impl Record {
                 .map_or(Transport::Remote, Target::transport),
             connected: self.connected,
             exposed: self.exposed,
-            summary: self.summary(),
+            summary: String::new(),
             tools: self.tools.clone(),
             authorization_url: self.authorization_url.clone(),
             credentials: Vec::new(),
             missing: Vec::new(),
         }
-    }
-
-    fn summary(&self) -> String {
-        if self.is_slack() {
-            return policy_summary(&self.tools);
-        }
-        self.summary.clone().unwrap_or_else(|| {
-            let count = self.tools.len();
-            format!("{count} herramienta{}", if count == 1 { "" } else { "s" })
-        })
     }
 }
 
@@ -178,7 +158,6 @@ impl Store {
             if let Some(row) = &row {
                 record.name = row.name.clone();
                 record.endpoint = row.endpoint.clone();
-                record.summary = row.summary.clone();
                 record.target = row.target.clone();
             }
             let tools = std::mem::take(&mut record.tools);
@@ -221,8 +200,15 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn find<'a>(records: &'a [Record], id: &str) -> &'a Record {
-        records.iter().find(|r| r.id == id).unwrap()
+    fn slack() -> Record {
+        let mut slack = catalog::records().remove(0);
+        slack.discovered([
+            described("slack_send_message", "Sends"),
+            described("slack_schedule_message", "Schedules"),
+            described("slack_send_message_draft", "Drafts"),
+            described("slack_read_channel", "Reads a channel\nLong text"),
+        ]);
+        slack
     }
 
     fn tool<'a>(record: &'a Record, name: &str) -> &'a Tool {
@@ -233,63 +219,34 @@ mod tests {
     fn the_catalog_shows_these_rows() {
         let rows: Vec<_> = catalog::records()
             .iter()
-            .map(|r| {
-                let v = r.view();
-                (v.name, v.endpoint, v.summary)
-            })
+            .map(|r| (r.name.clone(), r.endpoint.clone()))
             .collect();
         let expected = [
-            ("Slack", "mcp.slack.com/mcp", "3 permitidas · 2 bloqueadas"),
-            ("GitHub", "api.githubcopilot.com/mcp", "PRs, issues, diffs"),
-            ("Linear", "mcp.linear.app/mcp", "4 herramientas"),
-            (
-                "Atlassian / Jira",
-                "mcp.atlassian.com/v1/mcp",
-                "4 herramientas",
-            ),
-            ("Notion", "mcp.notion.com/mcp", "3 herramientas"),
-            ("Google Calendar", "calendar-mcp", "2 herramientas"),
-            ("Gmail", "gmail-mcp", "solo lectura y borradores"),
-            ("Sentry", "mcp.sentry.dev/mcp", "3 herramientas"),
-            ("Postgres", "stdio · postgres-mcp", "3 herramientas"),
-            (
-                "Custom MCP",
-                "URL remota o stdio",
-                "Conectar cualquier servidor",
-            ),
+            ("Slack", "mcp.slack.com/mcp"),
+            ("GitHub", "api.githubcopilot.com/mcp"),
+            ("Linear", "mcp.linear.app/mcp"),
+            ("Atlassian / Jira", "mcp.atlassian.com/v1/mcp"),
+            ("Notion", "mcp.notion.com/mcp"),
+            ("Google Calendar", "stdio · calendar-mcp"),
+            ("Gmail", "stdio · gmail-mcp"),
+            ("Sentry", "mcp.sentry.dev/mcp"),
+            ("Postgres", "stdio · postgres-mcp"),
+            ("Custom MCP", ""),
         ]
-        .map(|(a, b, c)| (a.to_owned(), b.to_owned(), c.to_owned()));
+        .map(|(a, b)| (a.to_owned(), b.to_owned()));
         assert_eq!(rows, expected);
-    }
-
-    #[test]
-    fn seeded_blocked_tools_carry_the_reason() {
-        let records = catalog::records();
-        for (server, name) in [
-            ("slack", "slack_send_message"),
-            ("slack", "slack_schedule_message"),
-            ("github", "github_merge_pull_request"),
-            ("gmail", "gmail_send_message"),
-        ] {
-            let tool = tool(find(&records, server), name);
-            assert!(tool.blocked && !tool.enabled);
-            assert_eq!(tool.description, "Bloqueada en gateway");
-        }
-        let blocked = records.iter().flat_map(|r| &r.tools).filter(|t| t.blocked);
-        assert_eq!(blocked.count(), 4);
     }
 
     #[test]
     fn an_edited_file_cannot_enable_a_blocked_tool() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
-        let mut records = catalog::records();
-        let slack = &mut records[0];
+        let mut slack = slack();
         for tool in &mut slack.tools {
             tool.enabled = true;
             tool.blocked = false;
         }
-        store.save(&records).unwrap();
+        store.save(&[slack]).unwrap();
 
         let slack = &store.load().unwrap()[0];
         for name in ["slack_send_message", "slack_schedule_message"] {
@@ -303,10 +260,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let mut records = catalog::records();
+        records[0] = slack();
         records[0].set_tool("slack_read_channel", false).unwrap();
         records[0].exposed = false;
         let target = Target::parse("KEY=v server --flag").unwrap();
-        records.push(Record::custom("notes".into(), "Notes".into(), target));
+        records.push(Record::new("notes", "Notes", Some(target)));
         store.save(&records).unwrap();
         assert_eq!(store.load().unwrap(), records);
     }
@@ -322,7 +280,7 @@ mod tests {
 
     fn row(target: &str) -> Record {
         let target = Target::parse(target).unwrap();
-        Record::custom("trabajo".into(), "Trabajo".into(), target)
+        Record::new("trabajo", "Trabajo", Some(target))
     }
 
     #[test]
@@ -390,12 +348,12 @@ mod tests {
 
     #[test]
     fn discovered_tools_keep_toggles_and_put_blocked_last() {
-        let mut slack = catalog::records().remove(0);
+        let mut slack = slack();
         slack.set_tool("slack_read_channel", false).unwrap();
         slack.discovered([
-            described("slack_send_message", "Sends"),
+            described("slack_send_message", "Sends it now"),
             described("slack_read_channel", "Reads a channel\nLong text"),
-            described("slack_read_thread", "Reads a thread\nLong text"),
+            described("slack_send_message_draft", "Drafts it\nLong text"),
         ]);
         let tools: Vec<_> = slack
             .tools
@@ -406,8 +364,8 @@ mod tests {
             tools,
             [
                 ("slack_read_channel", "Reads a channel", false),
-                ("slack_read_thread", "Reads a thread", true),
-                ("slack_send_message", "Bloqueada en gateway", false),
+                ("slack_send_message_draft", "Drafts it", true),
+                ("slack_send_message", "Sends it now", false),
             ]
         );
     }

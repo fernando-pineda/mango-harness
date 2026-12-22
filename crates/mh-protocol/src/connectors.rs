@@ -30,10 +30,6 @@ impl Secret {
         Self(value.into())
     }
 
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -149,27 +145,13 @@ impl Server {
     }
 
     fn with_tool(mut self, name: &str, enabled: bool) -> Option<Self> {
-        let summarizes_policy = self.summary == policy_summary(&self.tools);
         let tool = self.tools.iter_mut().find(|t| t.name == name)?;
         if enabled && tool.blocked {
             return None;
         }
         tool.enabled = enabled;
-        if summarizes_policy {
-            self.summary = policy_summary(&self.tools);
-        }
         Some(self)
     }
-}
-
-pub fn policy_summary(tools: &[Tool]) -> String {
-    let allowed = tools.iter().filter(|t| t.enabled).count();
-    let count = |n: usize, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
-    format!(
-        "{} · {}",
-        count(allowed, "permitida"),
-        count(tools.len() - allowed, "bloqueada")
-    )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,7 +294,7 @@ mod tests {
             transport: Transport::Remote,
             connected: false,
             exposed: true,
-            summary: policy_summary(&tools),
+            summary: String::new(),
             tools,
             authorization_url: None,
             credentials: Vec::new(),
@@ -351,10 +333,9 @@ mod tests {
     }
 
     #[test]
-    fn toggling_a_tool_updates_the_policy_summary() {
+    fn toggling_a_tool_is_predicted() {
         let slack = slack_after(&set_tool("slack_read_channel", false));
         assert!(!slack.tools[1].enabled);
-        assert_eq!(slack.summary, "1 permitida · 3 bloqueadas");
     }
 
     #[test]

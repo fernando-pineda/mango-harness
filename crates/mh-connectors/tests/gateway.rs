@@ -68,7 +68,7 @@ async fn sending_tools_can_never_be_called_or_enabled() {
     assert_eq!(blocked.len(), 2);
     for tool in blocked {
         assert!(!tool.enabled);
-        assert_eq!(tool.description, "Bloqueada en gateway");
+        assert_eq!(tool.description, tool.name);
     }
 
     let agent = harness.agent().await;
@@ -126,8 +126,9 @@ async fn a_slack_server_only_offers_reads_and_drafts() {
     harness.add_messenger().await;
     let agent = harness.agent().await;
     assert_eq!(agent.tools().await, in_messenger(SLACK_READS));
-    let summary = harness.server("messenger").summary;
-    assert_eq!(summary, "15 permitidas · 12 bloqueadas");
+    let tools = harness.server("messenger").tools;
+    assert_eq!(tools.iter().filter(|t| t.enabled).count(), 15);
+    assert_eq!(tools.iter().filter(|t| !t.enabled).count(), 12);
 
     for tool in SLACK_SENDS {
         let result = harness.set_tool(tool, true).await;

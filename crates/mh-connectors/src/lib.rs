@@ -284,7 +284,7 @@ impl Inner {
         let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         let (id, _operation) = self.reserve_id(name.as_deref()).await;
         let name = name.unwrap_or_else(|| "Custom MCP".into());
-        self.register(Record::custom(id, name, target)).await
+        self.register(Record::new(&id, &name, Some(target))).await
     }
 
     async fn register(&self, mut record: Record) -> Result<(), DomainError> {

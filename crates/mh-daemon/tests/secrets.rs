@@ -120,7 +120,7 @@ async fn credentials_never_reach_the_disk_the_log_or_a_client() {
             credentials: credentials(),
         }),
         Command::Connectors(connectors::Command::Connect {
-            server: "vendor".into(),
+            server: "github".into(),
             credentials: credentials(),
         }),
     ];
