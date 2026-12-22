@@ -2,7 +2,7 @@ use mh_i18n::Text;
 use mh_protocol::agents::Agent;
 use rune::{Color, El, Shadow, Tx, auto_grow, col, el, icon, row, spacer, text, text_input};
 
-use super::{actions, texts, voice};
+use super::{actions, drawer, texts, voice};
 use crate::app::AppState;
 use crate::shell::texts as words;
 use crate::theme::Tokens;
@@ -11,6 +11,17 @@ use crate::ui::{self, icons, sans};
 pub const NOTE_KEY: &str = "request-note";
 pub const SEND_KEY: &str = "request-send";
 pub const MIC_KEY: &str = "request-mic";
+
+pub fn blocked(agent: &Agent, gate: &Option<String>) -> Option<Text> {
+    let open = agent.gate_id();
+    if open == *gate {
+        (!drawer::takes_messages(agent)).then_some(texts::AT_WORK)
+    } else if open.is_none() {
+        Some(texts::CLOSED_GATE)
+    } else {
+        Some(texts::STALE_GATE)
+    }
+}
 
 pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let shades = if s.dark() {
@@ -28,8 +39,8 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let held = if draft.is_some_and(|draft| draft.sent.is_some()) {
         Some((texts::WAITING, t.muted))
     } else {
-        let stale = draft.is_some_and(|draft| draft.gate != agent.gate_id());
-        stale.then_some((texts::STALE_GATE, t.amber))
+        let blocked = draft.and_then(|draft| blocked(agent, &draft.gate));
+        blocked.map(|why| (why, t.amber))
     };
     let recorded = draft.and_then(|draft| Some((draft, draft.voice.as_ref()?)));
     let content = match recorded {
@@ -37,10 +48,15 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         None => [note(t, s, agent), bar(t, agent, held)],
     };
     let escaping = agent.id.clone();
+    let label = if drawer::has_review(agent) {
+        texts::request_from
+    } else {
+        texts::reply_to
+    };
     let float = col()
         .key("request-float")
         .role("group")
-        .label(texts::request_from(t.lang, &agent.name))
+        .label(label(t.lang, &agent.name))
         .pin(Some(18.0), None, Some(18.0), Some(74.0))
         .pt(11.0)
         .pr(12.0)
@@ -68,6 +84,11 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
 fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let (editing, sending, name) = (agent.id.clone(), agent.id.clone(), agent.name.clone());
     let empty = rune::TextEdit::default();
+    let hint = if drawer::has_review(agent) {
+        texts::what_to_change
+    } else {
+        texts::write_to
+    };
     let draft = s
         .panel
         .drafts
@@ -76,7 +97,7 @@ fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let field = text_input(draft, sans(12.5, 400.0, 19.375, 0.001))
         .key(NOTE_KEY)
         .label(texts::note_for(t.lang, &agent.name))
-        .placeholder(texts::what_to_change(t.lang, &agent.name), t.muted)
+        .placeholder(hint(t.lang, &agent.name), t.muted)
         .color(t.text)
         .caret_color(t.blue)
         .selection_color(t.blue.alpha(0.28))
@@ -99,10 +120,15 @@ fn bar(t: &Tokens, agent: &Agent, held: Option<(Text, Color)>) -> El {
     let (hint, ink) = held.map_or((send.as_str(), t.muted), |(why, ink)| {
         (why.get(t.lang), ink)
     });
+    let cancelled = if drawer::has_review(agent) {
+        texts::CANCEL_REQUEST
+    } else {
+        texts::CANCEL_REPLY
+    };
     let cancel = row()
         .key("request-cancel")
         .role("button")
-        .label(texts::CANCEL_REQUEST.get(t.lang))
+        .label(cancelled.get(t.lang))
         .h(24.0)
         .pl(7.0)
         .pr(8.0)

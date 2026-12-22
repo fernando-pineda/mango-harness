@@ -81,6 +81,9 @@ pub const AFTER: Text = Text::new("after", "después");
 pub const APPROVE: Text = Text::new("Approve", "Approve");
 pub const APPROVE_PR: Text = Text::new("Approve PR", "Approve PR");
 pub const REQUEST: Text = Text::new("Request changes", "Pedir cambios");
+pub const REPLY: Text = Text::new("Reply", "Responder");
+pub const APPROVED: Text = Text::new("Approved", "Aprobado");
+pub const LAST_ANSWER: Text = Text::new("Last answer", "Última respuesta");
 pub const ELAPSED: Text = Text::new("elapsed", "elapsed");
 pub const CUT_DIFF: Text = Text::new(
     "Truncated diff: some lines are not shown here.",
@@ -227,10 +230,19 @@ pub fn enlarge(lang: Lang, image: &str) -> String {
 }
 
 pub const CANCEL_REQUEST: Text = Text::new("Cancel change request", "Cancelar pedir cambios");
+pub const CANCEL_REPLY: Text = Text::new("Cancel reply", "Cancelar respuesta");
 pub const WAITING: Text = Text::new("Waiting for confirmation", "Esperando confirmación");
 pub const STALE_GATE: Text = Text::new(
     "The gate changed. Cancel and review it before you answer.",
     "El gate cambió. Cancela y revísalo antes de responder.",
+);
+pub const CLOSED_GATE: Text = Text::new(
+    "That gate closed, so this can no longer answer it.",
+    "Ese gate se cerró, esto ya no puede responderlo.",
+);
+pub const AT_WORK: Text = Text::new(
+    "It is working again. Send this when it finishes.",
+    "Está trabajando de nuevo. Envíalo cuando termine.",
 );
 
 pub const TRANSCRIBING: Text = Text::new(
@@ -270,6 +282,13 @@ pub fn request_from(lang: Lang, agent: &str) -> String {
     }
 }
 
+pub fn reply_to(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Reply to {agent}"),
+        Es => format!("Responder a {agent}"),
+    }
+}
+
 pub fn note_for(lang: Lang, agent: &str) -> String {
     match lang {
         En => format!("Comment for {agent}"),
@@ -284,10 +303,24 @@ pub fn what_to_change(lang: Lang, agent: &str) -> String {
     }
 }
 
+pub fn write_to(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Write to {agent}"),
+        Es => format!("Escribe a {agent}"),
+    }
+}
+
 pub fn send_to(lang: Lang, agent: &str) -> String {
     match lang {
         En => format!("Send to {agent}"),
         Es => format!("Enviar a {agent}"),
+    }
+}
+
+pub fn reply_sent(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Message sent to {agent}"),
+        Es => format!("Mensaje enviado a {agent}"),
     }
 }
 

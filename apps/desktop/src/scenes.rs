@@ -39,6 +39,7 @@ pub const SCENES: &[Scene] = scenes! {
     "filtered-active" => panel::scenes::filtered_active,
     "agent-pr-drawer" => panel::scenes::agent_pr_drawer,
     "agent-visual-drawer" => panel::scenes::agent_visual_drawer,
+    "agent-task-drawer" => panel::scenes::agent_task_drawer,
     "agent-gate-drawer" => panel::scenes::agent_gate_drawer,
     "agent-request-changes" => panel::scenes::agent_request_changes,
     "agent-request-recording" => panel::scenes::agent_request_recording,

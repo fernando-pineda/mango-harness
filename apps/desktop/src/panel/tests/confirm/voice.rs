@@ -230,6 +230,24 @@ fn a_recording_goes_away_with_its_gate_or_its_agent() {
 }
 
 #[test]
+fn a_spoken_reply_stays_when_its_agent_opens_a_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = kept_in(dir.path());
+    ui.click(&list::row_key("paco"));
+    ui.click(drawer::REQUEST_KEY);
+    ui.record(1);
+    ui.click(drawer::CLOSE_KEY);
+    ui.update(|s| {
+        s.edit_offline(|state| {
+            let gate = agent(&mut state.agents, "nori").inspector.clone();
+            agent(&mut state.agents, "paco").inspector = gate;
+        });
+    });
+    assert!(ui.state().panel.drafts["paco"].voice.is_some());
+    assert!(kept_voices(dir.path()).is_some());
+}
+
+#[test]
 fn a_recording_does_not_answer_an_agent_without_a_gate() {
     let dir = tempfile::tempdir().unwrap();
     let mut ui = kept_in(dir.path());

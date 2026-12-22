@@ -219,6 +219,10 @@ pub mod scenes {
         s.nav.drawer = Some(Drawer::Inspector("tito".into()));
     }
 
+    pub fn agent_task_drawer(s: &mut AppState) {
+        s.nav.drawer = Some(Drawer::Inspector("paco".into()));
+    }
+
     pub fn agent_gate_drawer(s: &mut AppState) {
         s.nav.drawer = Some(Drawer::Inspector("nori".into()));
     }

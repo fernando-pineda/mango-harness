@@ -140,13 +140,23 @@ pub fn cancel_request(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
         draft.gate = gate;
     }
     s.nav.drawer = Some(Drawer::Inspector(agent));
-    tx.focus(drawer::REQUEST_KEY, tx.by_keys());
+    let returns = drawer::agent(s).is_some_and(drawer::takes_messages);
+    let back = if returns {
+        drawer::REQUEST_KEY
+    } else {
+        drawer::CLOSE_KEY
+    };
+    tx.focus(back, tx.by_keys());
 }
 
 pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
-    let gate = drawer::agent(s).and_then(Agent::gate_id);
-    let ready =
-        |draft: &&mut Draft| draft.gate == gate && draft.sent.is_none() && !draft.is_blank();
+    let Some(shown) = drawer::agent(s).cloned() else {
+        return;
+    };
+    let ready = |draft: &&mut Draft| {
+        let is_free = request::blocked(&shown, &draft.gate).is_none();
+        is_free && draft.sent.is_none() && !draft.is_blank()
+    };
     let Some(draft) = s.panel.drafts.get_mut(&agent).filter(ready) else {
         tx.focus(request::NOTE_KEY, false);
         return;
@@ -162,8 +172,10 @@ pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
     }
     let done = if draft.voice.is_some() {
         texts::voice_sent
-    } else {
+    } else if drawer::has_review(&shown) {
         texts::changes_sent
+    } else {
+        texts::reply_sent
     };
     let request = draft.request(&agent);
     draft.refused = None;

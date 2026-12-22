@@ -36,6 +36,10 @@ pub struct VoiceFile {
     retry_at: f64,
 }
 
+fn is_closed(agent: &Agent, gate: &Option<String>) -> bool {
+    gate.is_some() && agent.gate_id() != *gate
+}
+
 pub fn status(s: &AppState, agent: &str) -> Option<Text> {
     let draft = s.panel.drafts.get(agent)?;
     draft.voice.as_ref()?;
@@ -88,7 +92,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     for (agent, draft) in &mut s.panel.drafts {
         let is_shown = shown.as_ref() == Some(agent);
         let found = agents.iter().find(|it| it.id == *agent);
-        let is_over = found.is_none_or(|it| it.gate_id() != draft.gate && !is_shown);
+        let is_over = found.is_none_or(|it| is_closed(it, &draft.gate) && !is_shown);
         if s.ready && is_over && draft.sent.is_none() {
             draft.drop_voice();
         }
@@ -118,8 +122,8 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
 fn finished(s: &AppState) -> Kept {
     let agents = &s.client.state().agents.agents;
     let is_open = |id: &AgentId, gate: &Option<String>| {
-        let mut open = agents.iter().map(|agent| (&agent.id, agent.gate_id()));
-        !s.ready || open.any(|(agent, open)| agent == id && open == *gate)
+        let mut agents = agents.iter();
+        !s.ready || agents.any(|agent| agent.id == *id && !is_closed(agent, gate))
     };
     let drafts = s.panel.drafts.iter();
     drafts
@@ -215,6 +219,7 @@ pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
 pub fn view(t: &Tokens, agent: &Agent, draft: &Draft, voice: &Recording) -> [El; 2] {
     let is_stale = draft.gate != agent.gate_id();
     let is_waiting = draft.sent.is_some();
+    let blocked = request::blocked(agent, &draft.gate);
     let muted = t.board.text_secondary;
     let refused = draft.refused.as_ref();
     let refused = refused.map(|problem| texts::not_delivered(t.lang, &problem.text(t.lang)));
@@ -226,8 +231,8 @@ pub fn view(t: &Tokens, agent: &Agent, draft: &Draft, voice: &Recording) -> [El;
     };
     let (hint, tone) = if is_waiting {
         (texts::ANSWER_AFTER_TRANSCRIPT.get(t.lang), muted)
-    } else if is_stale {
-        (texts::STALE_GATE.get(t.lang), t.amber)
+    } else if let Some(why) = blocked {
+        (why.get(t.lang), t.amber)
     } else if let Some(reason) = &refused {
         (reason.as_str(), t.amber)
     } else {
@@ -262,7 +267,7 @@ pub fn view(t: &Tokens, agent: &Agent, draft: &Draft, voice: &Recording) -> [El;
     let sending = Button::new(SEND_KEY, label.get(t.lang))
         .size(ButtonSize::Small)
         .leading_icon(&icons::SEND)
-        .disabled(is_waiting || is_stale)
+        .disabled(is_waiting || blocked.is_some())
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             actions::send_request(s, id.clone(), &name, tx);
