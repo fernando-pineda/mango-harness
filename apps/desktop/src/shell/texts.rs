@@ -175,31 +175,10 @@ pub fn open_agent(lang: Lang, name: &str, folder: &str) -> String {
     }
 }
 
-pub fn used(lang: Lang, percent: u8) -> String {
-    match lang {
-        En => format!("{percent}% used"),
-        Es => format!("{percent}% usado"),
-    }
-}
-
 pub fn usage_of(lang: Lang, title: &str) -> String {
     match lang {
         En => format!("Provider usage: {title}"),
         Es => format!("Uso de {title}"),
-    }
-}
-
-pub fn window(lang: Lang, window: &str) -> String {
-    match lang {
-        En => format!("{window} window"),
-        Es => format!("Ventana {window}"),
-    }
-}
-
-pub fn resets_in(lang: Lang, left: &str) -> String {
-    match lang {
-        En => format!("resets in {left}"),
-        Es => format!("reinicia en {left}"),
     }
 }
 

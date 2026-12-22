@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use mh_client::{Client, Failure, Pairing};
 use mh_i18n::Lang;
-use mh_protocol::connectors::{self, Server};
+use mh_protocol::connectors::{self, Credential, Credentials, Server};
 use mh_protocol::settings::{self, Theme};
-use mh_protocol::{Command, WorkspaceState};
+use mh_protocol::{Command, Event, WorkspaceState};
 use rune::{Cx, El, Env, Key, KeyEvent, Runtime, TextEdit, col, el};
 
 use super::drafts::{Field, commit, edit, edit_mut};
@@ -360,7 +360,7 @@ fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState))
     let mut state = rt.state.client.state().clone();
     change(&mut state);
     rt.state.client = Client::offline(state);
-    rt.update(|s, _| poll(s));
+    rt.update(|s, _| poll(s, &[]));
     rt.frame(STEP.into());
     rt.frame(STEP.into());
 }
@@ -554,6 +554,396 @@ fn a_blank_name_is_not_reported_as_saved() {
     assert!(sent(&rt).is_empty());
 }
 
+fn type_into(rt: &mut Runtime<AppState>, key: &str, text: &str) {
+    click(rt, key);
+    press(rt, Key::Text(text.into()));
+}
+
+fn client() -> Vec<Credential> {
+    vec![Credential::ClientId, Credential::ClientSecret]
+}
+
+fn needs(rt: &mut Runtime<AppState>, missing: Vec<Credential>) {
+    receive(rt, |state| state.connectors.servers[2].missing = missing);
+}
+
+fn answer(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut Server)) {
+    let mut linear = servers(rt)[2].clone();
+    linear.connected = false;
+    change(&mut linear);
+    upsert(rt, linear);
+}
+
+fn upsert(rt: &mut Runtime<AppState>, server: Server) {
+    let event = Event::Connectors(connectors::Event::ServerUpserted(server));
+    rt.state.edit_offline(|state| state.apply(&event));
+    rt.update(|s, _| poll(s, &[event]));
+    rt.frame(STEP.into());
+    rt.frame(STEP.into());
+}
+
+fn add(rt: &mut Runtime<AppState>, name: &str) {
+    click(rt, "connector-add");
+    press(rt, Key::Text(format!("https://{name}.example.com/mcp")));
+    type_into(rt, "server-name", name);
+    press(rt, Key::Enter);
+}
+
+fn new_server(rt: &Runtime<AppState>, name: &str) -> Server {
+    Server {
+        id: name.into(),
+        name: name.into(),
+        connected: false,
+        ..servers(rt)[2].clone()
+    }
+}
+
+fn connects_with(rt: &Runtime<AppState>) -> &Credentials {
+    match sent(rt) {
+        [
+            Command::Connectors(connectors::Command::Connect {
+                server,
+                credentials,
+            }),
+        ] if server == "linear" => credentials,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn connecting_asks_for_exactly_what_is_missing() {
+    let mut rt = at(SettingsSection::Connectors);
+    needs(&mut rt, client());
+    assert!(shows(&rt, "Needs details to connect"));
+    click(&mut rt, "connect-linear");
+    assert!(shows(&rt, "This server needs these details to connect."));
+    assert!(rt.find("credential-token").is_none());
+
+    press(&mut rt, Key::Enter);
+    assert!(sent(&rt).is_empty());
+    press(&mut rt, Key::Text("an-id".into()));
+    type_into(&mut rt, "credential-client-secret", "hush");
+    assert!(shows(&rt, "an-id"));
+    assert!(!rt.accessibility_json().to_string().contains("hush"));
+
+    click(&mut rt, "credentials-submit");
+    assert_eq!(
+        *connects_with(&rt),
+        Credentials {
+            client_id: Some("an-id".into()),
+            client_secret: Some("hush".into()),
+            ..Credentials::default()
+        }
+    );
+    assert!(rt.find("credentials-linear").is_none());
+    assert!(rt.find("manage-linear").is_some());
+}
+
+#[test]
+fn the_client_secret_may_stay_empty_and_a_token_replaces_both() {
+    let mut rt = at(SettingsSection::Connectors);
+    needs(&mut rt, client());
+    click(&mut rt, "connect-linear");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    press(&mut rt, Key::Enter);
+    assert_eq!(connects_with(&rt).client_id.as_deref(), Some("an-id"));
+    assert_eq!(connects_with(&rt).client_secret, None);
+
+    let mut rt = at(SettingsSection::Connectors);
+    needs(&mut rt, client());
+    click(&mut rt, "connect-linear");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    click(&mut rt, "credentials-other");
+    assert!(rt.find("credential-client-id").is_none());
+    type_into(&mut rt, "credential-token", "a-token");
+    press(&mut rt, Key::Enter);
+    let token = Credentials {
+        token: Some("a-token".into()),
+        ..Credentials::default()
+    };
+    assert_eq!(*connects_with(&rt), token);
+}
+
+#[test]
+fn sent_details_are_forgotten_and_refused_ones_are_asked_again() {
+    let mut rt = at(SettingsSection::Connectors);
+    let key = Credential::Variable("API_KEY".into());
+    needs(&mut rt, vec![key.clone()]);
+    click(&mut rt, "connect-linear");
+    for value in ["wrong", "wrong too"] {
+        press(&mut rt, Key::Text(value.into()));
+        press(&mut rt, Key::Enter);
+        assert_eq!(connects_with(&rt).variables["API_KEY"], value.into());
+        let awaited = &rt.state.settings.awaiting[0].command;
+        assert!(!awaited.may_hold_secrets());
+
+        answer(&mut rt, |linear| {
+            linear.credentials = vec![key.clone()];
+            linear.missing = vec![key.clone()];
+        });
+        assert!(shows(
+            &rt,
+            "The server refused the saved details. Enter them again, or leave them empty to remove them."
+        ));
+        assert!(!shows(&rt, "Connecting"));
+    }
+
+    click(&mut rt, "credentials-cancel");
+    assert!(shows(&rt, "Refused the saved details"));
+    click(&mut rt, "connect-linear");
+    press(&mut rt, Key::Enter);
+    assert_eq!(connects_with(&rt).variables["API_KEY"], "".into());
+}
+
+#[test]
+fn a_lost_link_ends_the_wait_and_the_new_state_says_what_is_next() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connect-linear");
+    let refused = |state: &mut WorkspaceState| {
+        let linear = &mut state.connectors.servers[2];
+        linear.connected = false;
+        (linear.credentials, linear.missing) = (client(), client());
+    };
+    receive(&mut rt, refused);
+    assert!(shows(&rt, "Connecting"));
+
+    rt.state.settings.was_online = true;
+    receive(&mut rt, refused);
+    assert!(!shows(&rt, "Connecting"));
+    assert!(shows(&rt, "Refused the saved details"));
+    click(&mut rt, "connect-linear");
+    assert!(rt.find("credentials-linear").is_some());
+}
+
+#[test]
+fn an_empty_answer_removes_a_refused_client_secret() {
+    let mut rt = at(SettingsSection::Connectors);
+    receive(&mut rt, |state| {
+        let linear = &mut state.connectors.servers[2];
+        (linear.credentials, linear.missing) = (client(), client());
+    });
+    click(&mut rt, "connect-linear");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    press(&mut rt, Key::Enter);
+    assert_eq!(connects_with(&rt).client_secret, Some("".into()));
+}
+
+#[test]
+fn a_server_that_was_not_asked_to_connect_opens_no_form() {
+    let mut rt = at(SettingsSection::Connectors);
+    answer(&mut rt, |linear| linear.missing = client());
+    assert!(rt.find("credentials-linear").is_none());
+
+    click(&mut rt, "connect-linear");
+    assert!(rt.find("credentials-linear").is_some());
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("credentials-linear").is_none());
+    assert!(rt.state.nav.settings.is_some());
+
+    click(&mut rt, "connect-linear");
+    answer(&mut rt, |linear| linear.connected = true);
+    assert!(rt.find("credentials-linear").is_none());
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.nav.settings.is_none());
+}
+
+#[test]
+fn a_rejected_connection_with_details_stops_waiting() {
+    let mut rt = at(SettingsSection::Connectors);
+    needs(&mut rt, client());
+    click(&mut rt, "connect-linear");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    press(&mut rt, Key::Enter);
+    let command = sent(&rt)[0].clone();
+    receive(&mut rt, |state| {
+        state.connectors.servers[2].connected = false;
+    });
+    assert!(shows(&rt, "Connecting"));
+    reject(&mut rt, command);
+    assert!(!shows(&rt, "Connecting"));
+}
+
+#[test]
+fn a_missing_optional_secret_is_not_an_answer_but_can_be_given() {
+    let mut rt = at(SettingsSection::Connectors);
+    let secret = |linear: &mut Server| linear.missing = vec![Credential::ClientSecret];
+    answer(&mut rt, secret);
+    assert!(!shows(&rt, "Needs details to connect"));
+    click(&mut rt, "connect-linear");
+    assert!(rt.find("credential-client-secret").is_some());
+    press(&mut rt, Key::Enter);
+    answer(&mut rt, secret);
+    assert!(rt.find("credentials-linear").is_none());
+    assert!(shows(&rt, "Connecting"));
+
+    answer(&mut rt, |linear| {
+        secret(linear);
+        linear.authorization_url = Some("https://linear.example/authorize".into());
+    });
+    assert_eq!(rt.take_url_requests(), ["https://linear.example/authorize"]);
+    assert!(rt.find("credentials-linear").is_none());
+}
+
+#[test]
+fn an_answer_does_not_replace_the_form_in_use() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connect-linear");
+    receive(&mut rt, |state| {
+        state.connectors.servers[2].connected = false;
+        state.connectors.servers[3].missing = client();
+    });
+    click(&mut rt, "connect-jira");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    answer(&mut rt, |linear| {
+        (linear.credentials, linear.missing) = (client(), client());
+    });
+    assert!(shows(&rt, "Refused the saved details"));
+    assert!(rt.find("credentials-jira").is_some() && shows(&rt, "an-id"));
+
+    click(&mut rt, "connectors-active");
+    assert!(rt.find("credentials-jira").is_some());
+    receive(&mut rt, |state| {
+        state.connectors.servers.remove(3);
+    });
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.nav.settings.is_none());
+}
+
+#[test]
+fn closing_settings_forgets_the_typed_details() {
+    let mut rt = at(SettingsSection::Connectors);
+    needs(&mut rt, client());
+    click(&mut rt, "connect-linear");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    click(&mut rt, "settings-close");
+    rt.update(|s, _| open(s, SettingsSection::Connectors));
+    rt.frame(STEP.into());
+    click(&mut rt, "connect-linear");
+    assert!(rt.find("credential-client-id").is_some());
+    assert!(!shows(&rt, "an-id"));
+}
+
+#[test]
+fn servers_added_together_are_answered_one_by_one() {
+    let mut rt = at(SettingsSection::Connectors);
+    add(&mut rt, "alpha");
+    add(&mut rt, "beta");
+    assert!(shows(&rt, "12 servers"));
+    let alpha = Server {
+        missing: client(),
+        ..new_server(&rt, "alpha")
+    };
+    upsert(&mut rt, alpha);
+    assert!(shows(&rt, "12 servers"));
+    assert!(shows(&rt, "Connecting"));
+    press(&mut rt, Key::Text("an-id".into()));
+    assert!(shows(&rt, "an-id"));
+    let bottom = |key| {
+        let shown = rt.elements();
+        let found = shown.iter().find(|e| e.key.as_deref() == Some(key));
+        let [_, y, _, height] = found.unwrap().rect;
+        y + height
+    };
+    assert!(bottom("credentials-submit") < bottom("settings"));
+
+    let beta = Server {
+        connected: true,
+        ..new_server(&rt, "beta")
+    };
+    upsert(&mut rt, beta);
+    assert!(shows(&rt, "12 servers"));
+    assert!(!shows(&rt, "Connecting"));
+}
+
+#[test]
+fn a_rejected_server_comes_back_without_closing_another_form() {
+    let mut rt = at(SettingsSection::Connectors);
+    needs(&mut rt, client());
+    click(&mut rt, "connector-add");
+    press(&mut rt, Key::Text("https://mcp.example.com/mcp".into()));
+    click(&mut rt, "server-credentials-open");
+    type_into(&mut rt, "credential-token", "a-token");
+    press(&mut rt, Key::Enter);
+    let command = sent(&rt)[0].clone();
+    click(&mut rt, "connect-linear");
+    type_into(&mut rt, "credential-client-id", "an-id");
+    reject(&mut rt, command.clone());
+    assert!(rt.find("server-form").is_none() && shows(&rt, "an-id"));
+    click(&mut rt, "connector-add");
+    assert!(shows(&rt, "https://mcp.example.com/mcp"));
+
+    let mut rt = at(SettingsSection::Connectors);
+    reject(&mut rt, command);
+    assert!(shows(&rt, "https://mcp.example.com/mcp"));
+    assert!(rt.find("credential-token").is_some());
+    click(&mut rt, "server-submit");
+    let resent = &sent(&rt)[0];
+    assert!(
+        matches!(resent, Command::Connectors(connectors::Command::AddServer { credentials, .. }) if credentials.is_empty())
+    );
+}
+
+#[test]
+fn unfinished_and_repeated_names_are_not_sent() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connector-add");
+    press(&mut rt, Key::Text("uvx a-server".into()));
+    click(&mut rt, "server-credentials-open");
+    for at in 0..2 {
+        click(&mut rt, "credential-add-variable");
+        press(&mut rt, Key::Text("API_KEY".into()));
+        type_into(&mut rt, &format!("credential-value-{at}"), "  ");
+        press(&mut rt, Key::Enter);
+        assert!(sent(&rt).is_empty());
+        press(&mut rt, Key::Text("a-key".into()));
+    }
+    press(&mut rt, Key::Enter);
+    assert!(sent(&rt).is_empty());
+    press(&mut rt, Key::Text("_2".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt).len(), 1);
+}
+
+#[test]
+fn a_new_server_takes_the_details_it_needs() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connector-add");
+    press(&mut rt, Key::Text("https://mcp.example.com/mcp".into()));
+    click(&mut rt, "server-credentials-open");
+    type_into(&mut rt, "credential-token", "a-token");
+    type_into(&mut rt, "credential-scopes", "read, write");
+    click(&mut rt, "credential-add-variable");
+    press(&mut rt, Key::Text("API_KEY".into()));
+    press(&mut rt, Key::Enter);
+    assert!(sent(&rt).is_empty());
+    press(&mut rt, Key::Text("a-key".into()));
+    click(&mut rt, "credential-add-header");
+    press(&mut rt, Key::Text("X-Team".into()));
+    type_into(&mut rt, "credential-value-1", "a-team");
+    click(&mut rt, "server-submit");
+
+    let details = Credentials {
+        token: Some("a-token".into()),
+        variables: [("API_KEY".into(), "a-key".into())].into(),
+        headers: [("X-Team".into(), "a-team".into())].into(),
+        scopes: Some(vec!["read".into(), "write".into()]),
+        ..Credentials::default()
+    };
+    assert_eq!(
+        sent(&rt),
+        [Command::Connectors(connectors::Command::AddServer {
+            name: None,
+            target: "https://mcp.example.com/mcp".into(),
+            credentials: details,
+        })]
+    );
+    let awaited = &rt.state.settings.awaiting[0].command;
+    let connectors::Command::AddServer { credentials, .. } = awaited else {
+        panic!("{awaited:?}");
+    };
+    assert!(credentials.is_empty());
+}
+
 #[test]
 fn a_connected_server_is_no_longer_awaited() {
     let mut rt = at(SettingsSection::Connectors);
@@ -616,7 +1006,7 @@ fn the_vendor_return_reaches_the_daemon() {
     let target = "/oauth/callback?code=c1&state=s1";
     visit(Ipv4Addr::LOCALHOST.into(), port, target);
     woken.recv_timeout(Duration::from_secs(10)).unwrap();
-    rt.update(|s, _| poll(s));
+    rt.update(|s, _| poll(s, &[]));
     let callback_url = format!("http://localhost:{port}{target}");
     let command = connectors::Command::CompleteAuthorization { callback_url };
     assert_eq!(sent(&rt), [Command::Connectors(command)]);

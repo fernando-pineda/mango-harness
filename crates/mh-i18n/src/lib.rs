@@ -86,6 +86,27 @@ pub fn time_until(lang: Lang, at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+pub fn used(lang: Lang, percent: u8) -> String {
+    match lang {
+        Lang::En => format!("{percent}% used"),
+        Lang::Es => format!("{percent}% usado"),
+    }
+}
+
+pub fn window(lang: Lang, length: &str) -> String {
+    match lang {
+        Lang::En => format!("{length} window"),
+        Lang::Es => format!("Ventana {length}"),
+    }
+}
+
+pub fn resets_in(lang: Lang, left: &str) -> String {
+    match lang {
+        Lang::En => format!("resets in {left}"),
+        Lang::Es => format!("reinicia en {left}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +146,12 @@ mod tests {
         assert_eq!(both(245 * MINUTE_MS), ["4h 05m", "4 h 05 m"]);
         assert_eq!(both(29 * HOUR_MS), ["1d 5h", "1 d 5 h"]);
         assert_eq!(both(-HOUR_MS), ["0m", "0 m"]);
+    }
+
+    #[test]
+    fn usage_reads_in_both_languages() {
+        let line = |lang| [used(lang, 42), window(lang, "5h"), resets_in(lang, "2h")].join(" · ");
+        assert_eq!(line(Lang::En), "42% used · 5h window · resets in 2h");
+        assert_eq!(line(Lang::Es), "42% usado · Ventana 5h · reinicia en 2h");
     }
 }

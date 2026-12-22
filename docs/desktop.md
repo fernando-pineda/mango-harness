@@ -67,6 +67,7 @@ takes a unique `key`.
 | `icon_button` | Quiet icon with a tooltip, no box until hover |
 | `switch`, `tab`, `Select` | Toggles, flat underline tabs, dropdown with its menu |
 | `text_field`, `text_area`, `search_field` | Inputs bound to a `rune::TextEdit` |
+| `secret_field` | Masked input bound to a `rune::SecretInput`: no copy, no undo, wiped from memory when it is dropped |
 | `popover_surface` + `dismissable` | Floating surface that closes on Esc and outside press, and returns focus to its trigger. Attach it with `trigger.portal(ui::POPOVERS, surface.anchored(..))` so no scroll area clips it |
 | `menu_item`, `menu_label` | Rows inside a popover |
 | `toast`, `scrim`, `hairline`, `vline`, `dot`, `usage_ring` | Surfaces and marks |

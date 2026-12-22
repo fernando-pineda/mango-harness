@@ -1,4 +1,4 @@
-use mh_i18n::{Lang, time_until};
+use mh_i18n::{Lang, resets_in, time_until, used, window};
 use mh_protocol::UnixMs;
 use rune::{Color, El, Tx, el, row, text};
 
@@ -136,7 +136,7 @@ fn usage(
 }
 
 fn title(lang: Lang, id: &str, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
-    let used = texts::used(lang, usage.used_pct);
+    let used = used(lang, usage.used_pct);
     format!("{id} · {used}{}", reset_note(lang, usage, now))
 }
 
@@ -144,7 +144,7 @@ fn reset_note(lang: Lang, usage: &mh_protocol::providers::Usage, now: UnixMs) ->
     usage
         .resets_at
         .map(|at| time_until(lang, at, now))
-        .map(|left| format!(" · {}", texts::resets_in(lang, &left)))
+        .map(|left| format!(" · {}", resets_in(lang, &left)))
         .unwrap_or_default()
 }
 
@@ -233,7 +233,7 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                                         .color(t.text),
                                 )
                                 .child(
-                                    text(texts::used(t.lang, usage.used_pct))
+                                    text(used(t.lang, usage.used_pct))
                                         .font(mono(10.0, 400.0, 14.5, -0.02))
                                         .color(t.text_2),
                                 ),
@@ -241,7 +241,7 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                         .child(
                             text(format!(
                                 "{}{}",
-                                texts::window(t.lang, &usage.window),
+                                window(t.lang, &usage.window),
                                 reset_note(t.lang, usage, now)
                             ))
                             .font(sans(10.5, 400.0, 14.2, 0.0))

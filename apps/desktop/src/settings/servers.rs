@@ -1,9 +1,10 @@
 use mh_i18n::Lang;
-use mh_protocol::connectors::{CUSTOM_SERVER, Command, Server, Tool, Transport};
-use rune::{Cursor, El, GridTrack, TextEdit, Tx, col, el, icon, row, spacer};
+use mh_protocol::Event;
+use mh_protocol::connectors::{self, CUSTOM_SERVER, Command, Credentials, Server, Tool, Transport};
+use rune::{Color, Cursor, El, GridTrack, TextEdit, Tx, col, el, icon, row, spacer};
 
 use super::parts::{head, line, note, toggle};
-use super::{brands, login, texts};
+use super::{brands, credentials, login, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
@@ -23,8 +24,10 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
         .servers
         .iter()
         .chain(&added)
-        .filter(|x| x.connected || !s.settings.only_connected)
-        .filter(|x| haystack(t.lang, x).contains(&needle))
+        .filter(|x| {
+            let listed = x.connected || !s.settings.only_connected;
+            asks(s, x) || (listed && haystack(t.lang, x).contains(&needle))
+        })
         .collect();
     let mut page = col()
         .child(head(
@@ -46,12 +49,13 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
             .mt(8.0)
             .grid_columns(&[GridTrack::new(0.0, 1.0), GridTrack::new(0.0, 1.0)])
             .gaps(2.0, 22.0)
+            .items_start()
             .children(shown.into_iter().map(|x| server(s, t, x))),
     )
 }
 
 pub struct Awaited {
-    command: Command,
+    pub(super) command: Command,
     known: Vec<String>,
 }
 
@@ -68,23 +72,69 @@ fn awaits(s: &AppState, server: &Server) -> bool {
     s.settings.awaiting.iter().any(|x| x.is(server))
 }
 
-pub fn forget_connected(s: &mut AppState) {
+fn stop_waiting(s: &mut AppState, server: &Server) {
+    let awaiting = &mut s.settings.awaiting;
+    if let Some(at) = awaiting.iter().position(|x| x.is(server)) {
+        awaiting.remove(at);
+    }
+    for other in awaiting {
+        other.known.push(server.id.clone());
+    }
+}
+
+fn asks(s: &AppState, server: &Server) -> bool {
+    s.settings.asking.as_ref() == Some(&server.id)
+        && !server.connected
+        && !server.missing.is_empty()
+}
+
+pub fn follow(s: &mut AppState, events: &[Event]) {
+    for event in events {
+        let Event::Connectors(connectors::Event::ServerUpserted(server)) = event else {
+            continue;
+        };
+        let answered = credentials::are_needed(server) && server.authorization_url.is_none();
+        if answered && awaits(s, server) {
+            stop_waiting(s, server);
+            if !s.settings.add_server && s.settings.asking.is_none() {
+                ask(s, &server.id);
+            }
+        }
+    }
+    let online = s.client.online();
+    if std::mem::replace(&mut s.settings.was_online, online) && !online {
+        s.settings.awaiting.clear();
+    }
+    let servers = s.client.state().connectors.servers.iter();
+    let connected: Vec<Server> = servers
+        .filter(|x| x.connected && awaits(s, x))
+        .cloned()
+        .collect();
+    for server in &connected {
+        stop_waiting(s, server);
+    }
     let servers = &s.client.state().connectors.servers;
-    s.settings.awaiting.retain(|x| {
-        !servers
-            .iter()
-            .any(|server| server.connected && x.is(server))
-    });
+    if s.settings.asking.is_some() && !servers.iter().any(|server| asks(s, server)) {
+        close_form(s);
+    }
 }
 
 pub fn restore(s: &mut AppState, rejected: &Command) {
-    s.settings.awaiting.retain(|x| x.command != *rejected);
-    if let Command::AddServer { name, target, .. } = rejected
+    let command = without_credentials(rejected);
+    s.settings.awaiting.retain(|x| x.command != command);
+    if let Command::AddServer {
+        name,
+        target,
+        credentials,
+    } = rejected
         && s.settings.server_target.text.is_empty()
     {
-        s.settings.add_server = true;
         s.settings.server_name = TextEdit::new(name.clone().unwrap_or_default());
         s.settings.server_target = TextEdit::new(target.clone());
+        if s.settings.asking.is_none() {
+            s.settings.add_server = true;
+            s.settings.add_credentials |= !credentials.is_empty();
+        }
     }
 }
 
@@ -98,7 +148,7 @@ fn authorizations(s: &AppState) -> impl Iterator<Item = El> {
             el().key(key)
                 .a11y_hidden()
                 .on_mount(move |s: &mut AppState, tx: &mut Tx| {
-                    s.settings.awaiting.retain(|x| !x.is(&server));
+                    stop_waiting(s, &server);
                     authorize(s, &url, tx);
                 }),
         )
@@ -113,10 +163,64 @@ fn request(s: &mut AppState, command: Command) {
     let servers = &s.client.state().connectors.servers;
     let known = servers.iter().map(|x| x.id.clone()).collect();
     s.settings.awaiting.push(Awaited {
-        command: command.clone(),
+        command: without_credentials(&command),
         known,
     });
     send(s, command);
+}
+
+fn without_credentials(command: &Command) -> Command {
+    let mut command = command.clone();
+    if let Command::Connect { credentials, .. } | Command::AddServer { credentials, .. } =
+        &mut command
+    {
+        *credentials = Credentials::default();
+    }
+    command
+}
+
+fn connect(s: &mut AppState, tx: &mut Tx, server: &str, name: &str, credentials: Credentials) {
+    s.notify(texts::connecting(s.lang(), Some(name)), tx);
+    let server = server.to_owned();
+    request(
+        s,
+        Command::Connect {
+            server,
+            credentials,
+        },
+    );
+}
+
+fn ask(s: &mut AppState, server: &str) {
+    close_form(s);
+    s.settings.asking = Some(server.to_owned());
+}
+
+fn answer(s: &mut AppState, tx: &mut Tx) {
+    let servers = &s.client.state().connectors.servers;
+    let Some(server) = servers.iter().find(|server| asks(s, server)).cloned() else {
+        return;
+    };
+    match s.settings.answers.for_server(&server) {
+        Ok(credentials) => {
+            close_form(s);
+            connect(s, tx, &server.id, &server.name, credentials);
+        }
+        Err(unanswered) => tx.focus(&unanswered, true),
+    }
+}
+
+pub fn close_form(s: &mut AppState) -> bool {
+    let was_open = s.settings.add_server || s.settings.asking.is_some();
+    s.settings.add_server = false;
+    s.settings.add_credentials = false;
+    s.settings.asking = None;
+    s.settings.answers = Default::default();
+    was_open
+}
+
+fn cancel(s: &mut AppState, _: &mut Tx) {
+    close_form(s);
 }
 
 fn added(s: &AppState) -> Vec<Server> {
@@ -292,7 +396,7 @@ fn toolbar(s: &AppState, t: &Tokens, shown: usize) -> El {
                 .build(t)
                 .on_press(|s: &mut AppState, tx: &mut Tx| {
                     if s.settings.add_server {
-                        s.settings.add_server = false;
+                        close_form(s);
                     } else {
                         open_form(s, tx);
                     }
@@ -307,16 +411,35 @@ fn toolbar(s: &AppState, t: &Tokens, shown: usize) -> El {
 }
 
 fn open_form(s: &mut AppState, tx: &mut Tx) {
+    close_form(s);
     s.settings.add_server = true;
     tx.focus("server-target", true);
 }
 
 fn add_form(s: &AppState, t: &Tokens) -> El {
-    row()
+    let details = if s.settings.add_credentials {
+        credentials::optional(s, t, submit)
+    } else {
+        row().child(
+            LinkButton::new("server-credentials-open", texts::CREDENTIALS.get(t.lang))
+                .kind(LinkKind::Secondary)
+                .size(ButtonSize::Xs)
+                .build(t)
+                .on_press(|s: &mut AppState| s.settings.add_credentials = true),
+        )
+    };
+    col()
         .key("server-form")
         .role("form")
         .label(texts::ADD_SERVER.get(t.lang))
         .mt(10.0)
+        .gap(8.0)
+        .child(target_fields(s, t))
+        .child(details)
+}
+
+fn target_fields(s: &AppState, t: &Tokens) -> El {
+    row()
         .center_y()
         .gap(8.0)
         .child(
@@ -351,7 +474,7 @@ fn add_form(s: &AppState, t: &Tokens) -> El {
                 .kind(ButtonKind::Secondary)
                 .size(ButtonSize::Small)
                 .build(t)
-                .on_press(|s: &mut AppState| s.settings.add_server = false),
+                .on_press(cancel),
         )
         .child(
             Button::new("server-submit", texts::ADD.get(t.lang))
@@ -367,9 +490,16 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
         tx.focus("server-target", true);
         return;
     }
+    let credentials = match s.settings.answers.for_new_server() {
+        Ok(credentials) => credentials,
+        Err(incomplete) => {
+            tx.focus(&incomplete, true);
+            return;
+        }
+    };
     let name = s.settings.server_name.text.trim().to_string();
     let name = (!name.is_empty()).then_some(name);
-    s.settings.add_server = false;
+    close_form(s);
     s.settings.only_connected = false;
     s.settings.query = Default::default();
     s.settings.server_name = Default::default();
@@ -380,16 +510,16 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
         Command::AddServer {
             name,
             target,
-            credentials: Default::default(),
+            credentials,
         },
     );
 }
 
 fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
-    let waiting = awaits(s, server);
+    let (waiting, asking) = (awaits(s, server), asks(s, server));
     let id = server.id.clone();
     let name = server.name.clone();
-    let connect = |label: &str| {
+    let button = |label: &str| {
         Button::new(format!("connect-{id}"), label)
             .kind(ButtonKind::Secondary)
             .size(ButtonSize::Xs)
@@ -404,38 +534,38 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
             .px(6.0)
             .center()
             .on_press(move |s: &mut AppState| {
-                s.settings.add_server = false;
+                close_form(s);
                 s.settings.tools_of = Some(id.clone());
             })
     } else if let Some(url) = server.authorization_url.clone() {
-        connect(texts::AUTHORIZE.get(t.lang))
+        button(texts::AUTHORIZE.get(t.lang))
             .build(t)
             .label(texts::authorize(t.lang, &name))
             .on_press(move |s: &mut AppState, tx: &mut Tx| authorize(s, &url, tx))
     } else if waiting {
-        connect(texts::CONNECT.get(t.lang)).disabled(true).build(t)
+        button(texts::CONNECT.get(t.lang)).disabled(true).build(t)
     } else {
-        connect(texts::CONNECT.get(t.lang))
+        let is_complete = server.missing.is_empty();
+        button(texts::CONNECT.get(t.lang))
             .build(t)
             .label(texts::connect(t.lang, &name))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if id == CUSTOM_SERVER {
                     open_form(s, tx);
+                } else if is_complete {
+                    connect(s, tx, &id, &name, Credentials::default());
                 } else {
-                    s.notify(texts::connecting(s.lang(), Some(&name)), tx);
-                    request(
-                        s,
-                        Command::Connect {
-                            server: id.clone(),
-                            credentials: Default::default(),
-                        },
-                    );
+                    ask(s, &id);
                 }
             })
     };
     let detail = match (server.connected, &server.authorization_url) {
         (false, Some(_)) => texts::AUTHORIZE_ABOUT.get(t.lang).into(),
         (false, None) if waiting => texts::CONNECTING.get(t.lang).into(),
+        (false, None) if credentials::was_refused(server) => {
+            texts::REFUSED_SHORT.get(t.lang).into()
+        }
+        (false, None) if credentials::are_needed(server) => texts::NEEDS_SHORT.get(t.lang).into(),
         _ => summary(t.lang, server),
     };
     let mut status = row().min_h(22.0).center_y().gap(8.0);
@@ -461,7 +591,7 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
         .gap(8.0)
         .justify_between()
         .radius(10.0)
-        .hover(t.hover)
+        .hover(if asking { Color::TRANSPARENT } else { t.hover })
         .child(
             row()
                 .center_y()
@@ -484,16 +614,18 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                             .truncate(),
                         ),
                 )
-                .child(action),
+                .children((!asking).then_some(action)),
         )
-        .child(
+        .child(if asking {
+            credentials::ask(s, t, server, answer, cancel)
+        } else {
             status.child(
                 line(detail, sans(10.5, 400.0, 16.0, 0.0), t.muted)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
-            ),
-        )
+            )
+        })
 }
 
 fn empty(t: &Tokens) -> El {

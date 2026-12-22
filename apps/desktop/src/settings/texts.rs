@@ -1,5 +1,6 @@
 use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
+use mh_protocol::connectors::Credential;
 
 pub const SETTINGS: Text = Text::new("Settings", "Settings");
 pub const CLOSE: Text = Text::new("Close Settings", "Cerrar Settings");
@@ -219,27 +220,6 @@ pub const PROVIDERS_ABOUT: Text = Text::new(
 pub const NO_USAGE: Text = Text::new("No usage data", "Sin datos de consumo");
 pub const NO_DATA: Text = Text::new("No data", "Sin datos");
 
-pub fn window(lang: Lang, length: &str) -> String {
-    match lang {
-        En => format!("{length} window"),
-        Es => format!("Ventana {length}"),
-    }
-}
-
-pub fn resets_in(lang: Lang, time: &str) -> String {
-    match lang {
-        En => format!("resets in {time}"),
-        Es => format!("reinicia en {time}"),
-    }
-}
-
-pub fn used(lang: Lang, percent: u8) -> String {
-    match lang {
-        En => format!("{percent}% used"),
-        Es => format!("{percent}% usado"),
-    }
-}
-
 pub const BROWSER_ABOUT: Text = Text::new(
     "One session for every agent.",
     "Una sola sesión para todos los agentes.",
@@ -353,9 +333,59 @@ pub const EXPOSED_ABOUT: Text = Text::new(
     "MCPJungle expone las herramientas permitidas de este servidor a todos los agentes del workspace.",
 );
 pub const BLOCKED: Text = Text::new("Blocked at the gateway", "Bloqueada en gateway");
+pub const NEEDS: Text = Text::new(
+    "This server needs these details to connect.",
+    "Este servidor necesita estos datos para conectar.",
+);
+pub const REFUSED: Text = Text::new(
+    "The server refused the saved details. Enter them again, or leave them empty to remove them.",
+    "El servidor rechazó los datos guardados. Escríbelos otra vez o déjalos vacíos para borrarlos.",
+);
+pub const NEEDS_SHORT: Text = Text::new("Needs details to connect", "Necesita datos para conectar");
+pub const REFUSED_SHORT: Text =
+    Text::new("Refused the saved details", "Rechazó los datos guardados");
+pub const USE_TOKEN: Text = Text::new("Use a token", "Usar un token");
+pub const USE_CLIENT: Text = Text::new("Use a client ID", "Usar un ID de cliente");
+pub const SCOPES_HINT: Text = Text::new("Separated by spaces", "Separados por espacios");
+pub const CREDENTIALS: Text = Text::new("+ Credentials (optional)", "+ Credenciales (opcional)");
+pub const OPTIONAL_DETAILS: Text = Text::new(
+    "Optional. A URL can use a client, a token, scopes or headers. A command uses variables.",
+    "Opcional. Una URL puede usar cliente, token, scopes o encabezados. Un comando usa variables.",
+);
+pub const ADD_VARIABLE: Text = Text::new("+ Variable", "+ Variable");
+pub const ADD_HEADER: Text = Text::new("+ Header", "+ Encabezado");
+pub const VARIABLE_NAME: Text = Text::new("Variable name", "Nombre de la variable");
+pub const HEADER_NAME: Text = Text::new("Header name", "Nombre del encabezado");
+pub const VALUE: Text = Text::new("Value", "Valor");
 pub const CUSTOM_NAME: Text = Text::new("Custom MCP", "Custom MCP");
 pub const CUSTOM_ENDPOINT: Text = Text::new("Remote URL or stdio", "URL remota o stdio");
 pub const CUSTOM_ABOUT: Text = Text::new("Connect any server", "Conectar cualquier servidor");
+
+pub fn details_of(lang: Lang, server: &str) -> String {
+    match lang {
+        En => format!("Details for {server}"),
+        Es => format!("Datos de {server}"),
+    }
+}
+
+pub fn credential(lang: Lang, credential: &Credential) -> String {
+    let fixed = match credential {
+        Credential::ClientId => Text::new("Client ID", "ID de cliente"),
+        Credential::ClientSecret => {
+            Text::new("Client secret (optional)", "Secreto de cliente (opcional)")
+        }
+        Credential::Token => Text::new("Token", "Token"),
+        Credential::Scopes => Text::new("Scopes", "Scopes"),
+        Credential::Variable(name) => return format!("Variable {name}"),
+        Credential::Header(name) => {
+            return match lang {
+                En => format!("Header {name}"),
+                Es => format!("Encabezado {name}"),
+            };
+        }
+    };
+    fixed.get(lang).into()
+}
 
 pub fn manage(lang: Lang, server: &str) -> String {
     match lang {

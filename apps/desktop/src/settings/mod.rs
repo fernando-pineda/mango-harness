@@ -1,5 +1,5 @@
 use mh_i18n::Text;
-use mh_protocol::{Command, ProjectId, UnixMs, settings};
+use mh_protocol::{Command, Event, ProjectId, UnixMs, settings};
 use rune::{
     Color, Cursor, Cx, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, Waker, col, el, icon, row,
 };
@@ -10,6 +10,7 @@ use crate::ui::{CloseSize, close_button, icons, sans, scrim};
 
 mod brands;
 mod chief;
+mod credentials;
 mod drafts;
 mod general;
 mod login;
@@ -75,6 +76,8 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
 
 #[derive(Default)]
 pub struct SettingsState {
+    answers: credentials::Answers,
+    asking: Option<String>,
     awaiting: Vec<servers::Awaited>,
     code_asked_at: UnixMs,
     drafts: drafts::Drafts,
@@ -83,6 +86,8 @@ pub struct SettingsState {
     project: Option<ProjectId>,
     tools_of: Option<String>,
     add_server: bool,
+    add_credentials: bool,
+    was_online: bool,
     only_connected: bool,
     query: TextEdit,
     server_name: TextEdit,
@@ -99,7 +104,7 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     drafts::commit(s);
     s.settings.open_popover = None;
     s.settings.tools_of = None;
-    s.settings.add_server = false;
+    servers::close_form(s);
     s.settings.awaiting.clear();
     s.nav.settings = Some(section);
 }
@@ -113,8 +118,8 @@ pub fn setup(s: &mut AppState, waker: Waker) {
     s.settings.logins.wake_with(waker);
 }
 
-pub fn poll(s: &mut AppState) {
-    servers::forget_connected(s);
+pub fn poll(s: &mut AppState, events: &[Event]) {
+    servers::follow(s, events);
     servers::forward_logins(s);
 }
 
@@ -127,7 +132,7 @@ pub fn restore(s: &mut AppState, command: &Command) {
 }
 
 fn step_back(s: &mut AppState) {
-    if s.settings.tools_of.take().is_none() && !std::mem::take(&mut s.settings.add_server) {
+    if s.settings.tools_of.take().is_none() && !servers::close_form(s) {
         close(s);
     }
 }
@@ -277,6 +282,8 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
 }
 
 pub mod scenes {
+    use mh_protocol::connectors::Credential;
+
     use super::open;
     use crate::app::{AppState, SettingsSection};
 
@@ -307,6 +314,36 @@ pub mod scenes {
     pub fn settings_connector_tools(s: &mut AppState) {
         open(s, SettingsSection::Connectors);
         s.settings.tools_of = Some("slack".into());
+    }
+
+    pub fn settings_connector_asks(s: &mut AppState) {
+        let credentials = [Credential::ClientId, Credential::ClientSecret];
+        s.edit_offline(|state| {
+            let server = &mut state.connectors.servers[2];
+            server.missing = credentials.into();
+        });
+        ask(s, 2);
+    }
+
+    pub fn settings_connector_refused(s: &mut AppState) {
+        let password = Credential::Variable("DATABASE_URL".into());
+        s.edit_offline(|state| {
+            let server = &mut state.connectors.servers[8];
+            server.credentials = vec![password.clone()];
+            server.missing = vec![password];
+        });
+        ask(s, 8);
+    }
+
+    fn ask(s: &mut AppState, at: usize) {
+        open(s, SettingsSection::Connectors);
+        s.settings.asking = Some(s.client.state().connectors.servers[at].id.clone());
+    }
+
+    pub fn settings_add_connector(s: &mut AppState) {
+        open(s, SettingsSection::Connectors);
+        s.settings.add_server = true;
+        s.settings.add_credentials = true;
     }
 
     pub fn settings_browser_session(s: &mut AppState) {
