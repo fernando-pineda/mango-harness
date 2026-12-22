@@ -197,13 +197,13 @@ fn input(s: &AppState, t: &Tokens, credential: &Credential, submit: Submit) -> E
     field(t, &label, input.on_submit(submit))
 }
 
-fn fields(s: &AppState, t: &Tokens, credentials: &[Credential], submit: Submit) -> El {
-    let is_named = |x: &Credential| matches!(x, Credential::Header(_) | Credential::Variable(_));
-    let per_line = if credentials.iter().any(is_named) {
-        1
-    } else {
-        2
-    };
+fn fields(
+    s: &AppState,
+    t: &Tokens,
+    credentials: &[Credential],
+    per_line: usize,
+    submit: Submit,
+) -> El {
     let input = |x| input(s, t, x, submit);
     col().gap(8.0).children(
         credentials
@@ -222,7 +222,7 @@ fn columns(fields: Vec<El>) -> El {
 pub fn ask(s: &AppState, t: &Tokens, server: &Server, submit: Submit, cancel: Submit) -> El {
     let by_token = s.settings.answers.by_token;
     let why = if was_refused(server) {
-        help(texts::REFUSED.get(t.lang), t).color(t.red)
+        help(texts::REFUSED.get(t.lang), t).color(t.board.text_error_primary)
     } else {
         help(texts::NEEDS.get(t.lang), t)
     };
@@ -263,7 +263,7 @@ pub fn ask(s: &AppState, t: &Tokens, server: &Server, submit: Submit, cancel: Su
             }
         })
         .child(why)
-        .child(fields(s, t, &asked, submit))
+        .child(fields(s, t, &asked, 1, submit))
         .child(
             row()
                 .center_y()
@@ -334,7 +334,7 @@ pub fn optional(s: &AppState, t: &Tokens, submit: Submit) -> El {
         .key("server-credentials")
         .gap(8.0)
         .child(help(texts::OPTIONAL_DETAILS.get(t.lang), t))
-        .child(fields(s, t, &OPTIONAL, submit))
+        .child(fields(s, t, &OPTIONAL, 2, submit))
         .children(rows.map(|at| named(s, t, *at, submit)))
         .child(
             row()

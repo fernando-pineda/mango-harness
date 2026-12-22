@@ -72,7 +72,12 @@ takes a unique `key`.
 | `LinkButton::new(key, label).kind(..).size(..).build(&t)` | Text action without a box, underlined on hover |
 | `close_button(&t, key, label, CloseSize::Xs)` | Round dismiss button, `Xxs` to `Md` |
 | `icon_button` | Quiet icon with a tooltip, no box until hover |
-| `switch`, `tab`, `Select` | Toggles, flat underline tabs, dropdown with its menu |
+| `switch`, `locked_switch` | Toggle, and one that shows its state but cannot change |
+| `Select::new(..).open(..).menu_width(..).build(&t)` | Dropdown with its menu. `menu_width` is the least width of the menu: pass the width of the trigger |
+| `tab_list(&t, key, label, selected, tabs)`, `underline_tab` | Tabs on a line, with an underline that slides. `tab` is the old look, only for the learning popover |
+| `breadcrumb`, `breadcrumb_link`, `breadcrumb_current` | Way back from a page inside another |
+| `modal`, `modal_backdrop`, `modal_rail`, `rail_item`, `modal_header`, `modal_title`, `modal_page` | Window over the app with its sections, title row and scrolling page |
+| `kbd(&t, "Esc")` | Key hint |
 | `text_field`, `text_area`, `search_field` | Inputs bound to a `rune::TextEdit`. The search has a clear button, and Esc empties it |
 | `secret_field` | Masked input bound to a `rune::SecretInput`: no copy, no undo, wiped from memory when it is dropped |
 | `field_label`, `input`, `field_box`, `area_box` | Parts of a field: label, styled text, and the box with its hover and focus borders. A new kind of field uses the same box |
@@ -105,8 +110,9 @@ and its values are ported to Rust. Screens never draw their own control: they ca
   heights, weights and letter spacing are BoardUI's. Regular, medium and semibold are bundled in
   `apps/desktop/assets/fonts`, so do not ask for bold. Rune takes emoji, Japanese and any other
   character that Geist lacks from the system fonts, so `FAMILIES` needs no fallback names.
-- `--scene ui-gallery`, `--scene ui-gallery-fields` and `--scene ui-gallery-overlays` draw every ported
-  control, and `-light` draws them in light. A new family adds its section or its page in `ui/gallery.rs`.
+- `--scene ui-gallery`, `--scene ui-gallery-fields`, `--scene ui-gallery-overlays` and
+  `--scene ui-gallery-settings` draw every ported control, and `-light` draws them in light. A new
+  family adds its section or its page in `ui/gallery.rs`.
 - Icons are drawn on a 24 px grid with padding, so use BoardUI's sizes: 20, 18, 16 or 14.
 - Sources and licenses: `docs/third-party.md`.
 
@@ -130,8 +136,9 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Nested agents | Tree View | `tree_group`, `tree_row`, `tree_guides` | ported |
 | Agents, journeys and captures that are loading | Skeleton | `skeleton` | ported |
 | Theme of a journey | Segmented Control | `segmented_control` | ported |
-| Settings window | Modal | `scrim` | pending |
-| Toggles, dropdowns, tabs, tooltips, lines | Switch, Select, Tabs, Tooltip, Divider | `switch`, `Select`, `tab`, `tooltip_look`, `hairline` | pending |
+| Settings window | Modal, Settings Modal | `modal` and its parts | ported |
+| Toggles, dropdowns, tabs, tooltips, lines | Switch, Select, Tabs, Tooltip, Divider | `switch`, `Select`, `tab_list`, `tooltip_look`, `hairline` | ported |
+| Tools of a connector, shortcuts | Breadcrumb, Kbd | `breadcrumb`, `kbd` | ported |
 
 `ButtonKind::Outline`, `ButtonKind::Success`, `Button::small`, `large`, `padding` and `icon`, a `popover_surface` outside `ui`,
 `text_button` and the repeated icon names at the end of `icons.rs` only keep old calls working. Each
@@ -162,6 +169,13 @@ Differences from BoardUI:
 - The lines of the nested agents start at the avatar and step in 28 px, not 20, because the rows have
   an avatar in place of the arrow. The rows keep the colors of the panel.
 - No screen opens a menu with a right click, so only the rows of Context Menu are ported.
+- Settings keeps the prototype's size, 1080x700 at most, its subtitles and its `Save` buttons, which sit
+  beside the close button. Its rows are flat with a line between them: BoardUI boxes each group.
+- The chip in the thumb of a `switch` is 8 pt, not 7.5, because Rune places boxes on whole pixels.
+- The arrow of a tooltip has no border, and a tooltip fades and grows but does not blur.
+- A long `Select` opens with its choice in view, not centered.
+- In the dark theme BoardUI gives the segmented control the same background as the window, so in
+  Settings only its thumb shows.
 
-No screen shows a count, a key hint or an attachment, so Counter, Kbd and Composer Attachments are not
-ported.
+No screen shows a count, an attachment or a checkbox, so Counter, Composer Attachments and Checkbox
+are not ported.

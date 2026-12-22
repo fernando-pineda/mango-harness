@@ -1,14 +1,12 @@
 use mh_protocol::settings::{Command, Rules};
-use rune::{Color, Cursor, El, Tx, col, el, icon, row};
+use rune::{El, Tx, col, icon, row};
 
 use super::drafts::{self, Field};
-use super::parts::{
-    area, card, card_title, code, field, field_name, head, help, input, line, note, primary, toggle,
-};
+use super::parts::{area, code, field, group, head, help, input, page, primary, toggle};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{icons, sans};
+use crate::ui::{field_label, icons, segment, segmented_control};
 
 const THRESHOLDS: [u8; 5] = [70, 75, 80, 85, 90];
 
@@ -20,28 +18,29 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
             drafts::save(s, drafts::RULES, texts::SAVED, tx);
         },
     );
-    col()
-        .child(head(
-            t,
-            texts::RULES.get(t.lang),
-            texts::RULES_ABOUT.get(t.lang),
-            Some(save),
-        ))
-        .child(
-            row()
-                .mt(14.0)
-                .items_start()
-                .gap(32.0)
-                .child(work_rules(s, t))
-                .child(
-                    col()
-                        .w(350.0)
-                        .gap(20.0)
-                        .child(skill(s, t, rules))
-                        .child(compaction(t, rules))
-                        .child(context_note(t)),
-                ),
-        )
+    let head = head(
+        t,
+        texts::RULES.get(t.lang),
+        texts::RULES_ABOUT.get(t.lang),
+        Some(save),
+    );
+    let context = col()
+        .pl(12.0)
+        .border_sides([0.0, 0.0, 0.0, 2.0], t.board.separator_border)
+        .border_layout()
+        .child(help(texts::CONTEXT_ABOUT.get(t.lang), t));
+    let side = col()
+        .w(350.0)
+        .gap(24.0)
+        .child(skill(s, t, rules))
+        .child(compaction(t, rules))
+        .child(context);
+    let body = row()
+        .items_start()
+        .gap(32.0)
+        .child(work_rules(s, t))
+        .child(side);
+    page("settings-rules", head, body)
 }
 
 fn update(s: &mut AppState, change: impl FnOnce(&mut Rules)) {
@@ -54,18 +53,14 @@ fn work_rules(s: &AppState, t: &Tokens) -> El {
     col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(9.0)
+        .gap(8.0)
         .child(
             row()
                 .items_baseline()
                 .justify_between()
                 .gap(12.0)
-                .child(field_name(t, texts::WORK_RULES.get(t.lang)))
-                .child(line(
-                    texts::PLAIN_TEXT.get(t.lang),
-                    sans(10.0, 400.0, 14.5, 0.0),
-                    t.muted,
-                )),
+                .child(field_label(t, texts::WORK_RULES.get(t.lang)))
+                .child(help(texts::PLAIN_TEXT.get(t.lang), t)),
         )
         .child(area(
             s,
@@ -80,11 +75,6 @@ fn work_rules(s: &AppState, t: &Tokens) -> El {
 }
 
 fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
-    let title = row()
-        .center_y()
-        .gap(7.0)
-        .child(icon(&icons::FILE, 13.0).color(t.muted).a11y_hidden())
-        .child(card_title(t, texts::SKILL.get(t.lang)));
     let control = toggle(
         t,
         "skill-toggle",
@@ -97,7 +87,16 @@ fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
     } else {
         texts::OFF.get(t.lang)
     };
-    card(title, control)
+    let title = row()
+        .center_y()
+        .gap(6.0)
+        .child(
+            icon(&icons::FILE, 16.0)
+                .color(t.board.foreground_icon_secondary)
+                .a11y_hidden(),
+        )
+        .child(field_label(t, texts::SKILL.get(t.lang)));
+    group(title, control)
         .child(field(
             t,
             texts::SKILL_PATH.get(t.lang),
@@ -110,7 +109,7 @@ fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
                 true,
             ),
         ))
-        .child(note(texts::skill_note(t.lang, state), 16.5, t))
+        .child(help(texts::skill_note(t.lang, state), t))
 }
 
 fn compaction(t: &Tokens, rules: &Rules) -> El {
@@ -121,53 +120,30 @@ fn compaction(t: &Tokens, rules: &Rules) -> El {
         rules.auto_compact,
         |s| update(s, |rules| rules.auto_compact = !rules.auto_compact),
     );
-    let mut chips = row()
-        .role("radiogroup")
-        .label(texts::COMPACTION_THRESHOLD.get(t.lang))
-        .gap(5.0);
-    for pct in THRESHOLDS {
-        chips = chips.child(threshold(t, pct, rules.compact_threshold_pct == pct));
-    }
-    card(card_title(t, texts::COMPACTION.get(t.lang)), control)
-        .child(note(texts::COMPACTION_ABOUT.get(t.lang), 16.5, t))
-        .child(field(t, texts::CONTEXT_THRESHOLD.get(t.lang), chips))
-}
-
-fn threshold(t: &Tokens, pct: u8, active: bool) -> El {
-    let (fill, border, ink) = if active {
-        (t.selected, t.line_strong, t.text)
-    } else {
-        (Color::TRANSPARENT, t.line, t.text_2)
-    };
-    let name = format!("{pct}%");
-    el().key(format!("compact-{pct}"))
-        .role("radio")
-        .label(name.clone())
-        .checked(active)
-        .h(28.0)
-        .px(10.0)
-        .center()
-        .radius(7.0)
-        .fill(fill)
-        .border(1.0, border)
-        .hover(t.hover)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 2.0, t.blue)
-        .child(
-            line(name, sans(11.5, 500.0, 16.7, 0.0), ink)
-                .group_color(t.text)
-                .a11y_hidden(),
+    let current = THRESHOLDS
+        .iter()
+        .position(|pct| *pct == rules.compact_threshold_pct);
+    let thresholds = THRESHOLDS.map(|pct| {
+        let selected = rules.compact_threshold_pct == pct;
+        segment(
+            t,
+            format!("compact-{pct}"),
+            format!("{pct}%"),
+            None,
+            selected,
         )
-        .on_press(move |s: &mut AppState| update(s, |rules| rules.compact_threshold_pct = pct))
-}
-
-fn context_note(t: &Tokens) -> El {
-    col()
-        .py(2.0)
-        .pl(11.0)
-        .border_sides([0.0, 0.0, 0.0, 2.0], t.line_strong)
-        .border_layout()
-        .child(note(texts::CONTEXT_ABOUT.get(t.lang), 17.6, t))
+        .on_press(move |s: &mut AppState| {
+            update(s, |rules| rules.compact_threshold_pct = pct);
+        })
+    });
+    let thresholds = segmented_control(
+        t,
+        "compact-threshold",
+        texts::COMPACTION_THRESHOLD.get(t.lang),
+        current,
+        thresholds.into(),
+    );
+    group(field_label(t, texts::COMPACTION.get(t.lang)), control)
+        .child(help(texts::COMPACTION_ABOUT.get(t.lang), t))
+        .child(field(t, texts::CONTEXT_THRESHOLD.get(t.lang), thresholds).items_start())
 }

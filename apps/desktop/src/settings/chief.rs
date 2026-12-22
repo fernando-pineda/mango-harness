@@ -1,17 +1,17 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use mh_protocol::settings::{Chief, Command};
-use rune::{Color, Cursor, El, Shadow, col, el, row};
+use rune::{Color, Cursor, Cx, El, Shadow, col, el, row};
 
 use super::drafts::{self, Field};
 use super::parts::{
-    area, field, field_name, head, help, input, line, primary, select, toggle, two_columns,
+    area, field, group, head, help, input, line, page, primary, select, toggle, two_columns,
 };
 use super::texts;
 use crate::app::AppState;
 use crate::avatar::{self, COLORS, EXPRESSIONS, SHAPES};
 use crate::theme::Tokens;
-use crate::ui::{mono, sans};
+use crate::ui::{body_2_medium, body_2_regular, body_regular, field_label};
 
 const ORBIT: f32 = 296.0;
 const ORBIT_RADIUS: f32 = 122.0;
@@ -19,29 +19,27 @@ const CHIP: f32 = 36.0;
 const PREVIEW: f32 = 148.0;
 const ARC_LIFT: [f32; 5] = [0.0, 9.0, 18.0, 9.0, 0.0];
 
-pub fn view(s: &AppState, t: &Tokens) -> El {
-    let settings = &s.client.state().settings;
-    let chief = &settings.chief;
+pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
+    let chief = &s.client.state().settings.chief;
     let save = primary(t, "chief-save", texts::SAVE.get(t.lang)).on_press(
         |s: &mut AppState, tx: &mut rune::Tx| {
             drafts::save(s, drafts::CHIEF, texts::SAVED, tx);
         },
     );
-    col()
-        .child(head(
+    page(
+        "settings-chief",
+        head(
             t,
             texts::CHIEF.get(t.lang),
             texts::CHIEF_ABOUT.get(t.lang),
             Some(save),
-        ))
-        .child(
-            row()
-                .mt(14.0)
-                .items_start()
-                .gap(28.0)
-                .child(picker(s, t, chief))
-                .child(form(s, t, chief)),
-        )
+        ),
+        row()
+            .items_start()
+            .gap(28.0)
+            .child(picker(s, t, chief))
+            .child(form(s, cx, t, chief)),
+    )
 }
 
 fn update(s: &mut AppState, change: impl FnOnce(&mut Chief)) {
@@ -66,12 +64,12 @@ fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
                 .mt(8.0)
                 .center_y()
                 .gap(5.0)
-                .child(line(name, sans(10.5, 600.0, 15.2, 0.0), t.text_2))
-                .child(line("·", sans(10.5, 400.0, 15.2, 0.0), t.muted).a11y_hidden())
+                .child(line(name, body_2_medium(), t.board.text_primary))
+                .child(line("·", body_2_regular(), t.board.text_tertiary).a11y_hidden())
                 .child(line(
                     &chief.provider,
-                    mono(9.5, 400.0, 13.8, -0.02),
-                    t.muted,
+                    body_2_regular(),
+                    t.board.text_secondary,
                 )),
         )
 }
@@ -211,7 +209,7 @@ fn marked(option: El, active: bool, ring: Color, t: &Tokens) -> El {
     }
 }
 
-fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
+fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
     let name = input(
         s,
         t,
@@ -222,6 +220,7 @@ fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
     );
     let provider = select(
         s,
+        cx,
         "chief-provider",
         texts::DEFAULT_PROVIDER.get(t.lang),
         &chief.provider,
@@ -235,7 +234,7 @@ fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
         Field::ChiefInstructions,
         "chief-instructions",
         texts::INSTRUCTIONS.get(t.lang),
-        sans(12.0, 400.0, 18.96, 0.001),
+        body_regular(),
         177.7,
     );
     col()
@@ -252,15 +251,16 @@ fn form(s: &AppState, t: &Tokens, chief: &Chief) -> El {
             field(t, texts::INSTRUCTIONS.get(t.lang), instructions)
                 .child(help(texts::INSTRUCTIONS_ABOUT.get(t.lang), t)),
         )
-        .child(learning(s, t, chief))
+        .child(learning(s, cx, t, chief))
 }
 
-fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
+fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
     let toggle_name = texts::LEARNING_TOGGLE.get(t.lang);
     let learning = &chief.self_learning;
     let off = !learning.enabled;
     let provider = select(
         s,
+        cx,
         "learning-provider",
         texts::LEARNING_PROVIDER.get(t.lang),
         &learning.provider,
@@ -283,6 +283,7 @@ fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
     .build(t);
     let model = select(
         s,
+        cx,
         "learning-model",
         texts::LEARNING_MODEL.get(t.lang),
         &learning.model,
@@ -291,43 +292,27 @@ fn learning(s: &AppState, t: &Tokens, chief: &Chief) -> El {
     )
     .disabled(off)
     .build(t);
-    let mut note = help(texts::LEARNING_ABOUT.get(t.lang), t);
-    if off {
-        note = note.opacity(0.5);
-    }
-    col()
-        .pt(14.0)
-        .gap(10.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
+    let flip = toggle(t, "learning-toggle", toggle_name, !off, |s| {
+        update(s, |chief| {
+            chief.self_learning.enabled = !chief.self_learning.enabled
+        });
+    });
+    let control = row()
+        .center_y()
+        .gap(8.0)
+        .child(help(toggle_name, t).shrink().a11y_hidden())
+        .child(flip);
+    group(field_label(t, texts::LEARNING.get(t.lang)), control)
+        .pt(16.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
         .border_layout()
-        .child(
-            row()
-                .min_h(22.0)
-                .center_y()
-                .justify_between()
-                .gap(14.0)
-                .child(field_name(t, texts::LEARNING.get(t.lang)))
-                .child(
-                    row()
-                        .center_y()
-                        .gap(8.0)
-                        .child(
-                            line(toggle_name, sans(11.0, 400.0, 16.0, 0.0), t.muted).a11y_hidden(),
-                        )
-                        .child(toggle(t, "learning-toggle", toggle_name, !off, |s| {
-                            update(s, |chief| {
-                                chief.self_learning.enabled = !chief.self_learning.enabled;
-                            });
-                        })),
-                ),
-        )
         .child(two_columns(
             field(t, texts::PROVIDER.get(t.lang), provider),
             field(t, texts::MODEL.get(t.lang), model),
             190.0,
             12.0,
         ))
-        .child(note)
+        .child(help(texts::LEARNING_ABOUT.get(t.lang), t).opacity(if off { 0.5 } else { 1.0 }))
 }
 
 fn provider_ids(s: &AppState) -> Vec<String> {

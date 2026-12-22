@@ -54,8 +54,10 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
             )
             .fill(active(&t, s.nav.journeys.is_some()))
             .on_press(|s: &mut AppState| {
+                let covered = s.nav.settings.is_some();
                 settings::close(s);
-                s.nav.journeys = match s.nav.journeys {
+                s.nav.journeys = match s.nav.journeys.take() {
+                    Some(view) if covered => Some(view),
                     Some(_) => None,
                     None => Some(JourneysView::List),
                 };

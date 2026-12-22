@@ -22,6 +22,7 @@ pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
 pub const RULES: Text = Text::new("Rules and skill", "Reglas y skill");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
 pub const CONNECTORS: Text = Text::new("Connectors", "Conectores");
+pub const BREADCRUMB: Text = Text::new("Breadcrumb", "Ruta de navegación");
 pub const BROWSER: Text = Text::new("Browser session", "Sesión browser");
 pub const SHORTCUTS: Text = Text::new("Shortcuts", "Atajos");
 
@@ -153,7 +154,7 @@ pub const ADD_PROJECT: Text = Text::new("+ Add project", "+ Añadir proyecto");
 pub const NEW_PROJECT: Text = Text::new("New project", "Nuevo proyecto");
 pub const EDIT_PROJECT: Text = Text::new("Edit project", "Editar proyecto");
 pub const PROJECT_LIST: Text = Text::new("Registered projects", "Proyectos registrados");
-pub const FOLDERS: Text = Text::new("REGISTERED FOLDERS", "CARPETAS REGISTRADAS");
+pub const FOLDERS: Text = Text::new("Registered folders", "Carpetas registradas");
 pub const PATH: Text = Text::new("Path", "Ruta");
 pub const PROJECT_INSTRUCTIONS: Text =
     Text::new("Project instructions", "Instrucciones del proyecto");
@@ -325,7 +326,7 @@ pub const NO_BROWSER: Text = Text::new(
     "The browser could not be opened",
     "No se pudo abrir el navegador",
 );
-pub const TOOLS: Text = Text::new("TOOLS", "HERRAMIENTAS");
+pub const TOOLS: Text = Text::new("Tools", "Herramientas");
 pub const GLOBAL: Text = Text::new("Global", "Global");
 pub const EXPOSED: Text = Text::new("Exposed to every agent", "Expuesto a todos los agentes");
 pub const EXPOSED_ABOUT: Text = Text::new(

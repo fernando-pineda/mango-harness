@@ -1,4 +1,5 @@
 mod overlays;
+mod settings;
 
 use std::collections::BTreeMap;
 
@@ -17,6 +18,7 @@ const FIELDS: [(&str, &str); 7] = [
     ("search-small-filled", "kinal"),
     ("search-small-empty", ""),
 ];
+const SAMPLE: &str = "Copiar endpoint MCP";
 const SIZES: [(&str, ButtonSize); 3] = [
     ("medium", ButtonSize::Medium),
     ("small", ButtonSize::Small),
@@ -28,6 +30,7 @@ pub enum Page {
     Buttons,
     Fields,
     Overlays,
+    Settings,
 }
 
 #[derive(Default)]
@@ -38,6 +41,10 @@ pub struct Gallery {
 
 pub fn buttons_scene(s: &mut AppState) {
     s.gallery.page = Some(Page::Buttons);
+}
+
+pub fn settings_scene(s: &mut AppState) {
+    s.gallery.page = Some(Page::Settings);
 }
 
 pub fn fields_scene(s: &mut AppState) {
@@ -66,6 +73,7 @@ pub fn view(s: &AppState, t: &Tokens, page: Page) -> El {
         Page::Buttons => buttons_page(t, sheet),
         Page::Fields => fields_page(s, t, sheet),
         Page::Overlays => sheet.children(overlays::sections(t)),
+        Page::Settings => sheet.children(settings::sections(t)),
     }
 }
 

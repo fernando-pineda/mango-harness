@@ -1,10 +1,23 @@
-use rune::{Color, El, HelpLook, TxHandler, el, rule, text};
+use rune::{Color, El, HelpLook, ScrollFade, ScrollSpec, Side, TxHandler, el, rule, text};
 
-use super::sans;
+use super::caption_1_medium;
 use crate::theme::Tokens;
 
+const EDGE: f32 = 24.0;
+
+pub(super) fn fading_scroll(list: El) -> El {
+    let top = ScrollFade::strength(EDGE)
+        .linear()
+        .full_at(EDGE)
+        .blur(4.0)
+        .with_end(ScrollFade::strength(0.0));
+    list.scroll(ScrollSpec::default())
+        .scroll_fade(top)
+        .scroll_margin(EDGE)
+}
+
 pub fn hairline(t: &Tokens) -> El {
-    rule(1.0, t.line_soft).w_full().a11y_hidden()
+    rule(1.0, t.board.separator_border).w_full().a11y_hidden()
 }
 
 pub fn vline(t: &Tokens) -> El {
@@ -28,14 +41,21 @@ pub fn scrim(key: impl Into<String>, color: Color) -> El {
 }
 
 pub fn tooltip_look(t: &Tokens, dark: bool) -> HelpLook {
+    let b = t.board;
     HelpLook::system(dark)
-        .fill(t.menu)
-        .ink(t.text)
-        .ring(1.0, t.menu_border)
-        .radius(7.0)
-        .padding(8.0, 5.0)
-        .font(sans(11.0, 400.0, 15.0, 0.0))
-        .gap(6.0)
-        .delay(0.45)
-        .skip_delay(0.3)
+        .fill(b.background_primary_default)
+        .ink(b.text_primary)
+        .ring(1.0, b.border_button_default)
+        .radius(8.0)
+        .padding(11.0, 7.0)
+        .font(caption_1_medium())
+        .max_width(Some(240.0))
+        .shadows(b.shadow_dropdown)
+        .side(Side::Top)
+        .arrow(6.0)
+        .gap(4.0)
+        .fade(0.2, 0.2, 0.9)
+        .delay(0.0)
+        .skip_delay(0.0)
+        .on_focus(true)
 }

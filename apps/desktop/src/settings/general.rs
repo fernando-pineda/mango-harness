@@ -2,33 +2,34 @@ use std::collections::BTreeSet;
 
 use mh_i18n::{Lang, resets_in, time_until, used, window};
 use mh_protocol::settings::{Command, General, Theme};
-use rune::{Color, Cursor, Cx, El, col, el, row};
+use rune::{Cx, El, row};
 
-use super::parts::{head, item, line, list, value};
+use super::parts::{head, item, list, page, value};
 use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{dot, mono, sans};
+use crate::ui::{DotTone, kbd, segment, segmented_control, status_dot};
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
     let active = row()
         .center_y()
         .gap(6.0)
-        .child(dot(t.green, 5.0))
+        .child(status_dot(t, DotTone::Green))
         .child(value(t, texts::ALWAYS_ON.get(t.lang)));
     let devices = settings
         .devices
         .iter()
         .map(|device| mobile::device(t, device, s.now_ms(cx)));
-    col()
-        .child(head(
+    page(
+        "settings-general",
+        head(
             t,
             texts::GENERAL.get(t.lang),
             texts::GENERAL_ABOUT.get(t.lang),
             None,
-        ))
-        .child(list(
+        ),
+        list(
             t,
             [
                 item(
@@ -53,32 +54,31 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
                     t,
                     texts::LANGUAGE.get(t.lang),
                     Some(texts::LANGUAGE_ABOUT.get(t.lang).into()),
-                    languages(s, t),
+                    languages(t),
                 ),
                 mobile::connect(s, cx, t),
             ]
             .into_iter()
             .chain(devices),
-        ))
+        ),
+    )
 }
 
 fn themes(s: &AppState, t: &Tokens) -> El {
     choices(
-        s,
         t,
         ("theme", texts::THEME.get(t.lang)),
         [
             (Theme::Dark, "dark", texts::DARK.get(t.lang)),
             (Theme::Light, "light", texts::LIGHT.get(t.lang)),
         ],
-        s.client.state().settings.general.theme,
+        s.look().theme,
         |general, theme| general.theme = theme,
     )
 }
 
-fn languages(s: &AppState, t: &Tokens) -> El {
+fn languages(t: &Tokens) -> El {
     choices(
-        s,
         t,
         ("language", texts::LANGUAGE.get(t.lang)),
         Lang::ALL.map(|lang| (lang, lang.code(), lang.name())),
@@ -88,60 +88,23 @@ fn languages(s: &AppState, t: &Tokens) -> El {
 }
 
 fn choices<T: Copy + PartialEq + 'static>(
-    s: &AppState,
     t: &Tokens,
     (group, label): (&str, &str),
     options: [(T, &str, &str); 2],
     current: T,
     set: fn(&mut General, T),
 ) -> El {
-    let (raised, shade) = if s.dark() {
-        (t.canvas, Color::BLACK.alpha(0.12))
-    } else {
-        (Color::WHITE, Color::srgb(0x141419).alpha(0.08))
-    };
-    let options = options.map(|(option, id, name)| {
-        let active = option == current;
-        let mut choice = el()
-            .key(format!("{group}-{id}"))
-            .role("radio")
-            .label(name)
-            .checked(active)
-            .h(28.0)
-            .px(11.0)
-            .center()
-            .radius(7.0)
-            .hover_group()
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .focus_ring(2.0, 0.0, t.blue)
-            .child(
-                line(
-                    name,
-                    sans(11.5, 500.0, 16.7, 0.0),
-                    if active { t.text } else { t.muted },
-                )
-                .group_color(t.text)
-                .a11y_hidden(),
-            )
-            .on_press(move |s: &mut AppState| {
+    let selected = options.iter().position(|(option, ..)| *option == current);
+    let segments = options.map(|(option, id, name)| {
+        segment(t, format!("{group}-{id}"), name, None, option == current).on_press(
+            move |s: &mut AppState| {
                 let mut general = s.client.state().settings.general.clone();
                 set(&mut general, option);
                 drafts::send(s, Command::SetGeneral(general));
-            });
-        if active {
-            choice = choice.fill(raised).shadow(1.0, 2.0, shade);
-        }
-        choice
+            },
+        )
     });
-    row()
-        .role("radiogroup")
-        .label(label)
-        .gap(2.0)
-        .padding(3.0)
-        .radius(9.0)
-        .fill(t.search_bg)
-        .children(options)
+    segmented_control(t, group, label, selected, segments.into())
 }
 
 pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
@@ -163,14 +126,16 @@ pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         };
         item(t, &provider.id, Some(detail), value(t, used))
     });
-    col()
-        .child(head(
+    page(
+        "settings-providers",
+        head(
             t,
             texts::PROVIDERS.get(t.lang),
             texts::PROVIDERS_ABOUT.get(t.lang),
             None,
-        ))
-        .child(list(t, rows))
+        ),
+        list(t, rows),
+    )
 }
 
 pub fn browser(s: &AppState, t: &Tokens) -> El {
@@ -184,14 +149,15 @@ pub fn browser(s: &AppState, t: &Tokens) -> El {
         .filter_map(|session| host(&session.url))
         .collect();
     let sites = Vec::from_iter(sites);
-    col()
-        .child(head(
+    page(
+        "settings-browser",
+        head(
             t,
             texts::BROWSER.get(t.lang),
             texts::BROWSER_ABOUT.get(t.lang),
             None,
-        ))
-        .child(list(
+        ),
+        list(
             t,
             [
                 item(
@@ -220,7 +186,8 @@ pub fn browser(s: &AppState, t: &Tokens) -> El {
                     value(t, texts::TAKE_CONTROL.get(t.lang)),
                 ),
             ],
-        ))
+        ),
+    )
 }
 
 fn host(url: &str) -> Option<&str> {
@@ -231,22 +198,18 @@ fn host(url: &str) -> Option<&str> {
 pub fn shortcuts(s: &AppState, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
     let rows = settings.shortcuts.iter().map(|shortcut| {
-        let keys = el()
-            .pt(2.0)
-            .px(6.0)
-            .pb(1.5)
-            .radius(4.0)
-            .fill(t.chip)
-            .child(line(&shortcut.keys, mono(9.5, 400.0, 11.4, 0.0), t.text_2));
+        let keys = kbd(t, &shortcut.keys);
         let action = texts::shortcut(&shortcut.action).map(|x| x.get(t.lang));
         item(t, action.unwrap_or(&shortcut.action), None, keys)
     });
-    col()
-        .child(head(
+    page(
+        "settings-shortcuts",
+        head(
             t,
             texts::SHORTCUTS.get(t.lang),
             texts::SHORTCUTS_ABOUT.get(t.lang),
             None,
-        ))
-        .child(list(t, rows))
+        ),
+        list(t, rows),
+    )
 }

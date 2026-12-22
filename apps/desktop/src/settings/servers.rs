@@ -1,15 +1,17 @@
 use mh_i18n::Lang;
 use mh_protocol::Event;
 use mh_protocol::connectors::{self, CUSTOM_SERVER, Command, Credentials, Server, Tool, Transport};
-use rune::{Color, Cursor, El, GridTrack, TextEdit, Tx, col, el, icon, row, spacer};
+use rune::{Color, El, GridTrack, TextEdit, Tx, col, el, row, spacer};
 
-use super::parts::{head, line, note, toggle};
+use super::parts::{head, header, help, item, line, list, page, section, toggle};
 use super::{brands, credentials, login, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, LinkButton, LinkKind, dot, icons, mono, sans, search_field,
-    switch, tab, text_field,
+    Button, ButtonKind, ButtonSize, ChipColor, DotTone, FieldSize, LinkButton, LinkKind,
+    body_2_medium, body_2_regular, body_medium, breadcrumb, breadcrumb_current, breadcrumb_link,
+    chip, field_label, icons, locked_switch, search_field, status_dot, tab_list, text_field,
+    underline_tab,
 };
 
 pub fn view(s: &AppState, t: &Tokens) -> El {
@@ -29,29 +31,31 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
             asks(s, x) || (listed && haystack(t.lang, x).contains(&needle))
         })
         .collect();
-    let mut page = col()
-        .child(head(
-            t,
-            texts::CONNECTORS.get(t.lang),
-            texts::CONNECTORS_ABOUT.get(t.lang),
-            Some(endpoint(t, &state.gateway_url)),
-        ))
+    let head = head(
+        t,
+        texts::CONNECTORS.get(t.lang),
+        texts::CONNECTORS_ABOUT.get(t.lang),
+        Some(endpoint(t, &state.gateway_url)),
+    );
+    let form = s.settings.add_server.then(|| add_form(s, t));
+    let body = col()
+        .gap(16.0)
         .child(toolbar(s, t, shown.len()))
-        .children(authorizations(s));
-    if s.settings.add_server {
-        page = page.child(add_form(s, t));
-    }
-    if shown.is_empty() {
-        return page.child(empty(t));
-    }
-    page.child(
-        col()
-            .mt(8.0)
-            .grid_columns(&[GridTrack::new(0.0, 1.0), GridTrack::new(0.0, 1.0)])
-            .gaps(2.0, 22.0)
-            .items_start()
-            .children(shown.into_iter().map(|x| server(s, t, x))),
-    )
+        .children(authorizations(s))
+        .children(form);
+    let body = if shown.is_empty() {
+        body.child(empty(t))
+    } else {
+        body.child(
+            col()
+                .mx(-8.0)
+                .grid_columns(&[GridTrack::new(0.0, 1.0), GridTrack::new(0.0, 1.0)])
+                .gaps(4.0, 16.0)
+                .items_start()
+                .children(shown.into_iter().map(|x| server(s, t, x))),
+        )
+    };
+    page("settings-connectors", head, body)
 }
 
 pub struct Awaited {
@@ -323,30 +327,13 @@ fn haystack(lang: Lang, server: &Server) -> String {
 
 fn endpoint(t: &Tokens, url: &str) -> El {
     let copied = url.to_string();
-    row()
-        .key("mcp-endpoint")
-        .role("button")
+    Button::new("mcp-endpoint", url)
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Small)
+        .trailing_icon(&icons::COPY)
+        .build(t)
         .label(texts::COPY_GATEWAY.get(t.lang))
         .help(texts::COPY_ENDPOINT.get(t.lang))
-        .h(30.0)
-        .pl(11.0)
-        .pr(9.0)
-        .gap(8.0)
-        .center_y()
-        .radius(8.0)
-        .border(1.0, t.line)
-        .hover(t.hover)
-        .hover_border(t.line_strong)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 2.0, t.blue)
-        .child(
-            line(url, mono(9.8, 400.0, 14.2, -0.02), t.text_2)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .child(icon(&icons::COPY, 13.0).color(t.muted).a11y_hidden())
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             tx.copy(copied.clone());
             s.notify(texts::ENDPOINT_COPIED.get(s.lang()), tx);
@@ -354,59 +341,51 @@ fn endpoint(t: &Tokens, url: &str) -> El {
 }
 
 fn toolbar(s: &AppState, t: &Tokens, shown: usize) -> El {
-    let filter = |key: &str, name: &str, only_connected: bool| {
-        let active = s.settings.only_connected == only_connected;
-        tab(t, key, name, active, 32.0, 11.5)
-            .px(9.0)
-            .on_press(move |s: &mut AppState| s.settings.only_connected = only_connected)
+    let only_connected = s.settings.only_connected;
+    let filter = |key: &str, name: &str, connected: bool| {
+        underline_tab(t, key, name, only_connected == connected)
+            .on_press(move |s: &mut AppState| s.settings.only_connected = connected)
     };
-    row()
-        .mt(12.0)
-        .h(32.0)
-        .center_y()
-        .gap(10.0)
-        .child(el().w(300.0).child(search_field(
-            t,
-            "connector-search",
-            &s.settings.query,
-            texts::SEARCH.get(t.lang),
-            32.0,
-            |s: &mut AppState| &mut s.settings.query,
-        )))
+    let filters = vec![
+        filter("connectors-active", texts::FILTER_ACTIVE.get(t.lang), true),
+        filter("connectors-all", texts::FILTER_ALL.get(t.lang), false),
+    ];
+    let search = search_field(
+        t,
+        "connector-search",
+        &s.settings.query,
+        texts::SEARCH.get(t.lang),
+        FieldSize::Small,
+        |s: &mut AppState| &mut s.settings.query,
+    );
+    let add = Button::new("connector-add", texts::NEW_SERVER.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Small)
+        .build(t)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            if s.settings.add_server {
+                close_form(s);
+            } else {
+                open_form(s, tx);
+            }
+        });
+    col()
+        .gap(12.0)
         .child(
             row()
-                .role("tablist")
-                .label(texts::FILTER.get(t.lang))
-                .gap(2.0)
-                .child(filter(
-                    "connectors-active",
-                    texts::FILTER_ACTIVE.get(t.lang),
-                    true,
-                ))
-                .child(filter(
-                    "connectors-all",
-                    texts::FILTER_ALL.get(t.lang),
-                    false,
-                )),
+                .center_y()
+                .gap(12.0)
+                .child(el().w(300.0).child(search))
+                .child(add)
+                .child(spacer())
+                .child(help(texts::servers(t.lang, shown), t)),
         )
-        .child(
-            Button::new("connector-add", texts::NEW_SERVER.get(t.lang))
-                .kind(ButtonKind::Secondary)
-                .size(ButtonSize::Small)
-                .build(t)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    if s.settings.add_server {
-                        close_form(s);
-                    } else {
-                        open_form(s, tx);
-                    }
-                }),
-        )
-        .child(spacer())
-        .child(line(
-            texts::servers(t.lang, shown),
-            mono(10.0, 400.0, 14.5, -0.02),
-            t.muted,
+        .child(tab_list(
+            t,
+            "connectors-filter",
+            texts::FILTER.get(t.lang),
+            usize::from(!only_connected),
+            filters,
         ))
 }
 
@@ -432,7 +411,6 @@ fn add_form(s: &AppState, t: &Tokens) -> El {
         .key("server-form")
         .role("form")
         .label(texts::ADD_SERVER.get(t.lang))
-        .mt(10.0)
         .gap(8.0)
         .child(target_fields(s, t))
         .child(details)
@@ -530,9 +508,6 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
             .size(ButtonSize::Xs)
             .build(t)
             .label(texts::manage(t.lang, &name))
-            .h(26.0)
-            .px(6.0)
-            .center()
             .on_press(move |s: &mut AppState| {
                 close_form(s);
                 s.settings.tools_of = Some(id.clone());
@@ -574,11 +549,11 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
             row()
                 .center_y()
                 .gap(6.0)
-                .child(dot(t.green, 5.0))
+                .child(status_dot(t, DotTone::Green))
                 .child(line(
                     texts::ACTIVE.get(t.lang),
-                    sans(11.0, 500.0, 16.0, 0.0),
-                    t.green,
+                    body_2_medium(),
+                    t.board.text_primary,
                 )),
         );
     }
@@ -591,7 +566,11 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
         .gap(8.0)
         .justify_between()
         .radius(10.0)
-        .hover(if asking { Color::TRANSPARENT } else { t.hover })
+        .hover_fill(if asking {
+            Color::TRANSPARENT
+        } else {
+            t.board.background_primary_hover
+        })
         .child(
             row()
                 .center_y()
@@ -602,14 +581,12 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(1.0)
-                        .child(
-                            line(&server.name, sans(12.5, 600.0, 16.0, -0.006), t.text).truncate(),
-                        )
+                        .child(line(&server.name, body_medium(), t.board.text_primary).truncate())
                         .child(
                             line(
                                 endpoint_of(t.lang, server),
-                                mono(9.8, 400.0, 14.0, -0.02),
-                                t.muted,
+                                body_2_regular(),
+                                t.board.text_secondary,
                             )
                             .truncate(),
                         ),
@@ -620,7 +597,7 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
             credentials::ask(s, t, server, answer, cancel)
         } else {
             status.child(
-                line(detail, sans(10.5, 400.0, 16.0, 0.0), t.muted)
+                line(detail, body_2_regular(), t.board.text_secondary)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
@@ -633,151 +610,61 @@ fn empty(t: &Tokens) -> El {
         .mt(48.0)
         .gap(4.0)
         .items_center()
-        .child(line(
-            texts::NO_MATCH.get(t.lang),
-            sans(12.5, 600.0, 18.1, 0.0),
-            t.text,
-        ))
-        .child(line(
-            texts::NO_MATCH_ABOUT.get(t.lang),
-            sans(12.0, 400.0, 17.4, 0.0),
-            t.muted,
-        ))
+        .child(field_label(t, texts::NO_MATCH.get(t.lang)))
+        .child(help(texts::NO_MATCH_ABOUT.get(t.lang), t))
 }
 
 fn tools(t: &Tokens, server: &Server) -> El {
-    let dot = || line("·", sans(12.0, 400.0, 17.4, 0.0), t.muted.alpha(0.7)).a11y_hidden();
-    let back = row()
-        .key("connector-back")
-        .role("button")
-        .label(texts::CONNECTORS.get(t.lang))
-        .h(28.0)
-        .pl(4.0)
-        .pr(7.0)
-        .gap(4.0)
-        .center_y()
-        .radius(7.0)
-        .hover(t.hover)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, t.blue)
-        .child(
-            icon(&icons::BACK, 13.0)
-                .color(t.text_2)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .child(
-            line(
-                texts::CONNECTORS.get(t.lang),
-                sans(11.5, 500.0, 16.7, 0.0),
-                t.text_2,
-            )
-            .group_color(t.text)
-            .a11y_hidden(),
-        )
+    let back = breadcrumb_link(t, "connector-back", texts::CONNECTORS.get(t.lang))
         .on_press(|s: &mut AppState| s.settings.tools_of = None);
-    let global = el()
-        .h(22.0)
-        .px(7.0)
-        .center()
-        .radius(6.0)
-        .fill(t.chip)
-        .child(line(
-            texts::GLOBAL.get(t.lang),
-            sans(10.0, 600.0, 14.5, 0.0),
-            t.text_2,
-        ));
-    let (id, exposed) = (server.id.clone(), server.exposed);
-    let exposure = row()
-        .mt(14.0)
-        .pt(13.0)
-        .pb(14.0)
-        .center_y()
-        .justify_between()
-        .gap(22.0)
-        .border_sides([1.0, 0.0, 1.0, 0.0], t.line_soft)
-        .border_layout()
-        .child(
-            col()
-                .min_w(0.0)
-                .gap(3.0)
-                .child(line(
-                    texts::EXPOSED.get(t.lang),
-                    sans(12.5, 600.0, 18.1, 0.0),
-                    t.text,
-                ))
-                .child(note(texts::EXPOSED_ABOUT.get(t.lang), 16.5, t)),
-        )
-        .child(toggle(
-            t,
-            "server-exposed",
-            texts::EXPOSED.get(t.lang),
-            exposed,
-            move |s| {
-                send(
-                    s,
-                    Command::SetExposed {
-                        server: id.clone(),
-                        exposed: !exposed,
-                    },
-                );
-            },
-        ));
-    let mut list = col()
-        .mt(6.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
-        .border_layout();
-    for x in &server.tools {
-        list = list.child(tool(t, &server.id, x));
-    }
-    col()
+    let trail = vec![back, breadcrumb_current(t, &server.name)];
+    let global = chip(t, texts::GLOBAL.get(t.lang), ChipColor::default());
+    let title = col()
+        .gap(6.0)
+        .child(breadcrumb(t, texts::BREADCRUMB.get(t.lang), trail))
         .child(
             row()
-                .min_h(30.0)
                 .center_y()
-                .gap(9.0)
-                .child(back)
-                .child(dot())
-                .child(line(&server.name, sans(19.0, 600.0, 24.0, -0.022), t.text).role("heading"))
-                .child(dot())
-                .child(line(
-                    &server.endpoint,
-                    mono(10.5, 400.0, 15.2, -0.02),
-                    t.muted,
-                ))
-                .child(dot())
+                .gap(8.0)
+                .child(line(&server.endpoint, body_2_regular(), t.board.text_secondary).truncate())
                 .child(global),
-        )
-        .child(exposure)
+        );
+    let (id, exposed) = (server.id.clone(), server.exposed);
+    let exposure = toggle(
+        t,
+        "server-exposed",
+        texts::EXPOSED.get(t.lang),
+        exposed,
+        move |s| {
+            let server = id.clone();
+            send(
+                s,
+                Command::SetExposed {
+                    server,
+                    exposed: !exposed,
+                },
+            );
+        },
+    );
+    let about = Some(texts::EXPOSED_ABOUT.get(t.lang).into());
+    let tools = server.tools.iter().map(|x| tool(t, &server.id, x));
+    let body = col()
+        .gap(24.0)
+        .child(item(t, texts::EXPOSED.get(t.lang), about, exposure))
         .child(
-            line(
-                texts::TOOLS.get(t.lang),
-                sans(9.5, 600.0, 13.8, 0.09),
-                t.muted,
-            )
-            .mt(18.0),
-        )
-        .child(list)
+            col()
+                .child(section(t, texts::TOOLS.get(t.lang)))
+                .child(list(t, tools)),
+        );
+    page("settings-connector", header(t, title, None), body)
 }
 
 fn tool(t: &Tokens, server: &str, tool: &Tool) -> El {
     let name = texts::allow(t.lang, &tool.name);
     let key = format!("tool-{}", tool.name);
-    let mut main =
-        col()
-            .min_w(0.0)
-            .gap(3.0)
-            .child(line(&tool.name, mono(11.5, 600.0, 16.0, -0.02), t.text));
     let description = describe(t.lang, tool);
-    if !description.is_empty() {
-        main = main.child(line(description, sans(11.0, 400.0, 15.0, 0.0), t.muted));
-    }
     let control = if tool.blocked {
-        switch(t, key, name, false)
-            .cursor(Cursor::NotAllowed)
-            .disabled(true)
+        locked_switch(t, key, name, false)
     } else {
         let command = Command::SetToolEnabled {
             server: server.into(),
@@ -788,15 +675,6 @@ fn tool(t: &Tokens, server: &str, tool: &Tool) -> El {
             send(s, command.clone());
         })
     };
-    row()
-        .min_h(50.0)
-        .px(2.0)
-        .py(10.0)
-        .center_y()
-        .justify_between()
-        .gap(18.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line_soft)
-        .border_layout()
-        .child(main)
-        .child(control)
+    let detail = (!description.is_empty()).then(|| description.into());
+    item(t, &tool.name, detail, control)
 }

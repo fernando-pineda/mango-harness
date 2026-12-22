@@ -6,11 +6,14 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use rune::{Align, Color, Cx, El, Shape, Side, Tx, canvas, col, el};
 
 use super::drafts;
-use super::parts::{card_title, help, item, value};
+use super::parts::{help, item, value};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{Button, ButtonKind, ButtonSize, POPOVERS, dismissable, icons, popover_surface};
+use crate::ui::{
+    Button, ButtonKind, ButtonSize, POPOVER_GAP, POPOVERS, attach, dismissable, field_label, icons,
+    popover,
+};
 
 const TRIGGER: &str = "mobile-code";
 const RENEWAL_GAP_MS: i64 = 60_000;
@@ -34,12 +37,12 @@ pub fn connect(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let open = s.settings.open_popover == Some(TRIGGER);
     let mut trigger = Button::new(TRIGGER, texts::SHOW_CODE.get(t.lang))
         .kind(ButtonKind::Secondary)
-        .size(ButtonSize::Xs)
+        .size(ButtonSize::Small)
         .build(t)
         .expanded(open)
         .on_press(toggle);
     if open {
-        trigger = trigger.portal(POPOVERS, popover(s, cx, t, s.client.pairing()));
+        trigger = trigger.portal(POPOVERS, code(s, cx, t, s.client.pairing()));
     }
     item(
         t,
@@ -53,7 +56,7 @@ pub fn device(t: &Tokens, device: &Device, now: UnixMs) -> El {
     let id = device.id.clone();
     let revoke = Button::new(format!("revoke-{id}"), texts::REVOKE.get(t.lang))
         .kind(ButtonKind::Secondary)
-        .size(ButtonSize::Xs)
+        .size(ButtonSize::Small)
         .build(t)
         .label(texts::revoke(t.lang, &device.name))
         .on_press(move |s: &mut AppState| {
@@ -63,11 +66,8 @@ pub fn device(t: &Tokens, device: &Device, now: UnixMs) -> El {
     item(t, &device.name, Some(paired), revoke)
 }
 
-pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> El {
-    let surface = popover_surface(t, "mobile-popover", texts::PHONE.get(t.lang), 13.0)
-        .padding(10.0)
-        .gap(6.0)
-        .items_center();
+pub fn code(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> El {
+    let surface = popover(t, "mobile-popover", texts::PHONE.get(t.lang)).items_center();
     let surface = match pairing {
         Pairing::None | Pairing::Requested => surface.child(
             el().size(WAITING_SIDE, WAITING_SIDE)
@@ -87,16 +87,16 @@ pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -
         }
         Pairing::Failed(reason) => surface.child(refused(t, reason)),
     };
-    dismissable(surface, TRIGGER, |s: &mut AppState, _| {
+    let surface = dismissable(surface, TRIGGER, |s: &mut AppState, _| {
         s.settings.open_popover = None;
-    })
-    .anchored_fit(TRIGGER, Side::Bottom, Align::End, 6.0)
+    });
+    attach(surface, TRIGGER, Side::Bottom, Align::End, POPOVER_GAP)
 }
 
 fn copy(t: &Tokens, link: String) -> El {
     Button::new("mobile-copy", texts::COPY_LINK.get(t.lang))
         .kind(ButtonKind::Secondary)
-        .size(ButtonSize::Xs)
+        .size(ButtonSize::Small)
         .leading_icon(&icons::COPY)
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -108,15 +108,14 @@ fn copy(t: &Tokens, link: String) -> El {
 fn refused(t: &Tokens, reason: &str) -> El {
     let retry = Button::new("mobile-retry", texts::RETRY.get(t.lang))
         .kind(ButtonKind::Secondary)
-        .size(ButtonSize::Xs)
+        .size(ButtonSize::Small)
         .build(t)
         .self_start()
         .on_press(request);
     col()
         .w(240.0)
-        .padding(4.0)
-        .gap(6.0)
-        .child(card_title(t, texts::NO_CODE.get(t.lang)))
+        .gap(8.0)
+        .child(field_label(t, texts::NO_CODE.get(t.lang)))
         .child(help(reason, t))
         .child(retry)
 }
