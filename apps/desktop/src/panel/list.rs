@@ -363,8 +363,11 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
                 .child(meta),
         )
         .children(
-            agent
-                .browser_active
+            s.client
+                .state()
+                .browser
+                .session(&agent.id)
+                .is_some()
                 .then(|| browser::thumbnail(t, s, agent, cx)),
         )
         .children((subs > 0 && expanded(s, agent)).then(|| bridge(t)))
