@@ -100,13 +100,7 @@ fn painted_art_keeps_its_own_colors() {
 #[test]
 fn agents_resolve_by_prototype_key() {
     let ids: Vec<_> = AGENTS.iter().map(|a| a.id).collect();
-    assert_eq!(
-        ids,
-        [
-            "tito", "brisa", "nori", "milo", "sora", "paco", "kira", "beto", "luma", "nico",
-            "duna", "rolo", "vera"
-        ]
-    );
+    assert_eq!(ids, mh_protocol::agents::AGENT_SHAPES);
     for id in ids {
         let avatar = AgentAvatar {
             shape: id.into(),

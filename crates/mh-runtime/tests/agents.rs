@@ -1,13 +1,15 @@
 mod support;
 
+use std::collections::HashSet;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
 use mh_core::Hub;
-use mh_protocol::Event as AnyEvent;
 use mh_protocol::agents::{
-    Command, Event, EvidenceRequest, GateFact, GateRequest, Inspector, LineKind, ShotFile, Status,
+    AGENT_SHAPES, Command, Event, EvidenceRequest, GateFact, GateRequest, Inspector, LineKind,
+    ShotFile, Status,
 };
+use mh_protocol::{Event as AnyEvent, WorkspaceState};
 use mh_runtime::Options;
 use support::{World, git, options};
 
@@ -63,6 +65,37 @@ async fn an_agent_gets_the_gateway_and_its_own_browser_and_the_chief_only_the_ga
     assert_eq!(own[1]["headers"][0]["value"], "Bearer secret");
 }
 
+fn known_shapes(state: &WorkspaceState) -> HashSet<String> {
+    let shapes = state.agents.agents.iter().map(|a| a.avatar.shape.clone());
+    shapes
+        .filter(|shape| AGENT_SHAPES.contains(&shape.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_stored_with_an_unknown_avatar_gets_one_the_clients_draw() {
+    let world = World::new("resume").await;
+    let ids = [
+        world.dispatch("!say a").await.id,
+        world.dispatch("!say b").await.id,
+        world.dispatch("!say c").await.id,
+    ];
+    for id in &ids {
+        world.agent(id, Status::Done).await;
+    }
+    let kept = world.state().agents.agents[0].avatar.clone();
+    let world = world
+        .restart(|state| {
+            for agent in &mut state.agents.agents[1..] {
+                agent.avatar.shape = "bean".to_owned();
+            }
+        })
+        .await;
+    let state = world.state();
+    assert_eq!(state.agents.agents[0].avatar, kept);
+    assert_eq!(known_shapes(&state).len(), 3);
+}
+
 #[tokio::test]
 async fn live_agents_never_share_a_name_and_the_chief_message_shows_the_route() {
     let world = World::new("resume").await;
@@ -79,6 +112,7 @@ async fn live_agents_never_share_a_name_and_the_chief_message_shows_the_route() 
             .unwrap();
     }
     let state = world.state();
+    assert_eq!(known_shapes(&state).len(), 3);
     let mut names: Vec<_> = state.agents.agents.iter().map(|a| a.name.clone()).collect();
     let ids: Vec<_> = state.agents.agents.iter().map(|a| a.id.clone()).collect();
     names.sort();

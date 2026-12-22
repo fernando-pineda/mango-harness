@@ -132,7 +132,8 @@ The gateway applies the same policy to every connector behind it.
 
 Each one works in `worktrees/<folder>/<agent>` on a new branch `mh/<title>-<id>`. The branch starts
 from the remote's default branch, fetched first, or from the current commit when there is no remote. The first line of the task is its title. A name is never shared by two
-agents in the panel. Subagents of the provider show nested under their agent.
+agents in the panel, and neither is an avatar while one is free. Its shape is one of `AGENT_SHAPES`
+in `mh-protocol`, the list every client draws. Subagents of the provider show nested under their agent.
 
 | Command | Effect |
 |---|---|

@@ -175,6 +175,8 @@ fn seed(hub: &OwnerHub, state: WorkspaceState) {
     ];
     let providers = settings.providers.into_iter();
     events.extend(providers.map(|config| Event::Settings(settings::Event::Provider(config))));
+    let agents = state.agents.agents.into_iter().map(Box::new);
+    events.extend(agents.map(|agent| Event::Agents(agents::Event::AgentUpserted(agent))));
     let projects = settings.projects.into_iter();
     events.extend(projects.map(|it| Event::Settings(settings::Event::ProjectUpserted(it))));
     events.extend(state.learning.active_tasks.into_iter().map(|agent| {

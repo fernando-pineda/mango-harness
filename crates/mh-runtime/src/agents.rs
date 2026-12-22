@@ -9,7 +9,8 @@ use axum::routing::get;
 use mh_core::DomainError;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    Agent, Command, Event, Gate, Inspector, PullRequest, Shot, ShotFile, Status, VisualEvidence,
+    AGENT_SHAPES, Agent, AgentAvatar, Command, Event, Gate, Inspector, PullRequest, Shot, ShotFile,
+    Status, VisualEvidence,
 };
 use mh_protocol::settings::Project;
 use serde::{Deserialize, Serialize};
@@ -170,9 +171,28 @@ impl Runtime {
         self.host.ctx.hub.snapshot().agents.agents
     }
 
-    fn free_name(&self) -> String {
-        let live: HashSet<_> = self.known_agents().into_iter().map(|a| a.name).collect();
-        names::pick(&live, random())
+    fn new_face(&self) -> (String, AgentAvatar) {
+        let known = self.known_agents();
+        let shapes = known.iter().map(|a| a.avatar.shape.clone()).collect();
+        let live = known.into_iter().map(|a| a.name).collect();
+        let name = names::pick(&live, &shapes, random());
+        let avatar = names::avatar(&name, &shapes, random());
+        (name, avatar)
+    }
+
+    pub(crate) fn replace_unknown_avatars(&self) {
+        let known = self.known_agents();
+        let mut shapes: HashSet<_> = known
+            .iter()
+            .flat_map(|a| [a.avatar.shape.clone(), a.name.to_lowercase()])
+            .collect();
+        for mut agent in known {
+            if !AGENT_SHAPES.contains(&agent.avatar.shape.as_str()) {
+                agent.avatar = names::avatar(&agent.name, &shapes, random());
+                shapes.insert(agent.avatar.shape.clone());
+                self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+            }
+        }
     }
 
     fn find_agent(&self, wanted: &str) -> Result<Agent, DomainError> {
@@ -385,7 +405,7 @@ impl Runtime {
                 pending: vec![Note::new(task.clone())],
                 ..Papers::default()
             },
-            |name| Agent {
+            |name, avatar| Agent {
                 id: unique(&names::slug(&name, 24)),
                 name,
                 folder: project.id.clone(),
@@ -398,7 +418,7 @@ impl Runtime {
                 progress: None,
                 output: String::new(),
                 parent,
-                avatar: names::avatar(random()),
+                avatar,
                 browser_active: false,
                 inspector: None,
             },
@@ -412,11 +432,12 @@ impl Runtime {
     fn deploy(
         self: &Arc<Self>,
         papers: Papers,
-        make: impl FnOnce(String) -> Agent,
+        make: impl FnOnce(String, AgentAvatar) -> Agent,
     ) -> Result<AgentId, DomainError> {
         let mut live = lock(&self.agents.live);
         let naming = lock(&self.agents.naming);
-        let mut desk = self.desk(make(self.free_name()), papers);
+        let (name, avatar) = self.new_face();
+        let mut desk = self.desk(make(name, avatar), papers);
         let id = desk.agent.id.clone();
         let conversation = Conversation::open(self.host.clone(), &id).map_err(internal)?;
         self.store(&mut desk)?;
@@ -881,7 +902,7 @@ impl Runtime {
         }
         let child = children.entry(session.to_owned()).or_insert_with(|| {
             let _naming = lock(&self.agents.naming);
-            let name = self.free_name();
+            let (name, avatar) = self.new_face();
             let child = Agent {
                 id: unique(&names::slug(&name, 24)),
                 name,
@@ -892,7 +913,7 @@ impl Runtime {
                 progress: None,
                 output: String::new(),
                 parent: Some(desk.agent.id.clone()),
-                avatar: names::avatar(random()),
+                avatar,
                 browser_active: false,
                 inspector: None,
                 ..desk.agent.clone()
@@ -969,7 +990,7 @@ mod tests {
             progress,
             output: String::new(),
             parent: None,
-            avatar: names::avatar(0),
+            avatar: names::avatar("Nori", &HashSet::new(), 0),
             browser_active: false,
             inspector: None,
         }
