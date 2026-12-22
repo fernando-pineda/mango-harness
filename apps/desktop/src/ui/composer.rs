@@ -6,23 +6,20 @@ use crate::theme::Tokens;
 
 const BUTTON: f32 = 36.0;
 const GLYPH: f32 = 20.0;
-const BOARD_SURFACE: bool = true;
 
 pub fn composer_card(t: &Tokens) -> El {
-    let card = col().w_full().padding(10.0).radius(24.0);
-    if !BOARD_SURFACE {
-        return card.fill(t.composer).border(1.0, t.composer_border);
-    }
+    let card = col()
+        .w_full()
+        .padding(10.0)
+        .radius(24.0)
+        .fill(t.board.background_primary_default);
     let layer = |y: f32, blur: f32| Shadow {
         y,
         blur,
         color: Color::BLACK.alpha(0.02),
         ..Shadow::default()
     };
-    shadowed(
-        card.fill(t.board.background_primary_default),
-        &[layer(1.0, 0.5), layer(4.0, 2.0)],
-    )
+    shadowed(card, &[layer(1.0, 0.5), layer(4.0, 2.0)])
 }
 
 pub fn composer_add(t: &Tokens, key: &str, label: &str) -> El {
