@@ -22,7 +22,9 @@ extension AppModel {
     static let log = Logger(subsystem: "app.mango.harness.ios", category: "notifications")
 
     func askToNotify() async {
+        guard let client else { return }
         do {
+            guard try await client.endpoint.canNotify() else { return }
             let center = UNUserNotificationCenter.current()
             guard try await center.requestAuthorization(options: [.alert, .sound]) else { return }
             UIApplication.shared.registerForRemoteNotifications()
