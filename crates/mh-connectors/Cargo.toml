@@ -7,10 +7,14 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
+base64 = "0.22"
+futures-util = "0.3"
 getrandom = "0.3"
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 mh-core.workspace = true
 mh-i18n.workspace = true
 mh-protocol.workspace = true
+percent-encoding = "2.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 rustix = { version = "1.1.6", features = ["process"] }
 serde.workspace = true
@@ -22,7 +26,6 @@ tracing.workspace = true
 url = { version = "2.5.8", features = ["serde"] }
 
 [dev-dependencies]
-futures-util = "0.3"
 mh-store.workspace = true
 tempfile = "3.27.0"
 tracing-subscriber = "0.3"

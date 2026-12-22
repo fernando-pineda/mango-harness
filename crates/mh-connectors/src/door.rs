@@ -6,24 +6,31 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
+use axum::serve::Listener;
 use axum::{Json, Router};
+use futures_util::stream;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder;
+use hyper_util::service::TowerToHyperService;
 use mh_i18n::Lang;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::sleep;
 use url::{Host, Url, form_urlencoded};
 
-use crate::Inner;
+use crate::redact::{Redactor, in_header, in_url};
 use crate::relay::{REGISTRATION_ENDPOINT, Route};
 use crate::session::{self, Current, Form, Refusal, Session};
-use crate::texts;
+use crate::{Inner, ended_within, texts};
 
 pub const CALLBACK_PATH: &str = "/oauth/callback";
 pub const RELAY_PATH: &str = "/upstream";
 
 const MAX_REQUEST: usize = 64 * 1024 * 1024;
 const BIND_RETRY: Duration = Duration::from_secs(2);
+const CLOSING_LIMIT: Duration = Duration::from_millis(500);
 const CONNECTION_HEADERS: [header::HeaderName; 6] = [
     header::CONNECTION,
     header::CONTENT_LENGTH,
@@ -107,7 +114,7 @@ struct Callback {
 }
 
 pub async fn serve(inner: Arc<Inner>) {
-    let listener = loop {
+    let mut listener = loop {
         match TcpListener::bind(inner.options.listen).await {
             Ok(listener) => break listener,
             Err(e) => {
@@ -139,13 +146,36 @@ pub async fn serve(inner: Arc<Inner>) {
             get(login_metadata),
         )
         .with_state(inner.clone());
-    tokio::select! {
-        served = axum::serve(listener, router) => {
-            if let Err(e) = served {
-                tracing::error!("gateway endpoint: {e}");
+    let mut connections = JoinSet::new();
+    let stopped = inner.stopped();
+    tokio::pin!(stopped);
+    loop {
+        tokio::select! {
+            (stream, _) = Listener::accept(&mut listener) => {
+                connections.spawn(connection(inner.clone(), stream, router.clone()));
             }
+            Some(_) = connections.join_next() => {}
+            () = &mut stopped => break,
         }
-        () = inner.stopped() => {}
+    }
+    drop(listener);
+    ended_within(CLOSING_LIMIT, connections).await;
+}
+
+async fn connection(inner: Arc<Inner>, stream: TcpStream, router: Router) {
+    let builder = Builder::new(TokioExecutor::new()).http1_only();
+    let service = TowerToHyperService::new(router);
+    let connection = builder.serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    let served = tokio::select! {
+        served = connection.as_mut() => served,
+        () = inner.stopped() => {
+            connection.as_mut().graceful_shutdown();
+            connection.await
+        }
+    };
+    if let Err(e) = served {
+        tracing::trace!("gateway endpoint: {e}");
     }
 }
 
@@ -215,6 +245,10 @@ async fn relay(
     {
         return Ok(message.refused(INVALID_PARAMS, &reason));
     }
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
     for (name, value) in &route.headers {
         headers.insert(name, value.clone());
     }
@@ -240,17 +274,20 @@ async fn relay(
 
     let mut refused = None;
     for _ in 0..2 {
-        let bearer = match &route.login {
+        let signature = match &route.login {
             None => None,
             Some(_) => match session::current(&inner, &server, &route, refused.as_ref()).await {
-                Current::Valid(bearer) => Some(bearer),
+                Current::Valid(signature) => Some(signature),
                 Current::Ended(refusal) => return Ok(ended(refusal)),
                 Current::Unavailable => return Ok(answer(NOT_RENEWED)),
             },
         };
+        let (bearer, issued) = signature.map(|s| (s.bearer, s.secrets)).unzip();
         let response = ask(bearer.clone()).await?;
         if response.status() != StatusCode::UNAUTHORIZED {
-            return Ok(streamed(response));
+            let typed = route.headers.values().flat_map(|v| in_header(v.as_bytes()));
+            let typed = typed.chain(in_url(&route.url, response.status().is_success()));
+            return redacted(response, typed.chain(issued.into_iter().flatten()));
         }
         if bearer.is_none() {
             break;
@@ -387,6 +424,31 @@ fn streamed(response: reqwest::Response) -> Response {
 
 fn with_tool_list(body: &str) -> String {
     body.replace(r#""result":{"tools":null}"#, r#""result":{"tools":[]}"#)
+}
+
+fn redacted(
+    response: reqwest::Response,
+    secrets: impl Iterator<Item = Vec<u8>>,
+) -> Result<Response, Failure> {
+    let (status, headers) = (response.status(), end_to_end(response.headers().clone()));
+    let encoding = headers.get(header::CONTENT_ENCODING);
+    if encoding.is_some_and(|encoding| encoding != "identity") {
+        let problem = "the server sent a compressed answer".to_owned();
+        return Err((StatusCode::BAD_GATEWAY, problem));
+    }
+    let redactor = Redactor::new(secrets, status.is_success());
+    let body = stream::unfold(Some((response, redactor)), async |state| {
+        let (mut response, mut redactor) = state?;
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let passed = Bytes::from(redactor.pass(&chunk));
+                Some((Ok(passed), Some((response, redactor))))
+            }
+            Ok(None) => Some((Ok(redactor.finish().into()), None)),
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+    Ok((status, headers, Body::from_stream(body)).into_response())
 }
 
 fn end_to_end(mut headers: HeaderMap) -> HeaderMap {

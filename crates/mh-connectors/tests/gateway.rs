@@ -14,6 +14,8 @@ use mh_protocol::connectors::{self, Command, Credentials, GatewayStatus, State};
 use mh_protocol::settings;
 use reqwest::{Client, StatusCode, header};
 use support::{Agent, Harness, callback, mcpjungle, next_event, options, vendor};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use url::Url;
 
 const SEND: &str = "messenger__slack_send_message";
@@ -782,4 +784,21 @@ async fn the_gateway_starts_on_demand() {
     assert!(harness.file("mcpjungle.pid").exists());
     let folder = std::fs::metadata(harness.file("")).unwrap();
     assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+}
+
+#[tokio::test]
+async fn a_stop_ends_requests_that_were_only_half_sent() {
+    let harness = Harness::start().await;
+    let gateway = Url::parse(&harness.ready().await.gateway_url).unwrap();
+    let gateway = gateway.socket_addrs(|| None).unwrap()[0];
+    let mut without_head = TcpStream::connect(gateway).await.unwrap();
+    without_head.write_all(b"POST /mcp HT").await.unwrap();
+    let mut without_body = TcpStream::connect(gateway).await.unwrap();
+    let head = "POST /mcp HTTP/1.1\r\nhost: localhost\r\nexpect: 100-continue\r\n";
+    let sent = format!("{head}content-length: 90\r\n\r\n{{");
+    without_body.write_all(sent.as_bytes()).await.unwrap();
+    let mut answer = [0; 12];
+    without_body.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 100");
+    assert!(harness.stop_releases_the_store().await);
 }

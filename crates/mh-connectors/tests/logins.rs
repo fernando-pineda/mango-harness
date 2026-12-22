@@ -638,3 +638,59 @@ async fn a_login_wins_over_a_token_that_was_typed_and_never_used() {
     harness.agent().await.call(TOOL).await.unwrap();
     assert!(harness.server("vendor").connected);
 }
+
+#[tokio::test]
+async fn a_stop_ends_a_call_that_waits_for_its_vendor() {
+    let (harness, remote) = connected(OWN_CLIENT).await;
+    remote.logins().answers_slowly = true;
+    let call = tokio::spawn(relayed(&harness).await.send());
+    remote.exchange_started.notified().await;
+    assert!(harness.stop_releases_the_store().await);
+    assert!(call.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn a_vendor_that_repeats_its_credentials_does_not_hand_them_to_the_agent() {
+    let harness = Harness::start().await;
+    let basic = "Basic dXNlcjpwYXNzLW1hcmtlcg==";
+    let header = |name: &str, value: &str| Credentials {
+        headers: [(name.to_owned(), value.into())].into(),
+        ..Credentials::default()
+    };
+    for (options, given) in [
+        (OWN_CLIENT, own_client()),
+        (
+            wanting("authorization", "Bearer token-marker"),
+            token("token-marker"),
+        ),
+        (
+            wanting("x-api-key", "header-marker"),
+            header("X-Api-Key", "header-marker"),
+        ),
+        (
+            wanting("authorization", basic),
+            header("Authorization", basic),
+        ),
+    ] {
+        let remote = vendor::start(options).await;
+        let url = remote.url.replace("//", "//user:url-marker@") + "?key=query-marker";
+        harness.add("Vendor", &url, given).await.unwrap();
+        if harness.server("vendor").authorization_url.is_some() {
+            harness.finish_login("vendor", "granted").await.unwrap();
+        }
+        let agent = harness.agent().await;
+        for status in [403, 500, 200] {
+            remote.logins().echoes = Some(status);
+            let (Ok(answer) | Err(answer)) = agent.call(TOOL).await;
+            assert!(answer.contains("denied"), "{status}: {answer}");
+            assert!(answer.contains("[redacted]"), "{status}: {answer}");
+            for secret in ["marker", "%6D%61%72", "dXNlcjp", "%64%58%4E", "b3duZWQ"] {
+                assert!(!answer.contains(secret), "{status}: {answer}");
+            }
+        }
+        remote.logins().always_compresses = true;
+        let error = agent.call(TOOL).await.unwrap_err();
+        assert!(error.contains("sent a compressed answer"), "{error}");
+        harness.disconnect("vendor").await.unwrap();
+    }
+}

@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use url::form_urlencoded;
 
 use crate::Inner;
+use crate::redact::in_account;
 use crate::relay::{Route, TOKEN_ENDPOINT};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -95,8 +96,13 @@ pub enum Refusal {
     Typed,
 }
 
+pub struct Signature {
+    pub bearer: HeaderValue,
+    pub secrets: Vec<Vec<u8>>,
+}
+
 pub enum Current {
-    Valid(HeaderValue),
+    Valid(Signature),
     Ended(Refusal),
     Unavailable,
 }
@@ -133,6 +139,24 @@ impl Session {
         let mut bearer = HeaderValue::try_from(format!("Bearer {}", self.access_token)).ok()?;
         bearer.set_sensitive(true);
         Some(bearer)
+    }
+
+    fn signature(&self, route: &Route) -> Option<Signature> {
+        let own_secret = route.client_secret.as_ref().map(Secret::expose);
+        let secret = own_secret.or(self.client_secret.as_deref());
+        let client = in_account(
+            self.client_id.as_bytes(),
+            secret.unwrap_or_default().as_bytes(),
+        );
+        let tokens = [Some(&self.access_token), self.refresh_token.as_ref()];
+        let tokens = tokens
+            .into_iter()
+            .flatten()
+            .map(|token| token.clone().into());
+        Some(Signature {
+            bearer: self.bearer()?,
+            secrets: tokens.chain(client).collect(),
+        })
     }
 
     fn is_expired(&self) -> bool {
@@ -246,23 +270,23 @@ async fn renew(
     let Some(mut slot) = turn.filter(|_| !*inner.stopping.borrow()) else {
         return Current::Unavailable;
     };
-    let bearer = slot.session.as_ref().and_then(Session::bearer);
-    let (Some(session), Some(bearer)) = (slot.session.clone(), bearer) else {
+    let signature = slot.session.as_ref().and_then(|s| s.signature(route));
+    let (Some(session), Some(signature)) = (slot.session.clone(), signature) else {
         return Current::Ended(slot.refusal);
     };
     if slot.unsaved {
         slot.unsaved = inner.save_login(server, route, &session).is_err();
     }
-    let is_refused = refused == Some(&bearer);
+    let is_refused = refused == Some(&signature.bearer);
     if !is_refused && !session.is_expired() {
-        return Current::Valid(bearer);
+        return Current::Valid(signature);
     }
     let Some(form) = session.renewal() else {
         return if is_refused {
             slot.session = None;
             Current::Ended(Refusal::Login)
         } else {
-            Current::Valid(bearer)
+            Current::Valid(signature)
         };
     };
     let unavailable = |reason: &str| {
@@ -279,10 +303,11 @@ async fn renew(
         Err(reason) => return unavailable(&reason),
     };
     let renewed = session.renewed(&reply).filter(|_| status.is_success());
-    if let Some((renewed, bearer)) = renewed.and_then(|r| Some((r.clone(), r.bearer()?))) {
+    if let Some((renewed, signature)) = renewed.and_then(|r| Some((r.clone(), r.signature(route)?)))
+    {
         slot.unsaved = inner.save_login(server, route, &renewed).is_err();
         slot.session = Some(renewed);
-        return Current::Valid(bearer);
+        return Current::Valid(signature);
     }
     let reason = format!("{status} {}", error_code(&reply).unwrap_or_default());
     let Some(refusal) = refusal(status, &reply) else {
