@@ -77,8 +77,8 @@ The daemon tells every domain who sent a command (`Domain::handle_from`): the de
 
 | Sender | Refused |
 |---|---|
-| Any agent | Settings, paired devices, pairing, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
-| A deployed agent | Also the chat, `Forget`, removing a journey, `ApproveGate`, `RequestChanges`, `Stop`, `Dismiss`, a `Dispatch` whose `parent` is not itself, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
+| Any agent | The chat, settings, paired devices, pairing, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
+| A deployed agent | Also `Forget`, removing a journey, `ApproveGate`, `RequestChanges`, `RequestChangesAudio`, `Stop`, `Dismiss`, a `Dispatch` whose `parent` is not itself, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
 
 An agent's connection never counts as presence. This gives every command a name, it is not a wall
 against a hostile process of the same user.

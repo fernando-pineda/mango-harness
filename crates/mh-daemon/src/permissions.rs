@@ -17,7 +17,7 @@ const PROVIDERS: &str = "agents cannot refresh providers";
 const BROWSER: &str = "agents cannot send browser commands";
 const FORGET: &str = "only the owner and the Chief delete what was learned";
 const REMOVE_JOURNEY: &str = "only the owner and the Chief delete a journey";
-const CHAT: &str = "only the owner and the Chief use the chat";
+const CHAT: &str = "only the owner writes in the chat";
 const DECISION: &str = "only the owner and the Chief decide on an agent's work";
 const OTHER_AGENT: &str = "an agent only reports its own work";
 const OTHER_PARENT: &str = "an agent only dispatches agents under itself";
@@ -57,7 +57,7 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
         Command::Connectors(_) => Some(CONNECTORS),
         Command::Providers(_) => Some(PROVIDERS),
         Command::Browser(_) => Some(BROWSER),
-        Command::Chat(_) => (!is_chief).then_some(CHAT),
+        Command::Chat(_) => Some(CHAT),
         Command::Learning(learning::Command::Forget { .. }) => (!is_chief).then_some(FORGET),
         Command::Journeys(command) => match command {
             journeys::Command::Remove { .. } => (!is_chief).then_some(REMOVE_JOURNEY),
@@ -150,6 +150,11 @@ mod tests {
                 server: "slack".into(),
             }),
             Command::Providers(providers::Command::RefreshUsage),
+            Command::Chat(chat::Command::Send {
+                text: "hola".into(),
+                reply_to: None,
+            }),
+            Command::Chat(chat::Command::Stop),
             Command::Browser(browser::Command::TakeControl {
                 agent: "nico".into(),
             }),
@@ -186,11 +191,6 @@ mod tests {
             }),
             to_agents(agents::Command::Stop { agent: agent() }),
             to_agents(agents::Command::Dismiss { agent: agent() }),
-            Command::Chat(chat::Command::Send {
-                text: "hola".into(),
-                reply_to: None,
-            }),
-            Command::Chat(chat::Command::Stop),
             Command::Learning(learning::Command::Forget { id: "note".into() }),
             Command::Journeys(journeys::Command::Remove {
                 journey: "login".into(),
