@@ -30,7 +30,7 @@ fn ask_for_code(desktop: &mut Device) -> String {
 async fn a_phone_pairs_once_and_can_be_revoked_alone() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
     let code = ask_for_code(&mut desktop);
 
     assert_eq!(exchange(daemon.addr(), "guess", "iPhone").await.0, 403);
@@ -40,7 +40,7 @@ async fn a_phone_pairs_once_and_can_be_revoked_alone() {
     assert_eq!(exchange(daemon.addr(), &code, "iPhone").await.0, 403);
     let token = paired["token"].as_str().unwrap().to_string();
     let id = paired["device_id"].as_str().unwrap().to_string();
-    assert_ne!(token, TOKEN);
+    assert_ne!(token, daemon.token);
     desktop.wait_until("the desktop lists the phone", |c| {
         let devices = &c.state().settings.devices;
         devices.len() == 1 && devices[0].id == id && devices[0].name == "iPhone de Fer"
@@ -67,14 +67,14 @@ async fn a_phone_pairs_once_and_can_be_revoked_alone() {
     ));
 
     let mut second_socket = Wire::phone("widget", &token, daemon.addr()).await;
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
     desktop.wait_until("the desktop is online", |c| c.online());
     desktop.send_and_confirm(settings::Command::RevokeDevice { id: id.clone() });
     phone.until_cut().await;
     second_socket.until_cut().await;
     let socket = format!("ws://{}/v1/ws", daemon.addr());
     assert_eq!(upgrade_status(&socket, Some(&token)).await, 401);
-    assert_eq!(upgrade_status(&socket, Some(TOKEN)).await, 101);
+    assert_eq!(upgrade_status(&socket, Some(&daemon.token)).await, 101);
     drop(desktop);
     daemon.stop().await.unwrap();
 
@@ -90,7 +90,7 @@ async fn a_phone_pairs_once_and_can_be_revoked_alone() {
 async fn a_phone_that_revokes_itself_is_disconnected() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
     let code = ask_for_code(&mut desktop);
     let (_, paired) = exchange(daemon.addr(), &code, "iPhone").await;
     let token = paired["token"].as_str().unwrap();
@@ -138,8 +138,8 @@ async fn a_daemon_no_phone_can_reach_gives_no_link() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = config(dir.path());
     config.public_url = None;
-    let daemon = mh_daemon::Daemon::start(config).await.unwrap();
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    let daemon = TestDaemon::start(config).await;
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
     for (language, start) in [("en", "Your phone cannot"), ("es", "Tu teléfono no puede")] {
         speak(&daemon, language);
         desktop.client.request_pairing();
@@ -156,7 +156,7 @@ async fn presence_follows_what_each_client_reports() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
     let hub = daemon.hub();
-    let mut wire = Wire::hello_as("mac", daemon.addr(), None).await;
+    let mut wire = Wire::hello_as("mac", daemon.endpoint(), None).await;
     let (_, mut state) = wire.snapshot().await;
     let mut id = 0;
     let mut check = async |wire: &mut Wire, active: bool| {

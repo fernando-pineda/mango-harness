@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -9,17 +9,17 @@ use mh_protocol::envelope::ClientKind;
 use mh_protocol::journeys::{Command, Journey, JourneyStatus};
 use serde_json::{Value, json};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const BUILD: &str = "test-build";
 const PATIENCE: Duration = Duration::from_secs(20);
 const JOURNEY: &str = "/v1/journeys/kinal";
 
-async fn boot(dir: &Path) -> Daemon {
+async fn boot(dir: &Path) -> (Daemon, Endpoint) {
+    let token = format!("only-for-{}", dir.file_name().unwrap().display());
     let config = Config {
         bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
         public_url: None,
         data_dir: dir.join("data"),
-        token: TOKEN.into(),
+        token: token.clone(),
         build: BUILD.into(),
         connectors: mh_connectors::Options {
             listen: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -33,7 +33,9 @@ async fn boot(dir: &Path) -> Daemon {
             ..mh_runtime::Options::default()
         },
     };
-    Daemon::start(config).await.unwrap()
+    let daemon = Daemon::start(config).await.unwrap();
+    let url = format!("http://{}", daemon.addr());
+    (daemon, Endpoint { url, token })
 }
 
 struct Device {
@@ -42,12 +44,8 @@ struct Device {
 }
 
 impl Device {
-    fn connect(addr: SocketAddr, kind: ClientKind) -> Self {
-        let endpoint = Endpoint {
-            url: format!("http://{addr}"),
-            token: TOKEN.into(),
-        };
-        let mut config = mh_client::Config::new(endpoint, kind);
+    fn connect(site: &Endpoint, kind: ClientKind) -> Self {
+        let mut config = mh_client::Config::new(site.clone(), kind);
         config.build = BUILD.into();
         let (wake, woken) = mpsc::channel();
         let waker = Arc::new(move || {
@@ -124,7 +122,7 @@ fn manifest() -> Vec<u8> {
     .into_bytes()
 }
 
-fn call(addr: SocketAddr, method: &str, path: &str, token: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
+fn call(site: &Endpoint, method: &str, path: &str, token: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(PATIENCE))
@@ -132,7 +130,7 @@ fn call(addr: SocketAddr, method: &str, path: &str, token: &str, body: Vec<u8>) 
         .into();
     let request = ureq::http::Request::builder()
         .method(method)
-        .uri(format!("http://{addr}{path}"))
+        .uri(format!("{}{path}", site.url))
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "multipart/form-data; boundary=edge")
         .body(body)
@@ -142,13 +140,13 @@ fn call(addr: SocketAddr, method: &str, path: &str, token: &str, body: Vec<u8>) 
     (response.status().as_u16(), body)
 }
 
-fn publish(addr: SocketAddr, path: &str, parts: &[(&str, Vec<u8>)]) -> (u16, String) {
-    publish_as(TOKEN, addr, path, parts)
+fn publish(site: &Endpoint, path: &str, parts: &[(&str, Vec<u8>)]) -> (u16, String) {
+    publish_as(&site.token, site, path, parts)
 }
 
 fn publish_as(
     token: &str,
-    addr: SocketAddr,
+    site: &Endpoint,
     path: &str,
     parts: &[(&str, Vec<u8>)],
 ) -> (u16, String) {
@@ -158,7 +156,7 @@ fn publish_as(
         body.extend([head.as_bytes(), bytes, b"\r\n"].concat());
     }
     body.extend(b"--edge--\r\n");
-    let (status, answer) = call(addr, "PUT", path, token, body);
+    let (status, answer) = call(site, "PUT", path, token, body);
     (status, String::from_utf8(answer).unwrap())
 }
 
@@ -178,20 +176,19 @@ fn approved(pixels: &str) -> [(&'static str, Vec<u8>); 3] {
     parts
 }
 
-fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
-    call(addr, "GET", path, TOKEN, Vec::new())
+fn get(site: &Endpoint, path: &str) -> (u16, Vec<u8>) {
+    call(site, "GET", path, &site.token, Vec::new())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_journey_lives_the_same_on_every_device() {
     let dir = tempfile::tempdir().unwrap();
-    let daemon = boot(dir.path()).await;
-    let addr = daemon.addr();
-    let mut desktop = Device::connect(addr, ClientKind::Desktop);
-    let mut phone = Device::connect(addr, ClientKind::Mobile);
+    let (daemon, site) = boot(dir.path()).await;
+    let mut desktop = Device::connect(&site, ClientKind::Desktop);
+    let mut phone = Device::connect(&site, ClientKind::Mobile);
     desktop.sees_none();
 
-    let (status, answer) = publish(addr, JOURNEY, &version("one"));
+    let (status, answer) = publish(&site, JOURNEY, &version("one"));
     assert_eq!(status, 201, "{answer}");
     let first = desktop.sees("the journey", |_| true);
     assert_eq!(
@@ -199,8 +196,8 @@ async fn a_journey_lives_the_same_on_every_device() {
         answer.parse::<Value>().unwrap()
     );
     let dark = first.screens[0].dark.clone().unwrap();
-    assert_eq!(get(addr, &dark), (200, png("one")));
-    assert_eq!(call(addr, "GET", &dark, "guess", Vec::new()).0, 401);
+    assert_eq!(get(&site, &dark), (200, png("one")));
+    assert_eq!(call(&site, "GET", &dark, "guess", Vec::new()).0, 401);
 
     desktop.send(Command::AddComment {
         journey: "kinal".into(),
@@ -225,27 +222,26 @@ async fn a_journey_lives_the_same_on_every_device() {
     });
     assert_eq!(phone.refusal(reply(" ")), "the text is empty");
 
-    let (status, reason) = publish(addr, JOURNEY, &version("two")[..2]);
+    let (status, reason) = publish(&site, JOURNEY, &version("two")[..2]);
     assert_eq!(
         (status, reason.as_str()),
         (400, "the capture /me/chat-light.png was not sent")
     );
-    assert_eq!(get(addr, &dark), (200, png("one")));
+    assert_eq!(get(&site, &dark), (200, png("one")));
 
-    assert_eq!(publish(addr, JOURNEY, &version("two")).0, 200);
+    assert_eq!(publish(&site, JOURNEY, &version("two")).0, 200);
     let second = desktop.sees("the new version", |j| j.screens != first.screens);
     assert_eq!(second.comments, replied.comments);
-    assert_eq!(get(addr, &dark), (200, png("one")));
+    assert_eq!(get(&site, &dark), (200, png("one")));
     drop((desktop, phone));
     daemon.stop().await.unwrap();
 
-    let daemon = boot(dir.path()).await;
-    let addr = daemon.addr();
-    let mut phone = Device::connect(addr, ClientKind::Mobile);
+    let (daemon, site) = boot(dir.path()).await;
+    let mut phone = Device::connect(&site, ClientKind::Mobile);
     assert_eq!(phone.sees("the stored journey", |_| true), second);
-    assert_eq!(get(addr, &dark).0, 404);
+    assert_eq!(get(&site, &dark).0, 404);
     let dark = second.screens[0].dark.clone().unwrap();
-    assert_eq!(get(addr, &dark), (200, png("two")));
+    assert_eq!(get(&site, &dark), (200, png("two")));
     phone.send(Command::Remove {
         journey: "kinal".into(),
     });
@@ -256,8 +252,7 @@ async fn a_journey_lives_the_same_on_every_device() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_upload_says_what_is_wrong_and_stores_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let daemon = boot(dir.path()).await;
-    let addr = daemon.addr();
+    let (daemon, site) = boot(dir.path()).await;
     let large = vec![0; (12 << 20) + 1];
     let extra = [version("one").to_vec(), vec![("/me/otra.png", png("x"))]].concat();
     let twice = [
@@ -316,7 +311,7 @@ async fn a_bad_upload_says_what_is_wrong_and_stores_nothing() {
             "the part /me/chat-dark.png is repeated",
         ),
     ] {
-        let (got, answer) = publish(addr, path, &parts);
+        let (got, answer) = publish(&site, path, &parts);
         assert_eq!(got, status, "{answer}");
         assert!(answer.contains(reason), "{answer}");
     }
@@ -329,16 +324,16 @@ async fn a_bad_upload_says_what_is_wrong_and_stores_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_only_replaces_what_it_published() {
     let dir = tempfile::tempdir().unwrap();
-    let daemon = boot(dir.path()).await;
-    let (addr, hub) = (daemon.addr(), daemon.hub());
+    let (daemon, site) = boot(dir.path()).await;
+    let hub = daemon.hub();
     let [tito, nico, chief] =
         ["tito", "nico", "chief"].map(|id| hub.issue_agent_token(id).unwrap());
     let stored = || hub.snapshot().journeys.journeys;
 
-    assert_eq!(publish_as(&tito, addr, JOURNEY, &version("one")).0, 201);
+    assert_eq!(publish_as(&tito, &site, JOURNEY, &version("one")).0, 201);
     let first = stored();
     assert_eq!(first[0].published_by.as_deref(), Some("tito"));
-    let (status, reason) = publish_as(&nico, addr, JOURNEY, &version("two"));
+    let (status, reason) = publish_as(&nico, &site, JOURNEY, &version("two"));
     assert_eq!(status, 403);
     assert_eq!(
         reason,
@@ -346,19 +341,19 @@ async fn an_agent_only_replaces_what_it_published() {
     );
     assert_eq!(stored(), first);
     let dark = first[0].screens[0].dark.as_ref().unwrap();
-    assert_eq!(get(addr, dark), (200, png("one")));
+    assert_eq!(get(&site, dark), (200, png("one")));
     let captures = std::fs::read_dir(dir.path().join("data/journeys/kinal"));
     assert_eq!(captures.unwrap().count(), 2);
 
-    for (token, pixels) in [(TOKEN, "two"), (&chief, "three"), (&tito, "four")] {
-        let (status, answer) = publish_as(token, addr, JOURNEY, &version(pixels));
+    for (token, pixels) in [(&site.token, "two"), (&chief, "three"), (&tito, "four")] {
+        let (status, answer) = publish_as(token, &site, JOURNEY, &version(pixels));
         assert_eq!(status, 200, "{answer}");
         assert_eq!(stored()[0].published_by.as_deref(), Some("tito"));
     }
 
     let owned = "/v1/journeys/owned";
-    assert_eq!(publish(addr, owned, &version("one")).0, 201);
-    assert_eq!(publish_as(&tito, addr, owned, &version("two")).0, 403);
+    assert_eq!(publish(&site, owned, &version("one")).0, 201);
+    assert_eq!(publish_as(&tito, &site, owned, &version("two")).0, 403);
     drop(hub);
     daemon.stop().await.unwrap();
 }
@@ -366,11 +361,11 @@ async fn an_agent_only_replaces_what_it_published() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_approves_and_a_new_version_needs_it_again() {
     let dir = tempfile::tempdir().unwrap();
-    let daemon = boot(dir.path()).await;
-    let (addr, hub) = (daemon.addr(), daemon.hub());
+    let (daemon, site) = boot(dir.path()).await;
+    let hub = daemon.hub();
     let [tito, chief] = ["tito", "chief"].map(|id| hub.issue_agent_token(id).unwrap());
     for token in [&tito, &chief] {
-        let (status, reason) = publish_as(token, addr, JOURNEY, &approved("one"));
+        let (status, reason) = publish_as(token, &site, JOURNEY, &approved("one"));
         assert_eq!(status, 403);
         assert_eq!(
             reason,
@@ -378,10 +373,10 @@ async fn only_the_owner_approves_and_a_new_version_needs_it_again() {
         );
         assert!(hub.snapshot().journeys.journeys.is_empty());
     }
-    assert_eq!(publish(addr, JOURNEY, &approved("one")).0, 201);
+    assert_eq!(publish(&site, JOURNEY, &approved("one")).0, 201);
     let status = || hub.snapshot().journeys.journeys.remove(0).status;
     assert_eq!(status(), JourneyStatus::Approved);
-    assert_eq!(publish_as(&chief, addr, JOURNEY, &version("two")).0, 200);
+    assert_eq!(publish_as(&chief, &site, JOURNEY, &version("two")).0, 200);
     assert_eq!(status(), JourneyStatus::Published);
     drop(hub);
     daemon.stop().await.unwrap();

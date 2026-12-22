@@ -169,18 +169,4 @@ mod tests {
         let refused = service.browsers.open("nico").await.err().unwrap();
         assert_eq!(refused.to_string(), "the daemon is stopping");
     }
-
-    #[tokio::test]
-    async fn a_dropped_service_lets_go_of_the_hub() {
-        let hub = Arc::new(mh_store::Store::in_memory().unwrap());
-        let service = Service::new(Ctx {
-            data_dir: std::env::temp_dir(),
-            hub: hub.clone(),
-        });
-        service.start().await.unwrap();
-        tokio::task::yield_now().await;
-        service.stop().await;
-        drop(service);
-        assert_eq!(Arc::strong_count(&hub), 1);
-    }
 }

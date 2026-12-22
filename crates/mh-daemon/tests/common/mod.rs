@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::ops::Deref;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
@@ -20,16 +21,19 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 pub const BUILD: &str = "test-build";
 const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn token(dir: &Path) -> String {
+    format!("only-for-{}", dir.file_name().unwrap().display())
+}
 
 pub fn config(dir: &Path) -> Config {
     Config {
         bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
         public_url: Some("http://100.64.0.7:4870".into()),
         data_dir: dir.join("data"),
-        token: TOKEN.into(),
+        token: token(dir),
         build: BUILD.into(),
         connectors: mh_connectors::Options {
             listen: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -45,8 +49,39 @@ pub fn config(dir: &Path) -> Config {
     }
 }
 
-pub async fn boot(dir: &Path) -> Daemon {
-    let daemon = Daemon::start(config(dir)).await.unwrap();
+pub struct TestDaemon {
+    daemon: Daemon,
+    pub token: String,
+}
+
+impl TestDaemon {
+    pub async fn start(config: Config) -> Self {
+        let token = config.token.clone();
+        let daemon = Daemon::start(config).await.unwrap();
+        let started = tokio::time::timeout(PATIENCE, daemon.started()).await;
+        started.expect("every domain starts");
+        Self { daemon, token }
+    }
+
+    pub fn endpoint(&self) -> Endpoint {
+        endpoint(self.daemon.addr(), &self.token)
+    }
+
+    pub async fn stop(self) -> anyhow::Result<()> {
+        self.daemon.stop().await
+    }
+}
+
+impl Deref for TestDaemon {
+    type Target = Daemon;
+
+    fn deref(&self) -> &Daemon {
+        &self.daemon
+    }
+}
+
+pub async fn boot(dir: &Path) -> TestDaemon {
+    let daemon = TestDaemon::start(config(dir)).await;
     let hub = daemon.hub();
     let mut events = hub.subscribe();
     while hub.snapshot().connectors.status != GatewayStatus::Ready {
@@ -98,10 +133,10 @@ impl Door {
     }
 }
 
-pub fn endpoint(addr: SocketAddr) -> Endpoint {
+pub fn endpoint(addr: SocketAddr, token: &str) -> Endpoint {
     Endpoint {
         url: format!("http://{addr}"),
-        token: TOKEN.into(),
+        token: token.into(),
     }
 }
 
@@ -145,8 +180,8 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn connect(addr: SocketAddr, kind: ClientKind) -> Self {
-        let mut config = mh_client::Config::new(endpoint(addr), kind);
+    pub fn connect(endpoint: Endpoint, kind: ClientKind) -> Self {
+        let mut config = mh_client::Config::new(endpoint, kind);
         config.build = BUILD.into();
         Self::with_config(config)
     }
@@ -193,19 +228,19 @@ impl Device {
 pub struct Wire(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Wire {
-    pub async fn open(addr: SocketAddr) -> Self {
-        let (socket, _) = connect_async(endpoint(addr).ws("/v1/ws")).await.unwrap();
+    pub async fn open(endpoint: Endpoint) -> Self {
+        let (socket, _) = connect_async(endpoint.ws("/v1/ws")).await.unwrap();
         Self(socket)
     }
 
-    pub async fn hello(addr: SocketAddr, last_seq: Option<u64>) -> Self {
+    pub async fn hello(endpoint: Endpoint, last_seq: Option<u64>) -> Self {
         static CLIENTS: AtomicU32 = AtomicU32::new(0);
         let n = CLIENTS.fetch_add(1, Ordering::Relaxed);
-        Self::hello_as(&format!("wire-{n}"), addr, last_seq).await
+        Self::hello_as(&format!("wire-{n}"), endpoint, last_seq).await
     }
 
-    pub async fn hello_as(client_id: &str, addr: SocketAddr, last_seq: Option<u64>) -> Self {
-        let mut wire = Self::open(addr).await;
+    pub async fn hello_as(client_id: &str, endpoint: Endpoint, last_seq: Option<u64>) -> Self {
+        let mut wire = Self::open(endpoint).await;
         wire.greet(ClientKind::Cli, client_id, last_seq).await;
         wire
     }

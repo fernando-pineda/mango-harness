@@ -32,7 +32,7 @@ async fn an_agent_works_with_its_own_token_until_it_is_revoked() {
     let ask = |token| http(daemon.addr(), "GET", evidence, Some(token), "");
     assert_eq!(ask("guess").await.0, 401);
     assert_eq!(ask(&token).await.0, 403);
-    assert_eq!(ask(TOKEN).await.0, 404);
+    assert_eq!(ask(&daemon.token).await.0, 404);
     let update = "/v1/update/bundle.json";
     let refused = http(daemon.addr(), "GET", update, Some(&token), "").await;
     assert_eq!(refused, (403, "agents cannot open this path".into()));
@@ -145,7 +145,7 @@ async fn an_agent_is_answered_in_english_whatever_the_owner_speaks() {
     speak(&daemon, "es");
     let token = daemon.hub().issue_agent_token("nico").unwrap();
     let mut nico = Wire::agent("nico", &token, daemon.addr()).await;
-    let mut owner = Wire::hello(daemon.addr(), None).await;
+    let mut owner = Wire::hello(daemon.endpoint(), None).await;
     for (wire, reason) in [
         (
             &mut nico,
@@ -171,7 +171,7 @@ async fn an_agent_is_not_someone_using_the_app() {
     let token = hub.issue_agent_token("nico").unwrap();
     let mut nico = Wire::agent("shared-id", &token, daemon.addr()).await;
     nico.snapshot().await;
-    let mut phone = Wire::phone("shared-id", TOKEN, daemon.addr()).await;
+    let mut phone = Wire::phone("shared-id", &daemon.token, daemon.addr()).await;
     phone.snapshot().await;
     let mut nico = Wire::agent("shared-id", &token, daemon.addr()).await;
     nico.snapshot().await;
