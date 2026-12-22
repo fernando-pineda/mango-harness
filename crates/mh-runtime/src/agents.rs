@@ -51,9 +51,24 @@ struct Note {
     speaker: Speaker,
     text: String,
     #[serde(default)]
-    decides: bool,
+    gate: Option<String>,
     #[serde(skip)]
     taken: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Asked {
+    gate: String,
+    title: String,
+}
+
+impl Asked {
+    fn notice(&self) -> String {
+        let title = collapse(&self.title);
+        format!(
+            "The gate \"{title}\" was closed before a decision on it reached you. This message does not approve it."
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +83,7 @@ impl Note {
             id: unique("n"),
             speaker: sender.into(),
             text,
-            decides: false,
+            gate: None,
             taken: false,
         }
     }
@@ -85,6 +100,7 @@ struct Papers {
     base: String,
     upstream: Option<String>,
     gate: Option<Gate>,
+    asked: Option<Asked>,
     visual: Option<VisualEvidence>,
     pr: Option<PullRequest>,
     checks_pending: bool,
@@ -95,14 +111,14 @@ struct Papers {
 impl Papers {
     fn add(&mut self, note: Note) {
         let same = |old: &Note| old.id == note.id;
-        let later = |old: &Note| !old.taken && !old.decides;
+        let later = |old: &Note| !old.taken && old.gate.is_none();
         if let Some(waiting) = self.pending.iter_mut().find(|old| same(old)) {
             *waiting = note;
             return;
         }
         let ahead = self.pending.iter().position(later);
         let end = self.pending.len();
-        let at = ahead.filter(|_| note.decides).unwrap_or(end);
+        let at = ahead.filter(|_| note.gate.is_some()).unwrap_or(end);
         self.pending.insert(at, note);
     }
 
@@ -114,8 +130,19 @@ impl Papers {
     }
 
     fn settle(&mut self, over: impl Fn(&Note) -> bool) {
-        let over = self.pending.extract_if(.., |note| over(note));
-        self.settled.extend(over.map(|note| note.id));
+        for note in self.pending.extract_if(.., |note| over(note)) {
+            if note.taken && note.gate.is_some() {
+                self.asked
+                    .take_if(|asked| note.gate.as_ref() == Some(&asked.gate));
+            }
+            self.settled.push(note.id);
+        }
+    }
+
+    fn undecided(&self) -> Option<&Asked> {
+        let asked = self.asked.as_ref()?;
+        let decided = |note: &Note| note.gate.as_ref() == Some(&asked.gate);
+        (!self.pending.iter().any(decided)).then_some(asked)
     }
 }
 
@@ -394,9 +421,14 @@ impl Runtime {
                 if desk.agent.status == Status::Failed {
                     return Err(Refusal::AgentStopped);
                 }
+                let id = unique("g");
                 desk.agent.status = Status::Gate;
+                desk.papers.asked = Some(Asked {
+                    gate: id.clone(),
+                    title: request.title.clone(),
+                });
                 desk.papers.gate = Some(Gate {
-                    id: unique("g"),
+                    id,
                     title: request.title,
                     summary: request.summary,
                     facts: request.facts,
@@ -530,8 +562,10 @@ impl Runtime {
         resumed: bool,
     ) -> Handle {
         let id = desk.agent.id.clone();
-        let heard = |note: &Note| conversation.thread.lines.iter().any(|l| l.id == note.id);
-        desk.papers.settle(heard);
+        for note in &mut desk.papers.pending {
+            note.taken = conversation.thread.lines.iter().any(|l| l.id == note.id);
+        }
+        desk.papers.settle(|note| note.taken);
         let handle = Handle {
             wake: Arc::default(),
             stop: Arc::new(watch::Sender::new(0)),
@@ -645,11 +679,11 @@ impl Runtime {
         approves: bool,
     ) -> Result<(), Refusal> {
         let before = (desk.agent.clone(), desk.papers.clone());
-        let decides = desk.papers.gate.take().is_some();
-        desk.papers.add(Note { decides, ..note });
-        if !decides || !approves {
+        let gate = desk.papers.gate.take().map(|gate| gate.id);
+        if gate.is_none() || !approves {
             desk.agent.approved = approves;
         }
+        desk.papers.add(Note { gate, ..note });
         if desk.agent.status == Status::Failed {
             desk.papers.note.clear();
         }
@@ -872,7 +906,12 @@ impl Worker {
             self.runtime
                 .release(&mut self.children, &desk, Status::Failed);
         }
-        if std::mem::take(cut) && working(&desk.agent) {
+        let decided = desk
+            .papers
+            .pending
+            .first()
+            .is_some_and(|n| n.gate.is_some());
+        if std::mem::take(cut) && working(&desk.agent) && !decided {
             if !desk.papers.pending.is_empty() {
                 self.wake.notify_one();
             }
@@ -1016,6 +1055,9 @@ impl Worker {
             .map_or(self.conversation.provider(), |(need, _)| &need.provider);
         let provider = provider.to_owned();
         let stop = self.stop.clone();
+        let undecided = lock(&self.desk).papers.undecided().cloned();
+        let undecided = undecided.filter(|_| asked.is_some());
+        let notice = undecided.as_ref().map(Asked::notice);
         let mut on = |step: Step<'_>| match step {
             _ if stop.has_changed().unwrap_or(true) => {}
             Step::Tool { kind } if starts_work(kind) => {
@@ -1047,8 +1089,12 @@ impl Worker {
         let mut stop = self.stop.clone();
         let turn = self
             .conversation
-            .turn(asked, &mut stop, &self.wake, &mut on)
+            .turn(asked, notice.as_deref(), &mut stop, &self.wake, &mut on)
             .await?;
+        if let Some(told) = undecided.filter(|_| turn.end != End::Cancelled) {
+            let papers = &mut lock(&self.desk).papers;
+            papers.asked.take_if(|asked| asked.gate == told.gate);
+        }
         if let Some(model) = self.conversation.model() {
             lock(&self.desk).agent.model = Some(model);
         }

@@ -128,11 +128,12 @@ impl Conversation {
     pub(crate) async fn turn(
         &mut self,
         asked: Option<(Need, Input)>,
+        notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
-        let result = self.run(asked, stop, news, on).await;
+        let result = self.run(asked, notice, stop, news, on).await;
         self.idle_since = Instant::now();
         self.thread.record.in_flight = matches!(&result, Ok(turn) if turn.end == End::Open);
         let saved = self.thread.save().map_err(stored);
@@ -145,6 +146,7 @@ impl Conversation {
     async fn run(
         &mut self,
         asked: Option<(Need, Input)>,
+        notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
@@ -156,7 +158,7 @@ impl Conversation {
                 None
             }
             Some((need, input)) => {
-                let sent = self.send(need, input, stop).await?;
+                let sent = self.send(need, input, notice, stop).await?;
                 if sent.is_none() {
                     return Ok(Turn {
                         end: End::Cancelled,
@@ -256,6 +258,7 @@ impl Conversation {
         &mut self,
         need: Need,
         input: Input,
+        notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
     ) -> Result<Option<Response>, ProviderError> {
         self.keep(input)?;
@@ -290,6 +293,10 @@ impl Conversation {
             false => said.to_owned(),
         };
         let prompt = context::prompt(system, self.thread.unheard(end).as_deref(), &said);
+        let prompt = match notice {
+            Some(notice) => format!("{notice}\n\n{prompt}"),
+            None => prompt,
+        };
         let response = live.session.send(text_blocks(&prompt))?;
         self.thread.record.delivered = count;
         self.thread.record.background &= !cut;
