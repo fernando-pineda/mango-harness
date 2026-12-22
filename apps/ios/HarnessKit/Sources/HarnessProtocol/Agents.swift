@@ -129,6 +129,8 @@ public enum Agents {
         public var finishedAt: Int?
         public var progress: Int?
         @Default public var output: String
+        @Default public var answer: String
+        @Default public var approved: Bool
         public var parent: String?
         @Default public var avatar: Avatar
         @Default public var browserActive: Bool

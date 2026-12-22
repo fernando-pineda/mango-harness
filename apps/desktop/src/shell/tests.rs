@@ -924,6 +924,8 @@ fn a_route_chip_opens_its_agent() {
                 finished_at: None,
                 progress: None,
                 output: String::new(),
+                answer: String::new(),
+                approved: false,
                 parent: None,
                 avatar: AgentAvatar {
                     shape: "brisa".into(),

@@ -729,6 +729,8 @@
               "finished_at": null,
               "progress": 78,
               "output": "SQL review",
+              "answer": "",
+              "approved": false,
               "parent": null,
               "avatar": {
                 "shape": "shield",
@@ -749,6 +751,8 @@
               "finished_at": 1798360900000,
               "progress": null,
               "output": "SQL review",
+              "answer": "## Listo\n\n- **RLS** activo\n\n¿Lo aplico en `main`?",
+              "approved": true,
               "parent": null,
               "avatar": {
                 "shape": "shield",
@@ -815,6 +819,8 @@
               "finished_at": 1798360900000,
               "progress": null,
               "output": "SQL review",
+              "answer": "## Listo\n\n- **RLS** activo\n\n¿Lo aplico en `main`?",
+              "approved": false,
               "parent": null,
               "avatar": {
                 "shape": "shield",
@@ -905,6 +911,8 @@
               "finished_at": null,
               "progress": null,
               "output": "SQL review",
+              "answer": "",
+              "approved": false,
               "parent": null,
               "avatar": {
                 "shape": "shield",

@@ -298,6 +298,8 @@ mod tests {
             finished_at: None,
             progress: None,
             output: "SQL review".to_owned(),
+            answer: String::new(),
+            approved: false,
             parent: None,
             avatar: AgentAvatar {
                 shape: "bean".to_owned(),

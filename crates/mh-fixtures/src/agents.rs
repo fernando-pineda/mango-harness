@@ -6,18 +6,34 @@ use mh_protocol::agents::{
 
 use crate::NOW_MS;
 
+const CHECKOUT_ANSWER: &str = "El botón ya queda dentro de la pantalla a **390 px**.\n\n\
+    - `checkout.css`: el contenedor deja de tener ancho fijo.\n\
+    - `Checkout.tsx`: el botón ocupa todo el ancho en móvil.\n\n\
+    Pasaron las 14 pruebas. ¿Quieres que haga lo mismo en el carrito?";
+const SOCKET_ANSWER: &str = "## Socket de recarga en vivo\n\n\
+    El socket se cerraba al suspender el equipo y nadie lo abría otra vez.\n\n\
+    | Caso | Antes | Ahora |\n\
+    |---|---|---|\n\
+    | Suspender y volver | Sin recarga | Vuelve en 1 s |\n\
+    | Servidor reiniciado | Sin recarga | Vuelve en 2 s |\n\n\
+    ```sh\nnpm test -- socket\n```\n\n\
+    Encontré algo más: `GET /../server.js` devuelve archivos fuera de `public/`. No lo toqué.";
+
 pub fn demo() -> State {
     State {
         agents: vec![
             Agent {
                 task: "Fix checkout button on 390px".into(),
                 output: "PR #482 · img".into(),
+                answer: CHECKOUT_ANSWER.into(),
                 inspector: Some(Inspector::Visual(Box::new(checkout_evidence()))),
                 ..done("tito", "Tito", "#8ecda3", "medstone-web", "google", 41)
             },
             Agent {
                 task: "Idempotent webhook retry".into(),
                 output: "PR #219".into(),
+                answer: "El reintento ya es idempotente. Está en el **PR #219**.".into(),
+                approved: true,
                 inspector: Some(Inspector::Pr(webhook_pr())),
                 ..done("brisa", "Brisa", "#f2a18f", "aspire-api", "anthropic", 72)
             },
@@ -64,6 +80,7 @@ pub fn demo() -> State {
             Agent {
                 task: "Live reload socket fix".into(),
                 output: "PR #304".into(),
+                answer: SOCKET_ANSWER.into(),
                 inspector: note(
                     "Paco terminó el arreglo del socket de recarga en vivo y lo dejó listo para revisar.",
                 ),
@@ -89,6 +106,7 @@ pub fn demo() -> State {
             Agent {
                 task: "Daily summary widget".into(),
                 output: "PR #307".into(),
+                answer: "El widget de resumen diario está en el **PR #307**.".into(),
                 inspector: note("Luma terminó el widget de resumen diario y su PR está listo."),
                 ..done("luma", "Luma", "#7cd5d7", "mango-ios", "google", 107)
             },
@@ -119,6 +137,8 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         finished_at: None,
         progress: None,
         output: String::new(),
+        answer: String::new(),
+        approved: false,
         parent: None,
         avatar: AgentAvatar {
             shape: id.into(),

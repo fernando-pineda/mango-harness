@@ -154,6 +154,11 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         finished_at: (status == agents::Status::Done).then_some(1_798_360_900_000),
         progress: (status == agents::Status::Running).then_some(78),
         output: s("SQL review"),
+        answer: match status {
+            agents::Status::Done => s("## Listo\n\n- **RLS** activo\n\n¿Lo aplico en `main`?"),
+            _ => String::new(),
+        },
+        approved: id == "brisa",
         parent: id.strip_prefix("sub-").map(s),
         avatar: agents::AgentAvatar {
             shape: s("shield"),
