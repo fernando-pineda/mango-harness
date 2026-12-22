@@ -16,6 +16,7 @@ use crate::ui::{
 };
 
 const TRIGGER: &str = "mobile-code";
+const POPOVER: &str = "mobile-popover";
 const RENEWAL_GAP_MS: i64 = 60_000;
 const WAITING_SIDE: f32 = 196.0;
 const MODULE: f32 = 4.0;
@@ -24,6 +25,7 @@ const QUIET_ZONE: i32 = 4;
 fn request(s: &mut AppState, tx: &mut Tx) {
     s.settings.code_asked_at = s.frozen_now.unwrap_or_else(|| tx.unix_ms());
     s.client.request_pairing();
+    tx.focus_when_shown(POPOVER, tx.by_keys() || tx.focus_visible());
 }
 
 fn toggle(s: &mut AppState, tx: &mut Tx) {
@@ -67,7 +69,7 @@ pub fn device(t: &Tokens, device: &Device, now: UnixMs) -> El {
 }
 
 pub fn code(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> El {
-    let surface = popover(t, "mobile-popover", texts::PHONE.get(t.lang)).items_center();
+    let surface = popover(t, POPOVER, texts::PHONE.get(t.lang)).items_center();
     let surface = match pairing {
         Pairing::None | Pairing::Requested => surface.child(
             el().size(WAITING_SIDE, WAITING_SIDE)
