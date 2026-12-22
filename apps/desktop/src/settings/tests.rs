@@ -35,6 +35,25 @@ fn press(rt: &mut Runtime<AppState>, key: Key) {
     rt.frame(STEP.into());
 }
 
+fn press_on(rt: &mut Runtime<AppState>, key: &'static str, by_keys: bool) {
+    if by_keys {
+        rt.update(move |_, tx| tx.focus(key, true));
+        rt.frame(STEP.into());
+        press(rt, Key::Enter);
+    } else {
+        click(rt, key);
+    }
+    rt.frame(STEP.into());
+}
+
+fn focused(rt: &Runtime<AppState>) -> String {
+    let mut every = rt.elements().into_iter();
+    every
+        .find(|e| e.focused)
+        .map(|e| e.path)
+        .unwrap_or_default()
+}
+
 fn replace(rt: &mut Runtime<AppState>, field: Field, text: &str) {
     *edit_mut(field)(&mut rt.state) = TextEdit::new(text);
     rt.invalidate();
@@ -253,6 +272,64 @@ fn popover(s: &AppState, cx: &mut Cx<AppState>, pairing: &Pairing) -> El {
     col()
         .child(anchor)
         .child(mobile::code(s, cx, &s.tokens(), pairing))
+}
+
+#[test]
+fn the_phone_popover_takes_the_focus_and_keeps_tab_inside() {
+    for by_keys in [true, false] {
+        let mut rt = at(SettingsSection::General);
+        press_on(&mut rt, "mobile-code", by_keys);
+        for _ in 0..2 {
+            assert!(focused(&rt).contains("mobile-popover"), "{}", focused(&rt));
+            press(&mut rt, Key::Tab);
+        }
+        assert!(focused(&rt).ends_with("mobile-copy"), "{}", focused(&rt));
+        press(&mut rt, Key::Escape);
+        assert!(focused(&rt).ends_with("mobile-code"), "{}", focused(&rt));
+    }
+}
+
+#[test]
+fn the_phone_popover_keeps_the_focus_when_it_asks_for_another_code() {
+    fn asking(s: &AppState, cx: &mut Cx<AppState>) -> El {
+        cx.press_on_return();
+        let pairing = match s.settings.code_asked_at {
+            0 => Pairing::Failed(Problem::Offline),
+            asked if asked < mh_fixtures::NOW_MS => Pairing::Ready {
+                link: "mangoharness://connect".into(),
+                expires_at: 0,
+            },
+            _ => Pairing::Requested,
+        };
+        let elsewhere = el().key("elsewhere").size(20.0, 20.0).focusable(true);
+        popover(s, cx, &pairing).child(elsewhere)
+    }
+    let opened = |asked| {
+        let mut state = AppState::demo();
+        state.settings.code_asked_at = asked;
+        let mut rt = Runtime::new(state, asking, (400.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    };
+    for by_keys in [true, false] {
+        let mut retried = opened(0);
+        press_on(&mut retried, "mobile-retry", by_keys);
+
+        let mut expired = opened(mh_fixtures::NOW_MS - 59_999);
+        press_on(&mut expired, "mobile-copy", by_keys);
+        assert!(focused(&expired).ends_with("mobile-copy"));
+        expired.state.frozen_now = Some(mh_fixtures::NOW_MS + 1);
+        expired.invalidate();
+        expired.frame(STEP.into());
+        expired.frame(STEP.into());
+
+        for mut rt in [retried, expired] {
+            assert!(rt.find("mobile-retry").is_none() && rt.find("mobile-copy").is_none());
+            rt.update(move |_, tx| assert_eq!(tx.focus_visible(), by_keys));
+            press(&mut rt, Key::Tab);
+            assert!(focused(&rt).ends_with("mobile-popover"), "{}", focused(&rt));
+        }
+    }
 }
 
 #[test]
@@ -1197,6 +1274,17 @@ fn disconnecting_asks_first_and_says_what_happens() {
 }
 
 #[test]
+fn only_the_keyboard_shows_a_focus_ring_on_cancel() {
+    for by_keys in [true, false] {
+        let mut rt = at(SettingsSection::Connectors);
+        press_on(&mut rt, "server-menu-github", by_keys);
+        press_on(&mut rt, "server-disconnect", by_keys);
+        assert!(focused(&rt).ends_with("disconnect-cancel"));
+        rt.update(move |_, tx| assert_eq!(tx.focus_visible(), by_keys));
+    }
+}
+
+#[test]
 fn separators_alone_do_not_delete_the_saved_scopes() {
     let mut rt = at(SettingsSection::Connectors);
     receive(&mut rt, |state| {
@@ -1271,6 +1359,26 @@ fn learning_offers_only_providers_with_models() {
     click(&mut rt, "learning-provider");
     assert!(rt.find("learning-provider-google").is_some());
     assert!(rt.find("learning-provider-openai").is_none());
+}
+
+#[test]
+fn a_list_without_options_keeps_tab_inside() {
+    for by_keys in [true, false] {
+        let mut rt = at(SettingsSection::Chief);
+        receive(&mut rt, |state| {
+            state.providers.providers.clear();
+            for provider in &mut state.settings.providers {
+                provider.default_model.clear();
+            }
+        });
+        press_on(&mut rt, "learning-model", by_keys);
+        press(&mut rt, Key::Tab);
+        assert!(
+            focused(&rt).ends_with("learning-model-menu"),
+            "{}",
+            focused(&rt)
+        );
+    }
 }
 
 #[test]

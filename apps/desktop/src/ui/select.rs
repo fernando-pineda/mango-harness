@@ -112,13 +112,13 @@ impl<S: 'static> Select<S> {
             return trigger.cursor(Cursor::NotAllowed).disabled(true);
         }
         let toggle = Rc::clone(&self.toggle);
-        let entry = self
+        let first = self
             .options
             .iter()
             .find(|(id, _)| *id == self.current)
             .or(self.options.first())
-            .filter(|_| !self.open)
-            .map(|(id, _)| option_key(id));
+            .map_or(menu_key.clone(), |(id, _)| option_key(id));
+        let entry = (!self.open).then_some(first);
         let trigger = with_offset_ring(shadowed(trigger, &b.shadow_xs), RADIUS, b)
             .controls(menu_key.clone())
             .hover_fill(b.background_primary_hover)

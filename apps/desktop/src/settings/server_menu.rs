@@ -94,7 +94,7 @@ fn options(t: &Tokens, server: &Server, changes: bool, disconnects: bool) -> El 
                 server: disconnected.clone(),
                 disconnects: true,
             });
-            tx.focus_when_shown(CANCEL, true);
+            tx.focus_when_shown(CANCEL, tx.by_keys());
         });
     let label = texts::options_of(t.lang, &server.name);
     menu(t, "server-menu", label)
