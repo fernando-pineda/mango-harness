@@ -13,6 +13,7 @@ path = "src/bin/mh-bundle.rs"
 anyhow.workspace = true
 ed25519-dalek = "3"
 getrandom = { version = "0.3", features = ["std"] }
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"

@@ -228,8 +228,7 @@ No provider process receives the owner's token. The runtime never hands it over 
 the environment it passes on. A process of the same user can still read the owner's token file, so
 this names who acts and is not a wall against a hostile process.
 
-The address comes from `client.toml` or `MANGO_HARNESS_URL` of the daemon's own process, and is
-`http://127.0.0.1:4870` by default. A daemon that listens somewhere else needs one of them.
+The address is the first one the daemon listens on, with loopback instead of `0.0.0.0` or `[::]`.
 
 What an agent gets from the Chief, or from the agent that dispatched it, is kept as `lead` in its
 transcript and never as the owner's words.

@@ -10,7 +10,7 @@ mod sync;
 mod texts;
 mod update;
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,13 +62,15 @@ impl App {
             data_dir: config.data_dir,
             hub: hub.clone(),
         };
+        let mut runtime = config.runtime;
+        runtime.daemon = runtime.daemon.or_else(|| local_url(&addrs));
         Self {
             store,
             hub,
             codes: pairing::Codes::default(),
             public_url: config.public_url,
             addrs,
-            domains: Domains::new(&ctx, config.connectors, config.runtime),
+            domains: Domains::new(&ctx, config.connectors, runtime),
             token: config.token,
             build: config.build,
             started: CancellationToken::new(),
@@ -93,6 +95,17 @@ impl App {
             Caller::Agent { id, grant } => Ok(self.hub.is_granted(id, *grant)),
         }
     }
+}
+
+fn local_url(addrs: &[SocketAddr]) -> Option<String> {
+    let mut addr = *addrs.first()?;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    Some(format!("http://{addr}"))
 }
 
 #[cfg(test)]
@@ -300,5 +313,24 @@ async fn cut_revoked_devices(app: &App) -> StoreError {
 async fn within(step: &str, work: impl Future<Output = ()>) {
     if tokio::time::timeout(STEP_TIMEOUT, work).await.is_err() {
         tracing::warn!(step, "gave up waiting");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_finds_the_daemon_on_this_computer() {
+        for (bound, url) in [
+            ("127.0.0.1:4870", "http://127.0.0.1:4870"),
+            ("100.64.0.7:5000", "http://100.64.0.7:5000"),
+            ("0.0.0.0:5000", "http://127.0.0.1:5000"),
+            ("[::]:5000", "http://[::1]:5000"),
+        ] {
+            let addrs = [bound, "10.0.0.1:1"].map(|addr| addr.parse().unwrap());
+            assert_eq!(local_url(&addrs).as_deref(), Some(url));
+        }
+        assert_eq!(local_url(&[]), None);
     }
 }

@@ -11,9 +11,9 @@ cargo run -p mh-daemon -- --config my.toml
 RUST_LOG=mh_daemon=debug cargo run -p mh-daemon
 ```
 
-SIGTERM or Ctrl-C stops it: it waits up to 10 seconds for the commands in flight, calls
-`Domain::stop` on every service (stop your child processes there, 10 seconds at most) and writes a
-snapshot.
+SIGTERM or Ctrl-C stops it: it waits up to 10 seconds for the commands in flight, except a voice note
+for an agent, which it ends. Then it calls `Domain::stop` on every service (stop your child processes
+there, 10 seconds at most) and writes a snapshot.
 
 ## Config
 
@@ -77,8 +77,8 @@ The daemon tells every domain who sent a command (`Domain::handle_from`): the de
 
 | Sender | Refused |
 |---|---|
-| Any agent | Settings, paired devices, pairing, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
-| A deployed agent | Also the chat, `Forget`, removing a journey, `ApproveGate`, `RequestChanges`, `Stop`, `Dismiss`, a `Dispatch` whose `parent` is not itself, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
+| Any agent | The chat, settings, paired devices, pairing, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
+| A deployed agent | Also `Forget`, removing a journey, `ApproveGate`, `RequestChanges`, `RequestChangesAudio`, `Stop`, `Dismiss`, a `Dispatch` whose `parent` is not itself, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
 
 An agent's connection never counts as presence. This gives every command a name, it is not a wall
 against a hostile process of the same user.
@@ -106,7 +106,8 @@ JSON text frames, `ClientMsg` one way and `ServerMsg` the other.
 4. `Event { seq }` follows in order. `seq` always grows, but it is not contiguous: it jumps when
    the daemon restarts. Never treat a jump as a missing event.
 5. `Command { id, command }` gets one `Reply { id, error }`, sent after the events it caused.
-   Commands of one domain run in order per connection. A slow domain does not hold back another.
+   Commands of one domain run in order per connection. A slow domain does not hold back another, and
+   neither does a voice note for an agent, which takes as long as its transcription.
 
 A command runs once per `(client_id, id)`. If the link drops before the `Reply`, connect again with
 the same `client_id` and send the same command with the same `id`: the daemon answers with the
@@ -201,11 +202,12 @@ content hash.
    next start points `current` back at `previous`, and that release number is never installed again.
    Once the trial is over, releases older than `previous` are deleted.
 
-A desktop of another build gets `UpdateRequired` before it syncs. It downloads `bin/<its own name>`
-from `/v1/update`, verifies the signature with its own key, replaces its file, saves what it still
-had to send and starts again. A desktop that was started from `current/bin` just starts again from
-there. If it still has another build after that, it does not try the same release twice. The desktop
-keeps the draft of the composer itself.
+A desktop of another build gets `UpdateRequired` before it syncs. It downloads `bin/<its own name>`,
+or the whole app on macOS, from `/v1/update`, verifies the signature with its own key, replaces itself,
+saves what it still had to send and starts again, behind the other windows and without taking the focus
+unless the owner was using it. A desktop that was started from `current/bin` just
+starts again from there. If it still has another build after that, it does not try the same release
+twice. The desktop keeps the draft of the composer itself.
 
 To change the signing key, set the new `key` and `update_key` first, then publish.
 
@@ -216,21 +218,80 @@ mango-harnessd install   # installs the newest release of the feed and prints it
 
 ### Publish a release
 
+The repository is private, so nobody can read a feed from GitHub without an account. The daemon on the
+server reads a folder of that server instead, `~/mango-harness-feed` below, and serves the release to
+its desktops. The GitHub release holds the same programs for people to download.
+
 ```sh
-cargo run -p mh-update --bin mh-bundle -- keygen ~/keys/mango-update      # once, prints the public key
-packaging/stage.sh 0.2.0 <public key> stage/linux-x86_64 path/to/voxl     # also fetches mcpjungle
-cargo run -p mh-update --bin mh-bundle -- write ~/keys/mango-update 0.2.0 feed linux-x86_64=stage/linux-x86_64
+mh-bundle() { cargo run -q --release -p mh-update --bin mh-bundle -- "$@"; }
+mh-bundle keygen ~/keys/mango-update      # once, prints the public key
+
+packaging/stage.sh 0.0.1 <public key> stage/linux-x86_64 &&
+  packaging/macos/remote.sh <ssh host of a Mac> 0.0.1 <public key> stage/macos-aarch64 &&
+  mh-bundle write ~/keys/mango-update 0.0.1 ~/mango-harness-feed \
+    linux-x86_64=stage/linux-x86_64 macos-aarch64=stage/macos-aarch64
+
+tar -C stage/linux-x86_64 -czf mango-harness-0.0.1-linux-x86_64.tar.gz .
+(cd stage/macos-aarch64 && zip -qry ../../mango-harness-0.0.1-macos-aarch64.zip "Mango Harness.app" bin)
+gh release create v0.0.1 mango-harness-0.0.1-*
 ```
 
-Run `stage.sh` on each platform and pass every folder to one `mh-bundle write`. Never put the
-signing key in the repository.
+- Pass every platform to one `mh-bundle write`: a release replaces the one before it as a whole.
+  `write` puts `bundle.json` in the feed last, so a daemon never reads half a release.
+- `stage.sh` builds on the platform it runs on. It fails when `mcpjungle`, `voxl` or one of their
+  license files is missing, and leaves no folder behind. `scripts/build-voxl.sh` needs the tools in
+  `docs/browser.md`. voxl only exists for Linux, so a daemon on a Mac has no agent browser.
+- `packaging/icon.png` is the only source of the app icon, 1024 x 1024 with the transparent margin of a
+  macOS icon. `build-app.sh` makes the `.icns` from it. On Linux it ships with a menu entry:
+  `tar -C ~/.local -xzf mango-harness-0.0.1-linux-x86_64.tar.gz ./bin ./share` installs the desktop.
+- Never put the signing key in the repository.
+
+### The macOS app
+
+`remote.sh` sends the current commit to a Mac, runs `stage.sh` and `packaging/macos/build-app.sh` there
+and brings the result back: `Mango Harness.app` and, in `bin`, the programs of the daemon. On a Mac, run
+the two scripts yourself. They sign and notarize with these variables:
+
+| Variable | Value |
+|---|---|
+| `MH_SIGN_P12`, `MH_SIGN_P12_PASSWORD` | Paths of the Developer ID certificate and of a file with its password |
+| `MH_NOTARY_KEY` | Path of the App Store Connect key |
+| `MH_NOTARY_KEY_ID`, `MH_NOTARY_ISSUER_ID` | Its ids |
+
+`remote.sh` installs Rust on that Mac if it has none, and keeps a build cache in
+`~/Library/Caches/mango-harness-build`.
+
+The certificate goes into a temporary keychain. `remote.sh` copies the files to a private temporary
+folder of the Mac. Both are deleted when signing ends, also when it fails. Without `MH_SIGN_P12` the
+signature is ad-hoc, only good to try the app: macOS ties the microphone permission to the exact program
+then, and forgets it on every update. With a Developer ID it ties the permission to the team and the
+bundle id `app.mango.harness.desktop`, so never change either.
+
+The signature covers the whole app, `Info.plist` and resources included. So the release holds the whole
+`Mango Harness.app`, and an update replaces the folder in one atomic swap, whatever its name or place.
+
+To install it, unpack it into `/Applications`. Files that `gh` or `curl` download carry no browser
+quarantine:
+
+```sh
+gh release download v0.0.1 --pattern '*macos-aarch64.zip'
+ditto -x -k mango-harness-0.0.1-macos-aarch64.zip mango-harness && mv "mango-harness/Mango Harness.app" /Applications/
+```
+
+The user needs permission to write in `/Applications`, or the app cannot update itself.
 
 ### Install as a service
 
 `packaging/install.sh <mango-harnessd> <feed>` writes the `[update]` section, installs the newest
 release and starts it as a systemd user unit on Linux or a launchd agent on macOS. It stops if the
-config already names another feed. On Linux, run
-`loginctl enable-linger` once to keep it running without a session.
+config already names another feed. On the server, with the feed of the last section:
+
+```sh
+packaging/install.sh stage/linux-x86_64/bin/mango-harnessd ~/mango-harness-feed
+loginctl enable-linger          # once, keeps the daemon running without a session
+```
+
+From then on, publishing into the feed is all a new release needs.
 
 ## Data
 

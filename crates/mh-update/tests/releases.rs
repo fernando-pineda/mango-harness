@@ -3,9 +3,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use mh_update::{
-    ANY_PLATFORM, Releases, SecretKey, SignedManifest, Source, UpdateError, bundle, launch_path,
+    ANY_PLATFORM, APP, Releases, SecretKey, SignedManifest, Source, UpdateError, app_folder,
+    bundle, launch_path, replace_app,
 };
 
 struct Bench {
@@ -154,12 +156,78 @@ fn a_build_published_again_replaces_the_copy_on_disk() {
 fn a_program_inside_a_release_starts_from_the_current_one() {
     let bench = Bench::new();
     bench.install("b1", 1);
-    let release = bench.releases().dir("b1").join("bin/mango-harness");
     bench.install("b2", 2);
-    let current = bench.releases().current_dir().join("bin/mango-harness");
-    assert_eq!(launch_path(release), current);
+    let (release, current) = (bench.releases().dir("b1"), bench.releases().current_dir());
+    let app = Path::new(APP).join("Contents/MacOS/mango-harness");
+    executable(&current.join(&app), "app b2");
+    for program in [Path::new("bin/mango-harness"), &app] {
+        assert_eq!(launch_path(release.join(program)), current.join(program));
+    }
     let elsewhere = bench.dir.path().join("app/bin/mango-harness");
     assert_eq!(launch_path(elsewhere.clone()), elsewhere);
+}
+
+#[test]
+fn an_app_folder_is_replaced_as_a_whole() {
+    let bench = Bench::new();
+    let publish = |build: &str, release, extra: &str| {
+        let tree = bench.dir.path().join(build).join("mac");
+        let contents = tree.join(APP).join("Contents");
+        executable(
+            &contents.join("MacOS/mango-harness"),
+            &format!("app {build}"),
+        );
+        fs::write(contents.join("Info.plist"), build).unwrap();
+        fs::write(contents.join(extra), "").unwrap();
+        let trees = [(mh_update::platform(), tree)];
+        bundle::write(&bench.feed(), build, release, &trees, &bench.key).unwrap()
+    };
+    let apps = bench.dir.path().join("Applications");
+    let app = apps.join("My Mango.app");
+    let exe = app.join("Contents/MacOS/mango-harness");
+    executable(&exe, "app b0");
+    assert_eq!(app_folder(&exe), Some(app.as_path()));
+    assert_eq!(app_folder(&apps.join("mango-harness")), None);
+
+    let content = |path: &str| fs::read_to_string(app.join("Contents").join(path));
+    for (build, release, extra, gone) in [("b1", 1, "one", "zero"), ("b2", 2, "two", "one")] {
+        let signed = publish(build, release, extra);
+        replace_app(&bench.source(), signed.manifest(), &app).unwrap();
+        assert_eq!(
+            content("MacOS/mango-harness").unwrap(),
+            format!("app {build}")
+        );
+        assert_eq!(content("Info.plist").unwrap(), build);
+        assert!(content(extra).is_ok() && content(gone).is_err());
+        let mode = fs::metadata(&exe).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    let signed = publish("b3", 3, "three");
+    let (plist, _) = signed.manifest().app_files().unwrap()[0];
+    fs::write(bench.feed().join(&plist.sha256), "evil").unwrap();
+    assert!(replace_app(&bench.source(), signed.manifest(), &app).is_err());
+    assert_eq!(content("MacOS/mango-harness").unwrap(), "app b2");
+    assert_eq!(fs::read_dir(&apps).unwrap().count(), 1);
+
+    let plain = bench.publish("b4", 4);
+    assert!(replace_app(&bench.source(), plain.manifest(), &app).is_err());
+
+    let day = Duration::from_hours(24);
+    for (name, age) in [("old", day * 2), ("new", day / 2)] {
+        let staged = apps.join(format!(".My Mango.app.{name}.update"));
+        fs::create_dir_all(staged.join("Contents")).unwrap();
+        let staged = fs::File::open(staged).unwrap();
+        staged.set_modified(SystemTime::now() - age).unwrap();
+    }
+    let signed = publish("b5", 5, "MacOS.txt");
+    replace_app(&bench.source(), signed.manifest(), &app).unwrap();
+    let mut left: Vec<_> = fs::read_dir(&apps)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, [".My Mango.app.new.update", "My Mango.app"]);
 }
 
 #[test]
