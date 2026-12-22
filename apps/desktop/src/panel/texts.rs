@@ -181,6 +181,7 @@ pub fn pr_not_opened(lang: Lang, number: u32, reason: &str) -> String {
 
 pub const CANCEL_REQUEST: Text = Text::new("Cancel change request", "Cancelar pedir cambios");
 pub const SEND_AUDIO: Text = Text::new("Send audio", "Enviar audio");
+pub const WAITING: Text = Text::new("Waiting for confirmation", "Esperando confirmación");
 pub const STALE_GATE: Text = Text::new(
     "The gate changed. Cancel and review it before you answer.",
     "El gate cambió. Cancela y revísalo antes de responder.",

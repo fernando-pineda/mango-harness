@@ -1,7 +1,8 @@
+mod confirm;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use mh_client::Failure;
 use mh_i18n::Lang;
 use mh_protocol::agents::{
     Agent, Command as AgentCommand, Event as AgentEvent, Inspector, State, Status,
@@ -14,7 +15,7 @@ use rune::{Env, Key};
 
 use super::filter::StatusFilter;
 use super::testing::{Harness, WINDOW};
-use super::{drawer, list, request, scenes};
+use super::{drawer, forget_confirmed, list, request, scenes};
 use crate::app::{self, AppState, Drawer, JourneysView};
 use crate::shell;
 use crate::theme::TOPBAR_H;
@@ -276,6 +277,7 @@ fn requesting_changes_sends_the_note_to_the_agent() {
         })]
     );
     assert_eq!(ui.state().nav.drawer, None);
+    ui.update(forget_confirmed);
     assert!(ui.state().panel.drafts.is_empty());
 }
 
@@ -317,26 +319,6 @@ fn a_note_never_answers_a_gate_that_opened_later() {
             note: "Falta DELETE".into(),
         })]
     );
-}
-
-#[test]
-fn a_rejected_change_request_gives_the_note_back() {
-    let mut ui = opened("nori");
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text("Falta DELETE");
-    ui.click(request::SEND_KEY);
-    assert!(ui.state().panel.drafts.is_empty());
-    open_note(&mut ui);
-    ui.escape();
-    let failure = Failure {
-        command: ui.sent()[0].clone(),
-        error: "sin conexión".into(),
-    };
-    ui.0.update(|s, tx| app::report_failure(s, failure, tx));
-    ui.0.frame(1.0);
-    ui.click(&list::row_key("nori"));
-    ui.click(drawer::REQUEST_KEY);
-    assert_eq!(ui.state().panel.drafts["nori"].note.text, "Falta DELETE");
 }
 
 fn kept_in(folder: &Path) -> Harness {

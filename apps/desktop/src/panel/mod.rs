@@ -34,11 +34,20 @@ pub use images::{aspect, image, poll};
 struct Draft {
     gate: Option<String>,
     note: TextEdit,
+    sent: Option<Command>,
 }
 
 impl Draft {
     fn is_blank(&self) -> bool {
         self.note.text.trim().is_empty()
+    }
+
+    fn request(&self, agent: &str) -> Command {
+        Command::Agents(AgentCommand::RequestChanges {
+            agent: agent.into(),
+            gate: self.gate.clone(),
+            note: self.note.text.trim().into(),
+        })
     }
 }
 
@@ -82,9 +91,24 @@ pub fn behind_journeys(s: &AppState, surface: El) -> El {
 }
 
 pub fn restore(s: &mut AppState, rejected: &Command) {
-    if let Command::Agents(AgentCommand::RequestChanges { agent, gate, note }) = rejected {
-        give_back(s, agent, gate, note);
+    let Command::Agents(AgentCommand::RequestChanges { agent, gate, note }) = rejected else {
+        return;
+    };
+    let Some(draft) = s.panel.drafts.get_mut(agent) else {
+        return;
+    };
+    if draft.sent.take_if(|sent| sent == rejected).is_some() && draft.is_blank() {
+        draft.gate.clone_from(gate);
+        draft.note = TextEdit::new(note);
     }
+}
+
+pub fn forget_confirmed(s: &mut AppState) {
+    let is_answered = |sent: &mut Command| s.client.unanswered().all(|waiting| waiting != sent);
+    s.panel.drafts.retain(|agent, draft| {
+        let confirmed = draft.sent.take_if(is_answered);
+        confirmed.is_none_or(|sent| sent != draft.request(agent))
+    });
 }
 
 pub fn requests(s: &AppState) -> BTreeMap<AgentId, Request> {
@@ -105,17 +129,16 @@ pub fn requests(s: &AppState) -> BTreeMap<AgentId, Request> {
 
 pub fn open_requests(s: &mut AppState, saved: &BTreeMap<AgentId, Request>) {
     for (agent, Request { gate, text }) in saved {
-        give_back(s, agent, gate, text);
-    }
-}
-
-fn give_back(s: &mut AppState, agent: &str, gate: &Option<String>, text: &str) {
-    let draft = s.panel.drafts.entry(agent.into()).or_default();
-    if draft.is_blank() {
-        *draft = Draft {
+        let mut draft = Draft {
             gate: gate.clone(),
             note: TextEdit::new(text),
+            sent: None,
         };
+        let request = draft.request(agent);
+        if s.client.unanswered().any(|waiting| *waiting == request) {
+            draft.sent = Some(request);
+        }
+        s.panel.drafts.entry(agent.clone()).or_insert(draft);
     }
 }
 
@@ -162,7 +185,12 @@ pub mod scenes {
         let note = TextEdit::new(
             "Falta política explícita de DELETE solo para admin y validar que service_role siga leyendo audit_exports.",
         );
-        s.panel.drafts.insert("nori".into(), Draft { gate, note });
+        let draft = Draft {
+            gate,
+            note,
+            sent: None,
+        };
+        s.panel.drafts.insert("nori".into(), draft);
     }
 
     pub fn browser_fullscreen(s: &mut AppState) {

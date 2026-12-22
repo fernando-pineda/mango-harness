@@ -50,11 +50,14 @@ itself with `pin` relative to the window.
   minute; a view that shows seconds also calls `cx.wake_at_unix(next_second)`.
 - The composer draft (text and reply target), the open message edit and the notes of "Request changes",
   each with the gate it answers, are in `draft.json`, next to the client's outbox, mode 0600.
-  `shell/draft.rs` writes them at most once per second and on quit. What is sent, and a
-  cancelled reply or edit, leaves the file at once, and an empty file is removed. A cancelled note
-  stays. An edit whose message no longer exists, or a note whose agent no longer exists, is dropped
-  after the first snapshot. A silent update replaces the program without a quit, so up to one second
-  of typing can be lost.
+  `shell/draft.rs` writes them at most once per second and on quit. A sent message, and a cancelled
+  reply or edit, leaves the file at once, and an empty file is removed. A cancelled note stays. A sent
+  note stays in the file until the daemon confirms that same note. If the daemon refuses it, 30 s pass
+  without a connection or the client closes first, it stays as an unsent note and is not sent again by
+  itself, although the daemon may already have it. After a silent update the client repeats what had
+  no answer, so that note is still a sent one. An edit whose message no longer exists, or a note whose
+  agent no longer exists, is dropped after the first snapshot. A silent update replaces the program
+  without a quit, so up to one second of typing can be lost.
   While the client configuration cannot be read there is no data folder, and nothing is saved.
 - `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,
   with "Waiting" while there is no connection.

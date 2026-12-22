@@ -1,3 +1,4 @@
+use mh_i18n::Text;
 use mh_protocol::agents::Agent;
 use rune::{Color, El, Shadow, Tx, auto_grow, col, el, icon, row, spacer, text, text_input};
 
@@ -21,11 +22,13 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             (2.0, 6.0, Color::srgb(0x141419).alpha(0.06)),
         ]
     };
-    let stale = s
-        .panel
-        .drafts
-        .get(&agent.id)
-        .is_some_and(|draft| draft.gate != agent.gate_id());
+    let draft = s.panel.drafts.get(&agent.id);
+    let held = if draft.is_some_and(|draft| draft.sent.is_some()) {
+        Some((texts::WAITING, t.muted))
+    } else {
+        let stale = draft.is_some_and(|draft| draft.gate != agent.gate_id());
+        stale.then_some((texts::STALE_GATE, t.amber))
+    };
     let escaping = agent.id.clone();
     let float = col()
         .key("request-float")
@@ -43,7 +46,7 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .border_layout()
         .on_escape(move |s: &mut AppState, tx| actions::cancel_request(s, escaping.clone(), tx))
         .child(note(t, s, agent))
-        .child(bar(t, agent, stale));
+        .child(bar(t, agent, held));
     shades.into_iter().fold(float, |float, (y, blur, color)| {
         float.box_shadow(Shadow {
             x: 0.0,
@@ -82,9 +85,13 @@ fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     el().min_h(40.0).child(auto_grow(field, 2, 6).w_full())
 }
 
-fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
+fn bar(t: &Tokens, agent: &Agent, held: Option<(Text, Color)>) -> El {
     let (cancelling, sending, name) = (agent.id.clone(), agent.id.clone(), agent.name.clone());
     let send = texts::send_to(t.lang, &agent.name);
+    let off = held.is_some();
+    let (hint, ink) = held.map_or((send.as_str(), t.muted), |(why, ink)| {
+        (why.get(t.lang), ink)
+    });
     let cancel = row()
         .key("request-cancel")
         .role("button")
@@ -124,15 +131,7 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
         .center_y()
         .child(cancel)
         .child(spacer())
-        .child(
-            text(if stale {
-                texts::STALE_GATE.get(t.lang).into()
-            } else {
-                send.clone()
-            })
-            .font(sans(10.5, 400.0, 15.2, 0.0))
-            .color(if stale { t.amber } else { t.muted }),
-        )
+        .child(text(hint).font(sans(10.5, 400.0, 15.2, 0.0)).color(ink))
         .child(
             row()
                 .gap(5.0)
@@ -164,8 +163,8 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
                         .cursor(rune::Cursor::Pointer)
                         .focusable(true)
                         .focus_ring(2.0, 2.0, t.blue)
-                        .opacity(if stale { 0.5 } else { 1.0 })
-                        .disabled(stale)
+                        .opacity(if off { 0.5 } else { 1.0 })
+                        .disabled(off)
                         .child(
                             icon(&icons::SEND, 16.0)
                                 .color(t.blue_btn_text)
