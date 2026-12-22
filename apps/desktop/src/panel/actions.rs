@@ -62,20 +62,26 @@ pub fn open_pr(s: &mut AppState, url: &str, number: u32, tx: &mut Tx) {
 
 pub fn request_changes(s: &mut AppState, agent: AgentId, gate: Option<String>, tx: &mut Tx) {
     let draft = s.panel.drafts.entry(agent.clone()).or_default();
-    draft.gate = gate;
+    if draft.is_blank() {
+        draft.gate = gate;
+    }
     draft.note.set_caret(draft.note.text.len());
     s.nav.drawer = Some(Drawer::RequestChanges(agent));
     tx.focus(request::NOTE_KEY, false);
 }
 
 pub fn cancel_request(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    let gate = drawer::agent(s).and_then(Agent::gate_id);
+    if let Some(draft) = s.panel.drafts.get_mut(&agent) {
+        draft.gate = gate;
+    }
     s.nav.drawer = Some(Drawer::Inspector(agent));
     tx.focus(drawer::REQUEST_KEY, tx.by_keys());
 }
 
 pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
     let gate = drawer::agent(s).and_then(Agent::gate_id);
-    let ready = |draft: &&Draft| draft.gate == gate && !draft.note.text.trim().is_empty();
+    let ready = |draft: &&Draft| draft.gate == gate && !draft.is_blank();
     let Some(draft) = s.panel.drafts.get(&agent).filter(ready) else {
         tx.focus(request::NOTE_KEY, false);
         return;

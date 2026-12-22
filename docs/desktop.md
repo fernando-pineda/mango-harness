@@ -44,11 +44,13 @@ itself with `pin` relative to the window.
 - `s.now_ms(cx)` is the time to use for ages and countdowns, and `s.local_time(ms)` its local date.
   Scenes freeze both at `mh_fixtures::NOW_MS` in UTC. With a live client the view rebuilds every
   minute; a view that shows seconds also calls `cx.wake_at_unix(next_second)`.
-- The composer draft (text and reply target) and the open message edit are in `draft.json`, next to the
-  client's outbox, mode 0600. `shell/draft.rs` writes them at most once per second and on quit. What is
-  sent or cancelled leaves the file at once, and an empty file is removed. An edit whose message no
-  longer exists is dropped after the first snapshot. A silent update replaces the program without a
-  quit, so up to one second of typing can be lost.
+- The composer draft (text and reply target), the open message edit and the notes of "Request changes",
+  each with the gate it answers, are in `draft.json`, next to the client's outbox, mode 0600.
+  `shell/draft.rs` writes them at most once per second and on quit. What is sent, and a
+  cancelled reply or edit, leaves the file at once, and an empty file is removed. A cancelled note
+  stays. An edit whose message no longer exists, or a note whose agent no longer exists, is dropped
+  after the first snapshot. A silent update replaces the program without a quit, so up to one second
+  of typing can be lost.
   While the client configuration cannot be read there is no data folder, and nothing is saved.
 - `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,
   with "Waiting" while there is no connection.

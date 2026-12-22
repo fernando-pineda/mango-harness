@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use mh_client::Failure;
 use mh_i18n::Lang;
@@ -9,12 +10,13 @@ use mh_protocol::browser::{
     Command as BrowserCommand, Controller, Event as BrowserEvent, Navigation,
 };
 use mh_protocol::{Command, Event};
-use rune::Key;
+use rune::{Env, Key};
 
 use super::filter::StatusFilter;
 use super::testing::{Harness, WINDOW};
 use super::{drawer, list, request, scenes};
 use crate::app::{self, AppState, Drawer, JourneysView};
+use crate::shell;
 use crate::theme::TOPBAR_H;
 
 fn opened(agent: &str) -> Harness {
@@ -289,6 +291,8 @@ fn a_rejected_change_request_gives_the_note_back() {
     ui.type_text("Falta DELETE");
     ui.click(request::SEND_KEY);
     assert!(ui.state().panel.drafts.is_empty());
+    open_note(&mut ui);
+    ui.escape();
     let failure = Failure {
         command: ui.sent()[0].clone(),
         error: "sin conexión".into(),
@@ -298,6 +302,90 @@ fn a_rejected_change_request_gives_the_note_back() {
     ui.click(&list::row_key("nori"));
     ui.click(drawer::REQUEST_KEY);
     assert_eq!(ui.state().panel.drafts["nori"].note.text, "Falta DELETE");
+}
+
+fn kept_in(folder: &Path) -> Harness {
+    let mut rt = crate::app_with(AppState::demo()).headless_runtime(WINDOW, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, tx| shell::open(s, folder, tx));
+    rt.frame(1.0);
+    Harness(rt)
+}
+
+fn write_to_nori(folder: &Path, note: &str) -> Harness {
+    let mut ui = kept_in(folder);
+    ui.click(&list::row_key("nori"));
+    ui.click(drawer::REQUEST_KEY);
+    ui.type_text(note);
+    ui
+}
+
+fn open_note(ui: &mut Harness) {
+    ui.click(&list::row_key("nori"));
+    ui.click(drawer::REQUEST_KEY);
+}
+
+#[test]
+fn a_change_request_comes_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(write_to_nori(dir.path(), "Falta DELETE"));
+
+    let mut ui = kept_in(dir.path());
+    open_note(&mut ui);
+    ui.type_text(" y pruebas");
+    ui.0.click(request::SEND_KEY);
+    ui.0.frame(0.0);
+    assert!(!dir.path().join("draft.json").exists());
+    assert_eq!(
+        ui.sent(),
+        [Command::Agents(AgentCommand::RequestChanges {
+            agent: "nori".into(),
+            gate: Some("gate-rls-audit".into()),
+            note: "Falta DELETE y pruebas".into(),
+        })]
+    );
+}
+
+#[test]
+fn a_restored_note_warns_that_its_gate_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(write_to_nori(dir.path(), "Falta DELETE"));
+
+    let mut ui = kept_in(dir.path());
+    replace_gate(&mut ui, "gate-2");
+    open_note(&mut ui);
+    assert!(ui.labels().contains("The gate changed"));
+    ui.press(Key::Enter);
+    assert!(ui.sent().is_empty());
+    ui.click("request-cancel");
+    ui.click(drawer::REQUEST_KEY);
+    assert!(!ui.labels().contains("The gate changed"));
+    ui.press(Key::Enter);
+    assert_eq!(ui.sent().len(), 1);
+}
+
+#[test]
+fn only_written_notes_of_existing_agents_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("draft.json");
+    let mut ui = write_to_nori(dir.path(), "  ");
+    assert!(!file.exists());
+    ui.type_text("Falta DELETE");
+    assert!(file.exists());
+    ui.update(dismiss_everyone);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_note_waits_for_the_first_snapshot_to_look_for_its_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("draft.json");
+    let mut ui = write_to_nori(dir.path(), "Falta DELETE");
+    ui.update(|s| {
+        s.ready = false;
+        dismiss_everyone(s);
+    });
+    assert!(file.exists());
 }
 
 #[test]

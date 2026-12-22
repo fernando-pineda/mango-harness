@@ -17,12 +17,13 @@ pub mod testing;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mh_i18n::Lang;
 use mh_protocol::agents::Command as AgentCommand;
 use mh_protocol::{AgentId, Command};
 use rune::{Cx, El, TextEdit, el};
+use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
 
@@ -33,6 +34,18 @@ pub use images::{aspect, image};
 struct Draft {
     gate: Option<String>,
     note: TextEdit,
+}
+
+impl Draft {
+    fn is_blank(&self) -> bool {
+        self.note.text.trim().is_empty()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    gate: Option<String>,
+    text: String,
 }
 
 #[derive(Default)]
@@ -73,13 +86,39 @@ pub fn behind_journeys(s: &AppState, surface: El) -> El {
 
 pub fn restore(s: &mut AppState, rejected: &Command) {
     if let Command::Agents(AgentCommand::RequestChanges { agent, gate, note }) = rejected {
-        s.panel
-            .drafts
-            .entry(agent.clone())
-            .or_insert_with(|| Draft {
-                gate: gate.clone(),
-                note: TextEdit::new(note.clone()),
-            });
+        give_back(s, agent, gate, note);
+    }
+}
+
+pub fn requests(s: &AppState) -> BTreeMap<AgentId, Request> {
+    let agents = &s.client.state().agents.agents;
+    let exists = |id: &AgentId| !s.ready || agents.iter().any(|agent| agent.id == *id);
+    let written = s.panel.drafts.iter();
+    written
+        .filter(|(id, draft)| !draft.is_blank() && exists(id))
+        .map(|(id, draft)| {
+            let request = Request {
+                gate: draft.gate.clone(),
+                text: draft.note.text.clone(),
+            };
+            (id.clone(), request)
+        })
+        .collect()
+}
+
+pub fn open_requests(s: &mut AppState, saved: &BTreeMap<AgentId, Request>) {
+    for (agent, Request { gate, text }) in saved {
+        give_back(s, agent, gate, text);
+    }
+}
+
+fn give_back(s: &mut AppState, agent: &str, gate: &Option<String>, text: &str) {
+    let draft = s.panel.drafts.entry(agent.into()).or_default();
+    if draft.is_blank() {
+        *draft = Draft {
+            gate: gate.clone(),
+            note: TextEdit::new(text),
+        };
     }
 }
 
