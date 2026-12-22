@@ -355,6 +355,41 @@ async fn servers_and_toggles_survive_restarts() {
     assert_eq!(harness.server("messenger"), before);
 }
 
+fn with_strangers(dir: &tempfile::TempDir) -> Options {
+    let binary = dir.path().join("taken_port.py");
+    let script = include_str!("fixtures/taken_port.py");
+    let script = script.replace("MCPJUNGLE", &mcpjungle().display().to_string());
+    std::fs::write(&binary, script).unwrap();
+    std::fs::set_permissions(&binary, Permissions::from_mode(0o755)).unwrap();
+    Options {
+        binary,
+        ..options()
+    }
+}
+
+#[tokio::test]
+async fn a_stranger_on_the_port_is_never_taken_for_the_gateway() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let options = with_strangers(&dir);
+    let harness = Harness::start_in(dir, options).await;
+    harness.write("stranger", "");
+    harness.add_messenger().await;
+    assert_eq!(harness.agent().await.tools().await, [READ, DRAFT]);
+    assert!(!harness.file("stranger").exists());
+}
+
+#[tokio::test]
+async fn a_stranger_on_the_port_never_costs_the_gateway_its_database() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let options = with_strangers(&dir);
+    let harness = Harness::start_in(dir, options).await;
+    harness.add_messenger().await;
+    harness.write("stranger", "");
+    crash(&harness).await;
+    assert_eq!(harness.agent().await.tools().await, [READ, DRAFT]);
+    assert!(!harness.file("stranger").exists());
+}
+
 #[tokio::test]
 async fn a_lost_credential_recreates_the_gateway() {
     let harness = Harness::start().await;
@@ -369,12 +404,7 @@ async fn a_lost_credential_recreates_the_gateway() {
     assert_eq!(agent.tools().await, [READ, DRAFT]);
 }
 
-#[tokio::test]
-async fn a_crashed_gateway_comes_back_with_the_same_policy() {
-    let harness = Harness::start().await;
-    harness.add_messenger().await;
-    harness.ready().await;
-
+async fn crash(harness: &Harness) {
     let pid = std::fs::read_to_string(harness.file("mcpjungle.pid")).unwrap();
     harness
         .gateway_becomes(GatewayStatus::Starting, || {
@@ -382,8 +412,25 @@ async fn a_crashed_gateway_comes_back_with_the_same_policy() {
             assert!(killed.unwrap().success());
         })
         .await;
+}
 
-    let agent = harness.agent().await;
+#[tokio::test]
+async fn a_crashed_gateway_comes_back_with_the_same_policy() {
+    let harness = Harness::start().await;
+    harness.add_messenger().await;
+    let watcher = harness.agent().await;
+    assert!(watcher.sees(DRAFT).await);
+    let recovered = async {
+        crash(&harness).await;
+        harness.agent().await
+    };
+    tokio::pin!(recovered);
+    let agent = loop {
+        tokio::select! {
+            agent = &mut recovered => break agent,
+            sees_blocked = watcher.sees(SEND) => assert!(!sees_blocked),
+        }
+    };
     assert_eq!(agent.tools().await, [READ, DRAFT]);
     assert!(agent.call(SEND).await.is_err());
     assert!(agent.call(DRAFT).await.is_ok());

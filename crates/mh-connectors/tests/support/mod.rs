@@ -211,6 +211,15 @@ impl Agent {
         self.list("tools").await
     }
 
+    pub async fn sees(&self, tool: &str) -> bool {
+        let response = self.post("tools/list", json!({})).await;
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains(&format!("{tool}\""))
+    }
+
     pub async fn prompts(&self) -> Vec<String> {
         self.list("prompts").await
     }
@@ -245,16 +254,19 @@ impl Agent {
             .unwrap()
     }
 
-    async fn request(&self, method: &str, params: Value) -> Value {
-        let response = self
-            .http
+    async fn post(&self, method: &str, params: Value) -> Response {
+        self.http
             .post(&self.url)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .header("mcp-session-id", &self.session)
             .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
             .send()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Value {
+        let response = self.post(method, params).await;
         let body = response.text().await.unwrap();
         body.lines()
             .map(|line| line.strip_prefix("data: ").unwrap_or(line))

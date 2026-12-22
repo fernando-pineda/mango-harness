@@ -16,6 +16,9 @@ use crate::store::{create_private_dir, write_private};
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const START_POLL: Duration = Duration::from_millis(25);
+const OTHER_PORTS: u32 = 5;
+const PORT_TAKEN: &str = "address already in use";
+const OWN_ANSWER: &str = r#""/health""#;
 const HEALTH_INTERVAL: Duration = Duration::from_secs(10);
 const HEALTH_MISSES: u32 = 3;
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -90,13 +93,14 @@ impl Process {
         create_private_dir(dir)?;
         let files = Files::new(dir);
         stop_orphan(&files).await?;
-        let port = free_port()?;
-        let mut child = spawn(binary, port, &files)?;
-        if let Some(pid) = child.id() {
-            write_private(&files.pid, pid.to_string().as_bytes())?;
-        }
-        let base = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid loopback URL");
-        wait_until_healthy(&mut child, http, &base, &files).await?;
+        let mut other_ports = 0..OTHER_PORTS;
+        let (mut child, base) = loop {
+            match start(binary, http, &files).await {
+                Err(LaunchError::Exited(reason))
+                    if reason.contains(PORT_TAKEN) && other_ports.next().is_some() => {}
+                started => break started?,
+            }
+        };
         let api = match authenticate(http, &base, &files).await {
             Err(LaunchError::LostCredential) => {
                 child.kill().await?;
@@ -147,6 +151,17 @@ impl Process {
     }
 }
 
+async fn start(binary: &Path, http: &Client, files: &Files) -> Result<(Child, Url), LaunchError> {
+    let port = free_port()?;
+    let mut child = spawn(binary, port, files)?;
+    if let Some(pid) = child.id() {
+        write_private(&files.pid, pid.to_string().as_bytes())?;
+    }
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid loopback URL");
+    wait_until_healthy(&mut child, http, &base, files).await?;
+    Ok((child, base))
+}
+
 fn spawn(binary: &Path, port: u16, files: &Files) -> Result<Child, LaunchError> {
     let log = File::create(&files.log)?;
     let mut command = Command::new(binary);
@@ -180,12 +195,14 @@ async fn wait_until_healthy(
 ) -> Result<(), LaunchError> {
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
-        if child.try_wait()?.is_some() {
-            let log = fs::read_to_string(&files.log)?;
+        let exited = child.try_wait()?.is_some();
+        let healthy = !exited && Jungle::healthy(http, base).await;
+        let log = fs::read_to_string(&files.log)?;
+        if exited {
             let last = log.lines().rfind(|l| !l.trim().is_empty());
             return Err(LaunchError::Exited(last.unwrap_or_default().to_owned()));
         }
-        if Jungle::healthy(http, base).await {
+        if healthy && log.contains(OWN_ANSWER) {
             return Ok(());
         }
         sleep(START_POLL).await;
