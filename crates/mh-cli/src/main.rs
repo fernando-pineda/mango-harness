@@ -1,4 +1,5 @@
 mod args;
+mod journey;
 mod link;
 mod plan;
 
@@ -18,6 +19,7 @@ async fn main() -> anyhow::Result<()> {
     let mut link = Link::open().await?;
     match plan(cli.verb, &link.state, me.as_deref(), now)? {
         Plan::Print(text) => println!("{text}"),
+        Plan::Publish { id, file } => println!("{}", journey::publish(&id, &file)?),
         Plan::Send { command, done } => {
             link.run(command).await?;
             println!("{done}");

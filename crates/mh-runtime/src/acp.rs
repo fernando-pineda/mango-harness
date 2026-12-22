@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::lock;
 use crate::rules::{Guard, Rules, Verdict};
@@ -74,15 +75,12 @@ impl Notice {
 type Reply = oneshot::Sender<Result<Value, ProviderError>>;
 pub(crate) type Response = oneshot::Receiver<Result<Value, ProviderError>>;
 
-#[derive(Default)]
-struct Pending {
-    replies: HashMap<u64, Reply>,
-    stopped: bool,
-}
+type Pending = Mutex<HashMap<u64, Reply>>;
 
 pub(crate) struct Connection {
     outgoing: mpsc::UnboundedSender<Value>,
-    pending: Arc<Mutex<Pending>>,
+    pending: Arc<Pending>,
+    closed: CancellationToken,
     next_id: AtomicU64,
     group: Option<Pid>,
     _child: Child,
@@ -117,7 +115,8 @@ impl Connection {
         let group = child.id().and_then(|id| Pid::from_raw(id.cast_signed()));
         let (outgoing, to_agent) = mpsc::unbounded_channel();
         let (notices, received) = mpsc::unbounded_channel();
-        let pending = Arc::new(Mutex::new(Pending::default()));
+        let pending = Arc::new(Pending::default());
+        let closed = CancellationToken::new();
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         tokio::spawn(write_lines(stdin, to_agent));
         tokio::spawn(keep_tail(stderr, tail.clone()));
@@ -126,6 +125,7 @@ impl Connection {
             outgoing.clone(),
             notices,
             pending.clone(),
+            closed.clone(),
             tail,
             launch.rules.guard.clone(),
         ));
@@ -133,6 +133,7 @@ impl Connection {
             Self {
                 outgoing,
                 pending,
+                closed,
                 next_id: AtomicU64::new(1),
                 group,
                 _child: child,
@@ -159,7 +160,11 @@ impl Connection {
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
-        lock(&self.pending).stopped
+        self.closed.is_cancelled()
+    }
+
+    pub(crate) async fn closed(&self) {
+        self.closed.cancelled().await;
     }
 
     pub(crate) async fn request(
@@ -176,10 +181,10 @@ impl Connection {
         let (reply, response) = oneshot::channel();
         {
             let mut pending = lock(&self.pending);
-            if pending.stopped {
+            if self.is_stopped() {
                 return Err(ProviderError::Stopped);
             }
-            pending.replies.insert(id, reply);
+            pending.insert(id, reply);
         }
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if self.outgoing.send(message).is_err() {
@@ -268,7 +273,8 @@ async fn read_lines(
     stdout: impl AsyncRead + Unpin,
     outgoing: mpsc::UnboundedSender<Value>,
     notices: mpsc::UnboundedSender<Notice>,
-    pending: Arc<Mutex<Pending>>,
+    pending: Arc<Pending>,
+    closed: CancellationToken,
     tail: Arc<Mutex<VecDeque<u8>>>,
     guard: Guard,
 ) {
@@ -308,14 +314,14 @@ async fn read_lines(
     let tail: Vec<u8> = lock(&tail).iter().copied().collect();
     tracing::debug!(stderr = %String::from_utf8_lossy(&tail), "provider closed its output");
     let mut pending = lock(&pending);
-    pending.stopped = true;
-    for (_, reply) in pending.replies.drain() {
+    closed.cancel();
+    for (_, reply) in pending.drain() {
         let _ = reply.send(Err(ProviderError::Stopped));
     }
 }
 
-fn complete(pending: &Mutex<Pending>, id: &Value, message: &Value) {
-    let Some(reply) = id.as_u64().and_then(|id| lock(pending).replies.remove(&id)) else {
+fn complete(pending: &Pending, id: &Value, message: &Value) {
+    let Some(reply) = id.as_u64().and_then(|id| lock(pending).remove(&id)) else {
         return;
     };
     let result = match message.get("error") {

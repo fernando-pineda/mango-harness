@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
-use mh_client::{Config, Endpoint};
-use mh_core::Ctx;
+use mh_client::Config;
+use mh_core::{Ctx, Hub};
 use mh_protocol::connectors::GatewayStatus;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings;
@@ -16,6 +17,8 @@ use crate::CHIEF;
 use crate::acp::{Launch, ProviderError};
 use crate::rules::{Cli, Permissions, Rules, Start, Tested};
 
+const DAEMON_URL: &str = "MANGO_HARNESS_URL";
+const DAEMON_TOKEN: &str = "MANGO_HARNESS_TOKEN";
 const ENV_MARK: &str = "mh-login-env";
 const LOGIN_LIMIT: Duration = Duration::from_secs(20);
 const SHELL_NOISE: &[&str] = &[
@@ -27,12 +30,13 @@ const SHELL_NOISE: &[&str] = &[
 #[derive(Clone, Debug)]
 pub struct Options {
     pub env: Option<Vec<(String, String)>>,
-    pub daemon: Option<Endpoint>,
+    pub daemon: Option<String>,
     pub idle_stop: Duration,
     pub compact_after: Duration,
     pub compact_min_messages: usize,
     pub turn_idle_timeout: Duration,
     pub open_timeout: Duration,
+    pub voice_timeout: Duration,
     pub checks_every: Duration,
     pub gateway_wait: Duration,
     pub usage_every: Option<Duration>,
@@ -49,6 +53,7 @@ impl Default for Options {
             compact_min_messages: 4,
             turn_idle_timeout: Duration::from_secs(30 * 60),
             open_timeout: Duration::from_secs(2 * 60),
+            voice_timeout: Duration::from_secs(2 * 60),
             checks_every: Duration::from_secs(60),
             gateway_wait: Duration::from_secs(15),
             usage_every: Some(Duration::from_secs(10 * 60)),
@@ -135,6 +140,18 @@ pub(crate) struct Server {
     pub token: Option<String>,
 }
 
+pub(crate) struct Pass {
+    hub: Arc<dyn Hub>,
+    agent: String,
+    token: String,
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.hub.revoke_agent_token(&self.agent);
+    }
+}
+
 pub(crate) struct Host {
     pub ctx: Ctx,
     pub options: Options,
@@ -190,24 +207,38 @@ impl Host {
     pub(crate) async fn env(&self) -> &[(String, String)] {
         self.env
             .get_or_init(|| async {
-                match &self.options.env {
+                let mut env = match &self.options.env {
                     Some(env) => env.clone(),
                     None => with_own_dir(login_env().await),
-                }
+                };
+                env.retain(|(name, _)| name != DAEMON_TOKEN);
+                env
             })
             .await
+    }
+
+    pub(crate) fn pass(&self, agent: &str) -> Result<Pass, ProviderError> {
+        let hub = self.ctx.hub.clone();
+        let token = hub.issue_agent_token(agent).ok_or_else(|| {
+            ProviderError::Setup("the daemon gave this session no token of its own".to_owned())
+        })?;
+        Ok(Pass {
+            hub,
+            agent: agent.to_owned(),
+            token,
+        })
     }
 
     pub(crate) async fn launch(
         &self,
         provider: &str,
-        agent: &str,
+        pass: &Pass,
         cwd: PathBuf,
         permissions: Permissions,
     ) -> Result<Launch, ProviderError> {
         let mut command = self.command(provider).await?;
         let (kind, tested) = tested(provider)?;
-        let mut env = self.launch_env(kind, agent).await;
+        let mut env = self.launch_env(kind, pass).await;
         let mut start = Start {
             command: &mut command,
             env: &mut env,
@@ -224,23 +255,20 @@ impl Host {
         })
     }
 
-    async fn launch_env(&self, kind: &Kind, agent: &str) -> Vec<(String, String)> {
+    async fn launch_env(&self, kind: &Kind, pass: &Pass) -> Vec<(String, String)> {
         let mut env = self.env().await.to_vec();
         env.extend(
             kind.env
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
         );
-        env.push(("MH_AGENT".to_owned(), agent.to_owned()));
-        for name in ["MANGO_HARNESS_URL", "MANGO_HARNESS_TOKEN"] {
-            if let Ok(value) = std::env::var(name) {
-                env.push((name.to_owned(), value));
-            }
-        }
+        env.push(("MH_AGENT".to_owned(), pass.agent.clone()));
+        env.push((DAEMON_TOKEN.to_owned(), pass.token.clone()));
+        env.extend(self.daemon().map(|url| (DAEMON_URL.to_owned(), url)));
         env
     }
 
-    pub(crate) async fn servers(&self, agent: &str) -> Vec<Server> {
+    pub(crate) async fn servers(&self, pass: &Pass) -> Vec<Server> {
         let gateway = self.gateway().await.filter(|url| !url.is_empty());
         let gateway = gateway.map(|url| Server {
             name: "connectors",
@@ -252,28 +280,25 @@ impl Host {
             .hub
             .snapshot()
             .browser
-            .mcp_path(agent)
-            .filter(|_| agent != CHIEF)
-            .and_then(|path| self.browser(&path));
+            .mcp_path(&pass.agent)
+            .filter(|_| pass.agent != CHIEF)
+            .and_then(|path| Some(format!("{}{path}", self.daemon()?)))
+            .map(|url| Server {
+                name: "browser",
+                url,
+                token: Some(pass.token.clone()),
+            });
         gateway.into_iter().chain(browser).collect()
     }
 
-    fn browser(&self, path: &str) -> Option<Server> {
-        let daemon = match &self.options.daemon {
-            Some(daemon) => Ok(daemon.clone()),
-            None => Config::load(ClientKind::Cli).map(|config| config.endpoint),
-        };
-        match daemon {
-            Ok(daemon) => Some(Server {
-                name: "browser",
-                url: daemon.url(path),
-                token: Some(daemon.token),
-            }),
-            Err(error) => {
-                tracing::warn!(%error, "an agent starts without browser tools");
-                None
-            }
+    fn daemon(&self) -> Option<String> {
+        if let Some(url) = &self.options.daemon {
+            return Some(url.clone());
         }
+        Config::load(ClientKind::Cli)
+            .inspect_err(|error| tracing::warn!(%error, "a session does not know the daemon"))
+            .ok()
+            .map(|config| config.endpoint.url(""))
     }
 
     pub(crate) async fn command(&self, provider: &str) -> Result<Vec<String>, ProviderError> {

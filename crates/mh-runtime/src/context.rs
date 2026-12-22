@@ -1,3 +1,4 @@
+use mh_core::Sender;
 use mh_protocol::settings::{Project, State as Settings};
 use serde::{Deserialize, Serialize};
 
@@ -13,12 +14,29 @@ const RECENT_BYTES: usize = 24 * 1024;
 const QUOTE_CHARS: usize = 160;
 const DEFAULT_THRESHOLD: u8 = 80;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Speaker {
+    #[default]
     Owner,
+    Lead,
     Agent,
     Failure,
+}
+
+impl Speaker {
+    pub(crate) fn instructs(self) -> bool {
+        matches!(self, Self::Owner | Self::Lead)
+    }
+}
+
+impl From<&Sender> for Speaker {
+    fn from(sender: &Sender) -> Self {
+        match sender {
+            Sender::Owner => Self::Owner,
+            Sender::Agent(_) => Self::Lead,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +113,7 @@ pub(crate) fn seed(summary: Option<&str>, lines: &[Line]) -> Option<String> {
     for line in lines.iter().rev() {
         let speaker = match line.speaker {
             Speaker::Owner => "Owner",
+            Speaker::Lead => "Lead",
             Speaker::Agent => "You",
             Speaker::Failure => continue,
         };
@@ -124,6 +143,7 @@ pub(crate) fn summary(prefix: &str, previous: Option<&str>, lines: &[Line]) -> S
     for line in lines.iter().rev() {
         let speaker = match line.speaker {
             Speaker::Owner => "Owner",
+            Speaker::Lead => "Lead",
             Speaker::Agent => "Agent",
             Speaker::Failure => continue,
         };
@@ -248,11 +268,16 @@ mod tests {
             line(Speaker::Owner, "old"),
             line(Speaker::Owner, &long),
             line(Speaker::Failure, "tool broke"),
+            line(Speaker::Lead, "fix it"),
             line(Speaker::Agent, "last"),
         ];
         assert_eq!(
             seed(Some("sum"), &lines).unwrap(),
-            "Previous conversation summary: sum\nYou: last"
+            "Previous conversation summary: sum\nLead: fix it\nYou: last"
+        );
+        assert_eq!(
+            summary("Compacted", None, &lines[3..]),
+            "Compacted: Lead: fix it; Agent: last"
         );
         assert_eq!(seed(None, &[]), None);
     }

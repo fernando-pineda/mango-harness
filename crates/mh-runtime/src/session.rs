@@ -198,6 +198,10 @@ impl Session {
         self.connection.is_stopped()
     }
 
+    pub(crate) async fn closed(&self) {
+        self.connection.closed().await;
+    }
+
     pub(crate) async fn quota(&self) -> Result<Value, ProviderError> {
         let request = self.connection.request("quota/status", json!({}));
         tokio::time::timeout(QUOTA_LIMIT, request)

@@ -2,14 +2,14 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use mh_core::DomainError;
+use mh_core::{DomainError, Sender};
 use mh_protocol::chat::{Audio, Command, Event, Message, Role, State};
-use mh_protocol::{AgentId, MessageId};
+use mh_protocol::{AgentId, MessageId, UnixMs};
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::acp::ProviderError;
-use crate::context::{self, chief_system};
+use crate::context::{self, Speaker, chief_system};
 use crate::conversation::{Conversation, Input, Need};
 use crate::oneshot::OneShots;
 use crate::session::{End, Step, Wish, scratch, stopped};
@@ -18,9 +18,18 @@ use crate::{CHIEF, Runtime, internal, lock, now_ms, unique};
 const TRANSCRIBE: &str =
     "Transcribe this voice note word for word in its own language. Reply with the transcript only.";
 
-struct Voice {
+pub(crate) struct Voice {
     mime: String,
     data: String,
+}
+
+impl Voice {
+    pub(crate) fn new(mime: String, data: String) -> Result<Self, DomainError> {
+        STANDARD
+            .decode(&data)
+            .map_err(|error| DomainError::Invalid(format!("la nota de voz: {error}")))?;
+        Ok(Self { mime, data })
+    }
 }
 
 enum Ask {
@@ -107,7 +116,18 @@ impl Runtime {
         self.host.ctx.hub.emit(mh_protocol::Event::Chat(event));
     }
 
-    pub(crate) fn chat(&self, command: Command) -> Result<(), DomainError> {
+    pub(crate) fn owner_spoke_since(&self, at: UnixMs) -> bool {
+        let messages = self.host.ctx.hub.snapshot().chat.messages;
+        let mut spoken = messages.iter().filter(|m| m.role == Role::Owner);
+        spoken.any(|m| m.at >= at)
+    }
+
+    pub(crate) fn chat(&self, sender: &Sender, command: Command) -> Result<(), DomainError> {
+        if *sender != Sender::Owner {
+            return Err(DomainError::Invalid(
+                "only the owner writes in the chat".to_owned(),
+            ));
+        }
         let chat = self.host.ctx.hub.snapshot().chat;
         match command {
             Command::Send { text, reply_to } => {
@@ -128,9 +148,7 @@ impl Runtime {
                 duration_ms,
                 reply_to,
             } => {
-                STANDARD
-                    .decode(&data_b64)
-                    .map_err(|error| DomainError::Invalid(format!("la nota de voz: {error}")))?;
+                let voice = Voice::new(mime, data_b64)?;
                 self.say(
                     Message {
                         reply_to,
@@ -140,10 +158,7 @@ impl Runtime {
                         }),
                         ..message(Role::Owner, String::new())
                     },
-                    Some(Voice {
-                        mime,
-                        data: data_b64,
-                    }),
+                    Some(voice),
                 )
             }
             Command::Edit { id, text } => {
@@ -155,6 +170,7 @@ impl Runtime {
                 }
                 let edited = Message {
                     text,
+                    at: now_ms(),
                     audio: None,
                     ..edited.clone()
                 };
@@ -413,6 +429,7 @@ impl Runtime {
         }
         Ok(Input::Say {
             text: prompt_text(&state.chat, asked, &state.settings.chief.name),
+            speaker: Speaker::Owner,
             id,
         })
     }
@@ -445,6 +462,23 @@ impl Runtime {
             }));
         }
         Ok(())
+    }
+
+    pub(crate) async fn listen(self: &Arc<Self>, voice: Voice) -> Result<String, DomainError> {
+        let (heard, transcript) = oneshot::channel();
+        let runtime = self.clone();
+        self.host.spawn(async move {
+            let limit = runtime.host.options.voice_timeout;
+            let late = |_| {
+                Err(ProviderError::Setup(
+                    "the voice note took too long".to_owned(),
+                ))
+            };
+            let transcript = tokio::time::timeout(limit, runtime.transcribe(voice)).await;
+            let _ = heard.send(transcript.unwrap_or_else(late));
+        });
+        let transcript = transcript.await.unwrap_or(Err(ProviderError::Stopped));
+        transcript.map_err(|error| DomainError::Invalid(error.visible()))
     }
 
     async fn transcribe(&self, voice: Voice) -> Result<String, ProviderError> {

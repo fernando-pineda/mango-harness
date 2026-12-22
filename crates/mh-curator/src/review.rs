@@ -65,7 +65,7 @@ fn transcript(lines: &[Line]) -> String {
     let mut used = 0;
     for line in lines.iter().rev() {
         let speaker = match line.speaker {
-            Speaker::Owner => "Instruction",
+            Speaker::Owner | Speaker::Lead => "Instruction",
             Speaker::Agent => "Agent",
             Speaker::Failure => "Failed step",
         };

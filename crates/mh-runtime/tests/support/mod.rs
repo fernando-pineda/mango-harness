@@ -1,14 +1,14 @@
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mh_client::Endpoint;
-use mh_core::{Ctx, Domain, Hub, Presence};
+use mh_core::{Ctx, Domain, Hub, Presence, Sender};
 use mh_protocol::agents::{self, Agent};
 use mh_protocol::chat::{self, Message, Role};
 use mh_protocol::connectors::{self, GatewayStatus};
@@ -23,6 +23,11 @@ use tokio::sync::broadcast;
 pub const LIMIT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(20);
 pub const GATEWAY: &str = "http://127.0.0.1:8080/mcp";
+pub const OWNER_TOKEN: &str = "token-of-the-owner";
+pub const PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 1,
+    0x86, 0, 0, 3, 0x4c, 8, 6, 0, 0, 0,
+];
 const OWN_SETUP: &[&str] = &[
     "FIREWORKS_API_KEY",
     "XDG_CONFIG_HOME",
@@ -40,6 +45,8 @@ pub struct OwnerHub {
     store: Store,
     active: AtomicBool,
     looks: AtomicUsize,
+    tokens: Mutex<HashMap<String, String>>,
+    issued: AtomicUsize,
 }
 
 impl OwnerHub {
@@ -48,7 +55,13 @@ impl OwnerHub {
             store: Store::in_memory().unwrap(),
             active: AtomicBool::new(false),
             looks: AtomicUsize::new(0),
+            tokens: Mutex::default(),
+            issued: AtomicUsize::new(0),
         }
+    }
+
+    pub fn token(&self, agent: &str) -> Option<String> {
+        self.tokens.lock().unwrap().get(agent).cloned()
     }
 
     pub fn set_active(&self) {
@@ -82,6 +95,17 @@ impl Hub for OwnerHub {
             active: self.active.load(Ordering::SeqCst),
         }]
     }
+
+    fn issue_agent_token(&self, agent: &str) -> Option<String> {
+        let number = self.issued.fetch_add(1, Ordering::SeqCst);
+        let mut tokens = self.tokens.lock().unwrap();
+        let token = tokens.entry(agent.to_owned());
+        Some(token.or_insert(format!("token-{number}")).clone())
+    }
+
+    fn revoke_agent_token(&self, agent: &str) {
+        self.tokens.lock().unwrap().remove(agent);
+    }
 }
 
 pub struct World {
@@ -96,16 +120,23 @@ pub fn options() -> Options {
         env: Some(
             std::env::vars()
                 .filter(|(key, _)| !OWN_SETUP.iter().any(|own| key.starts_with(own)))
+                .chain([("MANGO_HARNESS_TOKEN".to_owned(), OWNER_TOKEN.to_owned())])
                 .collect(),
         ),
-        daemon: Some(Endpoint {
-            url: "http://127.0.0.1:4871".to_owned(),
-            token: "secret".to_owned(),
-        }),
+        daemon: Some("http://127.0.0.1:4871".to_owned()),
         gateway_wait: Duration::ZERO,
         usage_every: None,
         ..Options::default()
     }
+}
+
+pub fn alive(pid: &str) -> bool {
+    let listed = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(listed.stdout).unwrap();
+    !state.trim().is_empty() && !state.starts_with('Z')
 }
 
 pub fn git(repo: &Path, args: &[&str]) -> String {
@@ -123,6 +154,7 @@ fn state(dir: &Path, caps: &str) -> WorkspaceState {
     let repo = dir.join("shield");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(dir.join("fake")).unwrap();
+    std::fs::write(dir.join("fake/forbidden"), OWNER_TOKEN).unwrap();
     git(&repo, &["init", "--quiet", "--initial-branch=main"]);
     std::fs::write(repo.join("policy.sql"), "using (true);\nkeep\n").unwrap();
     git(&repo, &["add", "."]);
@@ -287,6 +319,15 @@ impl World {
         std::fs::write(self.dir.path().join("fake/script"), text).unwrap();
     }
 
+    pub async fn chat_as_the_chief(
+        &self,
+        command: chat::Command,
+    ) -> Result<(), mh_core::DomainError> {
+        let chief = Sender::Agent("chief".to_owned());
+        let chat = Chat(self.runtime.clone());
+        chat.handle_from(chief, command).await
+    }
+
     pub async fn chat(&self, command: chat::Command) {
         Chat(self.runtime.clone()).handle(command).await.unwrap();
     }
@@ -315,6 +356,15 @@ impl World {
 
     pub async fn agents(&self, command: agents::Command) -> Result<(), mh_core::DomainError> {
         Agents(self.runtime.clone()).handle(command).await
+    }
+
+    pub async fn agents_as_the_chief(
+        &self,
+        command: agents::Command,
+    ) -> Result<(), mh_core::DomainError> {
+        let chief = Sender::Agent("chief".to_owned());
+        let agents = Agents(self.runtime.clone());
+        agents.handle_from(chief, command).await
     }
 
     pub async fn dispatch(&self, task: &str) -> Agent {
@@ -365,6 +415,16 @@ impl World {
         }
     }
 
+    pub async fn gone(&self, pid: &str) {
+        self.until("the process to be gone", |_| (!alive(pid)).then_some(()))
+            .await;
+    }
+
+    pub async fn revoked(&self, agent: &str) {
+        let gone = |_: &_| self.hub.token(agent).is_none().then_some(());
+        self.until("the token to be revoked", gone).await;
+    }
+
     pub fn requests(&self, method: &str) -> Vec<Value> {
         let log = self.dir.path().join("fake/requests.jsonl");
         std::fs::read_to_string(log)
@@ -387,4 +447,25 @@ impl World {
             })
             .collect()
     }
+}
+
+pub async fn gated(world: &World) -> Agent {
+    let agent = world
+        .dispatch("!run printf 'using (org);\\nkeep\\n' > policy.sql\n!run echo x > other.txt\n!say Falta tu aprobación.")
+        .await;
+    world.agent(&agent.id, agents::Status::Done).await;
+    world
+        .agents(agents::Command::OpenGate(Box::new(agents::GateRequest {
+            agent: agent.id.clone(),
+            title: "Políticas RLS".to_owned(),
+            summary: "Activa RLS".to_owned(),
+            facts: vec![agents::GateFact {
+                text: "1 política".to_owned(),
+                warn: false,
+            }],
+            paths: vec!["policy.sql".to_owned()],
+        })))
+        .await
+        .unwrap();
+    world.agent(&agent.id, agents::Status::Gate).await
 }

@@ -79,6 +79,7 @@ fn refusal_to_deployed(sender: &AgentId, command: &agents::Command) -> Option<&'
         }
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
+        | Command::RequestChangesAudio { .. }
         | Command::Stop { .. }
         | Command::Dismiss { .. } => return Some(DECISION),
         Command::Report { agent, .. } | Command::AttachPr { agent } => agent,
@@ -176,6 +177,12 @@ mod tests {
                 agent: agent(),
                 gate: None,
                 note: "again".into(),
+            }),
+            to_agents(agents::Command::RequestChangesAudio {
+                agent: agent(),
+                gate: None,
+                mime: "audio/wav".into(),
+                data_b64: String::new(),
             }),
             to_agents(agents::Command::Stop { agent: agent() }),
             to_agents(agents::Command::Dismiss { agent: agent() }),

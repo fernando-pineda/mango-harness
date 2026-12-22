@@ -6,17 +6,12 @@ use std::os::unix::fs::PermissionsExt;
 
 use mh_core::Hub;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Command, Event, EvidenceRequest, GateFact, GateRequest, Inspector, LineKind,
-    ShotFile, Status,
+    AGENT_SHAPES, Command, Event, EvidenceRequest, GateRequest, Inspector, LineKind, ShotFile,
+    Status,
 };
 use mh_protocol::{Event as AnyEvent, WorkspaceState};
 use mh_runtime::Options;
-use support::{World, git, options};
-
-const PNG: &[u8] = &[
-    0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 1,
-    0x86, 0, 0, 3, 0x4c, 8, 6, 0, 0, 0,
-];
+use support::{PNG, World, gated, git, options};
 
 #[tokio::test]
 async fn an_agent_works_in_its_own_worktree_with_the_project_instructions() {
@@ -62,7 +57,8 @@ async fn an_agent_gets_the_gateway_and_its_own_browser_and_the_chief_only_the_ga
         own[1]["url"],
         format!("http://127.0.0.1:4871/v1/browser/{}/mcp", agent.id)
     );
-    assert_eq!(own[1]["headers"][0]["value"], "Bearer secret");
+    let token = world.hub.token(&agent.id).unwrap();
+    assert_eq!(own[1]["headers"][0]["value"], format!("Bearer {token}"));
 }
 
 fn known_shapes(state: &WorkspaceState) -> HashSet<String> {
@@ -184,27 +180,6 @@ async fn a_plan_moves_the_progress_and_subagents_nest_under_their_agent() {
             (!world.requests("session/cancel").is_empty()).then_some(())
         })
         .await;
-}
-
-async fn gated(world: &World) -> mh_protocol::agents::Agent {
-    let agent = world
-        .dispatch("!run printf 'using (org);\\nkeep\\n' > policy.sql\n!run echo x > other.txt\n!say Falta tu aprobación.")
-        .await;
-    world.agent(&agent.id, Status::Done).await;
-    world
-        .agents(Command::OpenGate(Box::new(GateRequest {
-            agent: agent.id.clone(),
-            title: "Políticas RLS".to_owned(),
-            summary: "Activa RLS".to_owned(),
-            facts: vec![GateFact {
-                text: "1 política".to_owned(),
-                warn: false,
-            }],
-            paths: vec!["policy.sql".to_owned()],
-        })))
-        .await
-        .unwrap();
-    world.agent(&agent.id, Status::Gate).await
 }
 
 #[tokio::test]

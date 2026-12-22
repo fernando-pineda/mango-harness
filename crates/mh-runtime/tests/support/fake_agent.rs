@@ -19,6 +19,7 @@ struct Fake {
     input: Lines<StdinLock<'static>>,
     model: String,
     next: u64,
+    leaving: bool,
 }
 
 fn lists(rules: &Value, rule: &Value) -> bool {
@@ -50,6 +51,12 @@ fn say(session: &str, text: &str) {
     );
 }
 
+fn refuse_the_owners_token(home: &std::path::Path, received: &str) {
+    let token = std::fs::read_to_string(home.join("forbidden")).unwrap_or_default();
+    let leaked = !token.is_empty() && received.contains(&token);
+    assert!(!leaked, "the provider received the owner's token");
+}
+
 impl Fake {
     fn has(&self, cap: &str) -> bool {
         self.caps.split(',').any(|own| own == cap)
@@ -67,6 +74,7 @@ impl Fake {
 
     fn read(&mut self) -> Option<Value> {
         let line = self.input.next()?.ok()?;
+        refuse_the_owners_token(&self.home, &line);
         let message: Value = serde_json::from_str(&line).expect("the client sends JSON");
         self.log(&message);
         Some(message)
@@ -201,7 +209,14 @@ impl Fake {
             };
             self.log(&json!({
                 "method": "rules",
-                "params": { "for": rules, "servers": params["mcpServers"] },
+                "params": {
+                    "pid": std::process::id().to_string(),
+                    "for": rules,
+                    "servers": params["mcpServers"],
+                    "agent": std::env::var("MH_AGENT").unwrap_or_default(),
+                    "token": std::env::var("MANGO_HARNESS_TOKEN").ok(),
+                    "daemon": std::env::var("MANGO_HARNESS_URL").unwrap_or_default(),
+                },
             }));
         }
         match method {
@@ -246,6 +261,9 @@ impl Fake {
         let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
         if blocks.iter().any(|block| block["type"] == "audio") {
+            if self.has("mute") {
+                while self.read().is_some() {}
+            }
             say(&session, " arregla el onboarding ");
             return Ok(json!({ "stopReason": "end_turn" }));
         }
@@ -405,6 +423,7 @@ impl Fake {
                     }),
                 ),
                 "crash" => std::process::exit(3),
+                "leave" => self.leaving = true,
                 "refuse" => return Err(json!({ "code": -32603, "message": rest })),
                 _ => {}
             }
@@ -426,6 +445,9 @@ impl Fake {
                 Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
             };
             send(&reply);
+            if self.leaving {
+                return;
+            }
         }
     }
 }
@@ -441,6 +463,8 @@ fn main() {
     };
     let mut args = args.skip_while(|arg| arg == "acp").peekable();
     if cli == Cli::Antigravity && args.peek().is_some_and(|arg| arg == "usage") {
+        let token = std::env::var("MANGO_HARNESS_TOKEN");
+        assert!(token.is_err(), "a usage query received a token");
         let bucket = json!({
             "window": "5h", "remaining_fraction": 0.58, "reset_time": "2026-12-22T00:00:00Z",
         });
@@ -450,6 +474,9 @@ fn main() {
     }
     let home = PathBuf::from(args.next().expect("usage: CLI [acp] HOME CAPS [FLAGS]"));
     let caps = args.next().unwrap_or_default();
+    let env: Vec<_> = std::env::vars().collect();
+    let started: Vec<_> = std::env::args().collect();
+    refuse_the_owners_token(&home, &format!("{env:?} {started:?}"));
     Fake {
         cli,
         flags: args.collect(),
@@ -458,6 +485,7 @@ fn main() {
         input: std::io::stdin().lines(),
         model: "fake-large".to_owned(),
         next: 0,
+        leaving: false,
     }
     .serve();
 }
