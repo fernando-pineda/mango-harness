@@ -1,3 +1,4 @@
+use mh_i18n::Lang;
 use rune::Color;
 
 mod board;
@@ -6,6 +7,7 @@ pub use board::{Board, ButtonGradient, Gradient};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
+    pub lang: Lang,
     pub board: &'static Board,
     pub canvas: Color,
     pub panel: Color,
@@ -86,6 +88,7 @@ pub fn tokens(dark: bool) -> Tokens {
     let board = board::board(dark);
     if dark {
         Tokens {
+            lang: Lang::default(),
             board,
             canvas: rgb(0x1c1c1c),
             panel: rgb(0x181818),
@@ -136,6 +139,7 @@ pub fn tokens(dark: bool) -> Tokens {
         }
     } else {
         Tokens {
+            lang: Lang::default(),
             board,
             canvas: rgb(0xffffff),
             panel: rgb(0xf6f6f7),

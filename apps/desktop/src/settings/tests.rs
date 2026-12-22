@@ -2,6 +2,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
 
 use mh_client::{Client, Failure, Pairing};
+use mh_i18n::Lang;
 use mh_protocol::connectors::{self, Server};
 use mh_protocol::settings::{self, Theme};
 use mh_protocol::{Command, WorkspaceState};
@@ -123,6 +124,18 @@ fn theme_choice_is_sent() {
     click(&mut rt, "theme-light");
     assert_eq!(settings(&rt).general.theme, Theme::Light);
     assert_eq!(sent(&rt).len(), 1);
+}
+
+#[test]
+fn the_language_comes_from_the_synced_settings() {
+    let mut rt = at(SettingsSection::General);
+    for (code, lang) in [("es", Lang::Es), ("en", Lang::En), ("", Lang::En)] {
+        receive(&mut rt, |state| {
+            state.settings.general.language = code.into();
+        });
+        assert_eq!(rt.state.tokens().lang, lang);
+        assert!(shows(&rt, lang.name()), "{code}");
+    }
 }
 
 #[test]

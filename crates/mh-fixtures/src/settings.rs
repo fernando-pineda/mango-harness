@@ -173,7 +173,7 @@ pub fn demo() -> State {
             theme: Theme::Dark,
             auto_update: true,
             unified_sync: true,
-            language: "es".into(),
+            language: "en".into(),
         },
         chief: Chief {
             name: "Chief".into(),

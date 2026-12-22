@@ -1071,6 +1071,7 @@ dependencies = [
  "base64 0.22.1",
  "mh-client",
  "mh-fixtures",
+ "mh-i18n",
  "mh-protocol",
  "qrcodegen",
  "rune",
@@ -1230,6 +1231,10 @@ name = "mh-h264"
 version = "0.1.0"
 
 [[package]]
+name = "mh-i18n"
+version = "0.1.0"
+
+[[package]]
 name = "mh-journeys"
 version = "0.1.0"
 dependencies = [
@@ -1275,6 +1280,7 @@ name = "mh-store"
 version = "0.1.0"
 dependencies = [
  "mh-core",
+ "mh-i18n",
  "mh-protocol",
  "rusqlite",
  "serde_json",

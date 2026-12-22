@@ -48,9 +48,20 @@ fn app_with(state: app::AppState) -> App<app::AppState> {
     app(app::AppState::demo).with_state(state)
 }
 
+fn demo() -> app::AppState {
+    let mut state = app::AppState::demo();
+    let mut args = rune::extra_args().iter();
+    if args.any(|arg| arg == "--lang")
+        && let Some(lang) = args.next()
+    {
+        state.edit_offline(|state| state.settings.general.language.clone_from(lang));
+    }
+    state
+}
+
 fn main() {
     let init = if std::env::args().any(|arg| arg == "--demo") {
-        app::AppState::demo
+        demo
     } else {
         app::AppState::live
     };

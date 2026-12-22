@@ -1,4 +1,5 @@
 use mh_core::{BoxFuture, Ctx, Domain, DomainError};
+use mh_i18n::Lang;
 use mh_protocol::{Event, settings};
 
 const COMPACT_THRESHOLD: std::ops::RangeInclusive<u8> = 70..=90;
@@ -16,7 +17,10 @@ impl Service {
         use settings::Command;
         match command {
             Command::SetGeneral(general) => {
-                required("el idioma", &general.language)?;
+                ensure(
+                    Lang::ALL.iter().any(|x| x.code() == general.language),
+                    "el idioma debe ser en o es",
+                )?;
                 ensure(
                     general.auto_update,
                     "las actualizaciones automáticas siempre están activas",
@@ -181,6 +185,7 @@ mod tests {
         let (store, service) = service();
         let mut want = default_settings();
         want.general.theme = settings::Theme::Light;
+        want.general.language = "es".into();
         want.chief.name = "Mango".into();
         want.chief.self_learning.enabled = false;
         want.rules.compact_threshold_pct = 90;
@@ -204,6 +209,8 @@ mod tests {
         let base = default_settings();
         let mut general = base.general.clone();
         general.auto_update = false;
+        let mut language = base.general.clone();
+        language.language = "fr".into();
         let mut chief = base.chief.clone();
         chief.self_learning.model = " ".into();
         let mut rules = base.rules.clone();
@@ -212,6 +219,7 @@ mod tests {
         browser.home_url = "file:///etc/passwd".into();
         for command in [
             Command::SetGeneral(general),
+            Command::SetGeneral(language),
             Command::SetChief(chief),
             Command::SetRules(rules),
             Command::SetBrowser(browser),

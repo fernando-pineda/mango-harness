@@ -8,18 +8,20 @@ type Scene = (&'static str, fn(&mut AppState));
 macro_rules! scenes {
     ($($name:literal => $apply:path,)*) => {
         &[$(
-            ($name, |s| {
-                *s = AppState::demo();
-                $apply(s);
-                s.edit_offline(|state| state.settings.general.theme = Theme::Dark);
-            }),
-            (concat!($name, "-light"), |s| {
-                *s = AppState::demo();
-                $apply(s);
-                s.edit_offline(|state| state.settings.general.theme = Theme::Light);
-            }),
+            ($name, |s| show(s, Theme::Dark, $apply)),
+            (concat!($name, "-light"), |s| show(s, Theme::Light, $apply)),
         )*]
     };
+}
+
+fn show(s: &mut AppState, theme: Theme, apply: fn(&mut AppState)) {
+    let language = s.lang().code();
+    *s = AppState::demo();
+    apply(s);
+    s.edit_offline(|state| {
+        state.settings.general.theme = theme;
+        state.settings.general.language = language.into();
+    });
 }
 
 pub const SCENES: &[Scene] = scenes! {
@@ -50,3 +52,20 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-shortcuts" => settings::scenes::settings_shortcuts,
     "ui-gallery" => ui::gallery::scene,
 };
+
+#[cfg(test)]
+mod tests {
+    use mh_i18n::Lang;
+
+    use super::*;
+
+    #[test]
+    fn every_scene_keeps_the_language() {
+        for (name, apply) in SCENES {
+            let mut state = AppState::demo();
+            state.edit_offline(|state| state.settings.general.language = "es".into());
+            apply(&mut state);
+            assert_eq!(state.lang(), Lang::Es, "{name}");
+        }
+    }
+}

@@ -21,10 +21,6 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         .devices
         .iter()
         .map(|device| mobile::device(t, device, s.now_ms(cx)));
-    let language = match settings.general.language.as_str() {
-        "es" => "Español",
-        other => other,
-    };
     col()
         .child(head(
             t,
@@ -60,7 +56,7 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
                     t,
                     "Idioma",
                     Some("Idioma de la interfaz.".into()),
-                    value(t, language),
+                    value(t, t.lang.name()),
                 ),
                 mobile::connect(s, cx, t),
             ]
