@@ -5,7 +5,7 @@ mod gateway;
 mod jungle;
 pub mod policy;
 mod relay;
-mod seal;
+mod session;
 mod store;
 mod target;
 mod texts;
@@ -25,7 +25,7 @@ use mh_protocol::Event;
 use mh_protocol::connectors::{
     self, CUSTOM_SERVER, Command, Credential, Credentials, GatewayStatus,
 };
-use tokio::sync::{Notify, OwnedMutexGuard, watch};
+use tokio::sync::{Notify, OwnedMutexGuard, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, sleep_until, timeout};
 use url::Url;
@@ -35,6 +35,7 @@ use gateway::Process;
 use jungle::{Jungle, Registration, ServerInput};
 use policy::Rule;
 use relay::{Access, Route};
+use session::{Refusal, Session};
 use store::{Record, Store};
 use target::Target;
 
@@ -43,6 +44,7 @@ const LISTEN_ENV: &str = "MANGO_HARNESS_GATEWAY_ADDR";
 const BINARY_ENV: &str = "MANGO_HARNESS_MCPJUNGLE";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const BACKGROUND_LIMIT: Duration = Duration::from_secs(8);
 const RESTART_DELAY: Duration = Duration::from_millis(250);
 const MAX_RESTART_DOUBLINGS: u32 = 7;
 const STABLE_RUN: Duration = Duration::from_secs(60);
@@ -106,6 +108,7 @@ impl Service {
                 wanted: watch::Sender::new(false),
                 stopping: watch::Sender::new(false),
                 relaunch: Notify::new(),
+                background: Mutex::default(),
                 phase: watch::Sender::new(Phase::Idle),
                 agent_token: Mutex::default(),
                 grants: AtomicU64::new(0),
@@ -146,8 +149,11 @@ impl Domain for Service {
         Box::pin(async move {
             self.inner.stopping.send_replace(true);
             let mut tasks = std::mem::take(&mut *lock(&self.tasks));
-            while tasks.join_next().await.is_some() {}
-            self.inner.door_closed();
+            let closed = async {
+                while tasks.join_next().await.is_some() {}
+                self.inner.door_closed();
+            };
+            tokio::join!(closed, self.inner.background_ended());
         })
     }
 }
@@ -175,6 +181,7 @@ struct Endpoint {
 
 struct Pending {
     server: String,
+    key: String,
     session: String,
     expires: Instant,
 }
@@ -199,6 +206,7 @@ struct Inner {
     wanted: watch::Sender<bool>,
     stopping: watch::Sender<bool>,
     relaunch: Notify,
+    background: Mutex<JoinSet<()>>,
     phase: watch::Sender<Phase>,
     agent_token: Mutex<Option<String>>,
     grants: AtomicU64,
@@ -268,10 +276,7 @@ impl Inner {
         let mut loaded = loaded.map_err(|e| failed(texts::NOT_READ, e))?;
         self.wanted
             .send_replace(loaded.iter().any(|r| r.connected || r.restore));
-        let targets = loaded
-            .iter()
-            .filter_map(|r| Some((r.id.as_str(), r.target.as_ref()?)));
-        if let Err(e) = self.vault.keep_only(targets) {
+        if let Err(e) = self.vault.keep_only(loaded.iter()) {
             tracing::warn!("credentials: {e}");
         }
         for record in &mut loaded {
@@ -285,8 +290,16 @@ impl Inner {
                 Credentials::default()
             });
             record.credentials = stored.names();
-            if record.connected {
-                self.route(record, &stored);
+            let has_login = record.connected && record.login.is_some();
+            let session = has_login.then(|| self.vault.load_login(&record.id));
+            match session.transpose() {
+                Ok(session) if record.connected => self.route(record, &stored, session),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("{}: {e}", record.id);
+                    record.connected = false;
+                    record.restore = true;
+                }
             }
         }
         let published = self.ctx.hub.snapshot().connectors;
@@ -404,8 +417,9 @@ impl Inner {
         if self.api_if_connected(&record.id).await?.is_some() {
             self.set_aside(record.clone()).await?;
         }
-        record.key = seal::new_key();
-        self.route(&record, &credentials);
+        self.forget_login(&record.id)?;
+        record.key = new_key();
+        self.route(&record, &credentials, None);
         let input = self.server_input(&record, &target, &credentials);
         api.deregister(&record.id).await?;
         let registered = api.register(&input).await;
@@ -423,6 +437,78 @@ impl Inner {
                 lock(&self.routes).remove(&record.id);
                 Err(e)
             }
+        }
+    }
+
+    fn forget_login(&self, server: &str) -> Result<(), Text> {
+        lock(&self.pending).retain(|_, p| p.server != server);
+        lock(&self.routes).remove(server);
+        let removed = self.vault.remove_login(server);
+        removed.map_err(|e| failed(texts::NOT_SAVED, e))
+    }
+
+    fn in_background<F>(&self, work: F) -> oneshot::Receiver<F::Output>
+    where
+        F: Future<Output: Send> + Send + 'static,
+    {
+        let (answers, answer) = oneshot::channel();
+        let mut background = lock(&self.background);
+        if !*self.stopping.borrow() {
+            while background.try_join_next().is_some() {}
+            background.spawn(async move {
+                let _ = answers.send(work.await);
+            });
+        }
+        answer
+    }
+
+    async fn background_ended(&self) {
+        let mut background = std::mem::take(&mut *lock(&self.background));
+        let ended = async { while background.join_next().await.is_some() {} };
+        if timeout(BACKGROUND_LIMIT, ended).await.is_err() {
+            tracing::warn!("a login was still being renewed");
+            background.shutdown().await;
+        }
+    }
+
+    fn save_login(&self, server: &str, route: &Route, session: &Session) -> io::Result<()> {
+        let routes = lock(&self.routes);
+        let is_current = routes.get(server).is_some_and(|r| r.key == route.key);
+        let saved = if is_current {
+            self.vault.save_login(server, session)
+        } else {
+            Err(io::Error::other("the server is not connected any more"))
+        };
+        saved.inspect_err(|e| tracing::warn!("{server}: its login could not be saved: {e}"))
+    }
+
+    async fn login_ended(&self, server: &str, key: &str, refusal: Refusal) {
+        let ended = async {
+            let _operation = self.begin(server).await?;
+            let mut record = find(&self.records.lock().await, server)?.clone();
+            if !record.connected || record.key != key {
+                return Ok(());
+            }
+            record.connected = false;
+            let own_client = record.credentials.contains(&Credential::ClientId);
+            record.asks = match refusal {
+                Refusal::Client if own_client => relay::client(),
+                Refusal::Typed => relay::signing(&record.credentials),
+                Refusal::Client | Refusal::Login => vec![],
+            };
+            record.restore = record.asks.is_empty();
+            self.set_aside(record.clone()).await?;
+            if !record.restore {
+                return Ok(());
+            }
+            self.register(record, Credentials::default()).await
+        };
+        let ended: Result<(), Text> = tokio::select! {
+            ended = ended => ended,
+            () = self.stopped() => Ok(()),
+        };
+        if let Err(e) = ended {
+            tracing::warn!("{server}: {}", e.get(Lang::En));
         }
     }
 
@@ -485,6 +571,7 @@ impl Inner {
                 state,
                 Pending {
                     server,
+                    key: record.key.clone(),
                     session,
                     expires,
                 },
@@ -510,6 +597,9 @@ impl Inner {
             .ok_or(texts::LOGIN_EXPIRED)?;
         let _operation = self.begin(&pending.server).await?;
         let record = find(&self.records.lock().await, &pending.server)?.clone();
+        if record.key != pending.key {
+            return Err(texts::LOGIN_EXPIRED);
+        }
         let name = record.name.clone();
         let result = match (code, state) {
             (Some(code), Some(state)) => {
@@ -528,6 +618,7 @@ impl Inner {
     }
 
     async fn close_login(&self, server: &str, asks: Vec<Credential>) -> Result<(), Text> {
+        self.forget_login(server)?;
         let mut records = self.records.lock().await;
         let mut next = records.clone();
         let record = find_mut(&mut next, server)?;
@@ -620,7 +711,6 @@ impl Inner {
         edit: impl FnOnce(&mut Vec<Record>),
     ) -> Result<(), Text> {
         let api = self.api_if_connected(server).await?;
-        lock(&self.pending).retain(|_, p| p.server != server);
         let mut records = self.records.lock().await;
         let mut next = records.clone();
         edit(&mut next);
@@ -628,8 +718,7 @@ impl Inner {
             Some(api) => self.publish(&api, server, &mut records, next).await?,
             None => self.commit(&mut records, next)?,
         }
-        lock(&self.routes).remove(server);
-        Ok(())
+        self.forget_login(server)
     }
 
     async fn change(
@@ -808,7 +897,7 @@ impl Inner {
         })
     }
 
-    fn route(&self, record: &Record, credentials: &Credentials) {
+    fn route(&self, record: &Record, credentials: &Credentials, session: Option<Session>) {
         if let Some(Target::Remote { url }) = &record.target {
             let route = Route {
                 url: url.clone(),
@@ -819,6 +908,7 @@ impl Inner {
                     .client_id
                     .as_ref()
                     .and(credentials.client_secret.clone()),
+                renewals: Arc::new(session.into()),
             };
             lock(&self.routes).insert(record.id.clone(), route);
         }
@@ -1106,6 +1196,12 @@ fn upsert(records: &mut Vec<Record>, record: Record) -> &mut Record {
     &mut records[index]
 }
 
+fn new_key() -> String {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).expect("the system has randomness");
+    key.map(|byte| format!("{byte:02x}")).concat()
+}
+
 fn loopback_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
@@ -1118,7 +1214,7 @@ fn explain(record: &Record, error: &jungle::Error) -> Text {
     let timed_out = matches!(error, jungle::Error::Transport(e) if e.is_timeout());
     let detail = error.to_string();
     let says = |text: &str| detail.contains(text);
-    let problem = if says("exchange OAuth authorization code") && !says("with status 5") {
+    let problem = if says("exchange OAuth authorization code") && !error.is_vendor_in_trouble() {
         texts::LOGIN_REJECTED
     } else if says("OAuth session expired") || says("OAuth session not found") {
         texts::LOGIN_EXPIRED

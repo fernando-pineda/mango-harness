@@ -7,7 +7,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 use mh_i18n::Text;
 use mh_protocol::connectors::{Credentials, Secret};
 
-use crate::store::{create_private_dir, write_private};
+use crate::session::Session;
+use crate::store::{Record, create_private_dir, write_private};
 use crate::target::{Target, is_variable};
 use crate::texts;
 
@@ -29,17 +30,16 @@ impl Vault {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Credentials::default()),
             bytes => bytes?,
         };
-        parse(target, &bytes).map_err(|problem| {
-            let problem = format!("the credentials file is damaged: {problem}");
-            io::Error::new(io::ErrorKind::InvalidData, problem)
-        })
+        parse(target, &bytes).map_err(damaged)
     }
 
-    pub fn keep_only<'a>(
-        &self,
-        servers: impl Iterator<Item = (&'a str, &'a Target)>,
-    ) -> io::Result<()> {
-        let kept: Vec<_> = servers.map(|(id, target)| self.file(id, target)).collect();
+    pub fn keep_only<'a>(&self, records: impl Iterator<Item = &'a Record>) -> io::Result<()> {
+        let files = |record: &Record| {
+            let typed = record.target.as_ref().map(|t| self.file(&record.id, t));
+            let login = record.connected.then(|| self.login_file(&record.id));
+            [typed, login].into_iter().flatten()
+        };
+        let kept: Vec<_> = records.flat_map(files).collect();
         let files = match fs::read_dir(&self.dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             files => files?,
@@ -72,10 +72,24 @@ impl Vault {
     }
 
     pub fn remove(&self, server: &str, target: &Target) -> io::Result<()> {
-        match fs::remove_file(self.file(server, target)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        remove(&self.file(server, target))
+    }
+
+    pub fn load_login(&self, server: &str) -> io::Result<Session> {
+        let bytes = fs::read(self.login_file(server))?;
+        serde_json::from_slice(&bytes).map_err(|e| damaged(place(&e)))
+    }
+
+    pub fn save_login(&self, server: &str, session: &Session) -> io::Result<()> {
+        create_private_dir(&self.dir)?;
+        write_private(
+            &self.login_file(server),
+            &serde_json::to_vec_pretty(session)?,
+        )
+    }
+
+    pub fn remove_login(&self, server: &str) -> io::Result<()> {
+        remove(&self.login_file(server))
     }
 
     pub fn command(
@@ -103,12 +117,31 @@ impl Vault {
         };
         self.dir.join(server).with_extension(extension)
     }
+
+    fn login_file(&self, server: &str) -> PathBuf {
+        self.dir.join(server).with_extension("login")
+    }
+}
+
+fn remove(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn damaged(problem: String) -> io::Error {
+    let problem = format!("the credentials file is damaged: {problem}");
+    io::Error::new(io::ErrorKind::InvalidData, problem)
+}
+
+fn place(error: &serde_json::Error) -> String {
+    format!("line {}, column {}", error.line(), error.column())
 }
 
 fn parse(target: &Target, bytes: &[u8]) -> Result<Credentials, String> {
     if let Target::Remote { .. } = target {
-        return serde_json::from_slice(bytes)
-            .map_err(|e| format!("line {}, column {}", e.line(), e.column()));
+        return serde_json::from_slice(bytes).map_err(|e| place(&e));
     }
     let text = str::from_utf8(bytes).map_err(|_| "not text")?;
     let words = shell_words::split(text).map_err(|_| "an open quote")?;

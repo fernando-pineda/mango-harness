@@ -25,6 +25,21 @@ pub struct Harness {
     pub service: Service,
 }
 
+pub fn token(value: &str) -> Credentials {
+    Credentials {
+        token: Some(value.into()),
+        ..Credentials::default()
+    }
+}
+
+pub fn own_client() -> Credentials {
+    Credentials {
+        client_id: Some("owned".into()),
+        client_secret: Some("client-marker".into()),
+        ..Credentials::default()
+    }
+}
+
 pub fn options() -> Options {
     Options {
         listen: "127.0.0.1:0".parse().unwrap(),
@@ -62,6 +77,17 @@ impl Harness {
     pub async fn restart(self) -> Self {
         self.service.stop().await;
         Self::start_in(self.dir, options()).await
+    }
+
+    pub async fn restart_on_the_same_port(self) -> Self {
+        let address = self.ready().await.gateway_url;
+        let listen = Url::parse(&address).unwrap().socket_addrs(|| None).unwrap()[0];
+        self.service.stop().await;
+        let options = Options {
+            listen,
+            ..options()
+        };
+        Self::start_in(self.dir, options).await
     }
 
     pub async fn send(&self, command: Command) -> Result<(), DomainError> {

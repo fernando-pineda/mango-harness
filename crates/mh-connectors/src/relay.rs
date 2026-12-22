@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::HeaderMap;
@@ -10,6 +11,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::credentials;
+use crate::session::Renewals;
 
 pub const TOKEN_ENDPOINT: &str = "token_endpoint";
 pub const REGISTRATION_ENDPOINT: &str = "registration_endpoint";
@@ -58,6 +60,7 @@ pub struct Route {
     pub login: Option<Login>,
     pub headers: HeaderMap,
     pub client_secret: Option<Secret>,
+    pub renewals: Arc<Renewals>,
 }
 
 #[derive(Default, Deserialize)]
@@ -93,12 +96,7 @@ pub async fn probe(
     if !refused && (signed || credentials.client_id.is_none()) {
         return Ok(Access::Open);
     }
-    let signs = |c: &Credential| match c {
-        Credential::Token => true,
-        Credential::Header(name) => !signed || name.eq_ignore_ascii_case("authorization"),
-        _ => false,
-    };
-    let sent: Vec<_> = credentials.names().into_iter().filter(signs).collect();
+    let sent = signing(&credentials.names());
     if refused && signed {
         return Ok(Access::Missing(sent));
     }
@@ -126,6 +124,18 @@ pub async fn probe(
         resource: resource.resource.unwrap_or_else(|| public(url)),
         server,
     }))
+}
+
+pub fn signing(names: &[Credential]) -> Vec<Credential> {
+    let authorizes = |c: &Credential| match c {
+        Credential::Token => true,
+        Credential::Header(name) => name.eq_ignore_ascii_case("authorization"),
+        _ => false,
+    };
+    let signed = names.iter().any(authorizes);
+    let is_header = |c: &Credential| matches!(c, Credential::Header(_));
+    let signs = |c: &&Credential| authorizes(c) || (!signed && is_header(c));
+    names.iter().filter(signs).cloned().collect()
 }
 
 pub fn client() -> Vec<Credential> {
@@ -195,7 +205,8 @@ async fn first<T: DeserializeOwned>(
 ) -> Result<Option<T>, reqwest::Error> {
     for place in places {
         let response = http.get(place).timeout(TIMEOUT).send().await?;
-        if response.status().is_client_error() {
+        let status = response.status();
+        if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS {
             continue;
         }
         match response.error_for_status()?.json().await {

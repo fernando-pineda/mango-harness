@@ -198,16 +198,25 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let staged = path.with_extension("tmp");
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".tmp");
+    let written = write_synced(Path::new(&staged), bytes);
+    let saved = written.and_then(|()| fs::rename(&staged, path));
+    if saved.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    saved
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&staged)?;
+        .open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(staged, path)
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -391,5 +400,14 @@ mod tests {
                 ("slack_send_message", "Sends it now", false),
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("vendor.login");
+        fs::create_dir_all(taken.join("full")).unwrap();
+        write_private(&taken, b"secret").unwrap_err();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
