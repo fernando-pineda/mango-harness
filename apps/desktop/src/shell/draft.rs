@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use mh_protocol::MessageId;
+use mh_protocol::{AgentId, MessageId};
 use rune::{TextEdit, Tx};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::chat::Editing;
 use super::{composer, texts};
 use crate::app::AppState;
+use crate::panel;
 
 const WRITE_EVERY: f64 = 1.0;
 
@@ -19,6 +21,8 @@ struct Draft {
     text: String,
     reply_to: Option<MessageId>,
     edit: Option<Edit>,
+    #[serde(default)]
+    requests: BTreeMap<AgentId, panel::Request>,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -36,6 +40,7 @@ impl Draft {
                 id: editing.id.clone(),
                 text: editing.draft.text.clone(),
             }),
+            requests: panel::requests(s),
         }
     }
 
@@ -43,6 +48,10 @@ impl Draft {
         (self.text.is_empty() && !saved.text.is_empty())
             || (self.reply_to.is_none() && saved.reply_to.is_some())
             || (self.edit.is_none() && saved.edit.is_some())
+            || saved
+                .requests
+                .keys()
+                .any(|agent| !self.requests.contains_key(agent))
     }
 }
 
@@ -66,6 +75,7 @@ pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
             if let Some(edit) = draft.edit.as_ref().filter(|_| s.shell.editing.is_none()) {
                 s.shell.editing = Some(Editing::new(edit.id.clone(), edit.text.clone()));
             }
+            panel::open_requests(s, &draft.requests);
             s.shell.draft.saved = draft;
         }
         Err(error) => {
@@ -234,6 +244,15 @@ mod tests {
         });
         rt.frame(0.0);
         assert_eq!(rt.state.shell.composer.text, "sigue con eso");
+    }
+
+    #[test]
+    fn a_draft_saved_before_change_requests_were_kept_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = r#"{"text":"hola","reply_to":null,"edit":null}"#;
+        fs::write(dir.path().join("draft.json"), saved).unwrap();
+        let rt = drafting(dir.path());
+        assert_eq!(rt.state.shell.composer.text, "hola");
     }
 
     #[test]
