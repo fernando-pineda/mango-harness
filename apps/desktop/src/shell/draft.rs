@@ -1,0 +1,245 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use mh_protocol::MessageId;
+use rune::{TextEdit, Tx};
+use serde::{Deserialize, Serialize};
+
+use super::{ShellState, composer};
+use crate::app::AppState;
+
+const WRITE_EVERY: f64 = 1.0;
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Draft {
+    text: String,
+    reply_to: Option<MessageId>,
+}
+
+#[derive(Default)]
+pub struct DraftFile {
+    path: Option<PathBuf>,
+    saved: Draft,
+    next_write: f64,
+    failing: bool,
+}
+
+pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
+    let path = folder.join("draft.json");
+    match read(&path) {
+        Ok(draft) => {
+            let text = composer::joined(&draft.text, &s.shell.composer.text);
+            let end = text.len();
+            s.shell.composer = TextEdit::new(text);
+            s.shell.composer.set_caret(end);
+            s.shell.reply_to = s.shell.reply_to.take().or(draft.reply_to.clone());
+            s.shell.draft.saved = draft;
+        }
+        Err(error) => s.notify(format!("No se pudo leer el borrador: {error}"), tx),
+    }
+    s.shell.draft.path = Some(path);
+}
+
+pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
+    let file = &s.shell.draft;
+    if file.path.is_none() || is_saved(&s.shell) {
+        return false;
+    }
+    let is_empty = s.shell.composer.text.is_empty() && s.shell.reply_to.is_none();
+    if !is_empty && tx.clock() < file.next_write {
+        tx.wake_at(file.next_write);
+        return false;
+    }
+    keep(s, tx);
+    let file = &s.shell.draft;
+    if file.failing {
+        tx.wake_at(file.next_write);
+    }
+    file.failing
+}
+
+pub fn keep(s: &mut AppState, tx: &mut Tx) {
+    if is_saved(&s.shell) {
+        return;
+    }
+    let Some(path) = &s.shell.draft.path else {
+        return;
+    };
+    let draft = Draft {
+        text: s.shell.composer.text.clone(),
+        reply_to: s.shell.reply_to.clone(),
+    };
+    let kept = if draft == Draft::default() {
+        remove(path)
+    } else {
+        write(path, &draft)
+    };
+    let file = &mut s.shell.draft;
+    file.next_write = tx.clock() + WRITE_EVERY;
+    let was_failing = std::mem::replace(&mut file.failing, kept.is_err());
+    match kept {
+        Ok(()) => file.saved = draft,
+        Err(error) if !was_failing => {
+            s.notify(format!("No se pudo guardar el borrador: {error}"), tx);
+        }
+        Err(_) => {}
+    }
+}
+
+fn is_saved(shell: &ShellState) -> bool {
+    let saved = &shell.draft.saved;
+    shell.composer.text == saved.text && shell.reply_to == saved.reply_to
+}
+
+fn read(path: &Path) -> io::Result<Draft> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Draft::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn write(path: &Path, draft: &Draft) -> io::Result<()> {
+    let staged = path.with_extension("staged");
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&staged)?
+        .write_all(&serde_json::to_vec(draft)?)?;
+    fs::rename(&staged, path)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rune::{Env, Key, KeyEvent, Mods, QuitReason, Runtime};
+
+    use super::*;
+
+    fn drafting(folder: &Path) -> Runtime<AppState> {
+        let mut rt = crate::app_with(AppState::demo())
+            .headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, tx| open(s, folder, tx));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<AppState>, key: Key) {
+        rt.click(composer::COMPOSER);
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+    }
+
+    fn type_in(rt: &mut Runtime<AppState>, text: &str) {
+        press(rt, Key::Text(text.into()));
+    }
+
+    fn wait_for_wake(rt: &mut Runtime<AppState>) {
+        let due = rt.wake_deadline().expect("a wake is set");
+        assert!((due - rt.state.shell.draft.next_write).abs() < 1e-3);
+        rt.frame(WRITE_EVERY);
+    }
+
+    fn on_disk(folder: &Path) -> String {
+        read(&folder.join("draft.json")).unwrap().text
+    }
+
+    #[test]
+    fn typing_is_written_at_most_once_per_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        type_in(&mut rt, "#kinal-web");
+        assert_eq!(on_disk(dir.path()), "#kinal-web");
+        type_in(&mut rt, " revisa");
+        assert_eq!(on_disk(dir.path()), "#kinal-web");
+        wait_for_wake(&mut rt);
+        assert_eq!(on_disk(dir.path()), "#kinal-web revisa");
+
+        let file = fs::metadata(dir.path().join("draft.json")).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_draft_comes_back_with_its_reply_and_the_caret_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        rt.update(|s, _| s.shell.reply_to = Some("m2".into()));
+        type_in(&mut rt, "sigue");
+        rt.request_quit(QuitReason::User);
+
+        let mut rt = drafting(dir.path());
+        assert!(rt.find("reply-strip").is_some());
+        rt.update(|_, tx| tx.focus(composer::COMPOSER, false));
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Text(" con eso".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.shell.composer.text, "sigue con eso");
+    }
+
+    #[test]
+    fn quitting_saves_the_last_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        type_in(&mut rt, "uno");
+        type_in(&mut rt, " dos");
+        rt.request_quit(QuitReason::User);
+        assert_eq!(on_disk(dir.path()), "uno dos");
+    }
+
+    #[test]
+    fn sending_removes_the_saved_draft_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        type_in(&mut rt, "hola");
+        press(&mut rt, Key::Enter);
+        assert!(!dir.path().join("draft.json").exists());
+    }
+
+    #[test]
+    fn an_unreadable_draft_is_reported_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("draft.json"), "{\"text").unwrap();
+        let mut rt = drafting(dir.path());
+        let toast = rt.state.toast.take().unwrap().text;
+        assert!(toast.starts_with("No se pudo leer el borrador"), "{toast}");
+        type_in(&mut rt, "hola");
+        assert_eq!(on_disk(dir.path()), "hola");
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_saved_is_reported_once_and_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("missing");
+        let mut rt = drafting(&folder);
+        type_in(&mut rt, "uno");
+        let toast = rt.state.toast.take().unwrap().text;
+        assert!(toast.starts_with("No se pudo guardar"), "{toast}");
+        wait_for_wake(&mut rt);
+        assert!(rt.state.toast.is_none());
+
+        fs::create_dir(&folder).unwrap();
+        wait_for_wake(&mut rt);
+        assert_eq!(on_disk(&folder), "uno");
+        press(&mut rt, Key::Enter);
+        assert!(!folder.join("draft.json").exists());
+    }
+}

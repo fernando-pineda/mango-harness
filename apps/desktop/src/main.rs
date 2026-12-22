@@ -41,6 +41,7 @@ fn app(init: fn() -> app::AppState) -> App<app::AppState> {
     App::new(spec(init))
         .on_focus(app::focus_changed)
         .on_visibility(app::visibility_changed)
+        .on_quit(shell::keep_draft)
 }
 
 #[cfg(test)]

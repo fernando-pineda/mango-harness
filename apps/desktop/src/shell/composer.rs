@@ -26,10 +26,11 @@ pub fn joined(first: &str, second: &str) -> String {
 
 pub fn take_reply(s: &mut AppState) -> Option<MessageId> {
     let messages = &s.client.state().chat.messages;
+    let loading = !s.ready;
     s.shell
         .reply_to
         .take()
-        .filter(|id| messages.iter().any(|m| m.id == *id))
+        .filter(|id| loading || messages.iter().any(|m| m.id == *id))
 }
 
 pub fn can_send(s: &mut AppState, tx: &mut Tx) -> bool {
@@ -73,7 +74,8 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
         wrap = wrap.child(picker::view(s, &t, open));
     }
     let mut area = col().w_full();
-    if s.disconnected() {
+    let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
+    if s.disconnected() || waits_at_startup {
         area = area.child(connection_notice(&t));
     }
     if learning::visible(s) {
@@ -206,26 +208,24 @@ fn toolbar(t: &Tokens) -> El {
 
 fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
     let id = s.shell.reply_to.as_ref()?;
-    let message = s
-        .client
-        .state()
-        .chat
-        .messages
-        .iter()
-        .find(|m| m.id == *id)?;
-    let label = match message.role {
-        Role::Chief => "Respondiendo a Mango Harness",
-        Role::Owner => "Respondiendo a ti",
+    let message = s.client.state().chat.messages.iter().find(|m| m.id == *id);
+    let label = match message.map(|m| m.role) {
+        Some(Role::Chief) => "Respondiendo a Mango Harness",
+        Some(Role::Owner) => "Respondiendo a ti",
+        None if s.ready => return None,
+        None => "Respondiendo a un mensaje",
     };
-    let snippet = if message.audio.is_some() {
-        "Nota de voz".to_string()
-    } else {
-        message
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let snippet = message.map(|message| {
+        if message.audio.is_some() {
+            "Nota de voz".to_string()
+        } else {
+            message
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    });
     Some(
         row()
             .key("reply-strip")
@@ -248,12 +248,12 @@ fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
                             .font(sans(10.5, 600.0, 14.0, 0.002))
                             .color(t.text_2),
                     )
-                    .child(
+                    .children(snippet.map(|snippet| {
                         text(snippet)
                             .font(sans(11.0, 400.0, 15.0, 0.0))
                             .color(t.muted)
-                            .truncate(),
-                    ),
+                            .truncate()
+                    })),
             )
             .child(
                 ui::close_button(t, "reply-close", "Cancelar respuesta", CloseSize::Xs)

@@ -1,5 +1,5 @@
 use mh_protocol::agents::{Agent, AgentAvatar};
-use mh_protocol::chat::{Command, Message, Role};
+use mh_protocol::chat::{Audio, Command, Message, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{
     Align, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el,
@@ -15,6 +15,7 @@ use crate::ui::{self, Button, ButtonKind, ButtonSize, LinkButton, LinkKind, icon
 
 pub const COLUMN_W: f32 = 724.0;
 const CONTENT_W: f32 = 652.0;
+const WAITING_OPACITY: f32 = 0.6;
 const VOICE_WAVE: [f32; 20] = [
     5.0, 8.0, 13.0, 7.0, 16.0, 10.0, 6.0, 14.0, 19.0, 9.0, 6.0, 12.0, 17.0, 8.0, 5.0, 11.0, 15.0,
     7.0, 10.0, 6.0,
@@ -46,7 +47,13 @@ fn has_unsaved_edit(s: &AppState) -> bool {
 pub fn stream(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
     let messages = &s.client.state().chat.messages;
-    if messages.is_empty() {
+    let waiting: Vec<Message> = s
+        .client
+        .queued()
+        .filter_map(|command| unanswered(command, now))
+        .collect();
+    let total = messages.len() + waiting.len();
+    if total == 0 {
         return if s.ready {
             welcome(&t)
         } else {
@@ -77,11 +84,14 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
         }
         let gap = match message.role {
             Role::Owner => 14.0,
-            Role::Chief if index + 1 < messages.len() => 22.0,
+            Role::Chief if index + 1 < total => 22.0,
             Role::Chief => 0.0,
         };
         let last = index + 1 == messages.len();
         column = column.child(bubble(s, &t, message).focus_selected(last).mb(gap));
+    }
+    for (index, message) in waiting.iter().enumerate() {
+        column = column.child(waiting_bubble(s, &t, index, message));
     }
     col()
         .key("chat-scroll")
@@ -95,6 +105,59 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
         .child(column)
 }
 
+fn unanswered(command: &Workspace, now: UnixMs) -> Option<Message> {
+    let (text, audio) = match command {
+        Workspace::Chat(Command::Send { text, .. }) => (text.clone(), None),
+        Workspace::Chat(Command::SendAudio { duration_ms, .. }) => {
+            let audio = Audio {
+                duration_ms: *duration_ms,
+                transcript: None,
+            };
+            (String::new(), Some(audio))
+        }
+        _ => return None,
+    };
+    Some(Message {
+        id: MessageId::new(),
+        role: Role::Owner,
+        text,
+        at: now,
+        routed: Vec::new(),
+        reply_to: None,
+        audio,
+        error: None,
+    })
+}
+
+fn list_item(t: &Tokens, key: String, label: String) -> El {
+    col()
+        .key(key)
+        .role("listitem")
+        .label(label)
+        .w_full()
+        .radius(8.0)
+        .focusable(true)
+        .focus_ring(2.0, 4.0, t.blue)
+}
+
+fn waiting_bubble(s: &AppState, t: &Tokens, index: usize, message: &Message) -> El {
+    let label = format!("Mensaje de ti, en espera: {}", plain_text(message));
+    let mut item = list_item(t, format!("waiting-{index}"), label)
+        .items_end()
+        .mb(14.0)
+        .child(owner_bubble(t, message).opacity(WAITING_OPACITY));
+    if !s.client.online() {
+        item = item.child(
+            text("En espera")
+                .font(sans(11.0, 400.0, 16.0, 0.006))
+                .color(t.muted)
+                .mt(4.0)
+                .a11y_hidden(),
+        );
+    }
+    item
+}
+
 fn bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
     let (id, focused) = (message.id.clone(), message.id.clone());
     let author = match message.role {
@@ -103,14 +166,8 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
     };
     let shown = s.shell.active_message.as_ref() == Some(&message.id)
         || s.shell.pinned_actions.contains(&message.id);
-    let mut item = col()
-        .key(format!("msg-{id}"))
-        .role("listitem")
-        .label(format!("Mensaje de {author}: {}", plain_text(message)))
-        .w_full()
-        .radius(8.0)
-        .focusable(true)
-        .focus_ring(2.0, 4.0, t.blue)
+    let label = format!("Mensaje de {author}: {}", plain_text(message));
+    let mut item = list_item(t, format!("msg-{id}"), label)
         .on_focus_within_change(move |s: &mut AppState, inside, _| {
             s.shell.touch_message(&focused, inside);
         })
