@@ -187,7 +187,13 @@ content hash.
    and links the ones for its own platform into `releases/<build>/bin`.
 3. It runs `mango-harnessd check` from the new release, which has to read the current config and data
    and print its build. If that fails, the build is refused and the running one stays.
-4. It waits until the Chief, every agent and self-learning are idle.
+4. It waits until the Chief, every agent and self-learning are idle, and until no client of the owner
+   was in use for 60 seconds: the desktop starts again with the update, and an open edit, a voice note
+   being recorded or an unsaved form would be lost. In use means what each connection says with
+   `SetActive`, so a window left open behind others does not count. The start of the daemon counts as a
+   use, because it cannot know who was there before. 12 hours after the release is ready, without the
+   time the computer sleeps, it only waits for the work, so a window left in front does not hold a
+   release for good.
 5. It points `current` at the new release with one atomic rename, stops as it does on SIGTERM, and
    starts the new binary in the same process, so the service manager sees no exit.
 6. The new release is on trial for its first 60 seconds. If it ends 3 times without reaching them, the
@@ -197,8 +203,8 @@ content hash.
 A desktop of another build gets `UpdateRequired` before it syncs. It downloads `bin/<its own name>`
 from `/v1/update`, verifies the signature with its own key, replaces its file, saves what it still
 had to send and starts again. A desktop that was started from `current/bin` just starts again from
-there. If it still has another build after that, it does not try the same release twice. A draft in
-the composer is not saved, the desktop has to keep it.
+there. If it still has another build after that, it does not try the same release twice. The desktop
+keeps the draft of the composer itself.
 
 To change the signing key, set the new `key` and `update_key` first, then publish.
 

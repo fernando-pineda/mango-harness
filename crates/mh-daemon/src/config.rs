@@ -13,6 +13,7 @@ use crate::update::UpdateConfig;
 pub const DEFAULT_PORT: u16 = 4870;
 const DEFAULT_UPDATE_MINUTES: u64 = 15;
 const TRIAL: Duration = Duration::from_secs(60);
+const QUIET: Duration = Duration::from_secs(60);
 
 pub struct Config {
     pub bind: Vec<SocketAddr>,
@@ -51,6 +52,7 @@ impl UpdateSection {
             key: key.context("update.key is not set")?.parse()?,
             every: Duration::from_secs(minutes * 60),
             trial: TRIAL,
+            quiet: QUIET,
             check_args: config_file.map_or_else(Vec::new, |path| {
                 vec!["--config".into(), path.as_os_str().into()]
             }),

@@ -237,7 +237,7 @@ async fn run(
 
     let updated = async {
         match &updater {
-            Some(updater) => updater.run(&app.store).await,
+            Some(updater) => updater.run(&app.store, &app.hub).await,
             None => std::future::pending().await,
         }
     };
