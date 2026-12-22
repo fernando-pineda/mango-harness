@@ -4,8 +4,9 @@ use std::time::Duration;
 use std::vec::IntoIter;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::post;
 use mh_core::{Ctx, Domain, Hub, Presence};
 use mh_protocol::agents::{self, Status};
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
+use tower::ServiceExt;
 
 type Answers = (Mutex<IntoIter<StatusCode>>, mpsc::UnboundedSender<Value>);
 
@@ -130,12 +132,15 @@ async fn relay(answers: Vec<StatusCode>) -> (Relay, mpsc::UnboundedReceiver<Valu
     )
 }
 
-async fn started(hub: &Arc<Workspace>, dir: &Path, relay: Relay) -> Service {
-    let ctx = Ctx {
+fn ctx(hub: &Arc<Workspace>, dir: &Path) -> Ctx {
+    Ctx {
         data_dir: dir.into(),
         hub: hub.clone(),
-    };
-    let service = Service::new(ctx, Some(relay));
+    }
+}
+
+async fn started(hub: &Arc<Workspace>, dir: &Path, relay: Relay) -> Service {
+    let service = Service::new(ctx(hub, dir), Some(relay));
     service.start().await.unwrap();
     service
 }
@@ -180,6 +185,21 @@ async fn a_gate_reaches_the_paired_phone() {
         "Aplicar la migración"
     );
     service.stop().await;
+}
+
+#[tokio::test]
+async fn only_a_daemon_with_a_relay_says_it_can_notify() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = Relay::new("http://127.0.0.1:1", "secret");
+    for (relay, status) in [
+        (Some(relay), StatusCode::NO_CONTENT),
+        (None, StatusCode::NOT_FOUND),
+    ] {
+        let service = Service::new(ctx(&workspace(), dir.path()), relay);
+        let request = Request::get("/v1/push").body(Body::empty()).unwrap();
+        let answer = service.routes().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), status);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -273,11 +293,7 @@ async fn a_revoked_phone_is_forgotten() {
 #[tokio::test]
 async fn only_a_paired_phone_with_a_real_token_registers() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Ctx {
-        data_dir: dir.path().into(),
-        hub: workspace(),
-    };
-    let service = Service::new(ctx, None);
+    let service = Service::new(ctx(&workspace(), dir.path()), None);
     service.start().await.unwrap();
     assert!(service.handle(register("other", "aa11")).await.is_err());
     assert!(service.handle(register("phone", "../a")).await.is_err());

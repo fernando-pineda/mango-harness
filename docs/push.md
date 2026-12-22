@@ -22,8 +22,10 @@ still open after 60 seconds, which is sent anyway. Texts use the language in `se
 
 ## Phones
 
-- After pairing, the app asks for permission, gets a token from Apple and sends `Register { device,
-  token, environment }`. `device` is the `device_id` of `POST /v1/pair`.
+- `GET /v1/push` answers `204` on a daemon with a relay and `404` on one without it or older. The app asks
+  for permission only after a `204`, so nobody is asked for notifications that cannot come.
+- With the permission, the app gets a token from Apple and sends `Register { device, token, environment }`.
+  `device` is the `device_id` of `POST /v1/pair`.
 - The daemon keeps them in `push.json` in its data folder, readable only by its owner, with the open
   gates it already told, so a restart does not repeat them. A revoked phone is removed. A token is removed only when Apple says it is dead: 410, or 400 with `BadDeviceToken` or
   `Unregistered`.

@@ -8,6 +8,9 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
 use mh_core::{BoxFuture, Ctx, Domain, DomainError, Hub, now_ms};
 use mh_i18n::{Lang, Text};
 use mh_protocol::push::Command;
@@ -137,6 +140,14 @@ impl Domain for Service {
             *self.watching.lock().expect("no code panics with it") = Some(watching);
             Ok(())
         })
+    }
+
+    fn routes(&self) -> Router {
+        let routes = Router::new();
+        if self.relay.is_none() {
+            return routes;
+        }
+        routes.route("/v1/push", get(|| async { StatusCode::NO_CONTENT }))
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
