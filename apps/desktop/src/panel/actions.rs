@@ -3,18 +3,15 @@ use mh_protocol::browser::{Command as BrowserCommand, Controller, Navigation};
 use mh_protocol::{AgentId, Command};
 use rune::Tx;
 
-use super::{Draft, browser, drawer, list, request};
+use super::{Draft, browser, drawer, list, request, texts};
 use crate::app::{AppState, Drawer};
 
 fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
-    s.notify(
-        if s.disconnected() {
-            "Sin conexión. Todavía no se ha enviado.".into()
-        } else {
-            done
-        },
-        tx,
-    );
+    if s.disconnected() {
+        s.notify(texts::OFFLINE.get(s.lang()), tx);
+    } else {
+        s.notify(done, tx);
+    }
 }
 
 pub fn toggle_menu(s: &mut AppState) {
@@ -57,8 +54,8 @@ pub fn approve(s: &mut AppState, agent: AgentId, gate: Option<String>, done: Str
 
 pub fn open_pr(s: &mut AppState, url: &str, number: u32, tx: &mut Tx) {
     let message = match tx.open_url(url) {
-        Ok(()) => format!("PR #{number} abierto en el navegador"),
-        Err(error) => format!("No se pudo abrir el PR #{number}: {error}"),
+        Ok(()) => texts::pr_opened(s.lang(), number),
+        Err(error) => texts::pr_not_opened(s.lang(), number, &error.to_string()),
     };
     s.notify(message, tx);
 }
@@ -91,7 +88,7 @@ pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
         note,
     }));
     close_drawer(s, tx);
-    announce(s, format!("Cambios enviados a {name}"), tx);
+    announce(s, texts::changes_sent(s.lang(), name), tx);
 }
 
 pub fn open_browser(s: &mut AppState, agent: AgentId, tx: &mut Tx) {

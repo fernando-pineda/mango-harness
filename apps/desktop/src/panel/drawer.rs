@@ -1,10 +1,11 @@
+use mh_i18n::{Text, Units, ago};
 use mh_protocol::agents::{Agent, Gate, Inspector, PullRequest, Shot, Status, VisualEvidence};
 use rune::{
     Color, Cx, El, ScrollSpec, Shadow, Span, SpanBox, SpanStyle, Tx, TxHandler, col, el, icon,
     rich, row, text,
 };
 
-use super::{actions, count, diff, images, list, request, time};
+use super::{actions, diff, images, list, request, texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::{TOPBAR_H, Tokens};
@@ -43,7 +44,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
     let drawer = col()
         .key("drawer")
         .role("dialog")
-        .label(format!("Inspector de {}", agent.name))
+        .label(texts::inspector(t.lang, &agent.name))
         .pin(None, Some(0.0), Some(0.0), Some(0.0))
         .w(WIDTH)
         .max_w_full()
@@ -116,8 +117,15 @@ fn head(t: &Tokens, agent: &Agent) -> El {
                 .child(list::folder(t, &agent.folder, 10.0)),
         )
         .child(
-            ui::icon_button(t, CLOSE_KEY, "Cerrar inspector", &icons::CLOSE, 18.0, 30.0)
-                .on_press(actions::close_drawer),
+            ui::icon_button(
+                t,
+                CLOSE_KEY,
+                texts::CLOSE_INSPECTOR.get(t.lang),
+                &icons::CLOSE,
+                18.0,
+                30.0,
+            )
+            .on_press(actions::close_drawer),
         )
 }
 
@@ -140,28 +148,30 @@ fn foot(t: &Tokens, note: String, actions: impl IntoIterator<Item = El>) -> El {
         .child(row().gap(8.0).children(actions))
 }
 
-fn foot_button(key: &str, label: &str, kind: ButtonKind) -> Button {
-    Button::new(key, label).kind(kind).size(ButtonSize::Small)
+fn foot_button(t: &Tokens, key: &str, label: Text, kind: ButtonKind) -> Button {
+    Button::new(key, label.get(t.lang))
+        .kind(kind)
+        .size(ButtonSize::Small)
 }
 
 fn close_button(t: &Tokens) -> El {
-    foot_button("drawer-dismiss", "Cerrar", ButtonKind::Secondary)
+    foot_button(t, "drawer-dismiss", texts::CLOSE, ButtonKind::Secondary)
         .build(t)
         .on_press(actions::close_drawer)
 }
 
-fn request_button(t: &Tokens, agent: &Agent, label: &str) -> El {
+fn request_button(t: &Tokens, agent: &Agent) -> El {
     let (id, gate) = (agent.id.clone(), agent.gate_id());
-    foot_button(REQUEST_KEY, label, ButtonKind::Secondary)
+    foot_button(t, REQUEST_KEY, texts::REQUEST, ButtonKind::Secondary)
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             actions::request_changes(s, id.clone(), gate.clone(), tx);
         })
 }
 
-fn approve_button(t: &Tokens, agent: &Agent, label: &str, done: String) -> El {
+fn approve_button(t: &Tokens, agent: &Agent, label: Text, done: String) -> El {
     let (id, gate) = (agent.id.clone(), agent.gate_id());
-    foot_button("drawer-approve", label, ButtonKind::Primary)
+    foot_button(t, "drawer-approve", label, ButtonKind::Primary)
         .leading_icon(&icons::CHECK)
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -245,22 +255,6 @@ fn check_tone(t: &Tokens, passed: u32, total: u32) -> Color {
     }
 }
 
-fn ci_label(passed: u32, total: u32) -> String {
-    match total {
-        0 => "Sin checks".into(),
-        _ if passed == total => format!("CI en verde · {passed}/{total} checks"),
-        _ => format!("CI sin verde · {passed}/{total} checks"),
-    }
-}
-
-fn conflicts(pr: &PullRequest) -> String {
-    match pr.mergeable {
-        Some(true) => format!("Sin conflictos con {}", pr.base),
-        Some(false) => format!("Con conflictos con {}", pr.base),
-        None => String::new(),
-    }
-}
-
 fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El) {
     let meta = row()
         .mt(7.0)
@@ -288,7 +282,7 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
         )
         .child(list::separator(t, 11.5, 0.65))
         .child(
-            text(count(pr.files.len(), "archivo", "archivos"))
+            text(texts::files(t.lang, pr.files.len()))
                 .font(sans(11.5, 400.0, 18.0, 0.0))
                 .color(t.muted),
         );
@@ -301,7 +295,7 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
                 .child(
                     col()
                         .shrink()
-                        .child(eyebrow(t, "Pull request"))
+                        .child(eyebrow(t, texts::PULL_REQUEST.get(t.lang)))
                         .child(title(t, &pr.title)),
                 )
                 .child(diff::stat(t, pr.additions, pr.deletions, 12.0, 8.0).pt(13.0)),
@@ -316,22 +310,24 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
         .child(checks(
             t,
             check_tone(t, pr.checks_passed, pr.checks_total),
-            ci_label(pr.checks_passed, pr.checks_total),
-            conflicts(pr),
+            texts::ci(t.lang, pr.checks_passed, pr.checks_total),
+            pr.mergeable.map_or_else(String::new, |mergeable| {
+                texts::conflicts(t.lang, mergeable, &pr.base)
+            }),
             11.0,
             26.0,
         ));
     let (url, number) = (pr.url.clone(), pr.number);
-    let open = foot_button("drawer-open-pr", "Open PR", ButtonKind::Primary)
+    let open = foot_button(t, "drawer-open-pr", texts::OPEN_PR, ButtonKind::Primary)
         .trailing_icon(&icons::EXTERNAL)
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| actions::open_pr(s, &url, number, tx));
-    let updated = time::ago(pr.updated_at, now, time::SHORT);
+    let updated = ago(t.lang, Units::Short, pr.updated_at, now);
     (
         body,
         foot(
             t,
-            format!("rama actualizada {updated}"),
+            texts::branch_updated(t.lang, &updated),
             [close_button(t), open],
         ),
     )
@@ -349,7 +345,7 @@ fn visual_inspector(
         .gap(7.0)
         .h(15.0)
         .center_y()
-        .child(eyebrow(t, "Evidencia visual"))
+        .child(eyebrow(t, texts::EVIDENCE.get(t.lang)))
         .children(
             pr.map(|pr| {
                 [
@@ -363,13 +359,16 @@ fn visual_inspector(
             .flatten(),
         );
     let pair = [
-        evidence.before.as_ref().map(|shot| ("antes", t.red, shot)),
-        Some(("después", t.green, &evidence.after)),
+        evidence
+            .before
+            .as_ref()
+            .map(|shot| ("before", texts::BEFORE, t.red, shot)),
+        Some(("after", texts::AFTER, t.green, &evidence.after)),
     ];
     let wide = pair
         .iter()
         .flatten()
-        .any(|(_, _, shot)| shot.width > shot.height);
+        .any(|(.., shot)| shot.width > shot.height);
     let shots = if wide {
         col().gap(16.0)
     } else {
@@ -378,12 +377,13 @@ fn visual_inspector(
     let shots =
         shots
             .mt(if requesting { 3.0 } else { 11.0 })
-            .children(pair.into_iter().flatten().map(|(word, tone, shot)| {
-                if wide {
+            .children(pair.into_iter().flatten().map(|(key, word, tone, shot)| {
+                let column = if wide {
                     shot_column(t, word, tone, shot, wide_shot(t, s, shot)).w(WIDE_SHOT_W)
                 } else {
-                    shot_column(t, word, tone, shot, phone_shot(s, word, shot)).w(PHONE_W)
-                }
+                    shot_column(t, word, tone, shot, phone_shot(s, key, shot)).w(PHONE_W)
+                };
+                column.key(format!("shot-{key}"))
             }));
     let mut body = col()
         .child(head)
@@ -417,20 +417,17 @@ fn visual_inspector(
         );
     }
     let note = pr.map_or_else(String::new, |pr| {
-        let files = count(evidence.files_changed as usize, "archivo", "archivos");
+        let files = texts::files(t.lang, evidence.files_changed as usize);
         format!("PR #{} · {files}", pr.number)
     });
     let done = match pr {
-        Some(pr) => format!(
-            "PR #{} aprobado. {} puede continuar.",
-            pr.number, agent.name
-        ),
-        None => format!("Evidencia aprobada. {} puede continuar.", agent.name),
+        Some(pr) => texts::pr_approved(t.lang, pr.number, &agent.name),
+        None => texts::evidence_approved(t.lang, &agent.name),
     };
     let approve = if pr.is_some() {
-        "Approve PR"
+        texts::APPROVE_PR
     } else {
-        "Approve"
+        texts::APPROVE
     };
     (
         body,
@@ -438,7 +435,7 @@ fn visual_inspector(
             t,
             note,
             [
-                request_button(t, agent, "Pedir cambios"),
+                request_button(t, agent),
                 approve_button(t, agent, approve, done),
             ],
         ),
@@ -457,7 +454,7 @@ fn wide_shot(t: &Tokens, s: &AppState, shot: &Shot) -> El {
         .child(images::image(s, &shot.path, WIDE_SHOT_W, height).radius(10.0))
 }
 
-fn phone_shot(s: &AppState, word: &str, shot: &Shot) -> El {
+fn phone_shot(s: &AppState, key: &str, shot: &Shot) -> El {
     let height = SCREEN.0 * ratio(shot);
     let (drop, shade) = if s.dark() {
         (26.0, Color::BLACK.alpha(0.22))
@@ -474,7 +471,7 @@ fn phone_shot(s: &AppState, word: &str, shot: &Shot) -> El {
         .border_layout()
         .shadow(10.0, drop, shade)
         .child(
-            el().key(format!("shot-screen-{word}"))
+            el().key(format!("shot-screen-{key}"))
                 .size(SCREEN.0, height.min(SCREEN.1))
                 .clip_rounded(19.0)
                 .scroll(ScrollSpec::default())
@@ -482,9 +479,9 @@ fn phone_shot(s: &AppState, word: &str, shot: &Shot) -> El {
         )
 }
 
-fn shot_column(t: &Tokens, word: &str, tone: Color, shot: &Shot, frame: El) -> El {
+fn shot_column(t: &Tokens, word: Text, tone: Color, shot: &Shot, frame: El) -> El {
+    let word = word.get(t.lang);
     col()
-        .key(format!("shot-{word}"))
         .role("figure")
         .label(format!("{word}: {}", shot.caption))
         .child(
@@ -496,7 +493,7 @@ fn shot_column(t: &Tokens, word: &str, tone: Color, shot: &Shot, frame: El) -> E
                 .justify_between()
                 .child(
                     row().gap(6.0).center_y().child(ui::dot(tone, 6.0)).child(
-                        text(word.to_string())
+                        text(word)
                             .font(sans(12.0, 600.0, 17.4, -0.006))
                             .color(t.text),
                     ),
@@ -538,7 +535,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
                 .gap(5.0)
                 .center_y()
                 .child(icon(&icons::CLOCK, 14.0).color(t.muted).a11y_hidden())
-                .child(label("elapsed".into()))
+                .child(label(texts::ELAPSED.get(t.lang).into()))
                 .child(
                     text(time::elapsed(agent, now))
                         .font(mono(10.5, 500.0, 16.0, -0.025))
@@ -555,9 +552,9 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
         )
         .child(list::separator(t, 11.5, 1.0))
         .child(label(if migration {
-            count(gate.files.len(), "migración", "migraciones")
+            texts::migrations(t.lang, gate.files.len())
         } else {
-            count(gate.files.len(), "archivo", "archivos")
+            texts::files(t.lang, gate.files.len())
         }));
     let facts = gate.facts.iter().map(|fact| {
         row()
@@ -586,25 +583,25 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
                 .children(gate.files.iter().map(|f| diff::file(t, f, s.dark()))),
         )
         .children(cut.then(|| {
-            text("Diff recortado: hay líneas que no se muestran aquí.")
+            text(texts::CUT_DIFF.get(t.lang))
                 .font(sans(11.0, 600.0, 16.0, 0.0))
                 .color(t.amber)
                 .mt(11.0)
         }))
         .child(row().mt(11.0).gaps(6.0, 16.0).flex_wrap().children(facts));
     let done = if migration {
-        format!("Migración aprobada. {} aplicará el gate.", agent.name)
+        texts::migration_approved(t.lang, &agent.name)
     } else {
-        format!("Gate aprobado. {} puede continuar.", agent.name)
+        texts::gate_approved(t.lang, &agent.name)
     };
     (
         body,
         foot(
             t,
-            "El gate se abre al aprobar".into(),
+            texts::GATE_NOTE.get(t.lang).into(),
             [
-                request_button(t, agent, "Request changes"),
-                approve_button(t, agent, "Approve", done),
+                request_button(t, agent),
+                approve_button(t, agent, texts::APPROVE, done),
             ],
         ),
     )
@@ -626,10 +623,10 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
                 .color(t.text_2),
         );
     let facts = [
-        ("Estado", status),
-        ("Tiempo", value(time::elapsed(agent, now))),
-        ("Proveedor", value(agent.provider.clone())),
-        ("Carpeta", value(agent.folder.clone())),
+        (texts::STATUS, status),
+        (texts::TIME, value(time::elapsed(agent, now))),
+        (texts::PROVIDER, value(agent.provider.clone())),
+        (texts::FOLDER, value(agent.folder.clone())),
     ];
     let count = facts.len();
     let facts = facts.into_iter().enumerate().map(|(i, (term, detail))| {
@@ -640,7 +637,11 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
             .center_y()
             .justify_between()
             .border_sides([1.0, 0.0, bottom, 0.0], t.line_soft)
-            .child(text(term).font(sans(11.5, 400.0, 16.7, 0.0)).color(t.muted))
+            .child(
+                text(term.get(t.lang))
+                    .font(sans(11.5, 400.0, 16.7, 0.0))
+                    .color(t.muted),
+            )
             .child(detail)
     });
     let body = col()
@@ -657,26 +658,10 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
         .child(col().mt(18.0).children(facts));
     (
         body,
-        foot(
-            t,
-            "El detalle vive aquí, fuera de la conversación".into(),
-            [close_button(t)],
-        ),
+        foot(t, texts::TASK_NOTE.get(t.lang).into(), [close_button(t)]),
     )
 }
 
 fn status_dot(t: &Tokens, status: Status) -> El {
     ui::dot(list::status_color(t, status), 5.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ci_label;
-
-    #[test]
-    fn ci_is_green_only_when_every_check_passed() {
-        assert_eq!(ci_label(9, 9), "CI en verde · 9/9 checks");
-        assert_eq!(ci_label(3, 4), "CI sin verde · 3/4 checks");
-        assert_eq!(ci_label(0, 0), "Sin checks");
-    }
 }

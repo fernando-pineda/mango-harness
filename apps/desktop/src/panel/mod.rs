@@ -7,6 +7,7 @@ mod filter;
 mod images;
 mod list;
 mod request;
+mod texts;
 mod time;
 mod tree;
 
@@ -18,6 +19,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use mh_i18n::Lang;
 use mh_protocol::agents::Command as AgentCommand;
 use mh_protocol::{AgentId, Command};
 use rune::{Cx, El, TextEdit, el};
@@ -26,7 +28,6 @@ use crate::app::AppState;
 
 pub use demo::thumbnail;
 pub use images::{aspect, image};
-pub use time::{LONG, ago};
 
 #[derive(Default)]
 struct Draft {
@@ -82,7 +83,11 @@ pub fn restore(s: &mut AppState, rejected: &Command) {
     }
 }
 
-pub fn count(n: usize, one: &str, many: &str) -> String {
+pub fn count(lang: Lang, n: usize, en: [&str; 2], es: [&str; 2]) -> String {
+    let [one, many] = match lang {
+        Lang::En => en,
+        Lang::Es => es,
+    };
     format!("{n} {}", if n == 1 { one } else { many })
 }
 

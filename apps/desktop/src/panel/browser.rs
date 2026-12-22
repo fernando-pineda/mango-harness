@@ -2,7 +2,7 @@ use mh_protocol::agents::Agent;
 use mh_protocol::browser::{Controller, Navigation, Session};
 use rune::{Color, Cx, El, Icon, Shadow, Side, Tx, col, el, icon, row, spacer, text};
 
-use super::{actions, demo, images, list};
+use super::{actions, demo, images, list, texts};
 use crate::app::AppState;
 use crate::avatar;
 use crate::live;
@@ -14,7 +14,6 @@ pub const CONTROL_KEY: &str = "browser-control";
 const BAR_H: f32 = 56.0;
 const THUMB: (f32, f32) = (120.0, 60.0);
 const LABEL_AT: (f32, f32) = (938.0 / 1440.0, 678.0 / 844.0);
-const SHARED: &str = "Cookies y sesiones persistentes entre agentes";
 const INK: u32 = 0x171812;
 const CREAM: u32 = 0xf7f4ea;
 const LIVE: u32 = 0x62c57f;
@@ -28,8 +27,8 @@ pub fn thumbnail(t: &Tokens, s: &AppState, agent: &Agent, cx: &mut Cx<AppState>)
         .map(|path| images::image(s, &path, width, height));
     el().key(list::browser_key(&agent.id))
         .role("button")
-        .label(format!("Abrir el browser en vivo de {}", agent.name))
-        .help("Abrir en pantalla completa")
+        .label(texts::open_browser(t.lang, &agent.name))
+        .help(texts::FULL_SCREEN.get(t.lang))
         .size(THUMB.0, THUMB.1)
         .radius(10.0)
         .border(1.0, t.line_strong)
@@ -78,25 +77,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
         .filter(|session| demo::capture(&session.stream_path).is_some())
         .map(|session| images::image(s, &session.stream_path, width, height));
     let presence = match session {
-        None => pill(None, "El browser de este agente está cerrado".into(), 11.5).pin(
+        None => {
+            pill(None, texts::BROWSER_CLOSED.get(t.lang), 11.5).pin(None, None, None, Some(20.0))
+        }
+        Some(_) if owner => pill(Some(&icons::CHECK), texts::IN_CONTROL.get(t.lang), 11.5).pin(
             None,
             None,
             None,
             Some(20.0),
         ),
-        Some(_) if owner => pill(Some(&icons::CHECK), "Tú tienes el control".into(), 11.5).pin(
-            None,
-            None,
-            None,
-            Some(20.0),
-        ),
-        Some(_) => working(&agent.name).absolute(width * LABEL_AT.0, height * LABEL_AT.1),
+        Some(_) => working(texts::using_browser(t.lang, &agent.name))
+            .absolute(width * LABEL_AT.0, height * LABEL_AT.1),
     };
     Some(
         col()
             .key("browser-screen")
             .role("dialog")
-            .label("Browser en pantalla completa")
+            .label(texts::BROWSER.get(t.lang))
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(t.canvas)
             .hit()
@@ -120,23 +117,23 @@ fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El 
     let id = agent.id.clone();
     let traffic = [t.traffic_red, t.traffic_yellow, t.traffic_green].map(|c| ui::dot(c, 12.0));
     let nav = [
-        ("browser-back", "Atrás", &icons::BACK, Navigation::Back),
+        ("browser-back", texts::BACK, &icons::BACK, Navigation::Back),
         (
             "browser-forward",
-            "Adelante",
+            texts::FORWARD,
             &icons::CHEVRON_RIGHT,
             Navigation::Forward,
         ),
         (
             "browser-reload",
-            "Recargar",
+            texts::RELOAD,
             &icons::RELOAD,
             Navigation::Reload,
         ),
     ]
     .map(|(key, label, glyph, action)| {
         let id = agent.id.clone();
-        ui::icon_button(t, key, label, glyph, 18.0, 28.0)
+        ui::icon_button(t, key, label.get(t.lang), glyph, 18.0, 28.0)
             .radius(7.0)
             .opacity(if owner { 1.0 } else { 0.36 })
             .disabled(!owner)
@@ -145,10 +142,11 @@ fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El 
     let control = Button::new(
         CONTROL_KEY,
         if owner {
-            "Devolver control"
+            texts::GIVE_BACK
         } else {
-            "Take control"
-        },
+            texts::TAKE_CONTROL
+        }
+        .get(t.lang),
     )
     .kind(if owner {
         ButtonKind::Secondary
@@ -206,7 +204,7 @@ fn address(t: &Tokens, url: &str) -> El {
         .map(|(part, ink)| text(part.to_string()).font(style).color(ink));
     row()
         .key("browser-url")
-        .label(format!("Dirección {url}"))
+        .label(texts::address(t.lang, url))
         .w(600.0)
         .min_w(120.0)
         .shrink()
@@ -226,8 +224,8 @@ fn address(t: &Tokens, url: &str) -> El {
 fn shared_session(t: &Tokens) -> El {
     row()
         .key("browser-session")
-        .label("Sesión compartida")
-        .help(SHARED)
+        .label(texts::SHARED_SESSION.get(t.lang))
+        .help(texts::SHARED_SESSION_ABOUT.get(t.lang))
         .help_side(Side::Bottom)
         .focusable(true)
         .focus_ring(2.0, 2.0, t.blue)
@@ -240,7 +238,7 @@ fn shared_session(t: &Tokens) -> El {
         .hover_group()
         .child(icon(&icons::KEY, 14.0).color(t.muted).a11y_hidden())
         .child(
-            text("Sesión compartida")
+            text(texts::SHARED_SESSION.get(t.lang))
                 .font(sans(11.0, 500.0, 16.0, 0.0))
                 .color(t.text_2)
                 .group_color(t.text)
@@ -252,7 +250,7 @@ fn close(t: &Tokens) -> El {
     row()
         .key(CLOSE_KEY)
         .role("button")
-        .label("Cerrar browser (Esc)")
+        .label(texts::CLOSE_BROWSER.get(t.lang))
         .h(32.0)
         .pl(11.0)
         .pr(7.0)
@@ -268,7 +266,7 @@ fn close(t: &Tokens) -> El {
         .focus_ring(2.0, 2.0, t.blue)
         .on_press(actions::close_browser)
         .child(
-            text("Cerrar")
+            text(texts::CLOSE.get(t.lang))
                 .font(sans(12.0, 500.0, 17.4, 0.0))
                 .color(t.text_2)
                 .group_color(t.text)
@@ -293,7 +291,7 @@ fn capsule() -> El {
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.2))
 }
 
-fn working(name: &str) -> El {
+fn working(label: String) -> El {
     capsule()
         .key("browser-presence")
         .h(28.0)
@@ -308,13 +306,13 @@ fn working(name: &str) -> El {
             inset: false,
         }))
         .child(
-            text(format!("{name} está usando el browser"))
+            text(label)
                 .font(sans(11.0, 500.0, 16.0, -0.005))
                 .color(Color::srgb(CREAM)),
         )
 }
 
-fn pill(glyph: Option<&'static Icon>, label: String, size: f32) -> El {
+fn pill(glyph: Option<&'static Icon>, label: &'static str, size: f32) -> El {
     capsule()
         .key("browser-presence")
         .h(30.0)

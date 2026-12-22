@@ -2,7 +2,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{El, Image, ImageError, ImageId, SurfaceFit, el, text};
 
-use super::demo;
+use super::{demo, texts};
 use crate::app::AppState;
 use crate::ui::sans;
 
@@ -71,7 +71,7 @@ pub fn image(s: &AppState, path: &str, width: f32, height: f32) -> El {
     let frame = el().size(width, height);
     if image.error().is_some() {
         return frame.center().child(
-            text("Captura no disponible")
+            text(texts::NO_IMAGE.get(s.lang()))
                 .font(sans(10.0, 400.0, 14.0, 0.0))
                 .color(s.tokens().muted),
         );

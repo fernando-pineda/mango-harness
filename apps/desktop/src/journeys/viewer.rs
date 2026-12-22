@@ -1,12 +1,13 @@
+use mh_i18n::{Lang, Text, Units, ago};
 use mh_protocol::journeys::{Comment, Journey, Platform, Reply, Screen};
 use rune::{
     Color, Cursor, Cx, El, Icon, LineCap, ScrollSpec, Shape, TextEdit, Tx, auto_grow, canvas,
     canvas_with, col, el, icon, row, spacer, text, text_input,
 };
 
-use super::{actions, open_comments, platform, shot, status};
+use super::{actions, open_comments, shot, texts};
 use crate::app::AppState;
-use crate::panel::{self, count};
+use crate::panel;
 use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::{Button, ButtonKind, ButtonSize, icons, mono, sans};
 
@@ -106,7 +107,7 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
     let back = row()
         .key(BACK_KEY)
         .role("button")
-        .label("Volver a Journeys")
+        .label(texts::BACK.get(t.lang))
         .h(30.0)
         .pl(6.0)
         .pr(9.0)
@@ -126,16 +127,16 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text("Volver a Journeys")
+            text(texts::BACK.get(t.lang))
                 .font(sans(11.5, 500.0, 16.7, 0.0))
                 .color(t.text_2)
                 .group_color(t.text)
                 .a11y_hidden(),
         );
     let subtitle = [
-        platform(journey.platform).into(),
-        count(journey.screens.len(), "pantalla", "pantallas"),
-        status(t, journey.status).1.into(),
+        texts::platform(journey.platform).get(t.lang).into(),
+        texts::screens(t.lang, journey.screens.len()),
+        texts::status(journey.status).get(t.lang).into(),
     ]
     .join(" · ");
     let heading = col()
@@ -154,11 +155,23 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
                 .color(t.muted)
                 .truncate(),
         );
-    let themes = segment(t, "Tema del journey")
-        .child(theme_button(t, "Oscuro", &icons::MOON, true, dark))
-        .child(theme_button(t, "Claro", &icons::SUN, false, dark));
-    let zoom = segment(t, "Zoom del lienzo")
-        .child(zoom_button(t, "journey-zoom-out", "Alejar", "−", -1))
+    let themes = segment(t, texts::THEME)
+        .child(theme_button(
+            t,
+            ("dark", texts::DARK),
+            &icons::MOON,
+            true,
+            dark,
+        ))
+        .child(theme_button(
+            t,
+            ("light", texts::LIGHT),
+            &icons::SUN,
+            false,
+            dark,
+        ));
+    let zoom = segment(t, texts::ZOOM)
+        .child(zoom_button(t, "journey-zoom-out", texts::ZOOM_OUT, "−", -1))
         .child(
             row().h(24.0).min_w(38.0).center().child(
                 text(format!("{}%", s.journeys.zoom))
@@ -167,7 +180,7 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
                     .color(t.text_2),
             ),
         )
-        .child(zoom_button(t, "journey-zoom-in", "Acercar", "+", 1));
+        .child(zoom_button(t, "journey-zoom-in", texts::ZOOM_IN, "+", 1));
     row()
         .h(BAR_H)
         .px(20.0)
@@ -181,10 +194,10 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
         .child(row().gap(10.0).child(themes).child(zoom))
 }
 
-fn segment(t: &Tokens, label: &str) -> El {
+fn segment(t: &Tokens, label: Text) -> El {
     row()
         .role("group")
-        .label(label.to_string())
+        .label(label.get(t.lang))
         .h(30.0)
         .padding(3.0)
         .gap(2.0)
@@ -193,13 +206,20 @@ fn segment(t: &Tokens, label: &str) -> El {
         .fill(t.search_bg)
 }
 
-fn theme_button(t: &Tokens, label: &str, glyph: &'static Icon, dark: bool, current: bool) -> El {
+fn theme_button(
+    t: &Tokens,
+    (key, label): (&str, Text),
+    glyph: &'static Icon,
+    dark: bool,
+    current: bool,
+) -> El {
+    let label = label.get(t.lang);
     let active = dark == current;
     let ink = if active { t.text } else { t.muted };
     let button = row()
-        .key(format!("journey-theme-{}", label.to_lowercase()))
+        .key(format!("journey-theme-{key}"))
         .role("button")
-        .label(label.to_string())
+        .label(label)
         .checked(active)
         .h(24.0)
         .px(9.0)
@@ -218,7 +238,7 @@ fn theme_button(t: &Tokens, label: &str, glyph: &'static Icon, dark: bool, curre
                 .a11y_hidden(),
         )
         .child(
-            text(label.to_string())
+            text(label)
                 .font(sans(11.0, 500.0, 16.0, 0.0))
                 .color(ink)
                 .group_color(t.text)
@@ -233,10 +253,10 @@ fn theme_button(t: &Tokens, label: &str, glyph: &'static Icon, dark: bool, curre
     }
 }
 
-fn zoom_button(t: &Tokens, key: &str, label: &str, sign: &str, steps: i32) -> El {
+fn zoom_button(t: &Tokens, key: &str, label: Text, sign: &str, steps: i32) -> El {
     el().key(key.to_string())
         .role("button")
-        .label(label.to_string())
+        .label(label.get(t.lang))
         .size(24.0, 24.0)
         .center()
         .radius(6.0)
@@ -390,7 +410,7 @@ fn pin(
     let tail = Shape::new().fill(vec![[0.0, 0.0], [8.0, 0.0], [4.0, 6.0]], t.blue);
     el().key(format!("journey-pin-{}", comment.id))
         .role("button")
-        .label(format!("Comentario en {}: {}", screen.title, comment.body))
+        .label(texts::pin(t.lang, &screen.title, &comment.body))
         .absolute(
             comment.pin_x * inner.0 - 11.0,
             comment.pin_y * inner.1 - 11.0,
@@ -423,12 +443,7 @@ fn pin(
 }
 
 fn comments(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
-    let open = open_comments(journey);
-    let badge = if open == 0 {
-        "Sin abiertos".into()
-    } else {
-        count(open, "abierto", "abiertos")
-    };
+    let badge = texts::open(t.lang, open_comments(journey));
     let head = row()
         .px(2.0)
         .pb(12.0)
@@ -440,7 +455,7 @@ fn comments(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
                 .shrink()
                 .gap(2.0)
                 .child(
-                    text("Comentarios")
+                    text(texts::COMMENTS.get(t.lang))
                         .font(sans(13.0, 600.0, 18.0, -0.006))
                         .color(t.text),
                 )
@@ -466,12 +481,8 @@ fn comments(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
         );
     let list = if journey.comments.is_empty() {
         col().pt(26.0).px(12.0).items_center().children(
-            [
-                "Sin comentarios abiertos.",
-                "Cuando el owner deje un comentario en una pantalla, aparecerá aquí.",
-            ]
-            .map(|line| {
-                text(line)
+            [texts::NO_COMMENTS, texts::NO_COMMENTS_ABOUT].map(|line| {
+                text(line.get(t.lang))
                     .font(sans(11.5, 400.0, 18.4, 0.0))
                     .color(t.muted)
                     .align(rune::Align::Center)
@@ -489,7 +500,7 @@ fn comments(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
     col()
         .key("journey-comments")
         .role("complementary")
-        .label("Comentarios del journey")
+        .label(texts::COMMENTS_LABEL.get(t.lang))
         .w(COMMENTS_W)
         .h_full()
         .pt(18.0)
@@ -503,24 +514,24 @@ fn comments(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
         .child(list)
 }
 
-fn role(by_agent: bool) -> &'static str {
-    if by_agent { "Agente" } else { "Owner" }
+fn role(lang: Lang, by_agent: bool) -> &'static str {
+    if by_agent { texts::AGENT } else { texts::OWNER }.get(lang)
 }
 
-fn signer(author: &str, by_agent: bool) -> &str {
+fn signer(lang: Lang, author: &str, by_agent: bool) -> &str {
     if author.is_empty() {
-        role(by_agent)
+        role(lang, by_agent)
     } else {
         author
     }
 }
 
-fn byline(author: &str, by_agent: bool, at: i64, now: i64) -> String {
-    let when = panel::ago(at, now, panel::LONG);
+fn byline(lang: Lang, author: &str, by_agent: bool, at: i64, now: i64) -> String {
+    let when = ago(lang, Units::Long, at, now);
     if author.is_empty() {
         when
     } else {
-        format!("{} · {when}", role(by_agent))
+        format!("{} · {when}", role(lang, by_agent))
     }
 }
 
@@ -531,8 +542,8 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
         .screens
         .iter()
         .find(|screen| screen.id == comment.screen)
-        .map_or("journey", |screen| &screen.title);
-    let signer = signer(&comment.author, comment.by_agent);
+        .map(|screen| screen.title.as_str());
+    let signer = signer(t.lang, &comment.author, comment.by_agent);
     let initial: String = signer.chars().take(1).collect();
     let top = row()
         .gap(8.0)
@@ -559,15 +570,21 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
                         .truncate(),
                 )
                 .child(
-                    text(byline(&comment.author, comment.by_agent, comment.at, now))
-                        .font(sans(10.0, 400.0, 14.0, 0.0))
-                        .color(t.muted)
-                        .truncate(),
+                    text(byline(
+                        t.lang,
+                        &comment.author,
+                        comment.by_agent,
+                        comment.at,
+                        now,
+                    ))
+                    .font(sans(10.0, 400.0, 14.0, 0.0))
+                    .color(t.muted)
+                    .truncate(),
                 ),
         )
         .child(spacer())
         .child(
-            text(format!("En {target}"))
+            text(texts::on_screen(t.lang, target))
                 .font(mono(9.0, 400.0, 13.0, -0.02))
                 .color(t.muted)
                 .max_w(120.0)
@@ -577,7 +594,7 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
     let mut article = col()
         .key(comment_key(&comment.id))
         .role("article")
-        .label(format!("Comentario de {signer}"))
+        .label(texts::comment_by(t.lang, signer))
         .gap(9.0)
         .py(12.0)
         .pr(2.0)
@@ -611,8 +628,8 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
 }
 
 fn reply(t: &Tokens, reply: &Reply, now: i64) -> El {
-    let signer = signer(&reply.author, reply.by_agent);
-    let byline = byline(&reply.author, reply.by_agent, reply.at, now);
+    let signer = signer(t.lang, &reply.author, reply.by_agent);
+    let byline = byline(t.lang, &reply.author, reply.by_agent, reply.at, now);
     let line =
         |content: String, weight, ink| text(content).font(sans(10.5, weight, 15.2, 0.0)).color(ink);
     col()
@@ -632,8 +649,8 @@ fn reply(t: &Tokens, reply: &Reply, now: i64) -> El {
         )
 }
 
-fn small_button(t: &Tokens, key: impl Into<String>, label: &str, kind: ButtonKind) -> El {
-    Button::new(key, label)
+fn small_button(t: &Tokens, key: impl Into<String>, label: Text, kind: ButtonKind) -> El {
+    Button::new(key, label.get(t.lang))
         .kind(kind)
         .size(ButtonSize::Xs)
         .build(t)
@@ -645,13 +662,13 @@ fn composer(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment) -> E
         (journey.id.clone(), comment.id.clone()),
         (journey.id.clone(), comment.id.clone()),
     );
-    let signer = signer(&comment.author, comment.by_agent);
+    let signer = signer(t.lang, &comment.author, comment.by_agent);
     let empty = TextEdit::default();
     let draft = s.journeys.drafts.get(&comment.id).unwrap_or(&empty);
     let input = text_input(draft, sans(11.5, 400.0, 17.25, 0.0))
         .key(REPLY_KEY)
-        .label(format!("Respuesta para {signer}"))
-        .placeholder(format!("Escribe una respuesta para {signer}..."), t.muted)
+        .label(texts::reply_to(t.lang, signer))
+        .placeholder(texts::write_reply(t.lang, signer), t.muted)
         .color(t.text)
         .caret_color(t.blue)
         .selection_color(t.blue.alpha(0.28))
@@ -674,11 +691,16 @@ fn composer(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment) -> E
             .gap(6.0)
             .justify_end()
             .child(
-                small_button(t, "journey-reply-cancel", "Cancelar", ButtonKind::Secondary)
-                    .on_press(actions::cancel_reply),
+                small_button(
+                    t,
+                    "journey-reply-cancel",
+                    texts::CANCEL,
+                    ButtonKind::Secondary,
+                )
+                .on_press(actions::cancel_reply),
             )
             .child(
-                small_button(t, "journey-reply-send", "Enviar", ButtonKind::Primary).on_press(
+                small_button(t, "journey-reply-send", texts::SEND, ButtonKind::Primary).on_press(
                     move |s: &mut AppState, tx: &mut Tx| {
                         actions::send_reply(s, sending.0.clone(), sending.1.clone(), tx);
                     },
@@ -693,7 +715,7 @@ fn comment_actions(t: &Tokens, journey: &Journey, comment: &Comment, replying: b
         .pt(1.0)
         .gap(6.0)
         .center_y();
-    let settle = |label: &str| {
+    let settle = |label: Text| {
         let (journey, id, resolved) = (journey.id.clone(), comment.id.clone(), !comment.resolved);
         small_button(
             t,
@@ -711,7 +733,7 @@ fn comment_actions(t: &Tokens, journey: &Journey, comment: &Comment, replying: b
             .center_y()
             .child(icon(&icons::CHECK, 14.0).color(t.green).a11y_hidden())
             .child(
-                text("Resuelto")
+                text(texts::RESOLVED.get(t.lang))
                     .font(sans(10.5, 400.0, 15.2, 0.0))
                     .color(t.green),
             );
@@ -719,14 +741,14 @@ fn comment_actions(t: &Tokens, journey: &Journey, comment: &Comment, replying: b
             .child(spacer())
             .child(status)
             .child(spacer())
-            .child(settle("Reopen"));
+            .child(settle(texts::REOPEN));
     }
     let answering = comment.id.clone();
     let answer = (!replying).then(|| {
         small_button(
             t,
             reply_button_key(&comment.id),
-            "Responder",
+            texts::REPLY,
             ButtonKind::Secondary,
         )
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -735,5 +757,5 @@ fn comment_actions(t: &Tokens, journey: &Journey, comment: &Comment, replying: b
     });
     line.children(answer)
         .child(spacer())
-        .child(settle("Resolver"))
+        .child(settle(texts::RESOLVE))
 }
