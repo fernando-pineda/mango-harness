@@ -6,7 +6,8 @@ use axum::extract::{Path as UrlPath, State as Shared};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use mh_core::Sender;
+use mh_core::{Sender, under_home};
+use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
     AGENT_SHAPES, Agent, AgentAvatar, Command, Event, Gate, Inspector, PullRequest, Shot, ShotFile,
@@ -20,7 +21,6 @@ use crate::chief::Voice;
 use crate::context::{Speaker, agent_system, collapse, truncate};
 use crate::conversation::{Conversation, Input, Need, Turn};
 use crate::error::{ProviderError, Refusal, failed};
-use crate::host::expand_home;
 use crate::session::{End, Step, SubagentState};
 use crate::texts;
 use crate::thread::write_atomic;
@@ -28,6 +28,7 @@ use crate::{CHIEF, Runtime, git, lock, names, now_ms, random, routing, unique};
 
 const OUTPUT_CHARS: usize = 28;
 const NOTE_CHARS: usize = 600;
+const ANSWER_CHARS: usize = 20_000;
 const TITLE_CHARS: usize = 80;
 
 #[derive(Default)]
@@ -49,6 +50,16 @@ struct Note {
     #[serde(default)]
     speaker: Speaker,
     text: String,
+    #[serde(default)]
+    decides: bool,
+    #[serde(skip)]
+    taken: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    Waiting,
+    Settled,
 }
 
 impl Note {
@@ -57,6 +68,8 @@ impl Note {
             id: unique("n"),
             speaker: sender.into(),
             text,
+            decides: false,
+            taken: false,
         }
     }
 }
@@ -65,6 +78,7 @@ impl Note {
 #[serde(default)]
 struct Papers {
     pending: Vec<Note>,
+    settled: Vec<String>,
     repo: PathBuf,
     model: String,
     worktree: Option<PathBuf>,
@@ -76,6 +90,33 @@ struct Papers {
     checks_pending: bool,
     said: String,
     note: String,
+}
+
+impl Papers {
+    fn add(&mut self, note: Note) {
+        let same = |old: &Note| old.id == note.id;
+        let later = |old: &Note| !old.taken && !old.decides;
+        if let Some(waiting) = self.pending.iter_mut().find(|old| same(old)) {
+            *waiting = note;
+            return;
+        }
+        let ahead = self.pending.iter().position(later);
+        let end = self.pending.len();
+        let at = ahead.filter(|_| note.decides).unwrap_or(end);
+        self.pending.insert(at, note);
+    }
+
+    fn deliverable(&mut self) -> &mut [Note] {
+        match self.gate {
+            Some(_) => &mut [],
+            None => &mut self.pending,
+        }
+    }
+
+    fn settle(&mut self, over: impl Fn(&Note) -> bool) {
+        let over = self.pending.extract_if(.., |note| over(note));
+        self.settled.extend(over.map(|note| note.id));
+    }
 }
 
 struct Desk {
@@ -149,6 +190,13 @@ fn same_gate(papers: &Papers, seen: Option<&str>) -> Result<(), Refusal> {
         open if open == seen => Ok(()),
         Some(_) => Err(Refusal::OlderGate),
         None => Err(Refusal::ClosedGate),
+    }
+}
+
+fn whole(answer: &str, lang: Lang) -> String {
+    match answer.char_indices().nth(ANSWER_CHARS) {
+        Some((end, _)) => format!("{}...\n\n{}", &answer[..end], texts::CUT_ANSWER.get(lang)),
+        None => answer.to_owned(),
     }
 }
 
@@ -275,7 +323,8 @@ impl Runtime {
             }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
-                self.decide(&handle, &sender, gate.as_deref(), |subject| {
+                self.decide(&handle, &sender, gate.as_deref(), true, |subject| {
+                    let subject = subject.ok_or(Refusal::NothingToReview)?;
                     Ok(format!("Approved: {subject}. You can continue."))
                 })
             }
@@ -284,7 +333,7 @@ impl Runtime {
                     return Err(Refusal::EmptyNote);
                 }
                 let handle = self.handle(&agent)?;
-                self.decide(&handle, &sender, gate.as_deref(), |_| Ok(note))
+                self.decide(&handle, &sender, gate.as_deref(), false, |_| Ok(note))
             }
             Command::RequestChangesAudio {
                 agent,
@@ -297,7 +346,7 @@ impl Runtime {
                 let epoch = *handle.stop.borrow();
                 self.reviewed(&lock(&handle.desk), &sender, gate.as_deref())?;
                 let note = self.listen(voice).await?;
-                self.decide(&handle, &sender, gate.as_deref(), |_| {
+                self.decide(&handle, &sender, gate.as_deref(), false, |_| {
                     let stopped = *handle.stop.borrow() != epoch;
                     (!stopped).then_some(note).ok_or(Refusal::AgentStopped)
                 })
@@ -309,7 +358,7 @@ impl Runtime {
                 if matches!(desk.agent.status, Status::Done | Status::Failed) {
                     return Err(Refusal::Ended);
                 }
-                desk.papers.pending.clear();
+                desk.papers.settle(|_| true);
                 let note = texts::STOPPED.get(self.host.ctx.hub.lang());
                 self.settle(&mut desk, Status::Failed, note);
                 Ok(())
@@ -382,7 +431,10 @@ impl Runtime {
                     checks_passed: 0,
                     checks_total: 0,
                 };
-                self.update(&handle.desk, |desk| desk.papers.visual = Some(visual));
+                self.update(&handle.desk, |desk| {
+                    desk.papers.visual = Some(visual);
+                    desk.agent.approved = false;
+                });
                 Ok(())
             }
         }
@@ -412,7 +464,7 @@ impl Runtime {
         let model = self.host.default_model(&provider);
         let id = self.deploy(
             Papers {
-                repo: expand_home(&project.path),
+                repo: under_home(&project.path),
                 model: model.clone(),
                 pending: vec![task.clone()],
                 ..Papers::default()
@@ -479,7 +531,7 @@ impl Runtime {
     ) -> Handle {
         let id = desk.agent.id.clone();
         let heard = |note: &Note| conversation.thread.lines.iter().any(|l| l.id == note.id);
-        desk.papers.pending.retain(|note| !heard(note));
+        desk.papers.settle(heard);
         let handle = Handle {
             wake: Arc::default(),
             stop: Arc::new(watch::Sender::new(0)),
@@ -528,12 +580,15 @@ impl Runtime {
         desk: &Desk,
         sender: &Sender,
         seen: Option<&str>,
-    ) -> Result<String, Refusal> {
+    ) -> Result<Option<String>, Refusal> {
         if desk.dismissed {
             return Err(Refusal::NoAgent);
         }
         same_gate(&desk.papers, seen)?;
-        let subject = under_review(&desk.papers).ok_or(Refusal::NothingToReview)?;
+        let subject = under_review(&desk.papers);
+        if subject.is_none() && working(&desk.agent) {
+            return Err(Refusal::NothingToReview);
+        }
         let asked = match &desk.papers.gate {
             Some(gate) => Some(gate.requested_at),
             None => desk.agent.finished_at,
@@ -549,22 +604,64 @@ impl Runtime {
         handle: &Handle,
         sender: &Sender,
         seen: Option<&str>,
-        note: impl FnOnce(&str) -> Result<String, Refusal>,
+        approves: bool,
+        note: impl FnOnce(Option<String>) -> Result<String, Refusal>,
     ) -> Result<(), Refusal> {
         let mut desk = lock(&handle.desk);
-        let note = note(&self.reviewed(&desk, sender, seen)?)?;
+        let note = note(self.reviewed(&desk, sender, seen)?)?;
+        self.hand_over(handle, &mut desk, Note::new(sender, note), approves)
+    }
+
+    pub fn tell(self: &Arc<Self>, agent: &str, id: &str, text: &str) -> Result<Told, Refusal> {
+        if text.trim().is_empty() {
+            return Err(Refusal::EmptyNote);
+        }
+        let handle = self.handle(agent)?;
+        let mut desk = lock(&handle.desk);
+        if desk.dismissed {
+            return Err(Refusal::NoAgent);
+        }
+        let taken = |note: &Note| note.taken && note.id == id;
+        if desk.papers.settled.iter().any(|old| old == id) || desk.papers.pending.iter().any(taken)
+        {
+            return Ok(Told::Settled);
+        }
+        if desk.papers.gate.is_some() {
+            return Err(Refusal::OpenGate);
+        }
+        let note = Note {
+            id: id.to_owned(),
+            ..Note::new(&Sender::Owner, text.to_owned())
+        };
+        self.hand_over(&handle, &mut desk, note, false)?;
+        Ok(Told::Waiting)
+    }
+
+    fn hand_over(
+        &self,
+        handle: &Handle,
+        desk: &mut Desk,
+        note: Note,
+        approves: bool,
+    ) -> Result<(), Refusal> {
         let before = (desk.agent.clone(), desk.papers.clone());
-        desk.papers.pending.push(Note::new(sender, note));
-        desk.papers.gate = None;
+        let decides = desk.papers.gate.take().is_some();
+        desk.papers.add(Note { decides, ..note });
+        if !decides || !approves {
+            desk.agent.approved = approves;
+        }
+        if desk.agent.status == Status::Failed {
+            desk.papers.note.clear();
+        }
         desk.papers.said.clear();
         desk.agent.status = Status::Running;
         desk.agent.finished_at = None;
         desk.agent.progress = None;
-        if let Err(error) = self.store(&mut desk) {
+        if let Err(error) = self.store(desk) {
             (desk.agent, desk.papers) = before;
             return Err(error);
         }
-        self.publish(&mut desk);
+        self.publish(desk);
         handle.wake.notify_one();
         Ok(())
     }
@@ -573,9 +670,9 @@ impl Runtime {
         if status == Status::Failed {
             desk.papers.gate = None;
             desk.papers.said = note.to_owned();
-        }
-        if !note.is_empty() {
             desk.papers.note = truncate(note.trim(), NOTE_CHARS);
+        } else if !note.is_empty() {
+            self.hear_answer(desk, note);
         }
         if desk.papers.gate.is_some() {
             desk.agent.status = Status::Gate;
@@ -586,6 +683,11 @@ impl Runtime {
             desk.agent.status = Status::Running;
         }
         self.show(desk);
+    }
+
+    fn hear_answer(&self, desk: &mut Desk, text: &str) {
+        desk.papers.note = truncate(text.trim(), NOTE_CHARS);
+        desk.agent.answer = whole(text.trim(), self.host.ctx.hub.lang());
     }
 
     fn dismiss(self: &Arc<Self>, live: &mut HashMap<AgentId, Handle>, agent: &Agent) {
@@ -649,7 +751,10 @@ impl Runtime {
         let files = git::committed(&worktree, &base, env).await?;
         let pr = PullRequest { files, ..pr };
         if (papers.pr.as_ref(), papers.checks_pending) != (Some(&pr), pending) {
+            let same = |old: &PullRequest| (old.number, &old.files) == (pr.number, &pr.files);
+            let same = papers.pr.as_ref().is_some_and(same);
             self.update(desk, |desk| {
+                desk.agent.approved &= same;
                 desk.papers.pr = Some(pr);
                 desk.papers.checks_pending = pending;
             });
@@ -724,7 +829,8 @@ struct Worker {
 impl Worker {
     async fn work(mut self, resumed: bool) {
         let checks_every = self.runtime.host.options.checks_every;
-        let mut cut = resumed && self.conversation.interrupted();
+        let gated = lock(&self.desk).papers.gate.is_some();
+        let mut cut = resumed && !gated && self.conversation.interrupted();
         if resumed && !cut {
             self.look_for_pr().await;
             let mut desk = lock(&self.desk);
@@ -760,7 +866,8 @@ impl Worker {
         }
         let stopped = self.stop.has_changed().unwrap_or(false);
         self.stop.borrow_and_update();
-        if stopped && self.conversation.at_work() {
+        let ended = desk.agent.status == Status::Failed;
+        if stopped && (ended || self.conversation.at_work()) {
             self.conversation.halt();
             self.runtime
                 .release(&mut self.children, &desk, Status::Failed);
@@ -771,22 +878,28 @@ impl Worker {
             }
             return Some(Next::Turn(Some(Input::Continue)));
         }
-        if desk.papers.pending.len() > 1 {
+        let waiting = desk.papers.deliverable();
+        if waiting.len() > 1 {
             self.wake.notify_one();
         }
-        Some(match desk.papers.pending.first().cloned() {
-            Some(Note { id, speaker, text }) => Next::Turn(Some(Input::Say { id, speaker, text })),
-            None if self.conversation.at_work() => {
-                if desk.agent.status == Status::Done {
-                    desk.agent.status = Status::Running;
-                    desk.agent.finished_at = None;
-                    self.runtime.show(&mut desk);
-                }
-                Next::Turn(None)
+        if let Some(note) = waiting.first_mut() {
+            note.taken = true;
+            return Some(Next::Turn(Some(Input::Say {
+                id: note.id.clone(),
+                speaker: note.speaker,
+                text: note.text.clone(),
+            })));
+        }
+        if self.conversation.at_work() {
+            if desk.agent.status == Status::Done {
+                desk.agent.status = Status::Running;
+                desk.agent.finished_at = None;
+                self.runtime.show(&mut desk);
             }
-            None => Next::Rest {
-                checks: desk.papers.checks_pending,
-            },
+            return Some(Next::Turn(None));
+        }
+        Some(Next::Rest {
+            checks: desk.papers.checks_pending,
         })
     }
 
@@ -866,7 +979,7 @@ impl Worker {
             None => self.run(None).await,
             Some(input) => match self.prepare().await {
                 Ok(need) => self.run(Some((need, input))).await,
-                Err(error) => Err(error),
+                Err(error) => self.conversation.keep(input).and(Err(error)),
             },
         };
         let ended = |end| matches!(&result, Ok(turn) if turn.end == end);
@@ -880,9 +993,7 @@ impl Worker {
             self.look_for_pr().await;
         }
         let mut desk = lock(&self.desk);
-        desk.papers
-            .pending
-            .retain(|note| Some(&note.id) != heard.as_ref());
+        desk.papers.settle(|note| Some(&note.id) == heard.as_ref());
         if self.stop.has_changed().unwrap_or(true) {
             return;
         }
@@ -927,9 +1038,9 @@ impl Worker {
                 runtime.follow(&desk, children, id, title, state);
             }
             Step::Background(true) => runtime.advance(&desk, Status::Running, None),
-            Step::Said(text) if !text.is_empty() => runtime.update(&desk, |desk| {
-                desk.papers.note = truncate(text.trim(), NOTE_CHARS);
-            }),
+            Step::Said(text) if !text.is_empty() => {
+                runtime.update(&desk, |desk| runtime.hear_answer(desk, text));
+            }
             Step::Quota(status) => runtime.observe_quota(&provider, status),
             _ => {}
         };
@@ -1174,6 +1285,15 @@ mod tests {
             "Borré saludo.txt."
         );
         assert_eq!(output(&agent(Status::Running, None), &papers), "");
+    }
+
+    #[test]
+    fn a_very_long_answer_says_that_it_was_cut() {
+        let fits = "ñ".repeat(ANSWER_CHARS);
+        assert_eq!(whole(&fits, Lang::En), fits);
+        let cut = whole(&format!("{fits}ñ"), Lang::Es);
+        let notice = cut.strip_prefix(&fits).unwrap();
+        assert!(notice.starts_with("...\n\n_Esta respuesta se cortó"));
     }
 
     #[test]

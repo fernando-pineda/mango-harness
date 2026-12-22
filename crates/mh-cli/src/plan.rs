@@ -106,6 +106,7 @@ pub fn plan(
                 done,
             )
         }
+        Verb::Answer { agent } => Plan::Print(answer(named(state, &agent)?)),
         Verb::Stop { agent } => send(Command::Stop { agent }, "Agent stopped."),
         Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agent off the panel."),
     })
@@ -153,13 +154,9 @@ fn attach(agent: String, evidence: EvidenceArgs) -> anyhow::Result<Command> {
     })))
 }
 
-fn decided<'a>(
-    state: &'a WorkspaceState,
-    wanted: &str,
-    gate: Option<&str>,
-) -> anyhow::Result<&'a Agent> {
+fn named<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Agent> {
     let agents = &state.agents.agents;
-    let agent = agents
+    agents
         .iter()
         .find(|agent| agent.id == wanted)
         .or_else(|| {
@@ -167,7 +164,22 @@ fn decided<'a>(
                 .iter()
                 .find(|agent| agent.name.to_lowercase() == wanted.to_lowercase())
         })
-        .with_context(|| format!("there is no agent {wanted}"))?;
+        .with_context(|| format!("there is no agent {wanted}"))
+}
+
+fn answer(agent: &Agent) -> String {
+    match agent.answer.as_str() {
+        "" => format!("{} has not answered yet.", agent.name),
+        answer => answer.to_owned(),
+    }
+}
+
+fn decided<'a>(
+    state: &'a WorkspaceState,
+    wanted: &str,
+    gate: Option<&str>,
+) -> anyhow::Result<&'a Agent> {
+    let agent = named(state, wanted)?;
     if let (Some(Inspector::Gate(open)), None) = (&agent.inspector, gate) {
         bail!(
             "{} has \"{}\" open. If that is the one the owner decided on, repeat with --gate {}",
@@ -468,6 +480,21 @@ mod tests {
             assert!(refused.contains("only the owner"), "{refused}");
             assert!(run(Some("chief"), args).is_ok() && run(None, args).is_ok());
         }
+    }
+
+    #[test]
+    fn an_answer_is_read_whole() {
+        let mut state = state();
+        let read = |state: &WorkspaceState| {
+            let cli = Cli::try_parse_from(["mh", "answer", "nori"]).unwrap();
+            plan(cli.verb, state, Some("chief"), 0).unwrap()
+        };
+        let none = "Nori has not answered yet.".to_owned();
+        assert_eq!(read(&state), Plan::Print(none));
+        let whole = "| a | b |\n".repeat(200);
+        state.agents.agents[0].answer.clone_from(&whole);
+        assert_eq!(read(&state), Plan::Print(whole));
+        assert!(run(None, &["answer", "nobody"]).is_err());
     }
 
     #[test]
