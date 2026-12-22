@@ -11,9 +11,9 @@ cargo run -p mh-daemon -- --config my.toml
 RUST_LOG=mh_daemon=debug cargo run -p mh-daemon
 ```
 
-SIGTERM or Ctrl-C stops it: it waits up to 10 seconds for the commands in flight, calls
-`Domain::stop` on every service (stop your child processes there, 10 seconds at most) and writes a
-snapshot.
+SIGTERM or Ctrl-C stops it: it waits up to 10 seconds for the commands in flight, except a voice note
+for an agent, which it ends. Then it calls `Domain::stop` on every service (stop your child processes
+there, 10 seconds at most) and writes a snapshot.
 
 ## Config
 
@@ -106,7 +106,8 @@ JSON text frames, `ClientMsg` one way and `ServerMsg` the other.
 4. `Event { seq }` follows in order. `seq` always grows, but it is not contiguous: it jumps when
    the daemon restarts. Never treat a jump as a missing event.
 5. `Command { id, command }` gets one `Reply { id, error }`, sent after the events it caused.
-   Commands of one domain run in order per connection. A slow domain does not hold back another.
+   Commands of one domain run in order per connection. A slow domain does not hold back another, and
+   neither does a voice note for an agent, which takes as long as its transcription.
 
 A command runs once per `(client_id, id)`. If the link drops before the `Reply`, connect again with
 the same `client_id` and send the same command with the same `id`: the daemon answers with the

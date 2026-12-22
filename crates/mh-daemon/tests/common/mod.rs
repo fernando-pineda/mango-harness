@@ -173,6 +173,17 @@ pub fn project_ids(state: &WorkspaceState) -> Vec<&str> {
     projects.iter().map(|p| p.id.as_str()).collect()
 }
 
+pub async fn until(what: &str, done: impl Fn() -> bool) {
+    let waiting = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, waiting)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
 pub struct Device {
     pub client: Client,
     confirmed: Vec<Event>,

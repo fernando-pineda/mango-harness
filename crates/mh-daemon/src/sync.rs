@@ -12,8 +12,8 @@ use axum::response::Response;
 use mh_core::{DomainError, Hub, Presence, Sender};
 use mh_i18n::Text;
 use mh_protocol::envelope::{ClientKind, MAX_MESSAGE_BYTES};
-use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
-use mh_store::{Claim, Follower, StoreError, Update};
+use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, agents};
+use mh_store::{Claim, Follower, INTERRUPTED, StoreError, Update};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, timeout};
@@ -245,7 +245,7 @@ struct Lanes {
     caller: Caller,
     client_id: Arc<str>,
     replies: mpsc::UnboundedSender<Reply>,
-    open: HashMap<Discriminant<Command>, mpsc::UnboundedSender<Request>>,
+    open: HashMap<(Discriminant<Command>, bool), mpsc::UnboundedSender<Request>>,
 }
 
 impl Lanes {
@@ -267,7 +267,7 @@ impl Lanes {
     fn push(&mut self, request: Request) {
         let lane = self
             .open
-            .entry(discriminant(&request.command))
+            .entry((discriminant(&request.command), request.is_heard()))
             .or_insert_with(|| {
                 let (tx, rx) = mpsc::unbounded_channel();
                 self.app.tasks.spawn(run_lane(
@@ -330,12 +330,21 @@ async fn run_once(
             Claim::Settled(outcome) => return Ok(outcome),
         }
     }
+    let is_heard = request.is_heard();
     let (handler, from) = (app.clone(), sender.clone());
-    let handled = tokio::spawn(async move { request.run(&handler, from).await }).await;
+    let mut handled = tokio::spawn(async move { request.run(&handler, from).await });
+    let handled = tokio::select! {
+        handled = &mut handled => handled,
+        () = app.stop.cancelled(), if is_heard => {
+            handled.abort();
+            handled.await
+        }
+    };
     let say = |text: Text| text.get(app.lang(&sender)).into();
     let outcome = match handled {
         Ok(Ok(())) => app.store.failure().map(|_| say(texts::NOT_SAVED)),
         Ok(Err(error)) => Some(error.to_string()),
+        Err(stopped) if stopped.is_cancelled() => Some(say(INTERRUPTED)),
         Err(panic) => {
             tracing::error!(%panic, "a command handler panicked");
             Some(say(texts::INTERNAL))
@@ -353,6 +362,13 @@ struct Request {
 }
 
 impl Request {
+    fn is_heard(&self) -> bool {
+        matches!(
+            self.command,
+            Command::Agents(agents::Command::RequestChangesAudio { .. })
+        )
+    }
+
     async fn run(self, app: &App, sender: Sender) -> Result<(), DomainError> {
         let Some(sent) = self.sent_settings else {
             return app.domains.handle(sender, self.command).await;

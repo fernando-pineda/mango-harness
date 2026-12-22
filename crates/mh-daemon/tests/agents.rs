@@ -1,5 +1,7 @@
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{ClientMsg, Command, Event, ServerMsg, agents, journeys, learning, settings};
@@ -184,4 +186,57 @@ async fn an_agent_is_not_someone_using_the_app() {
     assert!(!presence[0].active);
     drop(hub);
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_note_still_being_heard_holds_back_neither_a_stop_nor_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let hub = daemon.hub();
+    let mut known = mh_fixtures::demo().agents.agents.into_iter();
+    let asks = known.find(|agent| agent.gate_id().is_some()).unwrap();
+    let (agent, gate) = (asks.id.clone(), asks.gate_id());
+    let Some(agents::Inspector::Gate(open)) = &asks.inspector else {
+        unreachable!()
+    };
+    let papers = dir.path().join("data/sessions").join(&agent);
+    std::fs::create_dir_all(&papers).unwrap();
+    let open = serde_json::json!({ "gate": open }).to_string();
+    std::fs::write(papers.join("agent.json"), open).unwrap();
+    hub.emit(Event::Agents(agents::Event::AgentUpserted(Box::new(asks))));
+    let heard = dir.path().join("heard");
+    let launches = || std::fs::read(&heard).map_or(0, |lines| lines.len());
+    let listener = settings::ProviderConfig {
+        id: "anthropic".into(),
+        enabled: true,
+        command: format!("/bin/sh -c 'echo >> {}; exec sleep 600'", heard.display()),
+        default_model: String::new(),
+    };
+    hub.emit(Event::Settings(settings::Event::Provider(listener)));
+    until("the daemon checks the provider", || launches() == 1).await;
+
+    let mut phone = Wire::hello(daemon.endpoint(), None).await;
+    phone.snapshot().await;
+    let note = agents::Command::RequestChangesAudio {
+        agent: agent.clone(),
+        gate,
+        mime: "audio/wav".into(),
+        data_b64: String::new(),
+    };
+    phone.command(1, Command::Agents(note)).await;
+    until("the note is being heard", || launches() == 2).await;
+    let stop = agents::Command::Stop { agent };
+    phone.command(2, Command::Agents(stop)).await;
+    assert_eq!(answer(&mut phone, 2).await, None);
+
+    drop(hub);
+    let stopped = tokio::spawn(daemon.stop());
+    let interrupted = refusal(&mut phone, 1).await;
+    assert!(
+        interrupted.starts_with("the daemon stopped"),
+        "{interrupted}"
+    );
+    let stopped = tokio::time::timeout(Duration::from_secs(5), stopped).await;
+    stopped.expect("the daemon stops in time").unwrap().unwrap();
+    boot(dir.path()).await.stop().await.unwrap();
 }
