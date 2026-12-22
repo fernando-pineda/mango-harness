@@ -1,5 +1,6 @@
 import Foundation
 import HarnessProtocol
+import HarnessTesting
 import Testing
 
 @testable import HarnessSync
