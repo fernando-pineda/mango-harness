@@ -93,10 +93,13 @@ pub fn used(lang: Lang, percent: u8) -> String {
     }
 }
 
-pub fn window(lang: Lang, length: &str) -> String {
-    match lang {
-        Lang::En => format!("{length} window"),
-        Lang::Es => format!("Ventana {length}"),
+pub fn window(lang: Lang, id: &str) -> String {
+    match (id, lang) {
+        ("month", _) => Text::new("Monthly window", "Ventana mensual")
+            .get(lang)
+            .into(),
+        (length, Lang::En) => format!("{length} window"),
+        (length, Lang::Es) => format!("Ventana {length}"),
     }
 }
 
@@ -153,5 +156,12 @@ mod tests {
         let line = |lang| [used(lang, 42), window(lang, "5h"), resets_in(lang, "2h")].join(" · ");
         assert_eq!(line(Lang::En), "42% used · 5h window · resets in 2h");
         assert_eq!(line(Lang::Es), "42% usado · Ventana 5h · reinicia en 2h");
+    }
+
+    #[test]
+    fn the_monthly_window_has_a_name_and_the_others_a_length() {
+        let both = |id| Lang::ALL.map(|lang| window(lang, id));
+        assert_eq!(both("month"), ["Monthly window", "Ventana mensual"]);
+        assert_eq!(both("5 h"), ["5 h window", "Ventana 5 h"]);
     }
 }

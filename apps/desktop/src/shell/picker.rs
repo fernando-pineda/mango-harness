@@ -1,17 +1,22 @@
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, text};
+use rune::{
+    Align, El, Key, KeyEvent, PointerEvent, ScrollSpec, Side, TextEdit, Tx, col, icon, row, text,
+};
 
 use super::composer::{COMPOSER, COMPOSER_BOX};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, FieldSize, icons, mono, sans};
+use crate::ui::{self, icons};
 
 const OPENERS: [char; 5] = ['(', '[', '{', '"', '\''];
+const PICKER: &str = "picker";
+const SEARCH: &str = "picker-search";
+const LIST: &str = "picker-list";
+const LIST_H: f32 = 204.0;
 
 #[derive(Default)]
 pub struct Picker {
     query: String,
-    pub search: TextEdit,
     pub index: usize,
 }
 
@@ -70,7 +75,7 @@ pub fn items(s: &AppState) -> Vec<String> {
     let Some(picker) = &s.shell.picker else {
         return Vec::new();
     };
-    let search = picker.search.text.trim().to_lowercase();
+    let search = s.shell.picker_search.text.trim().to_lowercase();
     let mut found = suggestions(s, &picker.query);
     found.retain(|f| f.to_lowercase().contains(&search));
     found
@@ -89,16 +94,23 @@ pub fn refresh(s: &mut AppState) {
     s.shell.picker = match (query, s.shell.picker.take()) {
         (None, _) => None,
         (Some(query), Some(picker)) if picker.query == query => Some(picker),
-        (Some(query), _) => Some(Picker {
-            query,
-            ..Picker::default()
-        }),
+        (Some(query), _) => {
+            s.shell.picker_search = TextEdit::default();
+            Some(Picker { query, index: 0 })
+        }
     };
 }
 
 pub fn follow_caret(s: &mut AppState) {
     if s.shell.picker.is_some() {
         refresh(s);
+    }
+}
+
+pub fn follow_focus(s: &mut AppState, _: bool, tx: &mut Tx) {
+    let is_inside = tx.focus_within(COMPOSER) || tx.focus_within(PICKER);
+    if tx.focused().is_some() && !is_inside {
+        s.shell.picker = None;
     }
 }
 
@@ -130,16 +142,43 @@ fn choose(s: &mut AppState, folder: &str, tx: &mut Tx) {
     });
 }
 
+fn row_key(folder: &str) -> String {
+    format!("pick-{folder}")
+}
+
+pub fn lit_row(s: &AppState) -> String {
+    let index = s.shell.picker.as_ref().map(|picker| picker.index);
+    let folder = index.and_then(|index| items(s).into_iter().nth(index));
+    folder.map(|folder| row_key(&folder)).unwrap_or_default()
+}
+
+fn light(picker: &mut Picker, found: &[String], index: usize, tx: &mut Tx) {
+    picker.index = index;
+    if let Some(folder) = found.get(index) {
+        tx.scroll_into_view(row_key(folder));
+    }
+}
+
+fn light_first(picker: &mut Picker, tx: &mut Tx) {
+    picker.index = 0;
+    tx.scroll_to_y(LIST, 0.0);
+}
+
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let found = items(s);
     let Some(picker) = &mut s.shell.picker else {
         return false;
     };
     let count = found.len().max(1);
-    picker.index = picker.index.min(count - 1);
+    let index = picker.index.min(count - 1);
+    picker.index = index;
     match ev.key {
-        Key::Down => picker.index = (picker.index + 1) % count,
-        Key::Up => picker.index = (picker.index + count - 1) % count,
+        Key::Down => light(picker, &found, (index + 1) % count, tx),
+        Key::Up => light(picker, &found, (index + count - 1) % count, tx),
+        Key::Escape if !s.shell.picker_search.text.is_empty() => {
+            s.shell.picker_search.replace_text_recorded("");
+            light_first(picker, tx);
+        }
         Key::Escape => {
             dismiss(s);
             tx.focus(COMPOSER, false);
@@ -150,67 +189,105 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         _ => {
-            picker.index = 0;
+            light_first(picker, tx);
             return false;
         }
     }
     true
 }
 
+fn search(s: &AppState, t: &Tokens) -> El {
+    let b = t.board;
+    let hint = texts::SEARCH_PROJECT.get(t.lang);
+    let input = ui::input(t, &s.shell.picker_search, ui::body_medium(), hint, "")
+        .key(SEARCH)
+        .placeholder(hint, b.text_tertiary)
+        .caret_color(b.accent_500)
+        .single_line()
+        .h(20.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .active_descendant(lit_row(s))
+        .on_edit(|s: &mut AppState| &mut s.shell.picker_search)
+        .on_key_preview(on_key);
+    row()
+        .role("textbox")
+        .pt(4.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .child(input)
+        .child(
+            icon(&icons::SEARCH, 16.0)
+                .color(b.foreground_icon_secondary)
+                .a11y_hidden(),
+        )
+}
+
 pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
+    let b = t.board;
     let found = items(s);
     let mut list = col()
-        .key("picker-list")
+        .key(LIST)
         .role("listbox")
         .label(texts::FOLDERS.get(t.lang))
-        .mt(6.0)
-        .gap(1.0)
-        .max_h(204.0)
+        .gap(2.0)
+        .max_h(LIST_H)
         .scroll(ScrollSpec::default());
     if found.is_empty() {
         list = list.child(
             text(texts::NO_MATCHES.get(t.lang))
-                .font(sans(11.5, 400.0, 32.0, 0.0))
-                .color(t.muted)
-                .px(9.0),
+                .font(ui::body_2_regular())
+                .color(b.text_tertiary)
+                .px(8.0)
+                .py(6.0),
         );
     }
     for (index, folder) in found.into_iter().enumerate() {
-        let active = index == picker.index;
         let chosen = folder.clone();
         list = list.child(
-            ui::menu_item(t, format!("pick-{folder}"), folder.clone(), active)
-                .child(icon(&icons::FOLDER, 14.0).color(if active { t.text_2 } else { t.muted }))
+            ui::menu_item(t, row_key(&folder), folder.clone(), index == picker.index)
+                .child(
+                    icon(&icons::FOLDER, 16.0)
+                        .color(b.foreground_icon_secondary)
+                        .a11y_hidden(),
+                )
                 .child(
                     text(folder)
-                        .font(mono(11.5, 400.0, 16.0, -0.015))
-                        .color(if active { t.text } else { t.text_2 })
-                        .group_color(t.text)
+                        .font(ui::body_medium())
+                        .color(b.text_primary)
+                        .shrink()
                         .truncate()
                         .a11y_hidden(),
                 )
+                .on_pointer_move_local(move |s: &mut AppState, _: PointerEvent, tx: &mut Tx| {
+                    match &mut s.shell.picker {
+                        Some(picker) if picker.index != index => picker.index = index,
+                        _ => tx.live_only(),
+                    }
+                })
                 .on_press(move |s: &mut AppState, tx: &mut Tx| choose(s, &chosen, tx)),
         );
     }
-    let search = ui::search_field(
-        t,
-        "picker-search",
-        &picker.search,
-        texts::SEARCH_PROJECT.get(t.lang),
-        FieldSize::Small,
-        |s: &mut AppState| &mut s.shell.picker.get_or_insert_default().search,
-    )
-    .on_key_preview(on_key);
-    let surface = ui::popover_surface(t, "picker", texts::ASSIGN_PROJECT.get(t.lang), 13.0)
+    let surface = ui::menu(t, PICKER, texts::ASSIGN_PROJECT.get(t.lang))
+        .role("dialog")
         .w(312.0)
-        .padding(7.0)
-        .child(search)
+        .on_focus_within_change(follow_focus)
+        .child(search(s, t))
         .child(list);
-    ui::dismissable(surface, COMPOSER_BOX, |s: &mut AppState, _| dismiss(s))
-        .focus_return(COMPOSER)
-        .pin(Some(0.0), None, None, None)
-        .bottom_frac(1.0)
-        .mb(8.0)
+    let surface = ui::attach(
+        surface,
+        COMPOSER_BOX,
+        Side::Top,
+        Align::Start,
+        ui::POPOVER_GAP,
+    );
+    ui::dismissable(
+        surface.preserve_focus_on_press(true),
+        COMPOSER_BOX,
+        |s: &mut AppState, _| dismiss(s),
+    )
+    .focus_return(COMPOSER)
 }
 
 #[cfg(test)]

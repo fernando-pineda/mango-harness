@@ -14,6 +14,8 @@ use super::chat::Editing;
 use super::{composer, recording, scenes, texts};
 use crate::app::{AppState, Drawer};
 
+mod popovers;
+
 const FRAME: f64 = 1.0 / 60.0;
 
 fn demo(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
@@ -432,7 +434,8 @@ fn the_more_menu_survives_crossing_another_message() {
     rt.click("msg-m5-more");
     hover(&mut rt, "msg-m3");
     assert!(shown(&rt, "msg-more") && !shown(&rt, "msg-m3-more"));
-    press(&mut rt, Key::Escape);
+    rt.click(composer::COMPOSER);
+    rt.frame(FRAME);
     assert!(rt.state.shell.more.is_none() && rt.state.shell.active_message.is_none());
 }
 

@@ -1,7 +1,7 @@
-use mh_i18n::{Units, ago};
+use mh_i18n::{Text, Units, ago};
 use mh_protocol::UnixMs;
 use mh_protocol::learning::{Category, Entry, EntryStatus, Store};
-use rune::{Cursor, El, Tx, col, row, text};
+use rune::{Align, Cursor, El, Side, Tx, col, row, text};
 
 use super::texts;
 use crate::app::AppState;
@@ -15,19 +15,26 @@ pub fn visible(s: &AppState) -> bool {
     s.shell.learning_open || !s.client.state().learning.active_tasks.is_empty()
 }
 
-fn toggle(s: &mut AppState, tx: &mut Tx) {
-    s.shell.learning_open = !s.shell.learning_open;
-    if s.shell.learning_open {
-        tx.focus_when_shown("learning-memorias", false);
+fn tab_key(store: Store) -> &'static str {
+    match store {
+        Store::Memorias => "learning-memorias",
+        Store::Wiki => "learning-wiki",
     }
 }
 
-pub fn indicator(s: &AppState, t: &Tokens) -> El {
+fn toggle(s: &mut AppState, tx: &mut Tx) {
+    s.shell.learning_open = !s.shell.learning_open;
+    if s.shell.learning_open {
+        tx.focus_when_shown(tab_key(s.shell.learning_tab), tx.by_keys());
+    }
+}
+
+pub fn indicator(s: &AppState, t: &Tokens, now: UnixMs) -> El {
     let state = s.client.state();
     let open = s.shell.learning_open;
     let tasks = state.learning.active_tasks.len();
     let model = state.learning.model.clone();
-    row()
+    let indicator = row()
         .key(INDICATOR)
         .role("button")
         .label(texts::open_learning(t.lang, tasks, &model))
@@ -72,37 +79,37 @@ pub fn indicator(s: &AppState, t: &Tokens) -> El {
                 .color(t.muted)
                 .a11y_hidden(),
         )
-        .on_press(toggle)
+        .on_press(toggle);
+    if open {
+        indicator.portal(ui::POPOVERS, popover(s, t, now))
+    } else {
+        indicator
+    }
 }
 
-pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
-    let tab = |store: Store, key: &str, label: &str| {
-        ui::tab(t, key, label, s.shell.learning_tab == store, 20.0, 11.0)
+fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
+    let b = t.board;
+    let tab = |store: Store, label: Text| {
+        let active = s.shell.learning_tab == store;
+        ui::tab(t, tab_key(store), label.get(t.lang), active, 24.0, 13.0)
             .on_press(move |s: &mut AppState| s.shell.learning_tab = store)
     };
     let head = row()
         .center_y()
         .gap(8.0)
-        .min_h(22.0)
-        .px(2.0)
         .child(
             text(texts::LEARNING.get(t.lang))
-                .font(sans(12.0, 600.0, 17.4, -0.004))
-                .color(t.text),
+                .font(ui::body_medium())
+                .color(b.text_primary),
         )
         .child(
             row()
                 .role("tablist")
                 .label(texts::MEMORIES_AND_WIKI.get(t.lang))
-                .ml(2.0)
-                .gap(1.0)
+                .focus_group()
                 .grow(1.0)
-                .child(tab(
-                    Store::Memorias,
-                    "learning-memorias",
-                    texts::MEMORIES.get(t.lang),
-                ))
-                .child(tab(Store::Wiki, "learning-wiki", texts::WIKI.get(t.lang))),
+                .child(tab(Store::Memorias, texts::MEMORIES))
+                .child(tab(Store::Wiki, texts::WIKI)),
         )
         .child(
             ui::close_button(
@@ -123,14 +130,12 @@ pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
         .filter(|e| e.store == s.shell.learning_tab)
         .collect();
     entries.sort_by_key(|e| std::cmp::Reverse(e.at));
-    let mut list = col();
+    let mut list = col().gap(8.0);
     if entries.is_empty() {
         list = list.child(
             text(texts::NOTHING_LEARNED.get(t.lang))
-                .font(sans(11.0, 400.0, 16.0, 0.0))
-                .color(t.muted)
-                .px(4.0)
-                .py(12.0),
+                .font(ui::body_2_regular())
+                .color(b.text_tertiary),
         );
     }
     for (index, entry) in entries.into_iter().take(VISIBLE_ENTRIES).enumerate() {
@@ -139,20 +144,12 @@ pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
         }
         list = list.child(item(s, t, entry, now));
     }
-    let surface = ui::floating(t, "learning-popover", texts::LEARNING.get(t.lang), 12.0)
-        .shadow(12.0, 32.0, t.shadow_soft)
-        .shadow(2.0, 6.0, t.shadow_contact)
+    let surface = ui::popover(t, "learning-popover", texts::LEARNING.get(t.lang))
         .w(404.0)
-        .max_w_full()
-        .pt(4.0)
-        .px(9.0)
-        .pb(5.0)
         .child(head)
         .child(list);
-    ui::dismissable(surface, INDICATOR, close)
-        .pin(Some(0.0), None, None, None)
-        .bottom_frac(1.0)
-        .mb(6.0)
+    let surface = ui::attach(surface, INDICATOR, Side::Top, Align::Start, ui::POPOVER_GAP);
+    ui::dismissable(super::keep_focus(surface).tab_index(-1), INDICATOR, close)
 }
 
 fn close(s: &mut AppState, _: &mut Tx) {
@@ -160,6 +157,7 @@ fn close(s: &mut AppState, _: &mut Tx) {
 }
 
 fn item(s: &AppState, t: &Tokens, entry: &Entry, now: UnixMs) -> El {
+    let b = t.board;
     let agents = &s.client.state().agents.agents;
     let when = match entry.status {
         EntryStatus::Saved => ago(t.lang, Units::Short, entry.at, now),
@@ -179,40 +177,38 @@ fn item(s: &AppState, t: &Tokens, entry: &Entry, now: UnixMs) -> El {
     };
     col()
         .key(format!("learning-{}", entry.id))
-        .gap(1.0)
-        .padding(2.0)
+        .gap(2.0)
         .child(
             row()
-                .h(12.0)
                 .center_y()
                 .gap(6.0)
                 .child(
                     text(entry.folder.clone())
-                        .font(mono(9.0, 400.0, 11.0, -0.02))
-                        .color(t.text_2),
+                        .font(ui::caption_1_medium())
+                        .color(b.text_secondary),
                 )
                 .child(
                     text("·")
-                        .font(sans(11.0, 400.0, 11.0, 0.0))
-                        .color(t.muted.alpha(0.65))
+                        .font(ui::caption_1_regular())
+                        .color(b.text_tertiary)
                         .a11y_hidden(),
                 )
                 .child(
                     text(texts::category(entry.category).get(t.lang))
-                        .font(sans(9.0, 600.0, 11.0, 0.0))
+                        .font(ui::caption_1_medium())
                         .color(kind)
                         .grow(1.0),
                 )
                 .child(
                     text(source)
-                        .font(sans(9.0, 400.0, 11.0, 0.0))
-                        .color(t.muted),
+                        .font(ui::caption_1_regular())
+                        .color(b.text_tertiary),
                 ),
         )
         .child(
             text(entry.text.clone())
-                .font(sans(11.0, 400.0, 14.0, 0.0))
-                .color(t.text)
+                .font(ui::body_2_regular())
+                .color(b.text_primary)
                 .truncate(),
         )
 }
