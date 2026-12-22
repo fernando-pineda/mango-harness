@@ -319,7 +319,7 @@ async fn a_voice_note_nobody_understands_leaves_the_gate_open() {
     let agent = gated(&world).await;
     let refused = world.agents(by_voice(&agent.id, agent.gate_id())).await;
     let refused = refused.unwrap_err().to_string();
-    assert!(refused.contains("transcribes audio"), "{refused}");
+    assert!(refused.contains("can hear a voice note"), "{refused}");
     assert_eq!(world.state().agents.agents[0].gate_id(), agent.gate_id());
     let broken = Command::RequestChangesAudio {
         agent: agent.id.clone(),

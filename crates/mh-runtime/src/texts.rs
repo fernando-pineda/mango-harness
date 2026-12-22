@@ -8,6 +8,7 @@ pub const CUT_ANSWER: Text = Text::new(
     "_This answer was cut here, at 20,000 characters._",
     "_Esta respuesta se cortó aquí, a los 20,000 caracteres._",
 );
+pub const COMPACTED: Text = Text::new("I compacted the conversation.", "Compacté la conversación.");
 pub const INTERRUPTED: Text = Text::new("Interrupted", "Interrumpido");
 pub const PROVIDER_FAILED: Text = Text::new(
     "the provider returned an error",
@@ -281,8 +282,8 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
             "la nota de voz tardó demasiado en transcribirse",
         ),
         (ProviderError::NoListener, _) => Text::new(
-            "no active provider transcribes audio",
-            "ningún proveedor activo transcribe audio",
+            "no provider that is on can hear a voice note; turn on Google in Settings, Providers, and sign in with its CLI",
+            "ningún proveedor activo puede escuchar una nota de voz; activa Google en Settings, Proveedores, e inicia sesión con su CLI",
         ),
     };
     fixed.get(lang).to_owned()

@@ -372,12 +372,15 @@ impl Fake {
                         }),
                     );
                 }
-                "compacted" => update(
-                    &session,
-                    json!({
-                        "sessionUpdate": "compaction_update", "compactionId": "c", "status": "completed",
-                    }),
-                ),
+                "compacted" => {
+                    spoke = true;
+                    update(
+                        &session,
+                        json!({
+                            "sessionUpdate": "compaction_update", "compactionId": "c", "status": "completed",
+                        }),
+                    );
+                }
                 "plan" => {
                     let numbers: Vec<usize> =
                         rest.split(' ').filter_map(|n| n.parse().ok()).collect();
@@ -618,6 +621,9 @@ fn main() {
             }
         }
     });
+    if home.join("broken").exists() {
+        std::process::exit(3);
+    }
     let env: Vec<_> = std::env::vars().collect();
     let started: Vec<_> = std::env::args().collect();
     refuse_the_owners_token(&home, &format!("{env:?} {started:?}"));
