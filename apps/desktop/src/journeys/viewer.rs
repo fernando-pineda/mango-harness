@@ -9,7 +9,9 @@ use super::{actions, open_comments, shot, texts};
 use crate::app::AppState;
 use crate::panel;
 use crate::theme::{TOPBAR_H, Tokens};
-use crate::ui::{Button, ButtonKind, ButtonSize, icons, mono, sans};
+use crate::ui::{
+    Button, ButtonKind, ButtonSize, caption_1_medium, icons, mono, sans, segment, segmented_control,
+};
 
 pub const BACK_KEY: &str = "journey-back";
 pub const REPLY_KEY: &str = "journey-reply";
@@ -155,32 +157,53 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
                 .color(t.muted)
                 .truncate(),
         );
-    let themes = segment(t, texts::THEME)
-        .child(theme_button(
+    let theme = |key: &str, label: Text, glyph, dark| {
+        segment(
             t,
-            ("dark", texts::DARK),
-            &icons::MOON,
-            true,
-            dark,
+            format!("journey-theme-{key}"),
+            label.get(t.lang),
+            glyph,
+            dark == canvas_is_dark(s),
+        )
+        .on_press(move |s: &mut AppState| s.journeys.dark = Some(dark))
+    };
+    let themes = segmented_control(
+        t,
+        "journey-theme",
+        texts::THEME.get(t.lang),
+        usize::from(!dark),
+        vec![
+            theme("dark", texts::DARK, &icons::MOON, true),
+            theme("light", texts::LIGHT, &icons::SUN, false),
+        ],
+    );
+    let zoom = row()
+        .role("group")
+        .label(texts::ZOOM.get(t.lang))
+        .gap(4.0)
+        .center_y()
+        .child(zoom_button(
+            t,
+            "journey-zoom-out",
+            texts::ZOOM_OUT,
+            &icons::MINUS,
+            -1,
         ))
-        .child(theme_button(
-            t,
-            ("light", texts::LIGHT),
-            &icons::SUN,
-            false,
-            dark,
-        ));
-    let zoom = segment(t, texts::ZOOM)
-        .child(zoom_button(t, "journey-zoom-out", texts::ZOOM_OUT, "−", -1))
         .child(
-            row().h(24.0).min_w(38.0).center().child(
+            row().min_w(44.0).justify_center().child(
                 text(format!("{}%", s.journeys.zoom))
                     .key("journey-zoom")
-                    .font(mono(10.0, 400.0, 14.5, -0.02))
-                    .color(t.text_2),
+                    .font(caption_1_medium())
+                    .color(t.board.text_secondary),
             ),
         )
-        .child(zoom_button(t, "journey-zoom-in", texts::ZOOM_IN, "+", 1));
+        .child(zoom_button(
+            t,
+            "journey-zoom-in",
+            texts::ZOOM_IN,
+            &icons::PLUS,
+            1,
+        ));
     row()
         .h(BAR_H)
         .px(20.0)
@@ -194,85 +217,12 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
         .child(row().gap(10.0).child(themes).child(zoom))
 }
 
-fn segment(t: &Tokens, label: Text) -> El {
-    row()
-        .role("group")
-        .label(label.get(t.lang))
-        .h(30.0)
-        .padding(3.0)
-        .gap(2.0)
-        .center_y()
-        .radius(8.0)
-        .fill(t.search_bg)
-}
-
-fn theme_button(
-    t: &Tokens,
-    (key, label): (&str, Text),
-    glyph: &'static Icon,
-    dark: bool,
-    current: bool,
-) -> El {
-    let label = label.get(t.lang);
-    let active = dark == current;
-    let ink = if active { t.text } else { t.muted };
-    let button = row()
-        .key(format!("journey-theme-{key}"))
-        .role("button")
-        .label(label)
-        .checked(active)
-        .h(24.0)
-        .px(9.0)
-        .gap(5.0)
-        .center_y()
-        .radius(6.0)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, t.blue)
-        .on_press(move |s: &mut AppState| s.journeys.dark = Some(dark))
-        .child(
-            icon(glyph, 14.0)
-                .color(ink)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .child(
-            text(label)
-                .font(sans(11.0, 500.0, 16.0, 0.0))
-                .color(ink)
-                .group_color(t.text)
-                .a11y_hidden(),
-        );
-    if active {
-        button
-            .fill(t.canvas)
-            .shadow(1.0, 2.0, Color::BLACK.alpha(0.12))
-    } else {
-        button
-    }
-}
-
-fn zoom_button(t: &Tokens, key: &str, label: Text, sign: &str, steps: i32) -> El {
-    el().key(key.to_string())
-        .role("button")
-        .label(label.get(t.lang))
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .hover(t.hover)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, t.blue)
+fn zoom_button(t: &Tokens, key: &str, label: Text, glyph: &'static Icon, steps: i32) -> El {
+    Button::icon_only(key, label.get(t.lang), glyph)
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
+        .build(t)
         .on_press(move |s: &mut AppState| actions::zoom(s, steps))
-        .child(
-            text(sign.to_string())
-                .font(sans(14.0, 400.0, 14.0, 0.0))
-                .color(t.muted)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
 }
 
 fn board(t: &Tokens, s: &AppState, journey: &Journey, stage: &Stage, size: (f32, f32)) -> El {

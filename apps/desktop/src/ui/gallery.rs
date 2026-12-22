@@ -1,3 +1,5 @@
+mod overlays;
+
 use std::collections::BTreeMap;
 
 use rune::{El, TextEdit, col, el, row, text};
@@ -25,6 +27,7 @@ const SIZES: [(&str, ButtonSize); 3] = [
 pub enum Page {
     Buttons,
     Fields,
+    Overlays,
 }
 
 #[derive(Default)]
@@ -47,6 +50,10 @@ pub fn fields_scene(s: &mut AppState) {
     s.gallery.edits.insert("token-input", message);
 }
 
+pub fn overlays_scene(s: &mut AppState) {
+    s.gallery.page = Some(Page::Overlays);
+}
+
 pub fn view(s: &AppState, t: &Tokens, page: Page) -> El {
     let sheet = row()
         .w_full()
@@ -58,6 +65,7 @@ pub fn view(s: &AppState, t: &Tokens, page: Page) -> El {
     match page {
         Page::Buttons => buttons_page(t, sheet),
         Page::Fields => fields_page(s, t, sheet),
+        Page::Overlays => sheet.children(overlays::sections(t)),
     }
 }
 

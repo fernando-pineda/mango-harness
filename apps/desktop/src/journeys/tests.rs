@@ -1,7 +1,7 @@
 use mh_client::Failure;
 use mh_protocol::journeys::{Command as JourneyCommand, Event as JourneyEvent};
 use mh_protocol::{Command, Event};
-use rune::Color;
+use rune::{Color, Key};
 
 use super::{list, scenes, viewer};
 use crate::app::{self, JourneysView};
@@ -63,6 +63,9 @@ fn an_empty_list_stays_quiet_until_the_workspace_arrives() {
         scenes::journeys_list(s);
     });
     assert!(!ui.labels().contains("No journeys yet"));
+    assert!(ui.shows("journeys-loading"));
+    ui.update(|s| s.startup_notice = Some("Connecting".into()));
+    assert!(!ui.shows("journeys-loading"));
     ui.update(|s| s.ready = true);
     assert!(ui.labels().contains("No journeys yet"));
 }
@@ -196,6 +199,18 @@ fn the_canvas_theme_is_independent_of_the_app() {
     ui.click("journey-theme-light");
     assert_eq!(board(&ui), Color::srgb(0xf2f2f3));
     assert!(ui.state().dark());
+}
+
+#[test]
+fn arrows_and_space_choose_the_canvas_theme() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.0.update(|_, tx| tx.focus("journey-theme-dark", true));
+    ui.0.frame(1.0);
+    ui.press(Key::Right);
+    assert_eq!(ui.focused().as_deref(), Some("journey-theme-light"));
+    assert_eq!(ui.state().journeys.dark, None);
+    ui.press(Key::Text(" ".into()));
+    assert_eq!(ui.state().journeys.dark, Some(false));
 }
 
 #[test]

@@ -146,8 +146,43 @@ fn an_empty_panel_stays_quiet_until_the_workspace_arrives() {
         s.ready = false;
     });
     assert!(!ui.labels().contains("No agents deployed"));
+    assert!(ui.shows("agents-loading"));
+    ui.update(|s| s.startup_notice = Some("Connecting".into()));
+    assert!(!ui.shows("agents-loading"));
     ui.update(|s| s.ready = true);
     assert!(ui.labels().contains("No agents deployed"));
+}
+
+#[test]
+fn the_drawer_keeps_its_inset_on_every_side() {
+    let inset = crate::ui::DRAWER_INSET;
+    let ui = opened("brisa");
+    let rect = |key: &str| {
+        let mut every = ui.0.elements().into_iter();
+        every.find(|e| e.key.as_deref() == Some(key)).unwrap().rect
+    };
+    let [x, y, w, h] = rect("drawer-layer");
+    let [left, top, width, height] = rect("drawer");
+    assert!((left + width - (x + w - inset)).abs() < 0.01);
+    assert_eq!((top, height), (y + inset, h - 2.0 * inset));
+}
+
+#[test]
+fn subagents_of_subagents_step_in_under_their_parent() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| agent(&mut state.agents, "vera").parent = Some("duna".into()));
+    });
+    ui.click("agent-subs-milo");
+    let avatar = |id: &str| {
+        let row = list::row_key(id);
+        let elements = ui.0.elements();
+        let row = elements.iter().find(|e| e.key.as_deref() == Some(&row));
+        let inside = format!("{}/", row.unwrap().path);
+        let first = elements.iter().find(|e| e.path.starts_with(&inside));
+        first.unwrap().rect[0]
+    };
+    assert_eq!(avatar("vera") - avatar("duna"), 28.0);
+    assert_eq!(avatar("rolo"), avatar("duna"));
 }
 
 #[test]
@@ -201,7 +236,7 @@ fn open_pr_hands_the_url_to_the_system_browser() {
         ["https://github.com/aspire/aspire-api/pull/219"]
     );
     assert_eq!(
-        ui.state().toast.as_ref().map(|t| t.text.as_str()),
+        ui.state().toasts.last().map(|t| t.text.as_str()),
         Some("PR #219 opened in the browser")
     );
 }
@@ -219,7 +254,7 @@ fn approving_a_gate_sends_the_command_and_closes() {
     );
     assert_eq!(ui.state().nav.drawer, None);
     assert_eq!(
-        ui.state().toast.as_ref().map(|t| t.text.as_str()),
+        ui.state().toasts.last().map(|t| t.text.as_str()),
         Some("Migration approved. Nori will apply the gate.")
     );
 }
@@ -401,7 +436,7 @@ fn a_gate_without_files_is_not_called_a_migration() {
     assert!(ui.labels().contains("0 files"));
     ui.click("drawer-approve");
     assert_eq!(
-        ui.state().toast.as_ref().map(|t| t.text.as_str()),
+        ui.state().toasts.last().map(|t| t.text.as_str()),
         Some("Gate approved. Nori can continue.")
     );
 }

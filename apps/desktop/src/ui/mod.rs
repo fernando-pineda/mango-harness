@@ -3,22 +3,30 @@
 mod button;
 mod chip;
 mod composer;
+mod drawer;
 mod field;
 pub mod gallery;
 pub mod icons;
 mod menu;
 mod popover;
+mod segmented;
 mod select;
+mod skeleton;
+mod status_dot;
 mod surface;
 mod switch;
 mod tabs;
 mod text;
+mod toast;
+mod tree;
 mod usage;
 
 #[cfg(test)]
 mod button_tests;
 #[cfg(test)]
 mod field_tests;
+#[cfg(test)]
+mod overlay_tests;
 #[cfg(test)]
 mod tests;
 
@@ -28,15 +36,25 @@ pub use button::{
 };
 pub use chip::{ChipColor, chip, chip_button};
 pub use composer::{composer_add, composer_card, composer_mic, composer_send, with_tokens};
+use drawer::drawer_shape;
+pub use drawer::{DRAWER_FLOATS, DRAWER_INSET, drawer, drawer_backdrop};
 pub use field::{
     FieldSize, area_box, field_box, field_label, input, search_field, secret_field, text_area,
     text_field,
 };
-pub use menu::{menu_item, menu_label};
-pub use popover::{POPOVERS, dismissable, floating, popover_surface};
+pub use menu::{MenuItem, menu_divider, menu_item, menu_label};
+pub use popover::{
+    MENU_GAP, POPOVER_GAP, POPOVERS, attach, dismissable, floating, menu, popover, popover_surface,
+};
+pub use segmented::{segment, segmented_control};
 pub use select::Select;
-pub use surface::{dot, hairline, scrim, toast, tooltip_look, vline};
+pub use skeleton::{skeleton, skeleton_circle, skeleton_text};
+pub use status_dot::{DotTone, status_dot};
+pub use surface::{dot, hairline, scrim, tooltip_look, vline};
 pub use switch::switch;
 pub use tabs::tab;
 pub use text::*;
+use toast::toast_sample;
+pub use toast::{Toast, ToastStatus, Toasts};
+pub use tree::{Elbow, Guides, UNFOLD, tree_group, tree_guides, tree_row};
 pub use usage::{RingSize, usage_ring};

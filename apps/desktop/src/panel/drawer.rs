@@ -1,15 +1,16 @@
 use mh_i18n::{Text, Units, ago};
-use mh_protocol::agents::{Agent, Gate, Inspector, PullRequest, Shot, Status, VisualEvidence};
+use mh_protocol::agents::{Agent, Gate, Inspector, PullRequest, Shot, VisualEvidence};
 use rune::{
-    Color, Cx, El, ScrollSpec, Shadow, Span, SpanBox, SpanStyle, Tx, TxHandler, col, el, icon,
-    rich, row, text,
+    Color, Cx, El, ScrollSpec, Span, SpanBox, SpanStyle, Tx, col, el, icon, rich, row, text,
 };
 
 use super::{actions, diff, images, list, request, texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::{TOPBAR_H, Tokens};
-use crate::ui::{self, Button, ButtonKind, ButtonSize, icons, mono, sans};
+use crate::ui::{
+    self, Button, ButtonKind, ButtonSize, CloseSize, DotTone, body_medium, icons, mono, sans,
+};
 
 pub const CLOSE_KEY: &str = "drawer-close";
 pub const REQUEST_KEY: &str = "drawer-request-changes";
@@ -24,8 +25,16 @@ pub fn agent(s: &AppState) -> Option<&Agent> {
     s.client.state().agents.agents.iter().find(|a| &a.id == id)
 }
 
-pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
-    let agent = agent(s)?;
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let beside = list::width(s, cx);
+    let room = cx.window_width() - beside - 2.0 * ui::DRAWER_INSET;
+    let layer = el()
+        .key("drawer-layer")
+        .pin(Some(0.0), Some(TOPBAR_H), Some(beside), Some(0.0))
+        .clip_rounded(0.0);
+    let Some(agent) = agent(s) else {
+        return layer;
+    };
     let t = s.tokens();
     let requesting = matches!(s.nav.drawer, Some(Drawer::RequestChanges(_)));
     let now = time::ticking_now(s, cx, [agent]);
@@ -36,63 +45,33 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
         Some(Inspector::Task { note }) => task_inspector(&t, agent, note, now),
         None => task_inspector(&t, agent, "", now),
     };
-    let shade = if s.dark() {
-        Color::BLACK.alpha(0.3)
-    } else {
-        Color::srgb(0x141419).alpha(0.12)
-    };
-    let drawer = col()
-        .key("drawer")
-        .role("dialog")
-        .label(texts::inspector(t.lang, &agent.name))
-        .pin(None, Some(0.0), Some(0.0), Some(0.0))
-        .w(WIDTH)
-        .max_w_full()
-        .fill(t.drawer)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.line_strong)
-        .border_layout()
-        .box_shadow(Shadow {
-            x: -24.0,
-            y: 0.0,
-            blur: 64.0,
-            spread: 0.0,
-            color: shade,
-            inset: false,
-        })
-        .on_press(TxHandler::any(|tx| tx.live_only()))
-        .focusable(false)
-        .on_escape(actions::close_drawer)
-        .child(head(&t, agent))
-        .child(
-            col()
-                .key("drawer-body")
-                .grow(1.0)
-                .min_h(0.0)
-                .pt(14.0)
-                .px(28.0)
-                .pb(if requesting { 206.0 } else { 10.0 })
-                .scroll(ScrollSpec::default())
-                .child(body),
-        )
-        .child(foot)
-        .children(requesting.then(|| request::view(&t, s, agent)));
-    Some(
-        el().key("drawer-layer")
-            .pin(
-                Some(0.0),
-                Some(TOPBAR_H),
-                Some(list::width(s, cx)),
-                Some(0.0),
-            )
-            .clip_rounded(0.0)
-            .child(
-                ui::scrim("drawer-scrim", t.scrim)
-                    .on_press(actions::close_drawer)
-                    .focusable(false)
-                    .a11y_hidden(),
-            )
-            .child(drawer),
+    let drawer = ui::drawer(
+        &t,
+        "drawer",
+        texts::inspector(t.lang, &agent.name),
+        s.dark(),
     )
+    .w(WIDTH.min(room))
+    .on_escape(actions::close_drawer)
+    .child(head(&t, agent))
+    .child(
+        col()
+            .key("drawer-body")
+            .grow(1.0)
+            .min_h(0.0)
+            .pt(14.0)
+            .px(28.0)
+            .pb(if requesting { 206.0 } else { 10.0 })
+            .scroll(ScrollSpec::default())
+            .child(body),
+    )
+    .child(foot)
+    .children(requesting.then(|| request::view(&t, s, agent)));
+    let backdrop = ui::drawer_backdrop("drawer-scrim")
+        .on_press(actions::close_drawer)
+        .focusable(false)
+        .a11y_hidden();
+    layer.child(backdrop).child(drawer)
 }
 
 fn head(t: &Tokens, agent: &Agent) -> El {
@@ -111,19 +90,17 @@ fn head(t: &Tokens, agent: &Agent) -> El {
                 .child(avatar::agent(&agent.avatar, 32.0))
                 .child(
                     text(agent.name.clone())
-                        .font(sans(13.0, 600.0, 18.9, -0.006))
-                        .color(t.text),
+                        .font(body_medium())
+                        .color(t.board.text_primary),
                 )
                 .child(list::folder(t, &agent.folder, 10.0)),
         )
         .child(
-            ui::icon_button(
+            ui::close_button(
                 t,
                 CLOSE_KEY,
                 texts::CLOSE_INSPECTOR.get(t.lang),
-                &icons::CLOSE,
-                18.0,
-                30.0,
+                CloseSize::Sm,
             )
             .on_press(actions::close_drawer),
         )
@@ -362,8 +339,8 @@ fn visual_inspector(
         evidence
             .before
             .as_ref()
-            .map(|shot| ("before", texts::BEFORE, t.red, shot)),
-        Some(("after", texts::AFTER, t.green, &evidence.after)),
+            .map(|shot| ("before", texts::BEFORE, DotTone::Red, shot)),
+        Some(("after", texts::AFTER, DotTone::Green, &evidence.after)),
     ];
     let wide = pair
         .iter()
@@ -479,7 +456,7 @@ fn phone_shot(s: &AppState, key: &str, shot: &Shot) -> El {
         )
 }
 
-fn shot_column(t: &Tokens, word: Text, tone: Color, shot: &Shot, frame: El) -> El {
+fn shot_column(t: &Tokens, word: Text, tone: DotTone, shot: &Shot, frame: El) -> El {
     let word = word.get(t.lang);
     col()
         .role("figure")
@@ -492,16 +469,20 @@ fn shot_column(t: &Tokens, word: Text, tone: Color, shot: &Shot, frame: El) -> E
                 .center_y()
                 .justify_between()
                 .child(
-                    row().gap(6.0).center_y().child(ui::dot(tone, 6.0)).child(
-                        text(word)
-                            .font(sans(12.0, 600.0, 17.4, -0.006))
-                            .color(t.text),
-                    ),
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(ui::status_dot(t, tone))
+                        .child(
+                            text(word)
+                                .font(sans(12.0, 600.0, 17.4, -0.006))
+                                .color(t.text),
+                        ),
                 )
                 .child(
                     text(shot.label.clone())
                         .font(mono(9.5, 400.0, 14.0, -0.02))
-                        .color(tone)
+                        .color(tone.color(t))
                         .shrink()
                         .truncate(),
                 ),
@@ -561,7 +542,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
             .gap(6.0)
             .center_y()
             .child(if fact.warn {
-                ui::dot(t.amber, 5.0)
+                ui::status_dot(t, DotTone::Yellow)
             } else {
                 icon(&icons::CHECK, 14.0).color(t.muted).a11y_hidden()
             })
@@ -616,7 +597,7 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
     let status = row()
         .gap(6.0)
         .center_y()
-        .child(status_dot(t, agent.status))
+        .child(ui::status_dot(t, list::status_tone(agent.status)))
         .child(
             text(list::status_line(agent))
                 .font(sans(11.5, 400.0, 16.7, 0.0))
@@ -650,7 +631,7 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
                 .h(15.0)
                 .gap(7.0)
                 .center_y()
-                .child(status_dot(t, agent.status))
+                .child(ui::status_dot(t, list::status_tone(agent.status)))
                 .child(eyebrow(t, &agent.folder)),
         )
         .child(title(t, &agent.task))
@@ -660,8 +641,4 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
         body,
         foot(t, texts::TASK_NOTE.get(t.lang).into(), [close_button(t)]),
     )
-}
-
-fn status_dot(t: &Tokens, status: Status) -> El {
-    ui::dot(list::status_color(t, status), 5.0)
 }

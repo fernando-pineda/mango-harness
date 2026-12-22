@@ -6,11 +6,11 @@ use rune::{
     Color, Cursor, Cx, El, LineCap, ScrollSpec, Shape, Tx, canvas, col, el, icon, row, text,
 };
 
-use super::{actions, open_comments, shot, status_color, texts};
+use super::{actions, open_comments, shot, status_tone, texts};
 use crate::app::AppState;
 use crate::panel;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, mono, sans};
+use crate::ui::{self, icons, mono, sans, skeleton_text};
 
 const FRAME: (f32, f32) = (106.0, 78.0);
 const LINK_W: f32 = 26.0;
@@ -88,7 +88,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             )
         }));
     let content = if !s.ready {
-        col()
+        col().children(s.startup_notice.is_none().then(|| placeholders(&t)))
     } else if journeys.is_empty() {
         let (title, about) = if every.is_empty() {
             (texts::EMPTY, texts::EMPTY_ABOUT)
@@ -137,6 +137,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(meta)
                 .child(content),
         )
+}
+
+fn placeholders(t: &Tokens) -> El {
+    let card = || {
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(12.0)
+            .child(ui::skeleton(t).h(122.0))
+            .child(skeleton_text(t, 168.0, 14.0))
+            .child(skeleton_text(t, 240.0, 12.0))
+    };
+    col()
+        .key("journeys-loading")
+        .role("status")
+        .label(texts::LOADING.get(t.lang))
+        .busy(true)
+        .mt(10.0)
+        .gap(24.0)
+        .children([(); 2].map(|()| row().gap(16.0).children([card(), card()])))
 }
 
 fn card(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
@@ -226,7 +246,7 @@ fn badge(t: &Tokens, journey: &Journey) -> El {
         .center_y()
         .radius(6.0)
         .fill(t.chip)
-        .child(ui::dot(status_color(t, journey.status), 5.0))
+        .child(ui::status_dot(t, status_tone(journey.status)))
         .child(
             text(texts::status(journey.status).get(t.lang))
                 .font(sans(10.5, 500.0, 15.2, 0.0))

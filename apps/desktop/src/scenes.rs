@@ -55,6 +55,7 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-shortcuts" => settings::scenes::settings_shortcuts,
     "ui-gallery" => ui::gallery::buttons_scene,
     "ui-gallery-fields" => ui::gallery::fields_scene,
+    "ui-gallery-overlays" => ui::gallery::overlays_scene,
 };
 
 #[cfg(test)]

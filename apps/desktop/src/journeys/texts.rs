@@ -10,6 +10,7 @@ pub const ABOUT: Text = Text::new(
     "Revisión visual de capturas reales, comentarios y decisiones.",
 );
 pub const SEARCH: Text = Text::new("Search journeys...", "Buscar journeys...");
+pub const LOADING: Text = Text::new("Loading journeys", "Cargando journeys");
 pub const RECENT: Text = Text::new("RECENT", "RECIENTES");
 pub const NO_MATCHES: Text = Text::new("No journeys match", "Sin journeys que coincidan");
 pub const NO_MATCHES_ABOUT: Text = Text::new(

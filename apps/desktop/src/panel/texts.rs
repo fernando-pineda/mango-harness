@@ -7,6 +7,7 @@ pub const OFFLINE: Text = Text::new(
     "Offline. It has not been sent yet.",
     "Sin conexión. Todavía no se ha enviado.",
 );
+pub const LOADING: Text = Text::new("Loading agents", "Cargando agentes");
 pub const CANCEL: Text = Text::new("Cancel", "Cancelar");
 pub const CLOSE: Text = Text::new("Close", "Cerrar");
 pub const NO_IMAGE: Text = Text::new("Image not available", "Captura no disponible");

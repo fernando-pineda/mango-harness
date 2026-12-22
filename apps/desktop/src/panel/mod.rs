@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::AppState;
 
 pub use demo::thumbnail;
-pub use images::{aspect, image};
+pub use images::{aspect, image, poll};
 
 #[derive(Default)]
 struct Draft {
@@ -65,14 +65,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
     images::release_undrawn(s);
-    let layers = [drawer::view(s, cx), browser::view(s, cx)];
-    if layers.iter().all(Option::is_none) {
-        return el();
-    }
     let layers = el()
         .key("panel-overlays")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .children(layers.into_iter().flatten());
+        .child(drawer::view(s, cx))
+        .children(browser::view(s, cx));
     behind_journeys(s, layers)
 }
 

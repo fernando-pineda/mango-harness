@@ -27,25 +27,6 @@ pub fn scrim(key: impl Into<String>, color: Color) -> El {
         .on_press(TxHandler::any(|tx| tx.live_only()))
 }
 
-pub fn toast(t: &Tokens, message: impl Into<String>) -> El {
-    el().key("toast")
-        .role("status")
-        .px(12.0)
-        .py(8.0)
-        .max_w(520.0)
-        .radius(9.0)
-        .fill(t.menu)
-        .border(1.0, t.line_strong)
-        .shadow(22.0, 56.0, t.shadow)
-        .child(
-            text(message.into())
-                .font(sans(12.0, 400.0, 18.0, 0.0))
-                .color(t.text)
-                .wrap()
-                .shrink(),
-        )
-}
-
 pub fn tooltip_look(t: &Tokens, dark: bool) -> HelpLook {
     HelpLook::system(dark)
         .fill(t.menu)

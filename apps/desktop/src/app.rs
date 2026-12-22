@@ -10,11 +10,9 @@ use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
 
 use crate::{journeys, live, panel, settings, shell, theme, ui};
 
-const TOAST_SECS: f64 = 2.4;
 const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
-const MAX_TOAST_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -62,12 +60,6 @@ impl Default for Nav {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Toast {
-    pub text: String,
-    until: f64,
-}
-
 type LoadConfig = fn() -> Result<Config, ConfigError>;
 
 pub struct AppState {
@@ -81,7 +73,7 @@ pub struct AppState {
     pub startup_notice: Option<String>,
     pub images: ImageCache,
     pub frozen_now: Option<UnixMs>,
-    pub toast: Option<Toast>,
+    pub toasts: ui::Toasts,
     pub gallery: ui::gallery::Gallery,
     system_dark: Cell<bool>,
     pub nav: Nav,
@@ -126,7 +118,7 @@ impl AppState {
             startup_notice: None,
             images: ImageCache::new(Arc::new(|| {})),
             frozen_now: Some(mh_fixtures::NOW_MS),
-            toast: None,
+            toasts: ui::Toasts::default(),
             gallery: ui::gallery::Gallery::default(),
             system_dark: Cell::new(true),
             nav: Nav::default(),
@@ -199,19 +191,11 @@ impl AppState {
     }
 
     pub fn notify(&mut self, text: impl Into<String>, tx: &mut Tx) {
-        let until = tx.clock() + TOAST_SECS;
-        let text: String = text.into();
-        self.toast = Some(Toast {
-            text: text
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(MAX_TOAST_CHARS)
-                .collect(),
-            until,
-        });
-        tx.wake_at(until);
+        self.toasts.show(ui::ToastStatus::Neutral, text, tx);
+    }
+
+    pub fn notify_error(&mut self, text: impl Into<String>, tx: &mut Tx) {
+        self.toasts.show(ui::ToastStatus::Error, text, tx);
     }
 }
 
@@ -285,7 +269,7 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
-    s.notify(shell::texts::failed(s.lang(), &failure.error), tx);
+    s.notify_error(shell::texts::failed(s.lang(), &failure.error), tx);
     settings::restore(s, &failure.command);
     panel::restore(s, &failure.command);
     journeys::restore(s, &failure.command);
@@ -303,10 +287,8 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= follow_startup(s, clock, tx);
     changed |= shell::poll(s, tx);
-    if s.toast.as_ref().is_some_and(|t| clock >= t.until) {
-        s.toast = None;
-        changed = true;
-    }
+    changed |= panel::poll(s);
+    changed |= s.toasts.poll(clock, tx);
     changed
 }
 
@@ -334,7 +316,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(panel::view(s, cx)),
         );
     }
-    let mut root = col()
+    let toasts = s.toasts.view(&t, |s: &mut AppState| &mut s.toasts);
+    col()
         .w_full()
         .h_full()
         .fill(t.canvas)
@@ -348,16 +331,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .overlay_target(ui::POPOVERS)
                 .paint_order(1),
-        );
-    if let Some(toast) = &s.toast {
-        root = root.child(
+        )
+        .child(
             el().pin(Some(0.0), Some(theme::TOPBAR_H + 16.0), Some(0.0), None)
                 .justify_center()
                 .paint_order(1)
-                .child(ui::toast(&t, toast.text.clone())),
-        );
-    }
-    root
+                .modal_exempt(true)
+                .child(toasts),
+        )
 }
 #[cfg(test)]
 mod tests {
@@ -420,9 +401,9 @@ mod tests {
     #[test]
     fn a_long_error_fits_one_toast_line() {
         let mut rt = runtime(Some(5));
-        rt.update(|s, tx| s.notify("a".repeat(500) + "\nb", tx));
-        let shown = rt.state.toast.as_ref().map(|t| t.text.len());
-        assert_eq!(shown, Some(MAX_TOAST_CHARS));
+        rt.update(|s, tx| s.notify_error("a".repeat(500) + "\nb", tx));
+        let shown = rt.state.toasts.last().map(|t| t.text.len());
+        assert_eq!(shown, Some(200));
     }
 
     #[test]

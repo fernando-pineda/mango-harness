@@ -39,7 +39,11 @@ itself with `pin` relative to the window.
 - `s.tokens()` and `s.dark()` follow `settings.general.theme`; `System` follows the OS. Before the first
   snapshot they, and `s.lang()`, use the copy in `look.json`, next to the client's outbox. `shell/look.rs`
   writes it when the synced language or theme changes. A value it cannot read is the default.
-- `s.notify(texts::COPIED.get(s.lang()), tx)` shows a toast for 2.4 s. A command the daemon rejects shows one too.
+- `s.notify(texts::COPIED.get(s.lang()), tx)` shows a toast for 5 s, and
+  `s.notify_error` one that is announced as an alert. A command the daemon rejects uses the second.
+  Up to three show at once. Their time stops under the pointer or the focus, and an equal text starts
+  its time again instead of stacking. An error takes the place of the neutral ones, because
+  they may announce what the daemon has just rejected.
 - `s.ready` is false until a live client has the first snapshot. Do not draw an empty state before it.
 - `s.now_ms(cx)` is the time to use for ages and countdowns, and `s.local_time(ms)` its local date.
   Scenes freeze both at `mh_fixtures::NOW_MS` in UTC. With a live client the view rebuilds every
@@ -55,6 +59,7 @@ itself with `pin` relative to the window.
 - `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,
   with "Waiting" while there is no connection.
 - `s.images` is the shared `rune::ImageCache`. Its images repaint the window when they finish loading.
+  A view that draws something else until then also needs a poll, as `panel::poll` does.
 
 ## Primitives (`crate::ui`)
 
@@ -73,9 +78,14 @@ takes a unique `key`.
 | `field_label`, `input`, `field_box`, `area_box` | Parts of a field: label, styled text, and the box with its hover and focus borders. A new kind of field uses the same box |
 | `chip(&t, label, ChipColor::Lime)`, `chip_button` | Small label, and one that can be pressed |
 | `composer_card`, `composer_add`, `composer_mic`, `composer_send`, `with_tokens` | Box of a message field, its round buttons, and its `#folder` tokens |
-| `popover_surface` + `dismissable` | Floating surface that closes on Esc and outside press, and returns focus to its trigger. Attach it with `trigger.portal(ui::POPOVERS, surface.anchored(..))` so no scroll area clips it |
-| `menu_item`, `menu_label` | Rows inside a popover |
-| `toast`, `scrim`, `hairline`, `vline`, `dot`, `usage_ring(&t, id, pct, RingSize::Md)` | Surfaces and marks |
+| `popover`, `menu` | Floating surfaces. Place them with `attach(surface, trigger_key, side, align, POPOVER_GAP or MENU_GAP)`, make them close on Esc and outside press with `dismissable`, and mount them with `trigger.portal(ui::POPOVERS, ..)` so no scroll area clips them |
+| `MenuItem::new(key, label).leading(..).detail(..).checked(..).build(&t)` | Row of a menu. `menu_label` and `menu_divider` group them, and `menu_item` is the bare row for other content |
+| `drawer`, `drawer_backdrop` | Sheet from the right edge of a layer that stays mounted, so it can slide out |
+| `status_dot(&t, DotTone::Green)` | State of something, beside its word |
+| `segmented_control`, `segment` | One choice out of a few |
+| `tree_group`, `tree_row`, `tree_guides` | Nested rows with their lines |
+| `skeleton`, `skeleton_text`, `skeleton_circle` | Shape of what is loading. Draw it only while something is on its way, because it repaints on every frame |
+| `scrim`, `hairline`, `vline`, `dot`, `usage_ring(&t, id, pct, RingSize::Md)` | Surfaces and marks |
 | `body_medium()`, `caption_1_semibold()`, ... | BoardUI's type scale, for controls |
 | `sans`, `mono` | `TextStyle` from size, weight, line height and tracking in em, for prototype text |
 | `shadowed(el, &t.board.shadow_xs)` | BoardUI's elevation shadows |
@@ -95,8 +105,8 @@ and its values are ported to Rust. Screens never draw their own control: they ca
   heights, weights and letter spacing are BoardUI's. Regular, medium and semibold are bundled in
   `apps/desktop/assets/fonts`, so do not ask for bold. Rune takes emoji, Japanese and any other
   character that Geist lacks from the system fonts, so `FAMILIES` needs no fallback names.
-- `--scene ui-gallery` and `--scene ui-gallery-fields` draw every ported control, and `-light` draws them
-  in light. A new family adds its section or its page in `ui/gallery.rs`.
+- `--scene ui-gallery`, `--scene ui-gallery-fields` and `--scene ui-gallery-overlays` draw every ported
+  control, and `-light` draws them in light. A new family adds its section or its page in `ui/gallery.rs`.
 - Icons are drawn on a 24 px grid with padding, so use BoardUI's sizes: 20, 18, 16 or 14.
 - Sources and licenses: `docs/third-party.md`.
 
@@ -112,12 +122,18 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Folder and routing chips | Chip | `chip`, `chip_button` | ported |
 | Working and thinking states | Spinner, Agent Thinking | | waits for the owner |
 | Usage rings and popover | Progress ring, Agent Limits Card | `usage_ring` | ported |
-| Popovers, menus, drawer, toast | Popover, Dropdown, Context Menu, Drawer, Toast | `popover_surface`, `menu_item`, `toast` | pending |
-| Status dots, nested agents, loading, theme choice | Status Dot, Tree View, Skeleton, Segmented Control | `dot` | pending |
+| Agents filter menu | Dropdown (compact), rows of Context Menu | `menu`, `MenuItem`, `menu_label`, `menu_divider` | ported |
+| Usage, project and message menus, mobile popover | Popover, Dropdown | `popover`, `menu` | surface and motion ported, their rows pending |
+| Agent drawer | Drawer | `drawer`, `drawer_backdrop` | ported |
+| Toast | Toast, Notification | `ui::Toasts` | ported |
+| State of agents and journeys | Status Dot | `status_dot` | ported |
+| Nested agents | Tree View | `tree_group`, `tree_row`, `tree_guides` | ported |
+| Agents, journeys and captures that are loading | Skeleton | `skeleton` | ported |
+| Theme of a journey | Segmented Control | `segmented_control` | ported |
 | Settings window | Modal | `scrim` | pending |
 | Toggles, dropdowns, tabs, tooltips, lines | Switch, Select, Tabs, Tooltip, Divider | `switch`, `Select`, `tab`, `tooltip_look`, `hairline` | pending |
 
-`ButtonKind::Outline`, `ButtonKind::Success`, `Button::small`, `large`, `padding` and `icon`,
+`ButtonKind::Outline`, `ButtonKind::Success`, `Button::small`, `large`, `padding` and `icon`, a `popover_surface` outside `ui`,
 `text_button` and the repeated icon names at the end of `icons.rs` only keep old calls working. Each
 area moves to the names above, and then they go. Two of them changed their look:
 
@@ -135,6 +151,17 @@ Differences from BoardUI:
   uses 14 and 4.
 - The `#` menu keeps the prototype's place above the composer and its search. BoardUI opens it at the caret.
 - The usage popover keeps the prototype's rings in place of the bars of Agent Limits Card.
+- A popover that flips to the other side of its trigger still grows from the side it was asked for.
+- With reduced motion a skeleton stays still. BoardUI makes it pulse.
+- The toasts are at the top center and the drawer keeps its width, its colors and the lines of its
+  header and footer, as in the prototype. The drawer does not trap the focus, because the agent list
+  beside it stays usable. It touches the edges, as in the prototype. `DRAWER_FLOATS` in `ui/drawer.rs`
+  switches it to BoardUI's floating shape.
+- Status Dot has green, yellow and indigo. A running agent uses the accent blue, a failed one the red
+  and a published journey the gray of BoardUI's presence dots.
+- The lines of the nested agents start at the avatar and step in 28 px, not 20, because the rows have
+  an avatar in place of the arrow. The rows keep the colors of the panel.
+- No screen opens a menu with a right click, so only the rows of Context Menu are ported.
 
 No screen shows a count, a key hint or an attachment, so Counter, Kbd and Composer Attachments are not
 ported.

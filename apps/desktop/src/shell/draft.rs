@@ -308,7 +308,7 @@ mod tests {
             let rt = drafting(dir.path());
             assert_eq!(rt.state.shell.composer.text, "#kinal-web hoy", "{tokens}");
             assert_eq!(rt.state.shell.composer.pills().count(), 0, "{tokens}");
-            assert!(rt.state.toast.is_none());
+            assert!(rt.state.toasts.last().is_none());
         }
     }
 
@@ -387,7 +387,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("draft.json"), "{\"text").unwrap();
         let mut rt = drafting(dir.path());
-        let toast = rt.state.toast.take().unwrap().text;
+        let toast = std::mem::take(&mut rt.state.toasts);
+        let toast = &toast.last().unwrap().text;
         assert!(toast.starts_with("The draft could not be read"), "{toast}");
         type_in(&mut rt, "hola");
         assert_eq!(on_disk(dir.path()), "hola");
@@ -399,10 +400,11 @@ mod tests {
         let folder = dir.path().join("missing");
         let mut rt = drafting(&folder);
         type_in(&mut rt, "uno");
-        let toast = rt.state.toast.take().unwrap().text;
+        let toast = std::mem::take(&mut rt.state.toasts);
+        let toast = &toast.last().unwrap().text;
         assert!(toast.starts_with("The draft could not be saved"), "{toast}");
         wait_for_wake(&mut rt);
-        assert!(rt.state.toast.is_none());
+        assert!(rt.state.toasts.last().is_none());
 
         fs::create_dir(&folder).unwrap();
         wait_for_wake(&mut rt);

@@ -25,11 +25,14 @@ impl StatusFilter {
         }
     }
 
-    pub fn label(self, agents: &State) -> String {
-        let count = tree::roots(agents)
+    pub fn count(self, agents: &State) -> usize {
+        tree::roots(agents)
             .filter(|a| self.accepts(a, agents))
-            .count();
-        format!("{} ({count})", self.name())
+            .count()
+    }
+
+    pub fn label(self, agents: &State) -> String {
+        format!("{} ({})", self.name(), self.count(agents))
     }
 
     fn accepts(self, agent: &Agent, agents: &State) -> bool {

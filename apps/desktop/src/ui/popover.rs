@@ -1,10 +1,35 @@
 use std::rc::Rc;
 
-use rune::{El, OverlayTarget, Pick, PointerButton, Tx, TxHandler, col};
+use rune::{
+    Align, Curve, Easing, El, OverlayTarget, Pick, PointerButton, Side, Transition, Tx, TxHandler,
+    Vec2, col,
+};
 
+use super::shadowed;
 use crate::theme::Tokens;
 
 pub const POPOVERS: OverlayTarget = OverlayTarget::new("popovers");
+pub const POPOVER_GAP: f32 = 8.0;
+pub const MENU_GAP: f32 = 4.0;
+pub(super) const EASE_OUT: Easing = Easing::cubic(0.0, 0.0, 0.2, 1.0);
+const APPEAR: Curve = Curve::tween(0.15, EASE_OUT);
+
+pub fn popover(t: &Tokens, key: impl Into<String>, label: impl Into<String>) -> El {
+    popover_surface(t, key, label, 20.0)
+        .border_layout()
+        .padding(16.0)
+        .gap(12.0)
+}
+
+pub fn menu(t: &Tokens, key: impl Into<String>, label: impl Into<String>) -> El {
+    popover_surface(t, key, label, 14.0)
+        .role("menu")
+        .focus_group()
+        .border_layout()
+        .min_w(208.0)
+        .padding(4.0)
+        .gap(4.0)
+}
 
 pub fn popover_surface(
     t: &Tokens,
@@ -12,7 +37,7 @@ pub fn popover_surface(
     label: impl Into<String>,
     radius: f32,
 ) -> El {
-    floating(t, key, label, radius).shadow(22.0, 56.0, t.shadow)
+    shadowed(floating(t, key, label, radius), &t.board.shadow_dropdown)
 }
 
 pub fn floating(t: &Tokens, key: impl Into<String>, label: impl Into<String>, radius: f32) -> El {
@@ -21,9 +46,32 @@ pub fn floating(t: &Tokens, key: impl Into<String>, label: impl Into<String>, ra
         .role("dialog")
         .label(label.into())
         .radius(radius)
-        .fill(t.menu)
-        .border(1.0, t.menu_border)
+        .fill(t.board.background_primary_default)
+        .border(1.0, t.board.border_button_default)
         .on_press(TxHandler::any(|tx| tx.live_only()))
+        .transition(appear(Side::Bottom, Align::Start))
+        .transition_motion(APPEAR, APPEAR)
+}
+
+pub fn attach(surface: El, trigger: &str, side: Side, align: Align, gap: f32) -> El {
+    surface
+        .transition(appear(side, align))
+        .anchored_fit(trigger, side, align, gap)
+}
+
+fn appear(side: Side, align: Align) -> Transition {
+    let along = match align {
+        Align::Start => 0.0,
+        Align::Center => 0.5,
+        Align::End => 1.0,
+    };
+    let origin = match side {
+        Side::Top => Vec2::new(along, 1.0),
+        Side::Bottom => Vec2::new(along, 0.0),
+        Side::Left => Vec2::new(1.0, along),
+        Side::Right => Vec2::new(0.0, along),
+    };
+    Transition::scale_anchor(0.95, origin).combined(Transition::blur(2.0))
 }
 
 pub fn dismissable<S: 'static>(

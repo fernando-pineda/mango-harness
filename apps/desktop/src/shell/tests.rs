@@ -240,7 +240,7 @@ fn the_shell_follows_the_language_at_once() {
     assert!(rt.find_by_role("button", "Enviar mensaje").is_ok());
     hover(&mut rt, "msg-m1");
     rt.click("msg-m1-copy");
-    assert_eq!(rt.state.toast.as_ref().map(|t| &*t.text), Some("Copiado"));
+    assert_eq!(rt.state.toasts.last().map(|t| &*t.text), Some("Copiado"));
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn text_stays_in_the_composer_while_nothing_can_receive_it() {
     type_in(&mut rt, composer::COMPOSER, "hola");
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.shell.composer.text, "hola");
-    assert!(sent(&rt).is_empty() && rt.state.toast.is_some());
+    assert!(sent(&rt).is_empty() && rt.state.toasts.last().is_some());
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn message_actions_are_reachable_from_the_keyboard() {
     assert!(shown(&rt, "msg-m5-copy") && !shown(&rt, "msg-m6-copy"));
     press(&mut rt, Key::Tab);
     press(&mut rt, Key::Enter);
-    assert!(shown(&rt, "toast"));
+    assert!(rt.state.toasts.last().is_some());
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn an_unknown_last_look_falls_back_to_the_default_without_a_notice() {
     ] {
         std::fs::write(dir.path().join("look.json"), saved).unwrap();
         assert_eq!(starts_in(dir.path()), look, "{saved}");
-        assert!(without_daemon(dir.path()).state.toast.is_none());
+        assert!(without_daemon(dir.path()).state.toasts.last().is_none());
     }
 }
 
@@ -621,10 +621,11 @@ fn copying_shows_a_toast_that_expires() {
     let mut rt = demo(|_| {});
     hover(&mut rt, "msg-m1");
     rt.click("msg-m1-copy");
-    assert!(shown(&rt, "toast"));
-    rt.frame(3.0);
-    rt.frame(FRAME);
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.last().is_some());
+    rt.frame(4.0);
+    assert!(rt.state.toasts.last().is_some());
+    rt.frame(6.0);
+    assert!(rt.state.toasts.last().is_none());
 }
 
 #[test]
@@ -722,7 +723,7 @@ fn an_empty_recording_sends_nothing() {
     record(&mut rt);
     rt.click("rec-send");
     assert_eq!(
-        rt.state.toast.as_ref().map(|t| t.text.as_str()),
+        rt.state.toasts.last().map(|t| t.text.as_str()),
         Some("Nothing was recorded")
     );
     record(&mut rt).disconnect("unplugged");
