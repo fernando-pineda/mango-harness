@@ -6,4 +6,4 @@ Comment[es]=Trabaja con tus agentes
 Exec=mango-harness
 Icon=mango-harness
 Categories=Development;
-StartupWMClass=app.mango.harness.desktop
+StartupWMClass=mango-harness

@@ -256,7 +256,11 @@ gh release create v0.0.1 mango-harness-0.0.1-*
   `docs/browser.md`. voxl only exists for Linux, so a daemon on a Mac has no agent browser.
 - `packaging/icon.png` is the only source of the app icon, 1024 x 1024 with the transparent margin of a
   macOS icon. `build-app.sh` makes the `.icns` from it. On Linux it ships with a menu entry:
-  `tar -C ~/.local -xzf mango-harness-0.0.1-linux-x86_64.tar.gz ./bin ./share` installs the desktop.
+  `tar -C ~/.local --no-overwrite-dir -xzf mango-harness-0.0.1-linux-x86_64.tar.gz ./bin/mango-harness ./share`
+  installs the desktop. Take only that program: it is the one that replaces itself there. On the
+  computer of the daemon, the `mh` of the running release is `current/bin/mh` in its `data_dir`.
+- The app id of the Linux window is the file name of that menu entry, `mango-harness`. Panels find the
+  icon by that name, if `mango-harness` is in the `PATH` of the session.
 - Never put the signing key in the repository.
 
 ### The macOS app
