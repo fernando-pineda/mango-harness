@@ -283,8 +283,8 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
 
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let revision = s.client.revision();
-    s.client.poll();
-    settings::poll(s);
+    let events = s.client.poll();
+    settings::poll(s, &events);
     let mut changed = s.client.revision() != revision;
     for failure in s.client.take_failures() {
         report_failure(s, failure, tx);

@@ -22,7 +22,7 @@ pub use button::{
     Button, ButtonKind, ButtonSize, CloseSize, LinkButton, LinkKind, close_button, icon_button,
     shadowed, text_button,
 };
-pub use field::{search_field, text_area, text_field};
+pub use field::{search_field, secret_field, text_area, text_field};
 pub use menu::{menu_item, menu_label};
 pub use popover::{POPOVERS, dismissable, floating, popover_surface};
 pub use select::Select;

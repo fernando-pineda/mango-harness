@@ -1,4 +1,6 @@
-use rune::{El, ScrollSpec, TextEdit, TextStyle, col, icon, row, text_input};
+use rune::{
+    El, ScrollSpec, SecretInput, TextEdit, TextStyle, col, icon, row, secret_input, text_input,
+};
 
 use super::{icons, mono, sans};
 use crate::theme::Tokens;
@@ -11,13 +13,35 @@ fn control<S: 'static>(
     placeholder: &str,
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
 ) -> El {
-    text_input(edit, style)
+    inked(t, text_input(edit, style), label)
+        .placeholder(placeholder.to_string(), t.muted)
+        .on_edit(access)
+}
+
+fn inked(t: &Tokens, input: El, label: &str) -> El {
+    input
         .label(label.to_string())
         .color(t.text)
         .caret_color(t.blue)
         .selection_color(t.blue.alpha(0.28))
-        .placeholder(placeholder.to_string(), t.muted)
-        .on_edit(access)
+}
+
+fn boxed(t: &Tokens, key: &str, input: El) -> El {
+    input
+        .key(key.to_string())
+        .single_line()
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(t.composer)
+        .border(1.0, t.line)
+        .focus_within_ring(3.0, 0.0, t.focus_ring)
+}
+
+fn code() -> TextStyle {
+    mono(11.0, 400.0, 16.0, -0.02)
 }
 
 pub fn text_field<S: 'static>(
@@ -30,21 +54,23 @@ pub fn text_field<S: 'static>(
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
 ) -> El {
     let style = if monospace {
-        mono(11.0, 400.0, 16.0, -0.02)
+        code()
     } else {
         sans(11.5, 400.0, 16.0, 0.0)
     };
-    control(t, edit, style, label, placeholder, access)
-        .key(key.to_string())
-        .single_line()
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .py(8.0)
-        .radius(8.0)
-        .fill(t.composer)
-        .border(1.0, t.line)
-        .focus_within_ring(3.0, 0.0, t.focus_ring)
+    let input = control(t, edit, style, label, placeholder, access);
+    boxed(t, key, input)
+}
+
+pub fn secret_field<S: 'static>(
+    t: &Tokens,
+    key: &str,
+    secret: &SecretInput,
+    label: &str,
+    access: impl for<'a> Fn(&'a mut S) -> &'a mut SecretInput + 'static,
+) -> El {
+    let input = inked(t, secret_input(secret, code()), label).on_secret_edit(access);
+    boxed(t, key, input)
 }
 
 pub fn text_area<S: 'static>(

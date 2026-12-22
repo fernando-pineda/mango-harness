@@ -74,7 +74,7 @@ pub fn field(t: &Tokens, name: &str, control: El) -> El {
 }
 
 pub fn field_name(t: &Tokens, name: &str) -> El {
-    line(name, sans(11.0, 600.0, 16.0, 0.004), t.text_2)
+    line(name, sans(11.0, 600.0, 16.0, 0.004), t.text_2).truncate()
 }
 
 pub fn input(s: &AppState, t: &Tokens, field: Field, key: &str, name: &str, path: bool) -> El {
