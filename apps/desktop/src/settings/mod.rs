@@ -16,6 +16,7 @@ mod mobile;
 mod parts;
 mod projects;
 mod rules;
+mod server_menu;
 mod servers;
 #[cfg(test)]
 mod tests;
@@ -74,6 +75,7 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
 
 #[derive(Default)]
 pub struct SettingsState {
+    acting: Option<server_menu::Acting>,
     answers: credentials::Answers,
     asking: Option<String>,
     awaiting: Vec<servers::Awaited>,
@@ -100,6 +102,7 @@ impl SettingsState {
 
 pub fn open(s: &mut AppState, section: SettingsSection) {
     drafts::commit(s);
+    s.settings.acting = None;
     s.settings.open_popover = None;
     s.settings.tools_of = None;
     servers::close_form(s);

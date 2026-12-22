@@ -362,6 +362,39 @@ pub const CUSTOM_NAME: Text = Text::new("Custom MCP", "Custom MCP");
 pub const CUSTOM_ENDPOINT: Text = Text::new("Remote URL or stdio", "URL remota o stdio");
 pub const CUSTOM_ABOUT: Text = Text::new("Connect any server", "Conectar cualquier servidor");
 
+pub const CHANGE_DETAILS: Text = Text::new("Change details", "Cambiar datos");
+pub const CHANGES: Text = Text::new(
+    "Only what you type changes. The rest stays as you saved it.",
+    "Solo cambia lo que escribas. Lo demás se queda como lo guardaste.",
+);
+pub const DISCONNECT: Text = Text::new("Disconnect", "Desconectar");
+pub const LEAVES: Text = Text::new(
+    "It leaves the list and its saved details are deleted.",
+    "Se quita de la lista y se borran sus datos guardados.",
+);
+pub const STAYS: Text = Text::new(
+    "Its saved session is deleted. It stays in the list.",
+    "Se borra su sesión guardada. Sigue en la lista.",
+);
+pub const STAYS_WITH_DETAILS: Text = Text::new(
+    "Its saved session is deleted. It stays in the list, with the details you entered.",
+    "Se borra su sesión guardada. Sigue en la lista, con los datos que escribiste.",
+);
+
+pub fn options_of(lang: Lang, server: &str) -> String {
+    match lang {
+        En => format!("Options for {server}"),
+        Es => format!("Opciones de {server}"),
+    }
+}
+
+pub fn disconnects(lang: Lang, server: &str) -> String {
+    match lang {
+        En => format!("Disconnect {server}?"),
+        Es => format!("¿Desconectar {server}?"),
+    }
+}
+
 pub fn details_of(lang: Lang, server: &str) -> String {
     match lang {
         En => format!("Details for {server}"),

@@ -24,6 +24,7 @@ pub struct Answers {
     secret: BTreeMap<Credential, SecretInput>,
     named: BTreeMap<usize, Named>,
     by_token: bool,
+    changes: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +35,35 @@ struct Named {
 }
 
 impl Answers {
+    pub fn to_change() -> Self {
+        Self {
+            changes: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn suit(&self, server: &Server) -> bool {
+        if self.changes {
+            !server.credentials.is_empty()
+        } else {
+            !server.connected && !server.missing.is_empty()
+        }
+    }
+
+    fn asked(&self, server: &Server) -> Vec<Credential> {
+        if self.changes {
+            let mut asked = server.credentials.clone();
+            if asked.contains(&Credential::ClientId) {
+                asked.push(Credential::ClientSecret);
+            }
+            asked.sort();
+            asked.dedup();
+            asked
+        } else {
+            asked(&server.missing, self.by_token)
+        }
+    }
+
     fn read<R>(&self, credential: &Credential, read: impl FnOnce(&str) -> R) -> R {
         if let Some(edit) = self.plain.get(credential) {
             read(edit.text.trim())
@@ -45,13 +75,23 @@ impl Answers {
     }
 
     fn is_blank(&self, credential: &Credential) -> bool {
-        self.read(credential, str::is_empty)
+        self.read(credential, |text| match credential {
+            Credential::Scopes => scopes(text).next().is_none(),
+            _ => text.is_empty(),
+        })
     }
 
     pub fn for_server(&self, server: &Server) -> Result<Credentials, String> {
         let mut credentials = Credentials::default();
-        for credential in asked(&server.missing, self.by_token) {
+        let asked = self.asked(server);
+        if self.changes && asked.iter().all(|x| self.is_blank(x)) {
+            return Err(key(&asked[0]));
+        }
+        for credential in asked {
             let blank = self.is_blank(&credential);
+            if blank && self.changes {
+                continue;
+            }
             let stored = server.credentials.contains(&credential);
             if blank && !stored && credential != Credential::ClientSecret {
                 return Err(key(&credential));
@@ -100,6 +140,10 @@ impl Named {
     }
 }
 
+fn scopes(text: &str) -> impl Iterator<Item = &str> {
+    text.split([' ', ',']).filter(|scope| !scope.is_empty())
+}
+
 fn give(credentials: &mut Credentials, credential: &Credential, text: &str) {
     match credential {
         Credential::ClientId => credentials.client_id = Some(text.into()),
@@ -114,8 +158,7 @@ fn give(credentials: &mut Credentials, credential: &Credential, text: &str) {
                 .insert(name.clone(), Secret::new(text));
         }
         Credential::Scopes => {
-            let scopes = text.split([' ', ',']).filter(|scope| !scope.is_empty());
-            credentials.scopes = Some(scopes.map(Into::into).collect());
+            credentials.scopes = Some(scopes(text).map(Into::into).collect());
         }
     }
 }
@@ -220,8 +263,12 @@ fn columns(fields: Vec<El>) -> El {
 }
 
 pub fn ask(s: &AppState, t: &Tokens, server: &Server, submit: Submit, cancel: Submit) -> El {
-    let by_token = s.settings.answers.by_token;
-    let why = if was_refused(server) {
+    let Answers {
+        by_token, changes, ..
+    } = s.settings.answers;
+    let why = if changes {
+        help(texts::CHANGES.get(t.lang), t)
+    } else if was_refused(server) {
         help(texts::REFUSED.get(t.lang), t).color(t.board.text_error_primary)
     } else {
         help(texts::NEEDS.get(t.lang), t)
@@ -231,7 +278,7 @@ pub fn ask(s: &AppState, t: &Tokens, server: &Server, submit: Submit, cancel: Su
     } else {
         texts::USE_TOKEN
     };
-    let other = offers_token(&server.missing).then(|| {
+    let other = (!changes && offers_token(&server.missing)).then(|| {
         LinkButton::new("credentials-other", other.get(t.lang))
             .size(ButtonSize::Xs)
             .build(t)
@@ -248,7 +295,7 @@ pub fn ask(s: &AppState, t: &Tokens, server: &Server, submit: Submit, cancel: Su
                 tx.focus(key(&first), true);
             })
     });
-    let asked = asked(&server.missing, by_token);
+    let asked = s.settings.answers.asked(server);
     let first = asked.first().map(key);
     let form = format!("credentials-{}", server.id);
     col()

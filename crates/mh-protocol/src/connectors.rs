@@ -154,6 +154,8 @@ pub struct Server {
     pub id: String,
     pub name: String,
     pub endpoint: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
     pub transport: Transport,
     pub connected: bool,
     pub exposed: bool,
@@ -323,6 +325,7 @@ mod tests {
             id: "slack".into(),
             name: "Slack".into(),
             endpoint: "mcp.slack.com/mcp".into(),
+            added: false,
             transport: Transport::Remote,
             connected: false,
             exposed: true,
