@@ -48,6 +48,10 @@ pub trait Hub: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn owner_is_here(&self) -> bool {
+        self.presence().iter().any(|presence| presence.active)
+    }
+
     fn issue_agent_token(&self, _agent: &str) -> Option<String> {
         None
     }

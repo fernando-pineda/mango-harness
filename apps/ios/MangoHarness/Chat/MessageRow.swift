@@ -188,7 +188,7 @@ private struct Route: View {
                         app.show(agent: id)
                     } label: {
                         HStack(spacing: 5) {
-                            AgentAvatar(avatar: agent.avatar, size: 19)
+                            AgentAvatar(shape: agent.avatar.shape, size: 19)
                             Text(agent.name).type(13.5, .semibold).foregroundStyle(Theme.text)
                         }
                         .padding(.leading, 6)

@@ -2,7 +2,7 @@ use std::{env, fs, path::Path};
 
 use mh_protocol::{
     ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, agents, browser, chat,
-    connectors, envelope::ClientKind, journeys, learning, providers, settings,
+    connectors, envelope::ClientKind, journeys, learning, providers, push, settings,
 };
 use serde::Serialize;
 
@@ -719,6 +719,17 @@ fn commands() -> Vec<Command> {
             },
         ]
         .map(Command::Journeys),
+    );
+    all.extend(
+        [
+            push::Command::Register {
+                device: s("d-1"),
+                token: s("aa11"),
+                environment: push::Environment::Production,
+            },
+            push::Command::Unregister { device: s("d-1") },
+        ]
+        .map(Command::Push),
     );
     all
 }

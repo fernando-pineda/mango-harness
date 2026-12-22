@@ -14,7 +14,7 @@ struct AgentRow: View {
         let isExpanded = hasGate != app.expandedAgents.contains(agent.id)
         VStack(spacing: 0) {
             HStack(spacing: 13) {
-                AgentAvatar(avatar: agent.avatar, size: 42)
+                AgentAvatar(shape: agent.avatar.shape, size: 42)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
                         Text(agent.name).type(16, .bold).foregroundStyle(Theme.text)
@@ -83,7 +83,7 @@ private struct SubagentRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            AgentAvatar(avatar: agent.avatar, size: 24)
+            AgentAvatar(shape: agent.avatar.shape, size: 24)
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(agent.name).type(14.5, .semibold).foregroundStyle(Theme.text)

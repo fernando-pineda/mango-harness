@@ -19,7 +19,7 @@ struct AgentsPeek: View {
                 } else {
                     if !faces.isEmpty {
                         HStack(spacing: -5) {
-                            ForEach(faces) { AgentAvatar(avatar: $0.avatar, size: 28) }
+                            ForEach(faces) { AgentAvatar(shape: $0.avatar.shape, size: 28) }
                         }
                     }
                     Text("\(agents.count) agents")

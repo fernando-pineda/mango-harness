@@ -164,6 +164,10 @@ impl Hub for DaemonHub {
         self.seats().taken.values().cloned().collect()
     }
 
+    fn owner_is_here(&self) -> bool {
+        !self.seats().in_use.is_empty()
+    }
+
     fn issue_agent_token(&self, agent: &str) -> Option<String> {
         let mut grants = self.grants();
         if let Some(grant) = grants.held.get(agent) {
@@ -230,6 +234,21 @@ mod tests {
         assert_ne!(hub.issue_agent_token("nico").unwrap(), nico);
         assert_eq!(hub.agent_with_token(&nico), None);
         assert!(!hub.is_granted("nico", grant));
+    }
+
+    #[test]
+    fn the_owner_is_here_in_any_window_of_a_client() {
+        let hub = Arc::new(DaemonHub::new(Arc::new(Store::in_memory().unwrap())));
+        let first = hub.join(phone("a"));
+        let second = hub.join(phone("a"));
+        assert!(!hub.owner_is_here());
+        first.set_active(true);
+        assert!(hub.owner_is_here());
+        second.set_active(true);
+        drop(first);
+        assert!(hub.owner_is_here());
+        drop(second);
+        assert!(!hub.owner_is_here());
     }
 
     #[test]

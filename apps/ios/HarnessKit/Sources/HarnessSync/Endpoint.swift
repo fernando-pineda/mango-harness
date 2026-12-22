@@ -1,12 +1,15 @@
 import Foundation
+import HarnessProtocol
 
 public struct Endpoint: Codable, Equatable, Sendable {
     public let url: URL
     public let token: String
+    public let deviceID: String?
 
-    public init(url: URL, token: String) {
+    public init(url: URL, token: String, deviceID: String? = nil) {
         self.url = url
         self.token = token
+        self.deviceID = deviceID
     }
 
     public func request(_ path: String) -> URLRequest {
@@ -47,6 +50,7 @@ extension PairingLink {
 
     private struct Response: Decodable {
         let token: String
+        let deviceId: String
     }
 
     public func redeem(as name: String, session: URLSession = .shared) async throws -> Endpoint {
@@ -58,8 +62,8 @@ extension PairingLink {
             throw PairingError.unreachable
         }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PairingError.refused }
-        return Endpoint(
-            url: daemon, token: try JSONDecoder().decode(Response.self, from: data).token)
+        let answer = try Wire.decoder().decode(Response.self, from: data)
+        return Endpoint(url: daemon, token: answer.token, deviceID: answer.deviceId)
     }
 }
 

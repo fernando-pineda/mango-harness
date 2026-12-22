@@ -27,6 +27,8 @@ struct AgentDetail: View {
                         InspectorFoot(agent: agent)
                     }
                 }
+            } else if client.link == .connecting {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("This agent is no longer deployed.")
                     .type(15)
@@ -50,7 +52,7 @@ private struct DetailHead: View {
                 app.agentPath = []
             }
             if let agent {
-                AgentAvatar(avatar: agent.avatar, size: 32)
+                AgentAvatar(shape: agent.avatar.shape, size: 32)
                 Text(agent.name).type(17, .bold).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 FolderChip(folder: agent.folder)

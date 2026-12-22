@@ -28,7 +28,13 @@ data_dir = "/home/me/.local/share/mango-harness"
 feed = "/srv/mango-feed"                        # a folder, or an https address
 key = "<public key>"                            # default: the key the build was compiled with
 every_minutes = 15
+
+[push]                                          # without this section no phone is notified
+url = "https://mango.example.ts.net/harness-push"
+token_file = "/home/me/.config/mango-harness/push-token"   # the relay's token, in its own file
 ```
+
+`docs/push.md` explains the notifications and how to run the relay.
 
 Clients read `~/.config/mango-harness/client.toml` (`url = "http://100.64.0.7:4870"`, and
 `update_key` if the build has no key of its own) and the token file. The desktop only speaks http:
@@ -77,7 +83,7 @@ The daemon tells every domain who sent a command (`Domain::handle_from`): the de
 
 | Sender | Refused |
 |---|---|
-| Any agent | The chat, settings, paired devices, pairing, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
+| Any agent | The chat, settings, paired devices, pairing, which phones are notified, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
 | A deployed agent | Also `Forget`, removing a journey, `ApproveGate`, `RequestChanges`, `RequestChangesAudio`, `Stop`, `Dismiss`, a `Dispatch` whose `parent` is not itself, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
 
 An agent's connection never counts as presence. This gives every command a name, it is not a wall

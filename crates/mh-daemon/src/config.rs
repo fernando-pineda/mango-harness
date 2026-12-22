@@ -24,6 +24,7 @@ pub struct Config {
     pub connectors: mh_connectors::Options,
     pub update: Option<UpdateConfig>,
     pub runtime: mh_runtime::Options,
+    pub push: Option<mh_push::Relay>,
 }
 
 #[derive(Default, Deserialize)]
@@ -33,6 +34,22 @@ struct ConfigFile {
     public_url: Option<String>,
     data_dir: Option<PathBuf>,
     update: Option<UpdateSection>,
+    push: Option<PushSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushSection {
+    url: String,
+    token_file: PathBuf,
+}
+
+impl PushSection {
+    fn resolve(self) -> anyhow::Result<mh_push::Relay> {
+        let token = std::fs::read_to_string(&self.token_file)
+            .with_context(|| format!("cannot read {}", self.token_file.display()))?;
+        Ok(mh_push::Relay::new(self.url, token.trim()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -88,6 +105,7 @@ impl Config {
             connectors: mh_connectors::Options::from_env(),
             update: file.update.map(|update| update.resolve(path)).transpose()?,
             runtime: mh_runtime::Options::default(),
+            push: file.push.map(PushSection::resolve).transpose()?,
         })
     }
 }
@@ -122,6 +140,27 @@ mod tests {
         .unwrap();
         assert_eq!(file.bind.unwrap().len(), 2);
         assert_eq!(file.data_dir.unwrap(), Path::new("/srv/mango"));
+    }
+
+    #[test]
+    fn a_push_relay_reads_its_token_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("push-token");
+        let section = format!(
+            "[push]\nurl = 'https://a.ts.net/push'\ntoken_file = '{}'",
+            token.display()
+        );
+        let resolve = || {
+            toml::from_str::<ConfigFile>(&section)
+                .unwrap()
+                .push
+                .unwrap()
+                .resolve()
+        };
+        assert!(resolve().is_err());
+        std::fs::write(&token, "secret\n").unwrap();
+        assert!(resolve().is_ok());
+        assert!(toml::from_str::<ConfigFile>("[push]\nurl = 'https://a.ts.net/push'").is_err());
     }
 
     #[test]

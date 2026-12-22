@@ -1,8 +1,14 @@
 import HarnessPresentation
 import HarnessSync
 import SwiftUI
+import UserNotifications
 
 struct RootView: View {
+    private struct Registration: Equatable {
+        let token: String?
+        let isOnline: Bool
+    }
+
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var phase
     @Environment(\.frozenNow) private var frozenNow
@@ -35,6 +41,12 @@ struct RootView: View {
                 .onChange(of: client.link) { _, link in
                     if link == .unauthorized { app.forget() }
                 }
+                .task(id: client.link) {
+                    if client.link == .online, frozenNow == nil { await app.askToNotify() }
+                }
+                .task(id: Registration(token: app.pushToken, isOnline: client.link == .online)) {
+                    if client.link == .online { await app.registerToNotify() }
+                }
             } else {
                 ConnectView()
             }
@@ -50,7 +62,9 @@ struct RootView: View {
             guard let client = app.client, frozenNow == nil else { return }
             Task {
                 switch phase {
-                case .active: await client.enterForeground()
+                case .active:
+                    UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                    await client.enterForeground()
                 case .background: await app.rest(client)
                 default: break
                 }

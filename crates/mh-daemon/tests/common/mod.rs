@@ -46,6 +46,7 @@ pub fn config(dir: &Path) -> Config {
             gateway_wait: Duration::ZERO,
             ..mh_runtime::Options::default()
         },
+        push: None,
     }
 }
 

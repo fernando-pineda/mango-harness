@@ -9,6 +9,7 @@ public enum Command: Encodable, Sendable {
     case browser(Browser.Command)
     case settings(Settings.Command)
     case journeys(Journeys.Command)
+    case push(Push.Command)
 
     private enum Key: CodingKey {
         case domain, command
@@ -26,6 +27,7 @@ public enum Command: Encodable, Sendable {
             case .browser(let command): ("browser", command)
             case .settings(let command): ("settings", command)
             case .journeys(let command): ("journeys", command)
+            case .push(let command): ("push", command)
             }
         try container.encode(domain, forKey: .domain)
         try container.encode(command, forKey: .command)

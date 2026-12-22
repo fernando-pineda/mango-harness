@@ -70,7 +70,7 @@ impl App {
             codes: pairing::Codes::default(),
             public_url: config.public_url,
             addrs,
-            domains: Domains::new(&ctx, config.connectors, runtime),
+            domains: Domains::new(&ctx, config.connectors, runtime, config.push),
             token: config.token,
             build: config.build,
             started: CancellationToken::new(),
@@ -123,6 +123,7 @@ impl App {
                 env: Some(Vec::new()),
                 ..mh_runtime::Options::default()
             },
+            push: None,
         };
         let store = Arc::new(Store::open(dir).unwrap());
         Arc::new(Self::new(config, store, Vec::new()))

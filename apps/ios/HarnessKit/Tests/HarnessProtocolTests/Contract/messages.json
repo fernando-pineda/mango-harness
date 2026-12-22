@@ -632,6 +632,34 @@
       }
     },
     {
+      "type": "command",
+      "id": 42,
+      "command": {
+        "domain": "push",
+        "command": {
+          "type": "register",
+          "data": {
+            "device": "d-1",
+            "token": "aa11",
+            "environment": "production"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 43,
+      "command": {
+        "domain": "push",
+        "command": {
+          "type": "unregister",
+          "data": {
+            "device": "d-1"
+          }
+        }
+      }
+    },
+    {
       "type": "set_active",
       "active": true
     }
