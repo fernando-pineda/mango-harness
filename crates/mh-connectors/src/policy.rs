@@ -22,22 +22,28 @@ pub const SLACK_SENDS: [&str; 18] = [
 ];
 
 const DRAFT_TOOL: &str = "slack_send_message_draft";
-const SENDING: [&str; 7] = [
+const SENDING: [&str; 9] = [
     "send",
+    "resend",
     "schedule",
     "post",
     "broadcast",
     "publish",
+    "push",
     "submit",
     "deliver",
 ];
+const AMBIGUOUS: [&str; 3] = ["submit", "deliver", "push"];
 const ANSWERING: [&str; 2] = ["reply", "forward"];
-const TALKING: [&str; 7] = [
-    "announce", "answer", "notify", "ping", "respond", "say", "tell",
-];
+const RESPONDING: [&str; 2] = ["answer", "respond"];
+const TALKING: [&str; 5] = ["announce", "notify", "ping", "say", "tell"];
+const JOINING: [&str; 3] = ["and", "or", "then"];
 const FILLER: [&str; 3] = ["all", "now", "to"];
 const MESSAGE: [&str; 11] = [
     "message", "messages", "msg", "mail", "mails", "email", "emails", "dm", "dms", "sms", "chat",
+];
+const MESSAGE_VERBS: [&str; 8] = [
+    "message", "msg", "mail", "email", "dm", "sms", "chat", "comment",
 ];
 const DRAFT: [&str; 2] = ["draft", "drafts"];
 const COMMENT: [&str; 2] = ["comment", "comments"];
@@ -91,8 +97,13 @@ pub fn rule(tool: &str, slack: bool) -> Rule {
     }
     let words = words(tool);
     let reads = reads(&words);
-    let sends_in_slack =
-        has(&words, &TALKING) || (!reads && (names(&words, sending) || writes_message(&words)));
+    if !slack && reads && words[0] == "get" {
+        return Rule::On;
+    }
+    let sends_in_slack = has(&words, &TALKING)
+        || has(&words, &RESPONDING)
+        || joins_message(&words)
+        || (!reads && (names(&words, sending) || writes_message(&words)));
     if sends_message(&words)
         || merges_pull_request(&words)
         || (slack && (sends_in_slack || shares_files(&words, reads)))
@@ -149,7 +160,10 @@ fn leads_with_read(words: &[String]) -> bool {
 }
 
 fn reads(words: &[String]) -> bool {
-    leads_with_read(words) && !has(words, &CHANGING)
+    let acts = |pair: &[String]| {
+        has(&pair[..1], &JOINING) && !["private", "public"].contains(&pair[1].as_str())
+    };
+    leads_with_read(words) && !has(words, &CHANGING) && !words.windows(2).any(acts)
 }
 
 fn sends_message(words: &[String]) -> bool {
@@ -162,10 +176,16 @@ fn sends_message(words: &[String]) -> bool {
     }
     let bare = words.iter().all(|w| {
         let word = w.as_str();
-        FILLER.contains(&word) || (sending(word) && !["submit", "deliver"].contains(&word))
+        FILLER.contains(&word) || (sending(word) && !AMBIGUOUS.contains(&word))
     });
+    let responds = has(words, &RESPONDING) && has(words, &MESSAGE);
     let messaging = drafts || has(words, &MESSAGE) || has(words, &MESSAGING);
-    (names(words, sending) && (messaging || bare)) || creates_message(words)
+    (names(words, sending) && (messaging || bare)) || responds || creates_message(words)
+}
+
+fn joins_message(words: &[String]) -> bool {
+    let verb = |pair: &[String]| has(&pair[..1], &JOINING) && has(&pair[1..], &MESSAGE_VERBS);
+    words.windows(2).any(verb)
 }
 
 fn joins_both(word: &str) -> bool {
@@ -202,9 +222,9 @@ fn merges_pull_request(words: &[String]) -> bool {
     let is_request = |pair: &[String]| pair[0] == "merge" && pair[1].starts_with("request");
     let requests = words.windows(2).filter(|pair| is_request(pair)).count();
     let merges = words.iter().filter(|w| *w == "merge").count();
-    let automatic = words.iter().any(|w| w == "automerge");
+    let automatic = words.concat().contains("automerge");
     let names_request = requests > 0 || has(words, &PULL_REQUEST);
-    names_request && (automatic || merges > requests || has(words, &["accept"]))
+    automatic || (names_request && (merges > requests || has(words, &["accept"])))
 }
 
 fn words(tool: &str) -> Vec<String> {
@@ -274,6 +294,14 @@ mod tests {
             "submit_draft",
             "write_message",
             "send_message2",
+            "resend_email",
+            "resend_message",
+            "push_message",
+            "push_text_message",
+            "respond_to_message",
+            "respond_to_email",
+            "answer_message",
+            "get_user_and_send_message",
         ] {
             assert_eq!(rule(tool, false), Rule::Blocked, "{tool}");
         }
@@ -314,6 +342,10 @@ mod tests {
             "submit_form",
             "submit",
             "send_keys",
+            "push_files",
+            "get_post_thread",
+            "get_channel_post",
+            "get_email_send_status",
         ] {
             assert_eq!(rule(tool, false), Rule::On, "{tool}");
         }
@@ -390,6 +422,13 @@ mod tests {
             ("slack_respond_in_thread", Rule::Blocked),
             ("slack_read_and_respond", Rule::Blocked),
             ("slack_comment_on_todo", Rule::Blocked),
+            ("slack_search_and_message", Rule::Blocked),
+            ("slack_get_user_and_dm", Rule::Blocked),
+            ("slack_list_and_comment", Rule::Blocked),
+            ("get_post_thread", Rule::Blocked),
+            ("slack_search_and_direct_message", Rule::Off),
+            ("slack_get_and_run_workflow", Rule::Off),
+            ("slack_read_and_start_chat", Rule::Off),
             ("slack_message_history", Rule::Off),
             ("slack_bookmark_message", Rule::Off),
             ("users_lookupByEmail", Rule::Off),
@@ -436,6 +475,8 @@ mod tests {
             "accept_merge_request",
             "accept_pull_request",
             "accept_mr",
+            "enable_auto_merge",
+            "enableAutoMerge",
         ] {
             assert_eq!(rule(tool, false), Rule::Blocked, "{tool}");
         }
@@ -443,6 +484,7 @@ mod tests {
             "github_list_pull_requests",
             "create_merge_request",
             "get_merge_request",
+            "get_pull_request_merge_status",
             "merge_cells",
         ] {
             assert_eq!(rule(tool, false), Rule::On, "{tool}");

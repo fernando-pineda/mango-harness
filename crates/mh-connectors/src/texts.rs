@@ -16,6 +16,14 @@ pub const OPEN_QUOTES: Text = Text::new(
     "the command has an open quote",
     "el comando tiene comillas sin cerrar",
 );
+pub const BAD_NAME: Text = Text::new(
+    "a header or a variable has a name that is not valid",
+    "una cabecera o una variable tiene un nombre que no es válido",
+);
+pub const BAD_VALUE: Text = Text::new(
+    "a token, a header or a variable has characters that cannot be sent",
+    "un token, una cabecera o una variable tiene caracteres que no se pueden enviar",
+);
 pub const BAD_CALLBACK: Text = Text::new(
     "the return URL is not valid",
     "la URL de retorno no es válida",
@@ -74,14 +82,6 @@ pub const GATEWAY_REFUSED: Text = Text::new(
     "el gateway no pudo aplicar el cambio",
 );
 pub const INTERNAL: Text = Text::new("internal error", "error interno");
-pub const NEEDS_CLIENT: Text = Text::new(
-    "the server needs its own OAuth client; add it to credentials.json",
-    "el servidor pide un cliente OAuth propio; agrégalo en credentials.json",
-);
-pub const BAD_CREDENTIALS: Text = Text::new(
-    "credentials.json could not be read; check the daemon's log",
-    "no se pudo leer credentials.json; revisa el registro del daemon",
-);
 
 pub fn connected(lang: Lang, name: &str) -> String {
     match lang {

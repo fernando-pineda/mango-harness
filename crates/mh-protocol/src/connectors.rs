@@ -30,6 +30,10 @@ impl Secret {
         Self(value.into())
     }
 
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -67,6 +71,34 @@ pub struct Credentials {
 impl Credentials {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn merge(&mut self, given: Self) {
+        fn replace<T>(stored: &mut Option<T>, given: Option<T>, is_empty: impl Fn(&T) -> bool) {
+            if given.is_some() {
+                *stored = given.filter(|value| !is_empty(value));
+            }
+        }
+        fn replace_each(stored: &mut BTreeMap<String, Secret>, given: BTreeMap<String, Secret>) {
+            stored.extend(given);
+            stored.retain(|_, value| !value.is_empty());
+        }
+        replace(&mut self.client_id, given.client_id, String::is_empty);
+        replace(
+            &mut self.client_secret,
+            given.client_secret,
+            Secret::is_empty,
+        );
+        replace(&mut self.token, given.token, Secret::is_empty);
+        replace(&mut self.scopes, given.scopes, Vec::is_empty);
+        replace_each(&mut self.headers, given.headers);
+        replace_each(&mut self.variables, given.variables);
+    }
+
+    pub fn names(&self) -> Vec<Credential> {
+        let mut names = Vec::new();
+        self.update(&mut names);
+        names
     }
 
     pub fn update(&self, stored: &mut Vec<Credential>) {
@@ -422,6 +454,17 @@ mod tests {
         assert!(stored.contains(&header("X-Other")));
         Credentials::default().update(&mut stored);
         assert_eq!(stored.len(), 6);
+
+        let mut values = Credentials {
+            token: Some("old".into()),
+            headers: [("X-Other".to_owned(), "kept".into())].into(),
+            ..Credentials::default()
+        };
+        values.merge(filled());
+        assert_eq!(values.names(), stored);
+        assert_eq!(values.client_secret, filled().client_secret);
+        values.merge(Credentials::default());
+        assert_eq!(values.names(), stored);
     }
 
     #[test]

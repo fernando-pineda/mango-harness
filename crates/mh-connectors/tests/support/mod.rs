@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 pub mod vendor;
 
 use std::path::{Path, PathBuf};
@@ -8,11 +10,12 @@ use std::time::Duration;
 use mh_connectors::{Options, Service};
 use mh_core::{Ctx, Domain, DomainError, Hub};
 use mh_protocol::Event;
-use mh_protocol::connectors::{self, Command, GatewayStatus, Server, State};
+use mh_protocol::connectors::{self, Command, Credentials, GatewayStatus, Server, State};
 use mh_store::Store;
 use reqwest::{Client, Response, StatusCode, header};
 use serde_json::{Value, json};
 use tokio::time::timeout;
+use url::Url;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -66,19 +69,60 @@ impl Harness {
     }
 
     pub async fn add_messenger(&self) {
+        let variables = self.messenger_variables();
+        self.add("Messenger", &self.messenger(), variables)
+            .await
+            .unwrap();
+    }
+
+    pub fn messenger_variables(&self) -> Credentials {
+        let calls = self.calls_path().to_str().unwrap().into();
+        Credentials {
+            variables: [("CALLS".to_owned(), calls)].into(),
+            ..Credentials::default()
+        }
+    }
+
+    pub fn messenger(&self) -> String {
         std::fs::copy(fixture(), self.messenger_path()).unwrap();
-        let target = format!(
-            "CALLS={} python3 {}",
-            self.calls_path().display(),
-            self.messenger_path().display()
-        );
+        format!("python3 {}", self.messenger_path().display())
+    }
+
+    pub async fn add(
+        &self,
+        name: &str,
+        target: &str,
+        credentials: Credentials,
+    ) -> Result<(), DomainError> {
         self.send(Command::AddServer {
-            name: Some("Messenger".into()),
-            target,
-            credentials: Default::default(),
+            name: Some(name.into()),
+            target: target.into(),
+            credentials,
         })
         .await
-        .unwrap();
+    }
+
+    pub async fn connect(&self, server: &str, credentials: Credentials) -> Result<(), DomainError> {
+        self.send(Command::Connect {
+            server: server.into(),
+            credentials,
+        })
+        .await
+    }
+
+    pub async fn disconnect(&self, server: &str) -> Result<(), DomainError> {
+        self.send(Command::Disconnect {
+            server: server.into(),
+        })
+        .await
+    }
+
+    pub async fn finish_login(&self, server: &str, code: &str) -> Result<(), DomainError> {
+        let page = self.server(server).authorization_url.unwrap();
+        self.send(Command::CompleteAuthorization {
+            callback_url: callback(&page, code).into(),
+        })
+        .await
     }
 
     pub fn list_tools(&self, tools: &[&str]) {
@@ -126,6 +170,20 @@ impl Harness {
         timeout(PATIENCE, settled).await.unwrap()
     }
 
+    pub async fn rows_sent_by(
+        &self,
+        command: impl Future<Output = Result<(), DomainError>>,
+    ) -> Vec<Server> {
+        let mut events = self.hub.subscribe();
+        command.await.unwrap();
+        let sent = std::iter::from_fn(|| events.try_recv().ok());
+        sent.filter_map(|event| match &event.1 {
+            Event::Connectors(connectors::Event::ServerUpserted(row)) => Some(row.clone()),
+            _ => None,
+        })
+        .collect()
+    }
+
     pub async fn gateway_becomes(&self, wanted: GatewayStatus, trigger: impl FnOnce()) {
         let mut events = self.hub.subscribe();
         trigger();
@@ -155,8 +213,9 @@ impl Harness {
     }
 
     pub fn write(&self, name: &str, content: &str) {
-        std::fs::create_dir_all(self.file("")).unwrap();
-        std::fs::write(self.file(name), content).unwrap();
+        let path = self.file(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -274,6 +333,17 @@ impl Agent {
             .find(|message| message["id"] == 1)
             .unwrap_or_else(|| panic!("no reply to {method}: {body}"))
     }
+}
+
+pub fn callback(authorization_url: &str, code: &str) -> Url {
+    let authorize = Url::parse(authorization_url).unwrap();
+    let value = |key| authorize.query_pairs().find(|(k, _)| k == key).unwrap().1;
+    let mut callback = Url::parse(&value("redirect_uri")).unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("code", code)
+        .append_pair("state", &value("state"));
+    callback
 }
 
 pub async fn next_event(stream: &mut Response, wanted: &str) {
