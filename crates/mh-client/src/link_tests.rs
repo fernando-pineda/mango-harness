@@ -1,8 +1,14 @@
-use std::path::Path;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{Command, Event, WorkspaceState, agents, chat};
+use mh_update::{SecretKey, bundle};
+use tempfile::TempDir;
 use tokio::io::{DuplexStream, duplex};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -10,6 +16,7 @@ use tokio_tungstenite::accept_async;
 
 use super::*;
 use crate::Endpoint;
+use crate::update::Updater;
 
 const PIPE: usize = 64 << 10;
 const MAX_MESSAGE: usize = 1 << 20;
@@ -46,7 +53,11 @@ impl Network {
         Self {
             up,
             asleep,
-            world: World { dial, now },
+            world: World {
+                dial,
+                now,
+                updated_to: None,
+            },
             accepted,
         }
     }
@@ -79,6 +90,11 @@ impl Side {
             url: url.into(),
             token: "token".into(),
         };
+        let config = Config::new(endpoint, ClientKind::Desktop);
+        Self::start_with(config, network, outbox)
+    }
+
+    fn start_with(config: Config, network: &Network, outbox: Outbox) -> Self {
         let shelf = outbox.shelf.clone();
         let (outgoing, inbox) = unbounded_channel();
         let (sender, updates) = mpsc::channel();
@@ -87,7 +103,6 @@ impl Side {
         let waker: Waker = Arc::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         });
-        let config = Config::new(endpoint, ClientKind::Desktop);
         let mut link = Link::new(
             config,
             network.world.clone(),
@@ -110,6 +125,16 @@ impl Side {
         self.outgoing
             .send(ClientMsg::Command { id, command })
             .unwrap();
+    }
+
+    fn reasons(&self) -> Vec<Option<UpdateProblem>> {
+        self.updates
+            .try_iter()
+            .filter_map(|update| match update {
+                Update::Outdated(outdated) => Some(outdated.map(|it| it.problem)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn failures(&self) -> Vec<(u64, Command)> {
@@ -140,6 +165,14 @@ impl Peer {
         let state = Box::new(WorkspaceState::default());
         peer.send(ServerMsg::Snapshot { seq: 1, state }).await;
         (peer, client_id)
+    }
+
+    async fn refuse(network: &mut Network, build: &str) {
+        let stream = network.accepted.recv().await.unwrap();
+        let mut peer = Self(accept_async(stream).await.unwrap());
+        assert!(matches!(peer.next().await, Some(ClientMsg::Hello { .. })));
+        let build = build.into();
+        peer.send(ServerMsg::UpdateRequired { build }).await;
     }
 
     async fn send(&mut self, message: ServerMsg) {
@@ -404,4 +437,215 @@ async fn a_silent_daemon_is_left_after_thirty_seconds() {
         waited >= SILENCE_LIMIT && waited < SILENCE_LIMIT * 2,
         "{waited:?}"
     );
+}
+
+struct Feed {
+    dir: TempDir,
+    key: SecretKey,
+}
+
+impl Feed {
+    fn new(build: &str, platform: &str) -> Self {
+        let feed = Self {
+            dir: tempfile::tempdir().unwrap(),
+            key: SecretKey::generate().unwrap(),
+        };
+        let [tree, app] = [feed.path("tree/bin"), feed.path("app")];
+        for folder in [&tree, &app] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(tree.join("mango-harness"), "new").unwrap();
+        fs::write(app.join("mango-harness"), "old").unwrap();
+        let trees = [(platform.to_string(), feed.path("tree"))];
+        bundle::write(&feed.path("feed"), build, 2, &trees, &feed.key).unwrap();
+        feed
+    }
+
+    fn ready() -> Self {
+        Self::new("b2", &mh_update::platform())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn program(&self) -> PathBuf {
+        fs::read_dir(self.path("feed"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| !path.ends_with("bundle.json"))
+            .unwrap()
+    }
+
+    fn config(&self) -> Config {
+        let endpoint = Endpoint {
+            url: serve(self.path("feed")),
+            token: "token".into(),
+        };
+        let updater = Updater {
+            key: self.key.public(),
+            exe: self.path("app/mango-harness"),
+            relaunch: |_, _, _| io::ErrorKind::Unsupported.into(),
+        };
+        Config {
+            build: "b1".into(),
+            updater: Some(updater),
+            ..Config::new(endpoint, ClientKind::Desktop)
+        }
+    }
+}
+
+fn serve(folder: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(&stream).lines().map(Result::unwrap);
+            let head: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let path = head[0].split(' ').nth(1).unwrap();
+            let name = path.strip_prefix("/v1/update/").unwrap();
+            let (status, body) = match fs::read(folder.join(name)) {
+                Ok(body) => ("200 OK", body),
+                Err(_) => ("404 Not Found", Vec::new()),
+            };
+            let cut = folder.join("cut").exists() && name != "bundle.json";
+            let size = body.len() + usize::from(cut);
+            let head = format!("HTTP/1.1 {status}\r\ncontent-length: {size}\r\n");
+            let head = format!("{head}connection: close\r\n\r\n");
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    url
+}
+
+struct Refused {
+    network: Network,
+    side: Side,
+}
+
+impl Refused {
+    async fn once(config: Config, updated_to: Option<&str>) -> Self {
+        let mut network = Network::new(true);
+        network.world.updated_to = updated_to.map(Into::into);
+        let side = Side::start_with(config, &network, Outbox::in_memory());
+        Peer::refuse(&mut network, "b2").await;
+        Self { network, side }
+    }
+
+    async fn again(&mut self) -> Vec<Option<UpdateProblem>> {
+        Peer::refuse(&mut self.network, "b2").await;
+        self.side.reasons()
+    }
+
+    async fn let_in(&mut self) -> Vec<Option<UpdateProblem>> {
+        let (mut peer, _) = Peer::accept(&mut self.network).await;
+        self.side.send(1, say("hola"));
+        peer.command().await;
+        self.side.reasons()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cause_that_lasts_is_told_at_once_and_leaves_with_a_good_try() {
+    let mut without = Feed::ready().config();
+    without.updater = None;
+    let elsewhere = Feed::new("b2", "plan9-mips");
+    let replaced = Feed::ready();
+    let mut distrusted = replaced.config();
+    distrusted.updater.as_mut().unwrap().key = SecretKey::generate().unwrap().public();
+    let locked = Feed::ready();
+    let folder = locked.path("app");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let readonly = UpdateProblem::ReadOnly(folder.clone());
+    for (config, updated_to, problem) in [
+        (without, None, UpdateProblem::NoUpdater),
+        (
+            elsewhere.config(),
+            None,
+            UpdateProblem::NotForPlatform(mh_update::platform()),
+        ),
+        (distrusted, None, UpdateProblem::WrongKey),
+        (locked.config(), None, readonly),
+        (replaced.config(), Some("b2"), UpdateProblem::Unchanged),
+    ] {
+        let mut refused = Refused::once(config, updated_to).await;
+        assert_eq!(refused.again().await, [Some(problem.clone())]);
+        assert_eq!(refused.again().await, [], "{problem:?}");
+        assert_eq!(refused.let_in().await, [None], "{problem:?}");
+    }
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_link_takes_the_reason_away() {
+    let mut config = Feed::ready().config();
+    config.updater = None;
+    let mut refused = Refused::once(config, None).await;
+    assert_eq!(refused.again().await, [Some(UpdateProblem::NoUpdater)]);
+    refused.network.turn(false);
+    sleep(Duration::from_secs(600)).await;
+    assert_eq!(refused.side.reasons(), [None]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cause_that_can_pass_is_told_after_two_failed_tries() {
+    let empty = Feed::ready();
+    fs::remove_file(empty.path("feed/bundle.json")).unwrap();
+    let newer = Feed::new("b3", &mh_update::platform());
+    let missing = Feed::ready();
+    fs::remove_file(missing.program()).unwrap();
+    let damaged = Feed::ready();
+    fs::write(damaged.program(), "bad").unwrap();
+    let cut = Feed::ready();
+    fs::write(cut.path("feed/cut"), "").unwrap();
+    let gone = Feed::ready();
+    fs::remove_dir_all(gone.path("app")).unwrap();
+    let ready = Feed::ready();
+    let mut renamed = ready.config();
+    renamed.updater.as_mut().unwrap().exe = ready.path("app/mango");
+
+    type Check = fn(&UpdateProblem) -> bool;
+    let not_offered: Check = |it| matches!(it, UpdateProblem::NotOffered(_));
+    let download: Check = |it| matches!(it, UpdateProblem::Download(_));
+    for (name, config, expected) in [
+        ("no release", empty.config(), not_offered),
+        ("another release", newer.config(), not_offered),
+        ("no file", missing.config(), not_offered),
+        ("another name", renamed, not_offered),
+        ("damaged file", damaged.config(), download),
+        ("connection lost", cut.config(), download),
+        ("no folder", gone.config(), |it| {
+            matches!(it, UpdateProblem::Failed(_))
+        }),
+        ("no restart", ready.config(), |it| {
+            matches!(it, UpdateProblem::NotRestarted(_))
+        }),
+    ] {
+        let mut refused = Refused::once(config.clone(), None).await;
+        assert_eq!(refused.again().await, [], "{name}");
+        let told = refused.again().await;
+        let [Some(problem)] = &told[..] else {
+            panic!("{name}: {told:?}");
+        };
+        assert!(expected(problem), "{name}: {problem:?}");
+        assert_eq!(refused.let_in().await, [None], "{name}");
+
+        let mut passing = Refused::once(config, None).await;
+        assert_eq!(passing.let_in().await, [], "{name}");
+    }
+    let program = fs::read_to_string(ready.path("app/mango-harness"));
+    assert_eq!(program.unwrap(), "new");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_good_try_starts_the_count_again() {
+    let empty = Feed::ready();
+    fs::remove_file(empty.path("feed/bundle.json")).unwrap();
+    let mut refused = Refused::once(empty.config(), None).await;
+    refused.let_in().await;
+    Peer::refuse(&mut refused.network, "b2").await;
+    assert_eq!(refused.let_in().await, []);
 }

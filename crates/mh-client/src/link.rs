@@ -3,7 +3,6 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -20,7 +19,7 @@ use tokio_util::io::InspectReader;
 
 use crate::outbox::{Outbox, Saved, Shelf, now_ms, waits_forever};
 use crate::texts::Problem;
-use crate::update::was_updated_to;
+use crate::update::{Outdated, UpdateProblem, updated_to};
 use crate::{Config, Failure, Pairing, Update, Waker};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,6 +63,7 @@ struct Dropped;
 struct World {
     dial: Dial,
     now: Clock,
+    updated_to: Option<String>,
 }
 
 #[derive(Clone)]
@@ -133,6 +133,7 @@ pub(crate) fn spawn(
                     let world = World {
                         dial: Arc::new(|host, port| dial_tcp(host, port).boxed()),
                         now: Arc::new(now_ms),
+                        updated_to: updated_to(),
                     };
                     Link::new(config, world, outbox, outgoing, outlet)
                         .run()
@@ -157,6 +158,8 @@ struct Link {
     outlet: Outlet,
     last_seq: Option<u64>,
     online: bool,
+    outdated: Option<Outdated>,
+    failed_updates: u32,
     active: bool,
     in_flight: BTreeMap<u64, Request>,
     linked_until: UnixMs,
@@ -192,6 +195,8 @@ impl Link {
             outlet,
             last_seq: None,
             online: false,
+            outdated: None,
+            failed_updates: 0,
             active: false,
             in_flight: outbox.saved.into_iter().map(restore).collect(),
             linked_until: 0,
@@ -214,6 +219,8 @@ impl Link {
                 Err(Dropped) => return,
                 Ok(Err(error)) => Err(error),
                 Ok(Ok((socket, activity))) => {
+                    self.failed_updates = 0;
+                    self.set_outdated(None);
                     let ended = self.session(socket, &activity).await;
                     self.linked_until = activity.last().1;
                     if ended.is_err() {
@@ -226,11 +233,22 @@ impl Link {
             match ended {
                 Ok(Dropped) => return,
                 Err(LinkError::UpdateRequired(build)) => {
-                    if let Err(error) = self.update(&build).await {
-                        tracing::warn!(build, %error, "cannot update this program");
+                    if let Err(problem) = self.update(&build).await {
+                        tracing::warn!(build, ?problem, "cannot update this program");
+                        self.failed_updates += 1;
+                        if problem.lasts() || self.failed_updates > 1 {
+                            self.set_outdated(Some(Outdated {
+                                app: self.config.build.clone(),
+                                daemon: build,
+                                problem,
+                            }));
+                        }
                     }
                 }
-                Err(error) => tracing::debug!(%error, "sync link lost"),
+                Err(error) => {
+                    tracing::debug!(%error, "sync link lost");
+                    self.set_outdated(None);
+                }
             }
             if self.while_offline(sleep(self.retry)).await.is_err() {
                 return;
@@ -287,13 +305,12 @@ impl Link {
         }
     }
 
-    async fn update(&mut self, build: &str) -> anyhow::Result<()> {
+    async fn update(&mut self, build: &str) -> Result<(), UpdateProblem> {
         let updater = self.config.updater.clone();
-        let updater = updater.context("it was started without an updater")?;
-        ensure!(
-            !was_updated_to(build),
-            "it was already replaced and still is another build"
-        );
+        let updater = updater.ok_or(UpdateProblem::NoUpdater)?;
+        if self.world.updated_to.as_deref() == Some(build) {
+            return Err(UpdateProblem::Unchanged);
+        }
         let endpoint = self.config.endpoint.clone();
         let installer = updater.clone();
         let wanted = build.to_string();
@@ -301,12 +318,13 @@ impl Link {
         let Ok(installed) = self.while_offline(installing).await else {
             return Ok(());
         };
-        installed??;
+        installed.map_err(|error| UpdateProblem::Failed(error.to_string()))??;
         while let Ok(message) = self.outgoing.try_recv() {
             self.remember(&message);
         }
         self.save_all();
-        Err((updater.relaunch)(&updater.exe, build, self.active).into())
+        let error = (updater.relaunch)(&updater.exe, build, self.active);
+        Err(UpdateProblem::NotRestarted(error.to_string()))
     }
 
     fn save_all(&self) {
@@ -437,6 +455,13 @@ impl Link {
                 self.outlet.push(Update::Pairing(Pairing::Failed(problem)));
             }
             _ => {}
+        }
+    }
+
+    fn set_outdated(&mut self, outdated: Option<Outdated>) {
+        if self.outdated != outdated {
+            self.outdated.clone_from(&outdated);
+            self.outlet.push(Update::Outdated(outdated));
         }
     }
 

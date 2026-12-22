@@ -84,7 +84,11 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     let mut area = col().w_full();
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
     if s.disconnected() || waits_at_startup {
-        area = area.child(connection_notice(&t));
+        let notice = match s.client.outdated() {
+            Some(outdated) => outdated.text(t.lang).replace('\n', " "),
+            None => texts::OFFLINE.get(t.lang).into(),
+        };
+        area = area.child(connection_notice(&t, notice));
     }
     if learning::visible(s) {
         area = area.child(learning::indicator(s, &t, now));
@@ -92,21 +96,23 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     area.child(composer)
 }
 
-fn connection_notice(t: &Tokens) -> El {
+fn connection_notice(t: &Tokens, notice: String) -> El {
     row()
         .key("connection-notice")
         .role("status")
-        .label(texts::OFFLINE.get(t.lang))
-        .h(24.0)
+        .label(notice.clone())
+        .min_h(24.0)
         .mb(8.0)
         .pl(4.0)
         .gap(7.0)
         .center_y()
         .child(ui::dot(t.amber, 5.0))
         .child(
-            text(texts::OFFLINE.get(t.lang))
+            text(notice)
                 .font(sans(11.0, 400.0, 14.0, 0.0))
                 .color(t.muted)
+                .shrink()
+                .wrap()
                 .a11y_hidden(),
         )
 }

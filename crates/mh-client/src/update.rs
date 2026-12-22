@@ -3,7 +3,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use mh_update::{PublicKey, Source, UpdateError};
+use mh_update::{Manifest, PublicKey, Source, UpdateError};
 
 use crate::Endpoint;
 
@@ -14,6 +14,40 @@ while kill -0 "$1" 2>/dev/null; do sleep 0.05; done
 shift
 exec /usr/bin/open -n "$@"
 "#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outdated {
+    pub app: String,
+    pub daemon: String,
+    pub problem: UpdateProblem,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateProblem {
+    NoUpdater,
+    NotOffered(String),
+    NotForPlatform(String),
+    WrongKey,
+    ReadOnly(PathBuf),
+    DiskFull,
+    Download(String),
+    Unchanged,
+    NotRestarted(String),
+    Failed(String),
+}
+
+impl UpdateProblem {
+    pub(crate) fn lasts(&self) -> bool {
+        matches!(
+            self,
+            Self::NoUpdater
+                | Self::NotForPlatform(_)
+                | Self::WrongKey
+                | Self::ReadOnly(_)
+                | Self::Unchanged
+        )
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Updater {
@@ -31,33 +65,68 @@ impl Updater {
         })
     }
 
-    pub fn install(&self, endpoint: &Endpoint, build: &str) -> Result<(), UpdateError> {
+    pub fn install(&self, endpoint: &Endpoint, build: &str) -> Result<(), UpdateProblem> {
         let source = Source::Http {
             url: endpoint.url("/v1/update"),
             token: Some(endpoint.token.clone()),
         };
-        let signed = source.manifest(&self.key)?;
+        let problem = |error| self.problem(error);
+        let signed = source.manifest(&self.key).map_err(problem)?;
         let manifest = signed.manifest();
         if manifest.build != build {
-            return Err(UpdateError::WrongBuild {
+            return Err(problem(UpdateError::WrongBuild {
                 offered: manifest.build.clone(),
                 expected: build.into(),
-            });
+            }));
         }
+        let platform = mh_update::platform();
+        if !manifest.files.iter().any(|it| it.platform == platform) {
+            return Err(UpdateProblem::NotForPlatform(platform));
+        }
+        self.replace(&source, manifest).map_err(problem)
+    }
+
+    fn replace(&self, source: &Source, manifest: &Manifest) -> Result<(), UpdateError> {
         if let Some(app) = mh_update::app_folder(&self.exe) {
-            return mh_update::replace_app(&source, manifest, app);
+            return mh_update::replace_app(source, manifest, app);
         }
         let program = self.exe.file_name().unwrap_or_default().to_string_lossy();
         let file = manifest.local_file(&format!("bin/{program}"))?;
         if file.is_at(&self.exe)? {
             return Ok(());
         }
-        mh_update::replace(&source, file, &self.exe)
+        mh_update::replace(source, file, &self.exe)
+    }
+
+    fn problem(&self, error: UpdateError) -> UpdateProblem {
+        match &error {
+            UpdateError::Http(ureq::Error::StatusCode(404))
+            | UpdateError::WrongBuild { .. }
+            | UpdateError::Missing { .. } => UpdateProblem::NotOffered(error.to_string()),
+            UpdateError::Signature => UpdateProblem::WrongKey,
+            UpdateError::Http(_) | UpdateError::Checksum(_) => {
+                UpdateProblem::Download(error.to_string())
+            }
+            UpdateError::File { path, .. } if path.is_relative() => {
+                UpdateProblem::Download(error.to_string())
+            }
+            UpdateError::File { source, .. } => match source.kind() {
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                    let replaced = mh_update::app_folder(&self.exe).unwrap_or(&self.exe);
+                    UpdateProblem::ReadOnly(replaced.parent().unwrap_or(replaced).into())
+                }
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                    UpdateProblem::DiskFull
+                }
+                _ => UpdateProblem::Failed(source.to_string()),
+            },
+            _ => UpdateProblem::Failed(error.to_string()),
+        }
     }
 }
 
-pub(crate) fn was_updated_to(build: &str) -> bool {
-    std::env::var(UPDATED_TO).is_ok_and(|updated| updated == build)
+pub(crate) fn updated_to() -> Option<String> {
+    std::env::var(UPDATED_TO).ok()
 }
 
 fn relaunch(exe: &Path, build: &str, in_use: bool) -> io::Error {
