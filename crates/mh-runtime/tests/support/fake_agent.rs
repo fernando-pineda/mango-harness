@@ -542,6 +542,9 @@ impl Fake {
                 }
                 "crash" => std::process::exit(3),
                 "leave" => self.leaving = true,
+                "signin" => {
+                    return Err(json!({ "code": -32000, "message": "Authentication required" }));
+                }
                 "decline" => return Ok(json!({ "stopReason": "refusal" })),
                 "refuse" => return Err(json!({ "code": -32603, "message": rest })),
                 _ => {}

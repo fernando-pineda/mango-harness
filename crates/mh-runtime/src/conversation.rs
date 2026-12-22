@@ -56,7 +56,7 @@ impl Heard {
         match end {
             Ok(End::Done | End::Open) => true,
             _ if self.shared => false,
-            Err(ProviderError::EndedEarly(Early::Refused)) => false,
+            Err(ProviderError::EndedEarly(Early::Refused) | ProviderError::SignIn) => false,
             Err(ProviderError::Refused { message, .. }) => !message.contains(words),
             _ => !words.is_empty(),
         }
