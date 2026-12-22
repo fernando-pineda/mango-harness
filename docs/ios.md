@@ -187,6 +187,19 @@ names, so the app has no code for any vendor:
 
 The rules are in `CredentialForm` (`HarnessPresentation`), the sheets in `Settings/CredentialsSheet.swift`.
 
+## Text of the Chief
+
+`Markdown` (`HarnessPresentation`) reads bold, italic, inline code, links, headings, lists and fenced
+code. `Chat/MarkdownText.swift` draws them, without boxes. Anything else stays as written, and so do the
+owner's messages.
+
+- Links open only `http`, `https` and `mailto`. A web address without marks is a link too.
+- While the Chief is writing, a mark that is still open already counts, and one that has just started is
+  not shown. In a finished message an unclosed mark is text.
+- Bold is `**`. `__` stays as written, because code names use it. A backslash before a mark shows the mark.
+- Lists keep the numbers of the text. "Copy" gives the original, quotes show the text without marks.
+- Geist has no italic, so `Font.oblique` slants it.
+
 ## Differences from Journey #7
 
 - No microphone in the journey comment box: that command takes only text.

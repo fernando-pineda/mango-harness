@@ -79,6 +79,15 @@ extension Font {
         .custom(weight.rawValue, size: size, relativeTo: .body)
     }
 
+    static func oblique(_ size: CGFloat, _ weight: Geist, _ typeSize: DynamicTypeSize) -> Font {
+        let slant = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
+        let descriptor = UIFontDescriptor(name: weight.rawValue, size: size).withMatrix(slant)
+        let font = UIFont(descriptor: descriptor, size: size)
+        let traits = UITraitCollection(preferredContentSizeCategory: .init(typeSize))
+        return Font(
+            UIFontMetrics(forTextStyle: .body).scaledFont(for: font, compatibleWith: traits))
+    }
+
     static func geist(fixed size: CGFloat, _ weight: Geist) -> Font {
         .custom(weight.rawValue, fixedSize: size)
     }

@@ -58,7 +58,7 @@ enum MessageAction: CaseIterable {
             app.chat.startEditing(.init(id: message.id, text: text))
         case .reply:
             app.chat.stopEditing()
-            app.chat.editing = .reply(.init(id: message.id, text: text))
+            app.chat.editing = .reply(.init(id: message.id, text: message.plainText))
         case .regenerate:
             app.perform(.chat(.regenerate(id: message.id)))
         }
@@ -67,6 +67,7 @@ enum MessageAction: CaseIterable {
 
 extension Chat.Message {
     var spokenText: String { text.isEmpty ? audio?.transcript ?? "" : text }
+    var plainText: String { role == .chief ? Markdown.plain(text) : spokenText }
 }
 
 struct MessageContent: View {
@@ -77,7 +78,7 @@ struct MessageContent: View {
         switch message.role {
         case .owner:
             VStack(alignment: .trailing, spacing: 5) {
-                if let quoted { Quoted(text: quoted) }
+                if let quoted { Quoted(message: quoted) }
                 Bubble(text: message.spokenText, audioMs: message.audio?.durationMs)
                 if let error = message.error { Failure(text: error) }
             }
@@ -91,11 +92,7 @@ struct MessageContent: View {
                         .foregroundStyle(Theme.text2)
                 }
                 if !message.text.isEmpty {
-                    Text(message.text)
-                        .type(16)
-                        .lineSpacing(4)
-                        .foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MarkdownText(source: message.text, isArriving: isArriving)
                 }
                 if let error = message.error { Failure(text: error) }
                 if !message.routed.isEmpty { Route(agents: message.routed).padding(.top, 5) }
@@ -103,10 +100,13 @@ struct MessageContent: View {
         }
     }
 
-    private var quoted: String? {
-        message.replyTo.flatMap { id in
-            client.workspace.chat.messages.first { $0.id == id }?.spokenText
-        }
+    private var isArriving: Bool {
+        let chat = client.workspace.chat
+        return chat.chiefBusy && chat.messages.last { $0.role == .chief }?.id == message.id
+    }
+
+    private var quoted: Chat.Message? {
+        message.replyTo.flatMap { id in client.workspace.chat.messages.first { $0.id == id } }
     }
 }
 
@@ -123,12 +123,12 @@ struct Failure: View {
 }
 
 private struct Quoted: View {
-    let text: String
+    let message: Chat.Message
 
     var body: some View {
         HStack(spacing: 6) {
             Icon("reply", 12)
-            Text(text).type(13).lineLimit(1)
+            Text(message.plainText).type(13).lineLimit(1)
         }
         .foregroundStyle(Theme.muted)
         .frame(maxWidth: 260, alignment: .trailing)
