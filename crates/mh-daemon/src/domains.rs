@@ -20,12 +20,13 @@ impl Domains {
         connectors: mh_connectors::Options,
         runtime: mh_runtime::Options,
     ) -> Self {
+        let reviews = runtime.clone();
         let runtime = Arc::new(mh_runtime::Runtime::with_options(ctx.clone(), runtime));
         Self {
             chat: mh_runtime::Chat(runtime.clone()),
             agents: mh_runtime::Agents(runtime.clone()),
             providers: mh_runtime::Providers(runtime),
-            learning: mh_curator::Service::new(ctx.clone()),
+            learning: mh_curator::Service::with_options(ctx.clone(), reviews),
             connectors: mh_connectors::Service::new(ctx.clone(), connectors),
             browser: mh_browser::Service::new(ctx.clone()),
             settings: mh_store::Service::new(ctx.clone()),

@@ -1,13 +1,13 @@
 #[path = "../../mh-daemon/tests/common/mod.rs"]
 mod common;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 
-use common::{Device, Door, config, http, token};
+use common::{Device, config, http, token};
 use mh_client::{Client, Endpoint, Pairing};
 use mh_core::Hub;
 use mh_daemon::{Config, Daemon};
@@ -32,7 +32,6 @@ struct Office {
 impl Office {
     async fn open() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let door = Door::to((Ipv4Addr::LOCALHOST, 0).into()).await;
         let path = std::env::var("PATH").unwrap();
         let tools = Path::new(MH).parent().unwrap().display();
         let env = vec![
@@ -44,10 +43,8 @@ impl Office {
             ..config(dir.path())
         };
         config.runtime.env = Some(env.clone());
-        config.runtime.daemon = Some(format!("http://{}", door.addr));
         config.runtime.usage_every = None;
         let daemon = Daemon::start(config).await.unwrap();
-        door.lead_to(daemon.addr());
         let office = Self {
             addr: daemon.addr(),
             dir,
