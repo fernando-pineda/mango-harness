@@ -36,16 +36,6 @@ impl FieldSize {
     }
 }
 
-impl From<f32> for FieldSize {
-    fn from(height: f32) -> Self {
-        if height > 32.0 {
-            Self::Medium
-        } else {
-            Self::Small
-        }
-    }
-}
-
 pub fn field_box(t: &Tokens, content: El) -> El {
     let b = t.board;
     content
@@ -162,11 +152,10 @@ pub fn search_field<S: 'static>(
     key: &str,
     edit: &TextEdit,
     placeholder: &str,
-    size: impl Into<FieldSize>,
+    size: FieldSize,
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
 ) -> El {
     let b = t.board;
-    let size = size.into();
     let access = Rc::new(access);
     let (cleared, escaped) = (Rc::clone(&access), Rc::clone(&access));
     let field_key = key.to_string();

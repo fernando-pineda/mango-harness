@@ -1,4 +1,4 @@
-use rune::{Color, El, HelpLook, ScrollFade, ScrollSpec, Side, TxHandler, el, rule, text};
+use rune::{Color, El, HelpLook, ScrollFade, ScrollSpec, Side, TxHandler, el, rule};
 
 use super::caption_1_medium;
 use crate::theme::Tokens;
@@ -18,10 +18,6 @@ pub(super) fn fading_scroll(list: El) -> El {
 
 pub fn hairline(t: &Tokens) -> El {
     rule(1.0, t.board.separator_border).w_full().a11y_hidden()
-}
-
-pub fn vline(t: &Tokens) -> El {
-    el().w(1.0).h_full().fill(t.line).a11y_hidden()
 }
 
 pub fn dot(color: Color, size: f32) -> El {

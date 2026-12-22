@@ -77,23 +77,23 @@ takes a unique `key`.
 | `icon_button` | Quiet icon with a tooltip, no box until hover |
 | `switch`, `locked_switch` | Toggle, and one that shows its state but cannot change |
 | `Select::new(..).open(..).menu_width(..).build(&t)` | Dropdown with its menu. `menu_width` is the least width of the menu: pass the width of the trigger |
-| `tab_list(&t, key, label, selected, tabs)`, `underline_tab` | Tabs on a line, with an underline that slides. `tab` is the old look, only for the learning popover |
+| `tab_list(&t, key, label, selected, tabs)`, `underline_tab` | Tabs on a line, with an underline that slides |
 | `breadcrumb`, `breadcrumb_link`, `breadcrumb_current` | Way back from a page inside another |
 | `modal`, `modal_backdrop`, `modal_rail`, `rail_item`, `modal_header`, `modal_title`, `modal_page` | Window over the app with its sections, title row and scrolling page |
 | `kbd(&t, "Esc")` | Key hint |
 | `text_field`, `text_area`, `search_field` | Inputs bound to a `rune::TextEdit`. The search has a clear button, and Esc empties it |
 | `secret_field` | Masked input bound to a `rune::SecretInput`: no copy, no undo, wiped from memory when it is dropped |
-| `field_label`, `input`, `field_box`, `area_box` | Parts of a field: label, styled text, and the box with its hover and focus borders. A new kind of field uses the same box |
+| `field_label`, `input`, `area_box` | Parts of a field: label, styled text, and the box of a long text with its hover and focus borders |
 | `chip(&t, label, ChipColor::Lime)`, `chip_button` | Small label, and one that can be pressed |
 | `composer_card`, `composer_add`, `composer_mic`, `composer_send`, `with_tokens` | Box of a message field, its round buttons, and its `#folder` tokens |
-| `popover`, `menu` | Floating surfaces. Place them with `attach(surface, trigger_key, side, align, POPOVER_GAP or MENU_GAP)`, make them close on Esc and outside press with `dismissable`, and mount them with `trigger.portal(ui::POPOVERS, ..)` so no scroll area clips them |
-| `MenuItem::new(key, label).leading(..).detail(..).checked(..).build(&t)` | Row of a menu. `menu_label` and `menu_divider` group them, and `menu_item` is the bare row for other content |
+| `popover`, `menu` | Floating surfaces. Place them with `attach(surface, trigger_key, side, align, POPOVER_GAP or MENU_GAP)`, make them close on Esc and outside press with `dismissable`, and mount them with `trigger.portal(ui::POPOVERS, ..)` so no scroll area clips them. `dismissable` also keeps Tab inside once the focus is there, so move it in when it opens |
+| `MenuItem::new(key, label).leading(..).detail(..).checked(..).build(&t)` | Row of a menu. `menu_label` and `menu_divider` group them, and `menu_item` is the bare row for other content. The keys and the pointer share one lit row, the focused one. A `Select` also keeps its chosen row lit. Open a menu with `tx.focus_when_shown(row, tx.by_keys())`, so the keyboard sees its first row lit |
 | `drawer`, `drawer_backdrop` | Sheet from the right edge of a layer that stays mounted, so it can slide out |
 | `status_dot(&t, DotTone::Green)` | State of something, beside its word |
 | `segmented_control`, `segment` | One choice out of a few |
 | `tree_group`, `tree_row`, `tree_guides` | Nested rows with their lines |
 | `skeleton`, `skeleton_text`, `skeleton_circle` | Shape of what is loading. Draw it only while something is on its way, because it repaints on every frame |
-| `scrim`, `hairline`, `vline`, `dot`, `usage_ring(&t, id, pct, RingSize::Md)` | Surfaces and marks |
+| `scrim`, `hairline`, `dot`, `usage_ring(&t, id, pct, RingSize::Md)` | Surfaces and marks |
 | `body_medium()`, `caption_1_semibold()`, ... | BoardUI's type scale, for controls |
 | `sans`, `mono` | `TextStyle` from size, weight, line height and tracking in em, for prototype text |
 | `shadowed(el, &t.board.shadow_xs)` | BoardUI's elevation shadows |
@@ -127,12 +127,13 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Topbar and "More actions" icons | Action button of Agent Chat | `icon_button` | ported, except its disabled look |
 | Composer box and its add, voice and send buttons | Composer Panel | `composer_card`, `composer_add`, `composer_mic`, `composer_send` | ported |
 | Text fields, edit box, project search | Input, Textarea, Search Field | `text_field`, `text_area`, `search_field` | ported |
-| `#` project picker | Token Input | `with_tokens`, `shell/picker.rs` | ported, its menu is pending |
+| `#` project picker | Token Input, its menu | `with_tokens`, `menu`, `menu_item` | ported |
 | Folder and routing chips | Chip | `chip`, `chip_button` | ported |
 | Working and thinking states | Spinner, Agent Thinking | | waits for the owner |
 | Usage rings and popover | Progress ring, Agent Limits Card | `usage_ring` | ported |
 | Agents filter menu | Dropdown (compact), rows of Context Menu | `menu`, `MenuItem`, `menu_label`, `menu_divider` | ported |
-| Usage, project and message menus, mobile popover | Popover, Dropdown | `popover`, `menu` | surface and motion ported, their rows pending |
+| Usage, learning and mobile popovers | Popover | `popover` | ported |
+| Message menu, options of a connector | Dropdown (compact) | `menu`, `MenuItem`, `menu_item` | ported |
 | Agent drawer | Drawer | `drawer`, `drawer_backdrop` | ported |
 | Toast | Toast, Notification | `ui::Toasts` | ported |
 | State of agents and journeys | Status Dot | `status_dot` | ported |
@@ -143,12 +144,8 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Toggles, dropdowns, tabs, tooltips, lines | Switch, Select, Tabs, Tooltip, Divider | `switch`, `Select`, `tab_list`, `tooltip_look`, `hairline` | ported |
 | Tools of a connector, shortcuts | Breadcrumb, Kbd | `breadcrumb`, `kbd` | ported |
 
-`ButtonKind::Outline`, `ButtonKind::Success`, `Button::small`, `large`, `padding` and `icon`, a `popover_surface` outside `ui`,
-`text_button` and the repeated icon names at the end of `icons.rs` only keep old calls working. Each
-area moves to the names above, and then they go. Two of them changed their look:
-
-- `Success` is now `Primary`, because BoardUI has no success button.
-- `Ghost` is now a tinted blue button. For a quiet action use `Secondary` or `LinkButton`.
+BoardUI has no success button, so the main action is `Primary`. `Ghost` is a tinted blue button: for a
+quiet action use `Secondary` or `LinkButton`.
 
 Differences from BoardUI:
 
@@ -160,6 +157,8 @@ Differences from BoardUI:
 - The icon of a `#folder` token is 13 pt with a gap of 3, because Rune sizes it from the text. BoardUI
   uses 14 and 4.
 - The `#` menu keeps the prototype's place above the composer and its search. BoardUI opens it at the caret.
+- The Chief's name hangs to the left of the text, as in the prototype. When the window is too narrow for
+  it, it goes on its own line above the text.
 - The usage popover keeps the prototype's rings in place of the bars of Agent Limits Card.
 - A popover that flips to the other side of its trigger still grows from the side it was asked for.
 - With reduced motion a skeleton stays still. BoardUI makes it pulse.

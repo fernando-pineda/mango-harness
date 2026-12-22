@@ -21,12 +21,6 @@ pub enum ButtonKind {
     Danger,
 }
 
-#[allow(non_upper_case_globals)]
-impl ButtonKind {
-    pub const Outline: Self = Self::Secondary;
-    pub const Success: Self = Self::Primary;
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
     #[default]
@@ -134,22 +128,6 @@ impl Button {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
-    }
-
-    pub fn small(self) -> Self {
-        self.size(ButtonSize::Xs)
-    }
-
-    pub fn large(self) -> Self {
-        self.size(ButtonSize::Small)
-    }
-
-    pub fn padding(self, _: f32) -> Self {
-        self
-    }
-
-    pub fn icon(self, glyph: &'static Icon, _: f32) -> Self {
-        self.leading_icon(glyph)
     }
 
     pub fn build(self, t: &Tokens) -> El {
@@ -500,11 +478,4 @@ pub fn icon_button(
                 .a11y_hidden(),
         );
     pressable(button, key.into(), label, false).focus_ring(2.0, 0.0, b.border_focus_ring)
-}
-
-pub fn text_button(t: &Tokens, key: impl Into<String>, label: impl Into<String>, _: f32) -> El {
-    LinkButton::new(key, label)
-        .kind(LinkKind::Secondary)
-        .size(ButtonSize::Xs)
-        .build(t)
 }

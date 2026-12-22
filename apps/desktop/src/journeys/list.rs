@@ -65,7 +65,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 "journeys-search",
                 &s.journeys.query,
                 texts::SEARCH.get(t.lang),
-                34.0,
+                ui::FieldSize::Medium,
                 |s: &mut AppState| &mut s.journeys.query,
             )
             .w(296.0)

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use rune::{
-    Align, Curve, Easing, El, OverlayTarget, Pick, PointerButton, Side, Transition, Tx, TxHandler,
-    Vec2, col,
+    Align, Color, Curve, Easing, El, KeyEvent, OverlayTarget, Pick, PointerButton, Side,
+    Transition, Tx, TxHandler, Vec2, col,
 };
 
 use super::shadowed;
@@ -15,14 +15,14 @@ pub(super) const EASE_OUT: Easing = Easing::cubic(0.0, 0.0, 0.2, 1.0);
 const APPEAR: Curve = Curve::tween(0.15, EASE_OUT);
 
 pub fn popover(t: &Tokens, key: impl Into<String>, label: impl Into<String>) -> El {
-    popover_surface(t, key, label, 20.0)
+    surface(t, key, label, 20.0)
         .border_layout()
         .padding(16.0)
         .gap(12.0)
 }
 
 pub fn menu(t: &Tokens, key: impl Into<String>, label: impl Into<String>) -> El {
-    popover_surface(t, key, label, 14.0)
+    surface(t, key, label, 14.0)
         .role("menu")
         .focus_group()
         .border_layout()
@@ -31,17 +31,8 @@ pub fn menu(t: &Tokens, key: impl Into<String>, label: impl Into<String>) -> El 
         .gap(4.0)
 }
 
-pub fn popover_surface(
-    t: &Tokens,
-    key: impl Into<String>,
-    label: impl Into<String>,
-    radius: f32,
-) -> El {
-    shadowed(floating(t, key, label, radius), &t.board.shadow_dropdown)
-}
-
-pub fn floating(t: &Tokens, key: impl Into<String>, label: impl Into<String>, radius: f32) -> El {
-    col()
+fn surface(t: &Tokens, key: impl Into<String>, label: impl Into<String>, radius: f32) -> El {
+    let surface = col()
         .key(key.into())
         .role("dialog")
         .label(label.into())
@@ -50,7 +41,8 @@ pub fn floating(t: &Tokens, key: impl Into<String>, label: impl Into<String>, ra
         .border(1.0, t.board.border_button_default)
         .on_press(TxHandler::any(|tx| tx.live_only()))
         .transition(appear(Side::Bottom, Align::Start))
-        .transition_motion(APPEAR, APPEAR)
+        .transition_motion(APPEAR, APPEAR);
+    shadowed(surface, &t.board.shadow_dropdown)
 }
 
 pub fn attach(surface: El, trigger: &str, side: Side, align: Align, gap: f32) -> El {
@@ -83,6 +75,10 @@ pub fn dismissable<S: 'static>(
     let escape = Rc::clone(&close);
     let trigger_key: Rc<str> = trigger.into();
     surface
+        .focusable(true)
+        .tab_index(-1)
+        .focus_ring(0.0, 0.0, Color::TRANSPARENT)
+        .key_layer(|_: &mut S, _: &KeyEvent, _: &mut Tx| false)
         .on_any_press(move |_: &mut S, button, p, tx| {
             tx.live_only();
             if p.x >= 0.0 && p.y >= 0.0 && p.x <= p.w && p.y <= p.h {

@@ -5,10 +5,12 @@ use mh_client::{Config, Endpoint};
 use mh_i18n::Lang;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{Agent, AgentAvatar, Status};
-use mh_protocol::chat::Command;
+use mh_protocol::chat::{Command, Message};
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::{Project, Theme};
-use rune::{AudioInputFeeder, AudioInputStream, Env, Key, KeyEvent, Mods, QuitReason, Runtime};
+use rune::{
+    AudioInputFeeder, AudioInputStream, ElementInfo, Env, Key, KeyEvent, Mods, QuitReason, Runtime,
+};
 
 use super::chat::Editing;
 use super::{composer, recording, scenes, texts};
@@ -65,6 +67,13 @@ fn type_in(rt: &mut Runtime<AppState>, key: &str, text: &str) {
     press(rt, Key::Text(text.into()));
 }
 
+fn element(rt: &Runtime<AppState>, key: &str) -> ElementInfo {
+    let mut every = rt.elements().into_iter();
+    every
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+}
+
 fn shown(rt: &Runtime<AppState>, key: &str) -> bool {
     rt.find(key).is_some()
 }
@@ -87,6 +96,100 @@ fn hover(rt: &mut Runtime<AppState>, key: &str) {
     rt.frame(FRAME);
     rt.settle_all();
     rt.frame(FRAME);
+}
+
+#[test]
+fn the_chief_is_whole_at_every_width() {
+    for (panel_open, name) in [
+        (true, "Chief"),
+        (false, "Chief"),
+        (true, "Chief of the workshop"),
+    ] {
+        let mut rt = demo(|s| {
+            s.nav.panel_open = panel_open;
+            s.edit_offline(|w| w.settings.chief.name = name.into());
+        });
+        let mut head_at = |width: f32| {
+            rt.set_viewport((width, 640.0), 1.0);
+            rt.frame(FRAME);
+            let [x, _, w, _] = element(&rt, "chief-head").rect;
+            (x, w, element(&rt, "chat-messages").rect[0] + 36.0)
+        };
+        let (_, whole, _) = head_at(1920.0);
+        for width in (980..1440).step_by(20) {
+            let (x, w, text_x) = head_at(width as f32);
+            let beside = (x + w + 10.0 - text_x).abs() < 0.5;
+            let above = (x - text_x).abs() < 0.5;
+            assert!(x >= 0.0 && w >= whole - 0.5, "{name} at {width}: {x} {w}");
+            assert!(beside || above, "{name} at {width}: {x} {w}");
+        }
+    }
+}
+
+#[test]
+fn the_chief_stays_beside_its_text_in_a_wide_window() {
+    for width in [1280.0, 1440.0, 1920.0] {
+        let mut rt = demo(|_| ());
+        rt.set_viewport((width, 900.0), 1.0);
+        rt.frame(FRAME);
+        let [x, _, w, _] = element(&rt, "chief-head").rect;
+        let text_x = element(&rt, "chat-messages").rect[0] + 36.0;
+        assert!((x + w + 10.0 - text_x).abs() < 0.5, "at {width}");
+    }
+}
+
+#[test]
+fn the_reader_keeps_the_place_when_the_chief_changes_place() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| {
+            let earlier = w.chat.messages.clone().into_iter().map(|m| Message {
+                id: format!("early-{}", m.id),
+                ..m
+            });
+            w.chat.messages.splice(0..0, earlier.collect::<Vec<_>>());
+        });
+    });
+    let settle = |rt: &mut Runtime<AppState>| {
+        rt.settle_all();
+        rt.frame(FRAME);
+    };
+    rt.set_viewport((1150.0, 640.0), 1.0);
+    rt.frame(FRAME);
+    settle(&mut rt);
+    rt.pointer_move(300.0, 400.0);
+    rt.frame(FRAME);
+    rt.wheel(300.0, 400.0, 150.0);
+    for _ in 0..30 {
+        rt.frame(FRAME);
+    }
+    settle(&mut rt);
+    let is_beside = |rt: &Runtime<AppState>| {
+        element(rt, "chief-head").rect[0] < element(rt, "chat-messages").rect[0] + 36.0
+    };
+    assert!(!is_beside(&rt));
+    let first = rt.elements().into_iter().find(|e| {
+        let is_message = e.role == "listitem" && e.path.contains("chat-messages");
+        is_message && e.rect[1] > crate::theme::TOPBAR_H
+    });
+    let first = first.unwrap();
+    rt.click("topbar-panel");
+    settle(&mut rt);
+    assert!(is_beside(&rt));
+    let moved = element(&rt, &first.key.unwrap()).rect[1] - first.rect[1];
+    assert!(moved.abs() < 1.0, "moved {moved}");
+}
+
+#[test]
+fn the_chief_is_whole_in_the_first_frame_of_the_smallest_window() {
+    let state = AppState::demo();
+    let mut rt = crate::app_with(state).headless_runtime((980.0, 640.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let [x, y, _, height] = element(&rt, "chief-head").rect;
+    let text = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path.contains("msg-") && e.text.is_some() && e.rect[0] == x && e.rect[1] > y);
+    assert!(text.unwrap().rect[1] >= y + height);
 }
 
 #[test]
@@ -682,7 +785,7 @@ fn the_learning_popover_switches_tabs_and_closes() {
     rt.click("learning-close");
     assert!(!rt.state.shell.learning_open);
     rt.click("learning-indicator");
-    rt.click("msg-m5");
+    rt.click("agents-search");
     assert!(!rt.state.shell.learning_open);
     rt.click("learning-indicator");
     rt.click("learning-indicator");

@@ -52,7 +52,7 @@ pub fn button(s: &AppState, t: &Tokens, server: &Server) -> Option<El> {
                 server: id.clone(),
                 disconnects: false,
             });
-            tx.focus_when_shown(if changes { CHANGE } else { DISCONNECT }, false);
+            tx.focus_when_shown(if changes { CHANGE } else { DISCONNECT }, tx.by_keys());
         });
     let surface = acting.map(|acting| {
         if acting.disconnects {

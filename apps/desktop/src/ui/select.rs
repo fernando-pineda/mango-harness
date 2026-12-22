@@ -72,7 +72,7 @@ impl<S: 'static> Select<S> {
             .iter()
             .find(|(id, _)| *id == self.current)
             .map_or(self.current.clone(), |(_, label)| label.clone());
-        let option_key = |id: &str| format!("{}-{id}", self.key);
+        let option_key = |id: &str| format!("{}-{}", self.key, id.replace('/', "-"));
         let menu_key = format!("{}-menu", self.key);
         let (fill, ink) = if self.disabled {
             (b.background_primary_disabled, b.text_tertiary)
@@ -132,7 +132,7 @@ impl<S: 'static> Select<S> {
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 toggle(s, tx);
                 if let Some(option) = &entry {
-                    tx.focus_when_shown(option.clone(), false);
+                    tx.focus_when_shown(option.clone(), tx.by_keys());
                 }
             });
         if !self.open {

@@ -44,7 +44,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             "query",
             &s.query,
             "Buscar...",
-            32.0,
+            FieldSize::Small,
             |s: &mut App| &mut s.query,
         ))
         .child(select.build(&t))
@@ -141,13 +141,31 @@ fn select_is_operated_with_the_keyboard() {
 }
 
 #[test]
+fn tab_stays_inside_an_open_select() {
+    let mut rt = runtime(App {
+        choice: "flash".into(),
+        ..App::default()
+    });
+    rt.update(|_, tx| tx.focus("model", true));
+    rt.frame(0.0);
+    press_key(&mut rt, Key::Enter);
+    rt.frame(1.0 / 60.0);
+    for _ in 0..3 {
+        press_key(&mut rt, Key::Tab);
+        let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+        assert!(focused.path.contains("model-menu"), "{}", focused.path);
+    }
+    assert!(rt.state.open);
+}
+
+#[test]
 fn floating_surfaces_stop_presses_from_reaching_what_they_cover() {
     fn view(s: &App, _: &mut Cx<App>) -> El {
         let t = tokens(true);
         let cover = if s.on {
-            scrim("cover", t.scrim)
+            scrim("cover", t.canvas)
         } else {
-            popover_surface(&t, "cover", "Popover", 8.0)
+            popover(&t, "cover", "Popover")
                 .size(100.0, 100.0)
                 .absolute(0.0, 0.0)
         };

@@ -3,8 +3,8 @@ use mh_protocol::agents::{Agent, AgentAvatar};
 use mh_protocol::chat::{Audio, Command, Message, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{
-    Align, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, icon, row,
-    text,
+    Align, Cx, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, icon,
+    row, text,
 };
 
 use super::composer::{self, COMPOSER};
@@ -18,6 +18,11 @@ use crate::ui::{
 };
 
 pub const COLUMN_W: f32 = 724.0;
+pub const COLUMN_PX: f32 = 36.0;
+const MESSAGES: &str = "chat-messages";
+const CHIEF_HEAD: &str = "chief-head";
+const HEAD_GAP: f32 = 10.0;
+const HEAD_EDGE: f32 = 8.0;
 const CONTENT_W: f32 = 652.0;
 const WAITING_OPACITY: f32 = 0.6;
 const VOICE_WAVE: [f32; 20] = [
@@ -61,7 +66,16 @@ pub fn forget_removed_message(s: &mut AppState) {
     }
 }
 
-pub fn stream(s: &AppState, now: UnixMs) -> El {
+fn head_fits_beside(cx: &Cx<AppState>) -> bool {
+    let Some(width) = cx.layout_with(CHIEF_HEAD, |[_, _, width, _]| width) else {
+        return true;
+    };
+    let needs = HEAD_EDGE + width + HEAD_GAP;
+    cx.layout_with(MESSAGES, move |[x, ..]| needs <= x + COLUMN_PX)
+        .unwrap_or(true)
+}
+
+pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     let t = s.tokens();
     let messages = &s.client.state().chat.messages;
     let waiting: Vec<Message> = s
@@ -78,13 +92,14 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
         };
     }
     let mut column = col()
-        .key("chat-messages")
+        .key(MESSAGES)
         .role("list")
         .label(texts::CONVERSATION.get(t.lang))
         .focus_group()
         .w_full()
         .max_w(COLUMN_W)
-        .px(36.0);
+        .px(COLUMN_PX);
+    let beside = head_fits_beside(cx);
     let today = time::day(now, s.local_time(now));
     let mut last_day = None;
     for (index, message) in messages.iter().enumerate() {
@@ -105,7 +120,7 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
             Role::Chief => 0.0,
         };
         let last = index + 1 == messages.len();
-        column = column.child(bubble(s, &t, message).focus_selected(last).mb(gap));
+        column = column.child(bubble(s, &t, message, beside).focus_selected(last).mb(gap));
     }
     for (index, message) in waiting.iter().enumerate() {
         column = column.child(waiting_bubble(s, &t, index, message));
@@ -119,6 +134,7 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
         .pt(28.0)
         .pb(8.0)
         .scroll(ScrollSpec::stick_bottom())
+        .scroll_anchor()
         .child(column)
 }
 
@@ -175,7 +191,7 @@ fn waiting_bubble(s: &AppState, t: &Tokens, index: usize, message: &Message) -> 
     item
 }
 
-fn bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
+fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
     let (id, focused) = (message.id.clone(), message.id.clone());
     let content = plain_text(t.lang, message);
     let label = match message.role {
@@ -206,7 +222,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
             }
         }
         Role::Chief => {
-            item = item.items_start().child(chief_head(s, t)).child(
+            item = item.items_start().child(chief_head(s, t, beside)).child(
                 text(message.text.clone())
                     .font(sans(13.5, 400.0, 22.275, 0.001))
                     .color(t.text)
@@ -285,12 +301,10 @@ fn owner_bubble(t: &Tokens, message: &Message) -> El {
         )
 }
 
-fn chief_head(s: &AppState, t: &Tokens) -> El {
+fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
     let chief = &s.client.state().settings.chief;
-    row()
-        .pin(None, Some(1.0), None, None)
-        .right_frac(1.0)
-        .mr(10.0)
+    let head = row()
+        .key(CHIEF_HEAD)
         .h(21.0)
         .center_y()
         .gap(5.0)
@@ -299,7 +313,14 @@ fn chief_head(s: &AppState, t: &Tokens) -> El {
             text(chief.name.clone())
                 .font(sans(11.5, 600.0, 20.0, -0.004))
                 .color(t.text_2),
-        )
+        );
+    if beside {
+        head.pin(None, Some(1.0), None, None)
+            .right_frac(1.0)
+            .mr(HEAD_GAP)
+    } else {
+        head.mb(2.0)
+    }
 }
 
 fn plain_text(lang: Lang, message: &Message) -> String {
@@ -354,7 +375,7 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
     if message.role == Role::Chief {
         let regenerated = id.clone();
         group = group.child(
-            action(t, id, "regen", texts::REGENERATE, &icons::REGENERATE).on_press(
+            action(t, id, "regen", texts::REGENERATE, &icons::RELOAD).on_press(
                 move |s: &mut AppState| {
                     s.client.send(Workspace::Chat(Command::Regenerate {
                         id: regenerated.clone(),
@@ -412,11 +433,9 @@ fn more_menu(t: &Tokens, trigger: &str, content: String) -> El {
             },
         ));
     let menu = ui::attach(menu, trigger, Side::Bottom, Align::Start, ui::MENU_GAP);
-    ui::dismissable(
-        super::keep_focus(menu).tab_index(-1),
-        trigger,
-        |s: &mut AppState, tx| s.shell.close_more(tx.by_keys()),
-    )
+    ui::dismissable(menu, trigger, |s: &mut AppState, tx| {
+        s.shell.close_more(tx.by_keys())
+    })
 }
 
 fn quoted(content: &str) -> String {

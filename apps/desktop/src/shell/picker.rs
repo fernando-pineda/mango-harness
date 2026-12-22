@@ -260,6 +260,7 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
                         .truncate()
                         .a11y_hidden(),
                 )
+                .focusable(false)
                 .on_pointer_move_local(move |s: &mut AppState, _: PointerEvent, tx: &mut Tx| {
                     match &mut s.shell.picker {
                         Some(picker) if picker.index != index => picker.index = index,
