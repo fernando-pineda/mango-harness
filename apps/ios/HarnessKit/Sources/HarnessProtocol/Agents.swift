@@ -143,12 +143,13 @@ public enum Agents {
         public var topLevel: [Agent] { agents.filter { $0.parent == nil } }
 
         public func subagents(of parent: String) -> [Agent] {
-            agents.filter { $0.parent == parent }
+            agents.filter { $0.parent == parent && $0.id != parent }
+                .flatMap { [$0] + subagents(of: $0.id) }
         }
     }
 
     public enum Command: Encodable, Sendable {
-        case approveGate(agent: String, gate: String)
+        case approveGate(agent: String, gate: String?)
         case requestChanges(agent: String, gate: String?, note: String)
         case stop(agent: String)
         case dismiss(agent: String)

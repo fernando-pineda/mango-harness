@@ -12,6 +12,64 @@ public enum Connectors {
         public var id: String { name }
     }
 
+    public enum Credential: Model, Hashable {
+        case clientId, clientSecret, token, scopes
+        case header(String)
+        case variable(String)
+
+        private enum Key: CodingKey {
+            case type, name
+        }
+
+        private var tag: (type: String, name: String?) {
+            switch self {
+            case .clientId: ("client_id", nil)
+            case .clientSecret: ("client_secret", nil)
+            case .token: ("token", nil)
+            case .scopes: ("scopes", nil)
+            case .header(let name): ("header", name)
+            case .variable(let name): ("variable", name)
+            }
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "client_id": self = .clientId
+            case "client_secret": self = .clientSecret
+            case "token": self = .token
+            case "scopes": self = .scopes
+            case "header": self = .header(try container.decode(String.self, forKey: .name))
+            case "variable": self = .variable(try container.decode(String.self, forKey: .name))
+            case let type: throw UnknownVariant(name: type)
+            }
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: Key.self)
+            try container.encode(tag.type, forKey: .type)
+            try container.encodeIfPresent(tag.name, forKey: .name)
+        }
+    }
+
+    public struct Credentials: Encodable, Sendable {
+        public var clientId: String?
+        public var clientSecret: String?
+        public var token: String?
+        public var headers: [String: String]?
+        public var variables: [String: String]?
+        public var scopes: [String]?
+
+        public init(
+            clientId: String? = nil, clientSecret: String? = nil, token: String? = nil,
+            headers: [String: String]? = nil, variables: [String: String]? = nil,
+            scopes: [String]? = nil
+        ) {
+            (self.clientId, self.clientSecret, self.token) = (clientId, clientSecret, token)
+            (self.headers, self.variables, self.scopes) = (headers, variables, scopes)
+        }
+    }
+
     public struct Server: Model, Identifiable {
         public var id: String
         @Default public var name: String
@@ -22,6 +80,8 @@ public enum Connectors {
         @Default public var summary: String
         @Default public var tools: [Tool]
         public var authorizationUrl: String?
+        @Default public var credentials: [Credential]
+        @Default public var missing: [Credential]
     }
 
     public enum GatewayStatus: String, Model, DefaultValue {
@@ -39,10 +99,10 @@ public enum Connectors {
     }
 
     public enum Command: Encodable, Sendable {
-        case connect(server: String)
+        case connect(server: String, credentials: Credentials? = nil)
         case completeAuthorization(callbackUrl: String)
         case disconnect(server: String)
-        case addServer(name: String?, target: String)
+        case addServer(name: String?, target: String, credentials: Credentials? = nil)
         case setExposed(server: String, exposed: Bool)
         case setToolEnabled(server: String, tool: String, enabled: Bool)
 
@@ -50,14 +110,23 @@ public enum Connectors {
             try wire.encode(to: encoder)
         }
 
+        private static func wire(
+            _ type: String, _ fields: [String: any Encodable], _ credentials: Credentials?
+        ) -> TaggedCommand {
+            var fields = fields
+            if let credentials { fields["credentials"] = credentials }
+            return TaggedCommand(type, fields)
+        }
+
         private var wire: TaggedCommand {
             switch self {
-            case .connect(let server): TaggedCommand("connect", ["server": server])
+            case .connect(let server, let credentials):
+                Self.wire("connect", ["server": server], credentials)
             case .completeAuthorization(let callbackUrl):
                 TaggedCommand("complete_authorization", ["callbackUrl": callbackUrl])
             case .disconnect(let server): TaggedCommand("disconnect", ["server": server])
-            case .addServer(let name, let target):
-                TaggedCommand("add_server", ["name": name, "target": target])
+            case .addServer(let name, let target, let credentials):
+                Self.wire("add_server", ["name": name, "target": target], credentials)
             case .setExposed(let server, let exposed):
                 TaggedCommand("set_exposed", ["server": server, "exposed": exposed])
             case .setToolEnabled(let server, let tool, let enabled):
