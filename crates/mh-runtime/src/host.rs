@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use mh_client::Config;
 use mh_core::{Ctx, Hub};
+use mh_protocol::UnixMs;
 use mh_protocol::connectors::GatewayStatus;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings;
@@ -13,10 +14,10 @@ use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::CHIEF;
 use crate::acp::Launch;
 use crate::error::ProviderError;
 use crate::rules::{Cli, Permissions, Rules, Start, Tested};
+use crate::{CHIEF, now_ms};
 
 const DAEMON_URL: &str = "MANGO_HARNESS_URL";
 const DAEMON_TOKEN: &str = "MANGO_HARNESS_TOKEN";
@@ -42,6 +43,7 @@ pub struct Options {
     pub gateway_wait: Duration,
     pub usage_every: Option<Duration>,
     pub presence_every: Duration,
+    pub clock: fn() -> UnixMs,
 }
 
 impl Default for Options {
@@ -59,6 +61,7 @@ impl Default for Options {
             gateway_wait: Duration::from_secs(15),
             usage_every: Some(Duration::from_secs(10 * 60)),
             presence_every: Duration::from_secs(1),
+            clock: now_ms,
         }
     }
 }

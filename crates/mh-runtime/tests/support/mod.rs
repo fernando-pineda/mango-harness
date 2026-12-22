@@ -64,8 +64,8 @@ impl OwnerHub {
         self.tokens.lock().unwrap().get(agent).cloned()
     }
 
-    pub fn set_active(&self) {
-        self.active.store(true, Ordering::SeqCst);
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::SeqCst);
     }
 
     pub fn looks(&self) -> usize {

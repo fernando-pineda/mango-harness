@@ -30,8 +30,9 @@ uses the first of these found in the login shell's `PATH`:
 | `fireworks` | `opencode acp` | Monthly spend against its limit | `GET /v1/accounts/{id}/quotas`, needs `FIREWORKS_API_KEY` in the login shell |
 
 Usage and models are read every 10 minutes while the owner is using a device (`SetActive`), on
-`RefreshUsage`, when a provider's settings change and when a session reports it. With nobody there and
-no work, the runtime starts no process. A provider
+`RefreshUsage`, when a provider's settings change and when a session reports it. While the
+owner is there they are also read when a window's reset time passes, once per reset: a provider that
+still reports the old window then waits for the next 10 minutes. With nobody there and no work, the runtime starts no process. A provider
 without a real number shows none.
 
 A CLI that does not open a session in 2 minutes ends the turn with the reason.

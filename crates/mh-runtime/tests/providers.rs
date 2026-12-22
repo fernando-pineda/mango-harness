@@ -1,11 +1,12 @@
 mod support;
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use mh_core::{Domain, Hub};
-use mh_protocol::Event;
 use mh_protocol::chat::Event as ChatEvent;
 use mh_protocol::providers::Command;
+use mh_protocol::{Event, UnixMs};
 use mh_runtime::{Options, Providers};
 use support::{World, options};
 
@@ -55,6 +56,69 @@ async fn a_provider_without_a_usage_source_shows_no_number() {
     assert_eq!(anthropic.usage, None);
 }
 
+async fn a_few_looks(world: &World) {
+    let seen = world.hub.looks();
+    world
+        .until("some looks for the owner", |_| {
+            (world.hub.looks() > seen + 5).then_some(())
+        })
+        .await;
+}
+
+const REPORTED_RESET: UnixMs = 1_797_897_600_000;
+
+async fn at(clock: fn() -> UnixMs, caps: &str) -> World {
+    let controlled = Options {
+        usage_every: Some(Duration::from_secs(600)),
+        presence_every: Duration::from_millis(5),
+        clock,
+        ..options()
+    };
+    World::with(caps, controlled, |_| {}).await
+}
+
+#[tokio::test]
+async fn a_reset_that_passes_during_a_read_is_read_after_it() {
+    static NOW: AtomicI64 = AtomicI64::new(REPORTED_RESET - 1);
+    let world = at(|| NOW.load(Ordering::SeqCst), "resume,quota,hold").await;
+    let reads = || world.requests("quota/status").len();
+    world.hub.set_active(true);
+    world.asked("session/new").await;
+    NOW.store(REPORTED_RESET, Ordering::SeqCst);
+    world.open_the_provider();
+    world
+        .until("the read after the reset", |_| (reads() == 2).then_some(()))
+        .await;
+    a_few_looks(&world).await;
+    assert_eq!(reads(), 2);
+}
+
+#[tokio::test]
+async fn a_reset_that_has_passed_is_read_once_and_only_while_the_owner_is_there() {
+    static NOW: AtomicI64 = AtomicI64::new(REPORTED_RESET - 1);
+    let world = at(|| NOW.load(Ordering::SeqCst), "resume,quota").await;
+    let reads = || world.requests("quota/status").len();
+    let reach = |times| (reads() == times).then_some(());
+
+    world.hub.set_active(true);
+    world.until("the first read", |_| reach(1)).await;
+    a_few_looks(&world).await;
+    assert_eq!(reads(), 1);
+
+    world.hub.set_active(false);
+    NOW.store(REPORTED_RESET, Ordering::SeqCst);
+    a_few_looks(&world).await;
+    assert_eq!(reads(), 1);
+
+    world.hub.set_active(true);
+    world.until("the read of the reset", |_| reach(2)).await;
+    for later in [0, 60_000] {
+        NOW.store(REPORTED_RESET + later, Ordering::SeqCst);
+        a_few_looks(&world).await;
+        assert_eq!(reads(), 2);
+    }
+}
+
 #[tokio::test]
 async fn usage_is_read_only_while_the_owner_is_there_and_again_on_time() {
     let every = Options {
@@ -63,14 +127,10 @@ async fn usage_is_read_only_while_the_owner_is_there_and_again_on_time() {
         ..options()
     };
     let world = World::with("resume,quota", every, |_| {}).await;
-    world
-        .until("some looks for the owner", |_| {
-            (world.hub.looks() > 5).then_some(())
-        })
-        .await;
+    a_few_looks(&world).await;
     assert!(world.requests("initialize").is_empty());
     assert!(!world.data().exists());
-    world.hub.set_active();
+    world.hub.set_active(true);
     let busy = async {
         loop {
             world.hub.emit(Event::Chat(ChatEvent::ChiefBusy(false)));

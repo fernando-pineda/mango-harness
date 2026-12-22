@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use mh_protocol::Event as AnyEvent;
 use mh_protocol::providers::{Event, Provider, Usage};
 use mh_protocol::settings::Event as SettingsEvent;
+use mh_protocol::{Event as AnyEvent, UnixMs};
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
@@ -18,12 +18,19 @@ use crate::{Runtime, lock, usage};
 #[derive(Default)]
 pub(crate) struct Providers {
     hears: Mutex<HashMap<String, bool>>,
+    resets: Mutex<HashMap<String, Option<UnixMs>>>,
     wake: Notify,
 }
 
 impl Providers {
     pub(crate) fn refresh(&self) {
         self.wake.notify_one();
+    }
+
+    fn reset_between(&self, read: UnixMs, now: UnixMs) -> bool {
+        let resets = lock(&self.resets);
+        let mut known = resets.values().flatten();
+        known.any(|reset| read < *reset && *reset <= now)
     }
 }
 
@@ -39,6 +46,8 @@ impl Runtime {
     }
 
     fn show_provider(&self, provider: Provider) {
+        let reset = provider.usage.as_ref().and_then(|usage| usage.resets_at);
+        lock(&self.providers.resets).insert(provider.id.clone(), reset);
         if self.shown_provider(&provider.id).as_ref() != Some(&provider) {
             let event = Event::ProviderUpserted(provider);
             self.host.ctx.hub.emit(AnyEvent::Providers(event));
@@ -149,15 +158,18 @@ impl Runtime {
     pub(crate) async fn watch_providers(self: Arc<Self>) {
         let mut events = self.host.ctx.hub.subscribe();
         let every = self.host.options.usage_every;
-        let mut read: Option<Instant> = None;
+        let clock = self.host.options.clock;
+        let mut read: Option<(Instant, UnixMs)> = None;
         let mut look = interval(self.host.options.presence_every);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let changed = tokio::select! {
                 () = self.providers.wake.notified() => None,
                 _ = look.tick(), if every.is_some() => {
-                    let fresh = read.is_some_and(|at| Some(at.elapsed()) < every);
-                    if fresh || !self.owner_is_active() {
+                    let fresh = read.is_some_and(|(at, time)| {
+                        Some(at.elapsed()) < every && !self.providers.reset_between(time, clock())
+                    });
+                    if !self.owner_is_active() || fresh {
                         continue;
                     }
                     None
@@ -174,7 +186,7 @@ impl Runtime {
             match changed {
                 Some(id) => self.check_provider(&id).await,
                 None => {
-                    read = Some(Instant::now());
+                    read = Some((Instant::now(), clock()));
                     self.check_providers().await;
                 }
             }
