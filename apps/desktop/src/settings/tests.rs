@@ -1048,6 +1048,173 @@ fn a_new_server_takes_the_details_it_needs() {
     assert!(credentials.is_empty());
 }
 
+fn choose(rt: &mut Runtime<AppState>, server: &str, option: &str) {
+    click(rt, &format!("server-menu-{server}"));
+    rt.frame(STEP.into());
+    click(rt, option);
+    rt.frame(STEP.into());
+}
+
+fn waits_for_login(rt: &mut Runtime<AppState>) {
+    receive(rt, |state| {
+        let linear = &mut state.connectors.servers[2];
+        linear.credentials = vec![Credential::ClientId];
+        linear.authorization_url = Some(OLD_PAGE.into());
+    });
+}
+
+const OLD_PAGE: &str = "https://linear.example/authorize?client_id=wrong";
+const NEW_PAGE: &str = "https://linear.example/authorize?client_id=right";
+
+#[test]
+fn only_the_details_that_were_typed_are_sent() {
+    let mut rt = at(SettingsSection::Connectors);
+    choose(&mut rt, "github", "server-change");
+    assert!(shows(
+        &rt,
+        "Only what you type changes. The rest stays as you saved it."
+    ));
+    assert!(rt.find("credentials-other").is_none());
+    press(&mut rt, Key::Enter);
+    assert!(sent(&rt).is_empty());
+
+    press(&mut rt, Key::Text("another-id".into()));
+    press(&mut rt, Key::Enter);
+    let credentials = Credentials {
+        client_id: Some("another-id".into()),
+        ..Credentials::default()
+    };
+    let connect = connectors::Command::Connect {
+        server: "github".into(),
+        credentials,
+    };
+    assert_eq!(sent(&rt), [Command::Connectors(connect)]);
+    assert!(rt.find("credentials-github").is_none());
+}
+
+#[test]
+fn details_can_change_while_the_row_waits_for_the_login() {
+    let mut rt = at(SettingsSection::Connectors);
+    waits_for_login(&mut rt);
+    choose(&mut rt, "linear", "server-change");
+    press(&mut rt, Key::Text("right".into()));
+    type_into(&mut rt, "credential-client-secret", "hush");
+    press(&mut rt, Key::Enter);
+    let given = connects_with(&rt);
+    assert_eq!(given.client_id.as_deref(), Some("right"));
+    assert_eq!(given.client_secret, Some("hush".into()));
+
+    click(&mut rt, "server-menu-linear");
+    assert!(rt.find("server-disconnect").is_some());
+    assert!(rt.find("server-change").is_none());
+
+    let login = |page: &str| {
+        let page = page.to_string();
+        move |linear: &mut Server| linear.authorization_url = Some(page)
+    };
+    answer(&mut rt, login(OLD_PAGE));
+    assert!(rt.take_url_requests().is_empty());
+    assert!(rt.find_by_role("button", "Authorize Linear").is_err());
+    answer(&mut rt, login(NEW_PAGE));
+    assert_eq!(rt.take_url_requests().len(), 1);
+    assert!(rt.find_by_role("button", "Authorize Linear").is_ok());
+}
+
+#[test]
+fn a_connected_server_with_new_details_opens_its_login() {
+    let mut rt = at(SettingsSection::Connectors);
+    choose(&mut rt, "github", "server-change");
+    press(&mut rt, Key::Text("another-id".into()));
+    press(&mut rt, Key::Enter);
+    let mut github = servers(&rt)[1].clone();
+    upsert(&mut rt, github.clone());
+    github.connected = false;
+    upsert(&mut rt, github.clone());
+    github.authorization_url = Some(NEW_PAGE.into());
+    upsert(&mut rt, github);
+    assert_eq!(rt.take_url_requests().len(), 1);
+}
+
+#[test]
+fn disconnecting_asks_first_and_says_what_happens() {
+    let mut rt = at(SettingsSection::Connectors);
+    let details = vec![Credential::Token];
+    let cases = [
+        (
+            (true, details.clone()),
+            "It leaves the list and its saved details are deleted.",
+        ),
+        (
+            (false, details),
+            "Its saved session is deleted. It stays in the list, with the details you entered.",
+        ),
+        (
+            (false, Vec::new()),
+            "Its saved session is deleted. It stays in the list.",
+        ),
+    ];
+    for ((added, credentials), outcome) in cases {
+        receive(&mut rt, |state| {
+            let github = &mut state.connectors.servers[1];
+            github.added = added;
+            github.credentials = credentials;
+        });
+        choose(&mut rt, "github", "server-disconnect");
+        assert!(shows(&rt, "Disconnect GitHub?") && shows(&rt, outcome));
+        let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+        assert_eq!(focused.key.as_deref(), Some("disconnect-cancel"));
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.settings.acting.is_none() && sent(&rt).is_empty());
+        assert_eq!(rt.state.nav.settings, Some(SettingsSection::Connectors));
+    }
+    choose(&mut rt, "github", "server-disconnect");
+    click(&mut rt, "disconnect-confirm");
+    let server = "github".into();
+    let disconnect = connectors::Command::Disconnect { server };
+    assert_eq!(sent(&rt), [Command::Connectors(disconnect)]);
+}
+
+#[test]
+fn separators_alone_do_not_delete_the_saved_scopes() {
+    let mut rt = at(SettingsSection::Connectors);
+    receive(&mut rt, |state| {
+        state.connectors.servers[1].credentials = vec![Credential::Scopes];
+    });
+    choose(&mut rt, "github", "server-change");
+    press(&mut rt, Key::Text(" , ".into()));
+    press(&mut rt, Key::Enter);
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn a_question_goes_away_with_its_row() {
+    let mut rt = at(SettingsSection::Connectors);
+    receive(&mut rt, |state| state.connectors.servers[2].added = true);
+    click(&mut rt, "connect-linear");
+    choose(&mut rt, "linear", "server-disconnect");
+    answer(&mut rt, |linear| linear.missing = client());
+    click(&mut rt, "credentials-cancel");
+    assert!(rt.find("disconnect-confirm").is_none());
+
+    choose(&mut rt, "linear", "server-disconnect");
+    receive(&mut rt, |state| {
+        state.connectors.servers.remove(2);
+    });
+    rt.update(|s, _| poll(s, &[]));
+    assert!(rt.state.settings.acting.is_none());
+}
+
+#[test]
+fn a_row_has_a_menu_only_when_there_is_something_to_do() {
+    let mut rt = at(SettingsSection::Connectors);
+    assert!(rt.find("server-menu-gcal").is_some());
+    assert!(rt.find("server-menu-linear").is_none());
+    receive(&mut rt, |state| state.connectors.servers[2].added = true);
+    click(&mut rt, "server-menu-linear");
+    assert!(rt.find("server-disconnect").is_some());
+    assert!(rt.find("server-change").is_none());
+}
+
 #[test]
 fn a_connected_server_is_no_longer_awaited() {
     let mut rt = at(SettingsSection::Connectors);

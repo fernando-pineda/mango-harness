@@ -1,4 +1,4 @@
-use mh_protocol::connectors::{GatewayStatus, Server, State, Tool, Transport};
+use mh_protocol::connectors::{Credential, GatewayStatus, Server, State, Tool, Transport};
 
 const BLOCKED: &str = "blocked";
 
@@ -30,6 +30,7 @@ fn server(
         id: id.into(),
         name: name.into(),
         endpoint: endpoint.into(),
+        added: false,
         transport,
         connected,
         exposed: true,
@@ -42,7 +43,7 @@ fn server(
 }
 
 pub fn demo() -> State {
-    State {
+    let mut state = State {
         gateway_url: "http://127.0.0.1:8080/mcp".into(),
         status: GatewayStatus::Ready,
         servers: vec![
@@ -148,5 +149,9 @@ pub fn demo() -> State {
             ),
             server(("custom", "Custom MCP"), "", false, &[]),
         ],
+    };
+    for signed_in in &mut state.servers[..2] {
+        signed_in.credentials = vec![Credential::ClientId, Credential::ClientSecret];
     }
+    state
 }

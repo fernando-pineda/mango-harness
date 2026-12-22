@@ -4,7 +4,7 @@ use mh_protocol::connectors::{self, CUSTOM_SERVER, Command, Credentials, Server,
 use rune::{Color, El, GridTrack, TextEdit, Tx, col, el, row, spacer};
 
 use super::parts::{head, header, help, item, line, list, page, section, toggle};
-use super::{brands, credentials, login, texts};
+use super::{brands, credentials, login, server_menu, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
@@ -61,6 +61,8 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
 pub struct Awaited {
     pub(super) command: Command,
     known: Vec<String>,
+    was_connected: bool,
+    old_page: Option<String>,
 }
 
 impl Awaited {
@@ -72,8 +74,14 @@ impl Awaited {
     }
 }
 
-fn awaits(s: &AppState, server: &Server) -> bool {
+pub fn awaits(s: &AppState, server: &Server) -> bool {
     s.settings.awaiting.iter().any(|x| x.is(server))
+}
+
+fn login_page<'a>(s: &AppState, server: &'a Server) -> Option<&'a String> {
+    let page = server.authorization_url.as_ref();
+    let mut awaiting = s.settings.awaiting.iter().filter(|x| x.is(server));
+    page.filter(|page| awaiting.all(|x| x.old_page.as_ref() != Some(page)))
 }
 
 fn stop_waiting(s: &mut AppState, server: &Server) {
@@ -87,9 +95,7 @@ fn stop_waiting(s: &mut AppState, server: &Server) {
 }
 
 fn asks(s: &AppState, server: &Server) -> bool {
-    s.settings.asking.as_ref() == Some(&server.id)
-        && !server.connected
-        && !server.missing.is_empty()
+    s.settings.asking.as_ref() == Some(&server.id) && s.settings.answers.suit(server)
 }
 
 pub fn follow(s: &mut AppState, events: &[Event]) {
@@ -97,6 +103,12 @@ pub fn follow(s: &mut AppState, events: &[Event]) {
         let Event::Connectors(connectors::Event::ServerUpserted(server)) = event else {
             continue;
         };
+        if !server.connected {
+            let awaiting = s.settings.awaiting.iter_mut();
+            for awaited in awaiting.filter(|x| x.is(server)) {
+                awaited.was_connected = false;
+            }
+        }
         let answered = credentials::are_needed(server) && server.authorization_url.is_none();
         if answered && awaits(s, server) {
             stop_waiting(s, server);
@@ -111,11 +123,19 @@ pub fn follow(s: &mut AppState, events: &[Event]) {
     }
     let servers = s.client.state().connectors.servers.iter();
     let connected: Vec<Server> = servers
-        .filter(|x| x.connected && awaits(s, x))
+        .filter(|x| {
+            let mut awaiting = s.settings.awaiting.iter();
+            x.connected && awaiting.any(|awaited| awaited.is(x) && !awaited.was_connected)
+        })
         .cloned()
         .collect();
     for server in &connected {
         stop_waiting(s, server);
+    }
+    let servers = &s.client.state().connectors.servers;
+    let acting = s.settings.acting.as_ref();
+    if acting.is_some_and(|x| !servers.iter().any(|server| x.is_on(server))) {
+        s.settings.acting = None;
     }
     let servers = &s.client.state().connectors.servers;
     if s.settings.asking.is_some() && !servers.iter().any(|server| asks(s, server)) {
@@ -145,7 +165,7 @@ pub fn restore(s: &mut AppState, rejected: &Command) {
 fn authorizations(s: &AppState) -> impl Iterator<Item = El> {
     let servers = s.client.state().connectors.servers.iter();
     servers.filter(|x| awaits(s, x)).filter_map(|server| {
-        let url = server.authorization_url.clone()?;
+        let url = login_page(s, server)?.clone();
         let key = format!("authorize-{}", server.id);
         let server = server.clone();
         Some(
@@ -165,11 +185,16 @@ fn send(s: &mut AppState, command: Command) {
 
 fn request(s: &mut AppState, command: Command) {
     let servers = &s.client.state().connectors.servers;
-    let known = servers.iter().map(|x| x.id.clone()).collect();
-    s.settings.awaiting.push(Awaited {
+    let before = servers
+        .iter()
+        .find(|x| matches!(&command, Command::Connect { server, .. } if *server == x.id));
+    let awaited = Awaited {
         command: without_credentials(&command),
-        known,
-    });
+        known: servers.iter().map(|x| x.id.clone()).collect(),
+        was_connected: before.is_some_and(|x| x.connected),
+        old_page: before.and_then(|x| x.authorization_url.clone()),
+    };
+    s.settings.awaiting.push(awaited);
     send(s, command);
 }
 
@@ -197,7 +222,19 @@ fn connect(s: &mut AppState, tx: &mut Tx, server: &str, name: &str, credentials:
 
 fn ask(s: &mut AppState, server: &str) {
     close_form(s);
+    s.settings.acting = None;
     s.settings.asking = Some(server.to_owned());
+}
+
+pub fn change(s: &mut AppState, server: &str) {
+    ask(s, server);
+    s.settings.answers = credentials::Answers::to_change();
+}
+
+pub fn disconnect(s: &mut AppState, server: &Server) {
+    stop_waiting(s, server);
+    let server = server.id.clone();
+    send(s, Command::Disconnect { server });
 }
 
 fn answer(s: &mut AppState, tx: &mut Tx) {
@@ -239,6 +276,7 @@ fn added(s: &AppState) -> Vec<Server> {
                 .clone()
                 .unwrap_or_else(|| texts::CUSTOM_NAME.get(s.lang()).into()),
             endpoint: target.clone(),
+            added: false,
             transport: Transport::Remote,
             connected: false,
             exposed: true,
@@ -495,6 +533,7 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
 
 fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
     let (waiting, asking) = (awaits(s, server), asks(s, server));
+    let page = login_page(s, server);
     let id = server.id.clone();
     let name = server.name.clone();
     let button = |label: &str| {
@@ -512,7 +551,7 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                 close_form(s);
                 s.settings.tools_of = Some(id.clone());
             })
-    } else if let Some(url) = server.authorization_url.clone() {
+    } else if let Some(url) = page.cloned() {
         button(texts::AUTHORIZE.get(t.lang))
             .build(t)
             .label(texts::authorize(t.lang, &name))
@@ -534,7 +573,7 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                 }
             })
     };
-    let detail = match (server.connected, &server.authorization_url) {
+    let detail = match (server.connected, page) {
         (false, Some(_)) => texts::AUTHORIZE_ABOUT.get(t.lang).into(),
         (false, None) if waiting => texts::CONNECTING.get(t.lang).into(),
         (false, None) if credentials::was_refused(server) => {
@@ -557,6 +596,13 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                 )),
         );
     }
+    let actions = (!asking).then(|| {
+        row()
+            .center_y()
+            .gap(4.0)
+            .children(server_menu::button(s, t, server))
+            .child(action)
+    });
     col()
         .key(format!("server-{}", server.id))
         .min_w(0.0)
@@ -566,6 +612,7 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
         .gap(8.0)
         .justify_between()
         .radius(10.0)
+        .hover_group()
         .hover_fill(if asking {
             Color::TRANSPARENT
         } else {
@@ -591,7 +638,7 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                             .truncate(),
                         ),
                 )
-                .children((!asking).then_some(action)),
+                .children(actions),
         )
         .child(if asking {
             credentials::ask(s, t, server, answer, cancel)

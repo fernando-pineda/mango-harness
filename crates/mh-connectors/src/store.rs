@@ -131,6 +131,7 @@ impl Record {
             id: self.id.clone(),
             name: self.name.clone(),
             endpoint: self.endpoint.clone(),
+            added: !catalog::has(&self.id),
             transport: self
                 .target
                 .as_ref()
@@ -249,6 +250,15 @@ mod tests {
         ]
         .map(|(a, b)| (a.to_owned(), b.to_owned()));
         assert_eq!(rows, expected);
+    }
+
+    #[test]
+    fn only_servers_outside_the_catalog_say_they_were_added() {
+        assert!(!catalog::records().iter().any(|r| r.view().added));
+        let custom = row("https://mcp.slack.com/mcp").view();
+        assert_eq!(serde_json::to_value(&custom).unwrap()["added"], true);
+        let slack = serde_json::to_value(slack().view()).unwrap();
+        assert_eq!(slack.get("added"), None);
     }
 
     #[test]
