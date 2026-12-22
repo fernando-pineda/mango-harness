@@ -271,6 +271,9 @@ mh approve NAME [--gate ID]
 mh changes NAME "note" [--gate ID]
 mh stop NAME | dismiss NAME
 mh journey publish ID FILE
+mh journey comments ID [--all]
+mh journey reply ID COMMENT "text"
+mh journey resolve ID COMMENT
 mh memories '#folder' | wiki '#folder'
 ```
 

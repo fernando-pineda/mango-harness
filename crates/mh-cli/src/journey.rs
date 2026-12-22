@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use mh_client::{Config, Endpoint};
 use mh_protocol::envelope::ClientKind;
-use mh_protocol::journeys::Journey;
+use mh_protocol::journeys::{Comment, Journey, State};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use ureq::unversioned::multipart::Form;
@@ -32,6 +32,66 @@ pub fn publish(id: &str, file: &Path) -> anyhow::Result<String> {
         journey.title,
         journey.screens.len()
     ))
+}
+
+pub fn comments(state: &State, id: &str, all: bool) -> anyhow::Result<String> {
+    let mut journeys = state.journeys.iter();
+    let journey = journeys
+        .find(|journey| journey.id == id)
+        .with_context(|| unknown(state, id))?;
+    let resolved = journey.comments.iter().filter(|c| c.resolved).count();
+    let mut head = format!(
+        "\"{}\". Open comments: {}.",
+        journey.title,
+        journey.comments.len() - resolved
+    );
+    if resolved > 0 {
+        head += &format!(" Resolved: {resolved}.");
+        head += if all { "" } else { " See them with --all." };
+    }
+    let shown = journey.comments.iter().filter(|c| all || !c.resolved);
+    let threads = shown.map(|comment| thread(journey, comment));
+    Ok(std::iter::once(head)
+        .chain(threads)
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
+fn unknown(state: &State, id: &str) -> String {
+    let known = state.journeys.iter();
+    let known: Vec<_> = known.map(|j| format!("{} ({})", j.id, j.title)).collect();
+    if known.is_empty() {
+        return "there are no journeys".to_owned();
+    }
+    format!("there is no journey {id}. There are: {}", known.join(", "))
+}
+
+fn thread(journey: &Journey, comment: &Comment) -> String {
+    let state = if comment.resolved { "  resolved" } else { "" };
+    let mut screens = journey.screens.iter();
+    let place = match screens.find(|screen| screen.id == comment.screen) {
+        Some(screen) => format!(
+            "{} ({}), {:.0}% from the left, {:.0}% from the top",
+            screen.id,
+            screen.title,
+            comment.pin_x * 100.0,
+            comment.pin_y * 100.0
+        ),
+        None => format!("{}, no longer in the journey", comment.screen),
+    };
+    let said = |author: &str, by_agent: bool, body: &str| {
+        let author = if by_agent { author } else { "owner" };
+        format!("  {author}: {}", body.replace('\n', "\n    "))
+    };
+    let first = said(&comment.author, comment.by_agent, &comment.body);
+    let replies = comment.replies.iter();
+    let replies = replies.map(|reply| said(&reply.author, reply.by_agent, &reply.body));
+    let head = format!("{}{state}  screen {place}", comment.id);
+    [head, first]
+        .into_iter()
+        .chain(replies)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn captures(journey: &str) -> serde_json::Result<BTreeSet<String>> {
@@ -62,5 +122,95 @@ fn send(endpoint: &Endpoint, id: &str, form: Form) -> anyhow::Result<Journey> {
         (true, journey) => Ok(serde_json::from_str(journey)?),
         (false, "") => bail!("the daemon answered {status}"),
         (false, reason) => bail!("{reason}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mh_protocol::journeys::{JourneyStatus, Platform, Reply, Screen};
+
+    use super::*;
+
+    fn state() -> State {
+        let comment = |id: &str, screen: &str, body: &str, resolved, replies| Comment {
+            id: id.to_owned(),
+            screen: screen.to_owned(),
+            pin_x: 0.404,
+            pin_y: 0.1,
+            author: String::new(),
+            body: body.to_owned(),
+            at: 0,
+            resolved,
+            replies,
+            by_agent: false,
+        };
+        let reply = |author: &str, body: &str| Reply {
+            author: author.to_owned(),
+            body: body.to_owned(),
+            at: 0,
+            by_agent: !author.is_empty(),
+        };
+        let answered = vec![reply("Iris", "I move it up"), reply("", "Thanks")];
+        State {
+            journeys: vec![Journey {
+                id: "sign-in".to_owned(),
+                title: "Sign in".to_owned(),
+                platform: Platform::Mobile,
+                status: JourneyStatus::Review,
+                updated_at: 0,
+                screens: vec![Screen {
+                    id: "form".to_owned(),
+                    title: "Form".to_owned(),
+                    subtitle: String::new(),
+                    dark: None,
+                    light: None,
+                    next_label: None,
+                }],
+                comments: vec![
+                    comment(
+                        "c-1",
+                        "form",
+                        "The button is cut\nand grey",
+                        false,
+                        answered,
+                    ),
+                    comment("c-2", "form", "Wrong logo", true, vec![]),
+                    comment("c-3", "help", "Shorter", false, vec![]),
+                ],
+                published_by: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn an_agent_reads_where_each_open_comment_is_and_what_was_said() {
+        let expected = "\"Sign in\". Open comments: 2. Resolved: 1. See them with --all.
+
+c-1  screen form (Form), 40% from the left, 10% from the top
+  owner: The button is cut
+    and grey
+  Iris: I move it up
+  owner: Thanks
+
+c-3  screen help, no longer in the journey
+  owner: Shorter";
+        assert_eq!(comments(&state(), "sign-in", false).unwrap(), expected);
+    }
+
+    #[test]
+    fn the_resolved_comments_show_on_request() {
+        let all = comments(&state(), "sign-in", true).unwrap();
+        assert!(all.starts_with("\"Sign in\". Open comments: 2. Resolved: 1.\n\nc-1"));
+        assert!(all.contains("\n\nc-2  resolved  screen form"), "{all}");
+    }
+
+    #[test]
+    fn a_wrong_id_lists_the_journeys() {
+        let refused = |state: &State| comments(state, "login", false).unwrap_err().to_string();
+        assert_eq!(
+            refused(&state()),
+            "there is no journey login. There are: sign-in (Sign in)"
+        );
+        assert_eq!(refused(&State::default()), "there are no journeys");
     }
 }

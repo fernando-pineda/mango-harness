@@ -13,6 +13,7 @@ use mh_core::Hub;
 use mh_daemon::{Config, Daemon};
 use mh_protocol::agents::{Agent, Command, Inspector, Status};
 use mh_protocol::envelope::{BUILD, ClientKind};
+use mh_protocol::journeys;
 use mh_protocol::settings::{Event, Project, ProviderConfig};
 use mh_protocol::{Command as AnyCommand, Event as AnyEvent};
 use serde_json::{Value, json};
@@ -130,6 +131,23 @@ impl Office {
             .unwrap()
     }
 
+    fn draw(&self, capture: &str, status: &str) -> PathBuf {
+        let folder = self.path("flow");
+        std::fs::create_dir_all(folder.join("shots")).unwrap();
+        std::fs::write(folder.join("shots").join(capture), PNG).unwrap();
+        let shot = format!("shots/{capture}");
+        let journey = json!({
+            "title": "Sign in",
+            "platform": "mobile",
+            "status": status,
+            "nodes": [{ "id": "form", "title": "Form", "screen": "form" }],
+            "screens": { "form": { "dark": shot, "light": shot } },
+        });
+        let file = folder.join("journey.json");
+        std::fs::write(&file, journey.to_string()).unwrap();
+        file
+    }
+
     async fn pair(&self, desktop: &mut Device) -> Device {
         desktop.client.request_pairing();
         desktop.wait_until("the link arrives", |c| {
@@ -228,19 +246,8 @@ async fn the_owner_asks_on_the_desktop_and_approves_on_the_phone() {
 async fn an_agent_publishes_a_journey_and_reads_the_daemons_refusals() {
     let office = Office::open().await;
     let folder = office.path("flow");
-    std::fs::create_dir_all(folder.join("shots")).unwrap();
-    std::fs::write(folder.join("shots/sign in.png"), PNG).unwrap();
     let file = folder.join("journey.json");
-    let write = |status: &str| {
-        let journey = json!({
-            "title": "Sign in",
-            "platform": "mobile",
-            "status": status,
-            "nodes": [{ "id": "form", "title": "Form", "screen": "form" }],
-            "screens": { "form": { "dark": "shots/sign in.png", "light": "shots/sign in.png" } },
-        });
-        std::fs::write(&file, journey.to_string()).unwrap();
-    };
+    let write = |status: &str| office.draw("sign in.png", status);
     write("review");
     let args = ["journey", "publish", "sign-in", file.to_str().unwrap()];
     let published = office.mh("tito", &args);
@@ -271,5 +278,57 @@ async fn an_agent_publishes_a_journey_and_reads_the_daemons_refusals() {
     std::fs::remove_file(folder.join("shots/sign in.png")).unwrap();
     assert!(refusal("tito").starts_with("Error: cannot read the capture"));
     assert_eq!(stored().len(), 1);
+    office.daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_comments_on_the_phone_and_the_agent_answers_there() {
+    let office = Office::open().await;
+    let mut desktop = connect(office.owner(), ClientKind::Desktop);
+    let mut phone = office.pair(&mut desktop).await;
+    phone.wait_until("the phone is online", |c| c.online());
+
+    let file = office.draw("form.png", "review");
+    desktop.client.send(AnyCommand::Agents(Command::Dispatch {
+        project: "shop".to_owned(),
+        task: format!(
+            "Show the form\n!run mh journey publish sign-in '{}'",
+            file.display()
+        ),
+        provider: None,
+        parent: None,
+    }));
+    phone.wait_until("the journey arrives and the agent ends", |c| {
+        let published = !c.state().journeys.journeys.is_empty();
+        published && agent(c).is_some_and(|a| a.status == Status::Done)
+    });
+    phone
+        .client
+        .send(AnyCommand::Journeys(journeys::Command::AddComment {
+            journey: "sign-in".to_owned(),
+            screen: "form".to_owned(),
+            pin_x: 0.5,
+            pin_y: 0.25,
+            body: "Bigger button\n\
+                   !run id=$(mh journey comments sign-in | grep -o 'c-[0-9a-f]\\{16\\}') && \
+                   mh journey reply sign-in $id 'Done, 48 px now' && \
+                   mh journey resolve sign-in $id"
+                .to_owned(),
+        }));
+    for device in [&mut desktop, &mut phone] {
+        device.wait_until("the answer below the comment", |c| {
+            let journeys = &c.state().journeys.journeys;
+            let comment = journeys.first().and_then(|j| j.comments.first());
+            comment.is_some_and(|comment| comment.resolved)
+        });
+        let state = device.client.state();
+        let name = &state.agents.agents[0].name;
+        let [answer] = &state.journeys.journeys[0].comments[0].replies[..] else {
+            panic!("not one answer: {:?}", state.journeys);
+        };
+        assert_eq!((&answer.author, answer.by_agent), (name, true));
+        assert_eq!(answer.body, "Done, 48 px now");
+    }
+    drop((desktop, phone));
     office.daemon.stop().await.unwrap();
 }

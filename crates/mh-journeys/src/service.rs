@@ -119,7 +119,9 @@ impl Desk {
                 let (author, by_agent) = self.author(sender)?;
                 let body = written(&body)?;
                 self.edit(&journey, |journey| {
-                    find(journey, &comment)?.replies.push(Reply {
+                    let comment = find(journey, &comment)?;
+                    comment.resolved &= by_agent;
+                    comment.replies.push(Reply {
                         author,
                         body,
                         at: now_ms(),
@@ -469,6 +471,14 @@ mod tests {
         };
         assert!(settle(true));
         assert!(!settle(false));
+
+        assert!(settle(true));
+        let resolved = |sender| {
+            room.run(sender, reply(&comment)).unwrap();
+            room.journey().comments[0].resolved
+        };
+        assert!(resolved(agent(CHIEF)));
+        assert!(!resolved(Sender::Owner));
     }
 
     #[test]

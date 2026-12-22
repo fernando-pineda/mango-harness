@@ -5,11 +5,13 @@ use mh_protocol::agents::{
     Agent, Command, EvidenceRequest, GateFact, GateRequest, Inspector, ShotFile, Status,
     find_project,
 };
+use mh_protocol::journeys;
 use mh_protocol::learning::Store;
 use mh_protocol::settings::Project;
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{EvidenceArgs, GateArgs, JourneyVerb, Verb};
+use crate::journey::comments;
 
 #[derive(Debug, PartialEq)]
 pub enum Plan {
@@ -47,7 +49,7 @@ pub fn plan(
     Ok(match verb {
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status => Plan::Print(status(state, now)),
-        Verb::Journey(JourneyVerb::Publish { id, file }) => Plan::Publish { id, file },
+        Verb::Journey(verb) => journey(verb, state)?,
         Verb::Memories { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
         Verb::Wiki { folder } => Plan::Print(entries(state, &folder, Store::Wiki)?),
         Verb::Dispatch {
@@ -109,6 +111,34 @@ pub fn plan(
         Verb::Answer { agent } => Plan::Print(answer(named(state, &agent)?)),
         Verb::Stop { agent } => send(Command::Stop { agent }, "Agent stopped."),
         Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agent off the panel."),
+    })
+}
+
+fn journey(verb: JourneyVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
+    let (command, done) = match verb {
+        JourneyVerb::Publish { id, file } => return Ok(Plan::Publish { id, file }),
+        JourneyVerb::Comments { id, all } => {
+            return comments(&state.journeys, &id, all).map(Plan::Print);
+        }
+        JourneyVerb::Reply { id, comment, text } => (
+            journeys::Command::Reply {
+                journey: id,
+                comment,
+                body: text,
+            },
+            "Reply published. The owner sees it below the comment.",
+        ),
+        JourneyVerb::Resolve { id, comment } => (
+            journeys::Command::Resolve {
+                journey: id,
+                comment,
+            },
+            "Comment resolved.",
+        ),
+    };
+    Ok(Plan::Send {
+        command: AnyCommand::Journeys(command),
+        done: done.to_owned(),
     })
 }
 
@@ -514,6 +544,34 @@ mod tests {
         );
         assert_eq!(shown(&["wiki", "Shield"]), "#shield has no entries yet.");
         assert!(run(None, &["memories", "#shild"]).is_err());
+    }
+
+    #[test]
+    fn a_reply_and_a_resolve_name_the_journey_and_the_comment() {
+        for me in [None, Some("chief"), Some("tito-1")] {
+            let sent = |args: &[&str]| match run(me, args).unwrap() {
+                Plan::Send {
+                    command: AnyCommand::Journeys(command),
+                    ..
+                } => command,
+                other => panic!("no command: {other:?}"),
+            };
+            assert_eq!(
+                sent(&["journey", "reply", "sign-in", "c-1", "Done"]),
+                journeys::Command::Reply {
+                    journey: "sign-in".to_owned(),
+                    comment: "c-1".to_owned(),
+                    body: "Done".to_owned(),
+                }
+            );
+            assert_eq!(
+                sent(&["journey", "resolve", "sign-in", "c-1"]),
+                journeys::Command::Resolve {
+                    journey: "sign-in".to_owned(),
+                    comment: "c-1".to_owned(),
+                }
+            );
+        }
     }
 
     #[test]
