@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use mh_i18n::Text;
-use mh_protocol::connectors::Transport;
+use mh_protocol::connectors::{Secret, Transport};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -14,18 +14,12 @@ const RUNNERS: [&str; 6] = ["npx", "uvx", "bunx", "node", "python", "python3"];
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
-    Remote {
-        url: Url,
-    },
-    Stdio {
-        command: String,
-        args: Vec<String>,
-        env: BTreeMap<String, String>,
-    },
+    Remote { url: Url },
+    Stdio { command: String, args: Vec<String> },
 }
 
 impl Target {
-    pub fn parse(input: &str) -> Result<Self, Text> {
+    pub fn parse(input: &str) -> Result<(Self, BTreeMap<String, Secret>), Text> {
         let input = input.trim();
         if input.starts_with("http://") || input.starts_with("https://") {
             return remote(input);
@@ -33,21 +27,18 @@ impl Target {
         if is_bare_endpoint(input) {
             return remote(&format!("https://{input}"));
         }
-        let mut env = BTreeMap::new();
+        let mut variables = BTreeMap::new();
         let mut words = shell_words::split(input)
             .map_err(|_| texts::OPEN_QUOTES)?
             .into_iter()
             .peekable();
         while let Some((key, value)) = words.peek().and_then(|w| assignment(w)) {
-            env.insert(key, value);
+            variables.insert(key, value);
             words.next();
         }
         let command = words.next().ok_or(texts::NO_TARGET)?;
-        Ok(Self::Stdio {
-            command,
-            args: words.collect(),
-            env,
-        })
+        let args = words.collect();
+        Ok((Self::Stdio { command, args }, variables))
     }
 
     pub fn transport(&self) -> Transport {
@@ -97,23 +88,9 @@ impl Target {
     }
 }
 
-pub fn hide_url(text: &str, url: &Url, endpoint: &str) -> String {
-    let host = url.host_str().unwrap_or_default();
-    text.split_inclusive([' ', '"', '\n'])
-        .map(|word| {
-            let bare = word.trim_end_matches([' ', '"', '\n']);
-            if bare.contains("://") && bare.contains(host) {
-                word.replace(bare, endpoint)
-            } else {
-                word.to_owned()
-            }
-        })
-        .collect()
-}
-
-fn remote(input: &str) -> Result<Target, Text> {
+fn remote(input: &str) -> Result<(Target, BTreeMap<String, Secret>), Text> {
     let url = Url::parse(input).map_err(|_| texts::BAD_URL)?;
-    Ok(Target::Remote { url })
+    Ok((Target::Remote { url }, BTreeMap::new()))
 }
 
 fn is_bare_endpoint(input: &str) -> bool {
@@ -123,11 +100,14 @@ fn is_bare_endpoint(input: &str) -> bool {
             .is_some_and(|(host, _)| host.contains('.') && !host.starts_with('.'))
 }
 
-fn assignment(word: &str) -> Option<(String, String)> {
+fn assignment(word: &str) -> Option<(String, Secret)> {
     let (key, value) = word.split_once('=')?;
-    let valid = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    valid.then(|| (key.to_owned(), value.to_owned()))
+    is_variable(key).then(|| (key.to_owned(), value.into()))
+}
+
+pub fn is_variable(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn file_name(path: &str) -> &str {
@@ -144,7 +124,7 @@ mod tests {
     #[test]
     fn remote_urls_and_bare_endpoints() {
         for input in ["https://mcp.linear.app/mcp", " mcp.linear.app/mcp "] {
-            let target = Target::parse(input).unwrap();
+            let (target, _) = Target::parse(input).unwrap();
             assert_eq!(target.transport(), Transport::Remote);
             assert_eq!(target.endpoint(), "mcp.linear.app/mcp");
         }
@@ -152,7 +132,7 @@ mod tests {
 
     #[test]
     fn stdio_command_with_environment() {
-        let target =
+        let (target, variables) =
             Target::parse("DATABASE_URI='postgres://u:p@h/db' uvx postgres-mcp --access-mode=x")
                 .unwrap();
         assert_eq!(
@@ -160,9 +140,10 @@ mod tests {
             Target::Stdio {
                 command: "uvx".into(),
                 args: vec!["postgres-mcp".into(), "--access-mode=x".into()],
-                env: BTreeMap::from([("DATABASE_URI".into(), "postgres://u:p@h/db".into())]),
             }
         );
+        let expected = BTreeMap::from([("DATABASE_URI".into(), "postgres://u:p@h/db".into())]);
+        assert_eq!(variables, expected);
     }
 
     #[test]
@@ -182,30 +163,20 @@ mod tests {
             ),
             ("npx -y @scope/pg postgres://u:secret@h/db", "stdio · pg"),
         ] {
-            assert_eq!(Target::parse(input).unwrap().endpoint(), endpoint);
+            assert_eq!(Target::parse(input).unwrap().0.endpoint(), endpoint);
         }
     }
 
     #[test]
-    fn errors_name_the_endpoint_instead_of_the_url() {
-        let url = Url::parse("https://u:p@h.dev/mcp?key=secret").unwrap();
-        let error = r#"failed: Post "https://u:***@h.dev/mcp?key=secret": refused"#;
-        assert_eq!(
-            hide_url(error, &url, "h.dev/mcp"),
-            r#"failed: Post "h.dev/mcp": refused"#
-        );
-    }
-
-    #[test]
     fn empty_or_unbalanced_input_is_rejected() {
-        for (input, problem) in [
+        for (input, reason) in [
             ("", texts::NO_TARGET),
             ("  ", texts::NO_TARGET),
             ("KEY=value", texts::NO_TARGET),
             ("server 'open", texts::OPEN_QUOTES),
             ("https://", texts::BAD_URL),
         ] {
-            assert_eq!(Target::parse(input), Err(problem), "{input}");
+            assert_eq!(Target::parse(input), Err(reason), "{input}");
         }
     }
 }

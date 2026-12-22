@@ -30,17 +30,15 @@ Files live in `<data dir>/connectors/` (mode 0700):
 
 | File | Content |
 |---|---|
-| `connectors.json` | Servers with their full URL or command and variables, exposure and tool toggles. This is the source of truth |
-| `credentials.json` | Optional OAuth clients, tokens and variables, written by the owner |
+| `connectors.json` | Servers with their full URL or command, exposure, tool toggles and relay keys. This is the source of truth |
+| `credentials/` | What the owner typed, one file per server (mode 0600). See [Where credentials live](#where-credentials-live) |
 | `gateway-token` | MCPJungle admin token |
-| `mcpjungle.db`, `mcpjungle.log`, `mcpjungle.pid` | MCPJungle state, including the vendors' OAuth tokens |
+| `mcpjungle.db`, `mcpjungle.log`, `mcpjungle.pid` | MCPJungle state. The logins in it are sealed |
 
-The folder appears on first use, readable only by its owner. To write `credentials.json` before that,
-create it with `mkdir -p`.
+The folder appears on first use, readable only by its owner.
 
 On every start the daemon applies the exposure and toggles of `connectors.json` to MCPJungle before
-any agent gets access. A changed URL, command or credential takes effect after `Disconnect` and
-`Connect`. If `mcpjungle.db` is lost, the daemon registers the servers again. One that fails is
+any agent gets access. If `mcpjungle.db` is lost, the daemon registers the servers again. One that fails is
 tried again on every start. One that needs OAuth waits for the owner to connect it, and so does one
 that never answers, because a hung registration restarts the gateway.
 
@@ -50,7 +48,7 @@ that never answers, because a hung registration restarts the gateway.
 
 | Group | On any server | Also on Slack servers |
 |---|---|---|
-| Blocked, cannot be turned on | Send, schedule, post, reply to, forward or publish messages, send an existing draft, merge pull requests | Upload or share files, because Slack can post a message with the file. Also edit messages, comment, and any other tool with a sending verb |
+| Blocked, cannot be turned on | Send, schedule, post, reply to, forward or publish messages, send an existing draft, merge pull requests or turn on their automatic merge | Upload or share files, because Slack can post a message with the file. Also edit messages, comment, and any other tool with a sending verb |
 | Off, the owner may turn it on | | Every other tool that changes something (canvases, lists, to-dos, reactions, pins, new channels) and every tool that appears after the first connection |
 | On | Everything else, including tools that only create or edit drafts | Tools that read, search, list or get, and `slack_send_message_draft` |
 
@@ -83,75 +81,67 @@ saved, it is undone and the command fails.
 A process running as the same user can still read the files above. The policy protects against what
 agents do through the gateway, not against a hostile local process.
 
-## Adding servers
+## Add a server
 
-`+ Agregar servidor` takes a remote URL or a stdio command, and an optional name:
+Every server is added the same way, with a URL or a command and an optional name:
 
 ```
 https://mcp.context7.com/mcp
-API_KEY=value npx -y some-mcp-server --flag
+npx -y some-mcp-server --flag
 ```
 
-- Leading `KEY=value` words become environment variables. The visible endpoint never includes them,
-  nor URL queries, passwords or long path segments that look like tokens.
-- Stdio commands run from `<data dir>/connectors` with the daemon's `PATH`, so use absolute paths for
-  files.
+The daemon tries to connect, and the row says what comes next:
+
+| The row has | Meaning | The client |
+|---|---|---|
+| `connected` | It works | Shows its tools |
+| `authorization_url` | The server wants a login | Opens that page |
+| `missing` | The server needs something first | Asks for exactly that and sends it in `Connect` |
+
+What can be asked for or typed, all optional:
+
+| Field | For | Example |
+|---|---|---|
+| `token` | Servers that take a bearer token | GitHub's personal access token |
+| `headers` | Servers with their own header | `X-Api-Key` |
+| `variables` | Commands. A leading `KEY=value` in the command does the same | `DATABASE_URI` |
+| `client_id`, `client_secret` | Logins where a client cannot register itself | Slack |
+| `scopes` | Logins, to ask for other permissions than the suggested ones | `canvases:write` |
+
+- An omitted field keeps the stored value and an empty one deletes it. A `Connect` with credentials
+  signs in again, also when the server is connected.
+- A credential that is in `credentials` and in `missing` was refused by the server. A login only shows
+  that a client is wrong at its end, so the row asks for the client again when the vendor rejects it.
+- Every `Connect` ends by sending the server's row (`ServerUpserted`), also when nothing changed.
+  `AddServer` does it too when the server stays in the list.
+- A server that connects without a login still gets one when it has a `client_id` and publishes OAuth
+  metadata. Google's servers list their tools to anyone and refuse every call.
+- `Disconnect` removes an added server with its credentials. Catalog rows stay and keep both their
+  toggles and their credentials.
+- Commands run from `<data dir>/connectors` with the daemon's `PATH`, so use absolute paths for files.
 - Remote servers must use Streamable HTTP. The old SSE transport is not supported.
-- Agents see tools as `<server id>__<tool>`.
-- `Disconnect` removes a custom server. Catalog rows stay and keep their toggles.
+- Agents see tools as `<server id>__<tool>`. The id is the name in lowercase, with dashes.
+- The visible endpoint never shows URL queries, passwords, arguments or long path segments that look
+  like tokens. Even so, type secrets as credentials: arguments reach `mcpjungle.db` as they are.
 
-## Vendor login
+The catalog is data (`src/catalog.json`): a name, a URL or a command, what it needs, suggested scopes
+and extra parameters for its login page. An added server with the URL of a row gets the same data, so
+a second Slack workspace or Gmail account works like the first.
 
-When a server needs OAuth, `Connect` succeeds with `connected: false` and sets
-`authorization_url`. The client opens it for the owner, and the vendor redirects to
-`http://localhost:8080/oauth/callback`.
+### Vendors that need a client id once
 
-- On the daemon's machine, the endpoint receives the redirect itself.
-- On another computer, the desktop client listens on that same port and sends the full URL it
-  received in `CompleteAuthorization { callback_url }`, also when the vendor answers with an error.
+These vendors do not let a client register itself. Create an OAuth client there with the redirect URL
+`http://localhost:8080/oauth/callback`. The others only need `Connect`.
 
-The `redirect_uri` and `state` stay readable in `authorization_url`. A login that is denied,
-rejected by the vendor or older than 10 minutes clears `authorization_url`, and completing it returns
-an error.
+| Vendor | What to create | Notes |
+|---|---|---|
+| Slack | An [internal app](https://docs.slack.dev/ai/slack-mcp-server/) in each workspace, with MCP turned on and the row's scopes as user scopes | The scopes leave out `chat:write` and `files:write`, so the token itself cannot send messages or upload files |
+| Google | A web client in a [Google Cloud project](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server). One serves Gmail and Calendar | The scopes read mail and create drafts, but cannot send. In a project of type `External` in `Testing` the login ends after 7 days |
+| GitHub | Nothing if you use a fine-grained personal access token as `token`. Otherwise a GitHub app | Without `Contents: write` the token cannot merge |
 
-MCPJungle 0.4.7 cannot find the OAuth metadata of some vendors, such as Slack and Atlassian
-([issue 292](https://github.com/mcpjungle/MCPJungle/issues/292)). The daemon detects this and
-registers those servers through `/upstream/<server id>`, which publishes the metadata where MCPJungle
-looks for it and forwards everything else unchanged, except calls to tools that are not on. Those
-servers need a new login if `MANGO_HARNESS_GATEWAY_ADDR` changes.
-
-| Server | What it needs before `Conectar` works |
-|---|---|
-| Linear, Atlassian, Notion, Sentry | Nothing |
-| Slack | `oauth_client_id`, `oauth_client_secret` and `oauth_scopes` of a Slack app |
-| GitHub | `bearer_token`, or `oauth_client_id` and `oauth_client_secret` of a GitHub app |
-| Postgres | `env.DATABASE_URI`, and the `postgres-mcp` command in the daemon's `PATH` |
-| Google Calendar, Gmail | A `calendar-mcp` or `gmail-mcp` command in the daemon's `PATH` |
-
-```json
-{
-  "slack": { "oauth_client_id": "...", "oauth_client_secret": "...", "oauth_scopes": ["..."] },
-  "github": { "bearer_token": "..." },
-  "postgres": { "env": { "DATABASE_URI": "postgresql://..." } }
-}
-```
-
-The key is the server id. Catalog rows use `slack`, `github`, `linear`, `jira`, `notion`, `gcal`,
-`gmail`, `sentry` and `postgres`. The id of an added server is its name in lowercase, with dashes
-instead of spaces.
-
-`Connect` and `AddServer` also take these values in an optional `credentials` field, so the owner can
-type them in Settings: `client_id`, `client_secret`, `token`, `headers`, `variables` and `scopes`.
-The daemon does not use that field yet. Until it does, write the file.
-
-- An omitted field keeps the stored value and an empty one deletes it.
-- Values only travel from the client to the daemon. A server shows the names of what it has in
-  `credentials` and of what it needs in `missing`, never a value.
-- Secrets do not go into events, logs, errors, the commands table or the desktop's outbox. The client
-  id and the scopes are not secret: both are part of the vendor's login page address.
-- A desktop that updates itself drops any `Connect` with credentials, `AddServer` or
-  `CompleteAuthorization` it had not finished sending, so the owner repeats it.
-- Credentials typed on a phone travel over the tailnet link, like everything else.
+No real account has been connected yet. Slack does not document which scope
+`slack_send_message_draft` needs and lists only the tools that the token's scopes allow, so check that
+it appears after the first login. If it does not, do not add `chat:write` without the owner's decision.
 
 `postgres-mcp` 0.3.0 pins a dependency that no longer exists on PyPI. This install works:
 
@@ -160,43 +150,43 @@ echo 'pglast>=7.20,<8' > overrides.txt
 uv tool install postgres-mcp==0.3.0 --with 'mcp<2' --overrides overrides.txt
 ```
 
-Register `http://localhost:8080/oauth/callback` as the redirect URL of those apps. Google's official
-servers are not used because they accept unauthenticated connections and only fail when a tool runs,
-so MCPJungle never starts their login.
+### The login
 
-### Slack
+The vendor redirects to `http://localhost:8080/oauth/callback`.
 
-Only Marketplace apps and internal apps can use
-[Slack's server](https://docs.slack.dev/ai/slack-mcp-server/), and it does not register clients by
-itself. Each workspace needs its own internal app, its own row and its own credentials:
+- On the daemon's machine, the endpoint receives the redirect itself.
+- On another computer, the desktop client listens on that same port and sends the full URL it
+  received in `CompleteAuthorization { callback_url }`, also when the vendor answers with an error.
 
-1. Create an internal app in the workspace, turn on MCP access and add
-   `http://localhost:8080/oauth/callback` as a redirect URL.
-2. Add its credentials under the row's id. The catalog row is `slack`. A second workspace added with
-   the name `Slack Equipo` is `slack-equipo`.
-3. Press `Conectar`, or add the row with `https://mcp.slack.com/mcp`.
+The `redirect_uri` and `state` stay readable in `authorization_url`. A login that is denied,
+rejected by the vendor or older than 10 minutes clears `authorization_url`, and completing it returns
+an error. A login ends when `MANGO_HARNESS_GATEWAY_ADDR` changes. When the vendor ends it, the row
+still shows as connected and its tools fail until the owner disconnects and connects it.
 
-Ask for these user scopes. They leave out `chat:write` and `files:write`, so the token itself cannot
-send messages or upload files:
+## Where credentials live
 
-```json
-[
-  "search:read.public", "search:read.private", "search:read.mpim", "search:read.im",
-  "search:read.files", "search:read.users", "channels:history", "groups:history",
-  "mpim:history", "im:history", "channels:read", "groups:read", "mpim:read", "im:read",
-  "users:read", "users:read.email", "files:read", "canvases:read", "lists:read",
-  "reactions:read", "pins:read", "todos:read", "emoji:read"
-]
-```
+MCPJungle writes what it gets to `mcpjungle.db` in plain text, so it never gets a secret:
 
-Not verified: Slack does not document which scope `slack_send_message_draft` needs, and no real
-workspace has been connected yet. Slack only lists the tools that the token's scopes allow, so check
-that the draft tool appears after the first login. If it does not, do not add `chat:write` without
-the owner's decision.
+- **Remote servers** are registered with the daemon's own address, `/upstream/<server id>`, and a random
+  key that only works there. The daemon adds the token and the headers to each request, and the client
+  secret when MCPJungle asks for a login or renews one.
+- **Logins** pass through the daemon too, from the registration of a client to every renewal. It seals
+  what the vendor issues, tokens and client secrets (AES-256-GCM, with a key in `connectors.json`),
+  before MCPJungle stores it, and opens it on the way out.
+- **Commands** are started through `sh`, which reads the variables from the server's file. They end up in
+  the environment of that server's own process and nowhere else.
 
-Turning on a tool that changes something also needs its scope, such as `canvases:write`. A change of
-scopes takes effect after `Desconectar` and `Conectar`. On the catalog row the tools that appear start
-off. `Desconectar` removes any other row, so add it again.
+The daemon writes each change to a server's file once, with a rename. On every start it deletes the
+files of servers that are not in `connectors.json`. A damaged file counts as empty, so the row asks for
+its credentials again. A server that redirects to another origin fails to connect, because the
+credentials would go with the request; add it with its final URL.
+
+Secrets do not go into events, logs, errors, the commands table or the desktop's outbox. The client id
+and the scopes are not secret: both are part of the login page's address.
+
+- A desktop that updates itself drops any `Connect` with credentials, `AddServer` or
+  `CompleteAuthorization` it had not finished sending, so the owner repeats it.
+- Credentials typed on a phone travel over the tailnet link, like everything else.
 
 ## Tests
 

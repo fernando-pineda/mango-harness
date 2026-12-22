@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +27,15 @@ impl Error {
         matches!(self, Self::Api { status, .. } if *status == expected)
     }
 
+    pub fn needs_client(&self) -> bool {
+        let Self::Api { message, .. } = self else {
+            return false;
+        };
+        ["dynamic client registration", "dynamically register"]
+            .iter()
+            .any(|failure| message.contains(failure))
+    }
+
     pub fn is_unauthorized(&self) -> bool {
         self.is(StatusCode::UNAUTHORIZED)
     }
@@ -52,24 +60,13 @@ pub struct ServerInput {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub oauth_redirect_uri: Option<String>,
-    #[serde(flatten)]
-    pub credentials: Credentials,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Credentials {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub bearer_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub oauth_client_id: Option<String>,
+    pub oauth_redirect_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub oauth_client_secret: Option<String>,
+    pub oauth_client_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub oauth_scopes: Vec<String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]

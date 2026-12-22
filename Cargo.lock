@@ -1317,7 +1317,9 @@ dependencies = [
 name = "mh-connectors"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64 0.23.1",
  "mh-core",
  "mh-i18n",
  "mh-protocol",
@@ -1331,6 +1333,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
 ]
 

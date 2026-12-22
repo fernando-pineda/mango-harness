@@ -1,19 +1,20 @@
 mod catalog;
+mod credentials;
 mod door;
 mod gateway;
 mod jungle;
 pub mod policy;
 mod relay;
+mod seal;
 mod store;
 mod target;
 mod texts;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -21,16 +22,19 @@ use std::time::{Duration, Instant};
 use mh_core::{BoxFuture, Ctx, Domain, DomainError};
 use mh_i18n::{Lang, Text};
 use mh_protocol::Event;
-use mh_protocol::connectors::{self, CUSTOM_SERVER, Command, GatewayStatus};
+use mh_protocol::connectors::{
+    self, CUSTOM_SERVER, Command, Credential, Credentials, GatewayStatus,
+};
 use tokio::sync::{Notify, OwnedMutexGuard, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, sleep_until, timeout};
 use url::Url;
 
+use credentials::Vault;
 use gateway::Process;
-use jungle::{Credentials, Jungle, Registration, ServerInput};
+use jungle::{Jungle, Registration, ServerInput};
 use policy::Rule;
-use relay::Relay;
+use relay::{Access, Route};
 use store::{Record, Store};
 use target::Target;
 
@@ -88,15 +92,17 @@ impl Service {
         Self {
             inner: Arc::new(Inner {
                 store: Store::new(&dir),
+                vault: Vault::new(&dir),
                 dir,
-                vendors: reqwest::Client::new(),
+                vendors: relay::vendors(),
+                pages: reqwest::Client::new(),
                 gateway: loopback_client(),
                 records: tokio::sync::Mutex::default(),
                 committed: Mutex::default(),
                 operations: Mutex::default(),
                 pending: Mutex::default(),
                 login_started: Notify::new(),
-                relays: Mutex::default(),
+                routes: Mutex::default(),
                 wanted: watch::Sender::new(false),
                 stopping: watch::Sender::new(false),
                 relaunch: Notify::new(),
@@ -180,14 +186,16 @@ struct Inner {
     options: Options,
     dir: PathBuf,
     store: Store,
+    vault: Vault,
     vendors: reqwest::Client,
+    pages: reqwest::Client,
     gateway: reqwest::Client,
     records: tokio::sync::Mutex<Vec<Record>>,
     committed: Mutex<Arc<[Record]>>,
     operations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pending: Mutex<HashMap<String, Pending>>,
     login_started: Notify,
-    relays: Mutex<HashMap<String, Relay>>,
+    routes: Mutex<HashMap<String, Route>>,
     wanted: watch::Sender<bool>,
     stopping: watch::Sender<bool>,
     relaunch: Notify,
@@ -203,9 +211,11 @@ impl Inner {
     }
 
     async fn handle(&self, command: Command) -> Result<(), DomainError> {
+        let connects = matches!(command, Command::Connect { .. });
         let server = server_of(&command).map(str::to_owned);
         let result = self.execute(command).await;
-        if let (Err(_), Some(server)) = (&result, server)
+        if (connects || result.is_err())
+            && let Some(server) = server
             && let Ok(record) = find(&self.records.lock().await, &server)
         {
             self.emit(connectors::Event::ServerUpserted(record.view()));
@@ -215,7 +225,10 @@ impl Inner {
 
     async fn execute(&self, command: Command) -> Result<(), Text> {
         match command {
-            Command::Connect { server, .. } => self.connect(&server).await,
+            Command::Connect {
+                server,
+                credentials,
+            } => self.connect(&server, credentials).await,
             Command::CompleteAuthorization { callback_url } => {
                 let url = Url::parse(&callback_url).map_err(|_| texts::BAD_CALLBACK)?;
                 let value = |key| {
@@ -227,7 +240,11 @@ impl Inner {
                     .map(drop)
             }
             Command::Disconnect { server } => self.disconnect(&server).await,
-            Command::AddServer { name, target, .. } => self.add_server(name, &target).await,
+            Command::AddServer {
+                name,
+                target,
+                credentials,
+            } => self.add_server(name, &target, credentials).await,
             Command::SetExposed { server, exposed } => {
                 self.change(&server, |record| {
                     record.exposed = exposed;
@@ -248,9 +265,30 @@ impl Inner {
 
     async fn load(&self) -> Result<(), Text> {
         let loaded = self.store.load();
-        let loaded = loaded.map_err(|e| failed(texts::NOT_READ, e))?;
+        let mut loaded = loaded.map_err(|e| failed(texts::NOT_READ, e))?;
         self.wanted
             .send_replace(loaded.iter().any(|r| r.connected || r.restore));
+        let targets = loaded
+            .iter()
+            .filter_map(|r| Some((r.id.as_str(), r.target.as_ref()?)));
+        if let Err(e) = self.vault.keep_only(targets) {
+            tracing::warn!("credentials: {e}");
+        }
+        for record in &mut loaded {
+            let Some(target) = &record.target else {
+                continue;
+            };
+            let stored = self.vault.load(&record.id, target).unwrap_or_else(|e| {
+                tracing::warn!("{}: {e}", record.id);
+                record.restore |= record.connected;
+                record.connected = false;
+                Credentials::default()
+            });
+            record.credentials = stored.names();
+            if record.connected {
+                self.route(record, &stored);
+            }
+        }
         let published = self.ctx.hub.snapshot().connectors;
         for server in &published.servers {
             if !loaded.iter().any(|r| r.id == server.id) {
@@ -264,10 +302,6 @@ impl Inner {
                 self.emit(connectors::Event::ServerUpserted(view));
             }
         }
-        *lock(&self.relays) = loaded
-            .iter()
-            .filter_map(|r| Some((r.id.clone(), r.relay.clone()?)))
-            .collect();
         *lock(&self.committed) = loaded.as_slice().into();
         *self.records.lock().await = loaded;
         lock(&self.endpoint).published = Some((published.gateway_url, published.status));
@@ -275,50 +309,129 @@ impl Inner {
         Ok(())
     }
 
-    async fn connect(&self, server: &str) -> Result<(), Text> {
+    async fn connect(&self, server: &str, given: Credentials) -> Result<(), Text> {
         let _operation = self.begin(server).await?;
         let record = find(&self.records.lock().await, server)?.clone();
-        if record.connected {
+        if record.connected && given.is_empty() {
             return Ok(());
         }
-        self.register(record).await
+        self.register(record, given).await
     }
 
-    async fn add_server(&self, name: Option<String>, target: &str) -> Result<(), Text> {
-        let target = Target::parse(target)?;
+    async fn add_server(
+        &self,
+        name: Option<String>,
+        target: &str,
+        given: Credentials,
+    ) -> Result<(), Text> {
+        let (target, variables) = Target::parse(target)?;
+        let mut credentials = Credentials {
+            variables,
+            ..Credentials::default()
+        };
+        credentials.merge(given);
         let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         let (id, _operation) = self.reserve_id(name.as_deref()).await;
         let name = name.unwrap_or_else(|| "Custom MCP".into());
-        self.register(Record::new(&id, &name, Some(target))).await
+        let record = Record::new(&id, &name, Some(target.clone()));
+        self.forget(&id, &target)?;
+        let added = self.register(record, credentials).await;
+        if added.is_err() {
+            self.forget(&id, &target)?;
+        }
+        added
     }
 
-    async fn register(&self, mut record: Record) -> Result<(), Text> {
+    fn forget(&self, server: &str, target: &Target) -> Result<(), Text> {
+        let removed = self.vault.remove(server, target);
+        removed.map_err(|e| failed(texts::NOT_SAVED, e))
+    }
+
+    async fn register(&self, mut record: Record, given: Credentials) -> Result<(), Text> {
         let target = record.target.clone().ok_or(texts::NO_TARGET)?;
+        let given = credentials::used_by(&target, given)?;
+        let mut credentials = match self.vault.load(&record.id, &target) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                tracing::warn!("{}: {e}", record.id);
+                Credentials::default()
+            }
+            stored => stored.map_err(|e| failed(texts::NOT_READ, e))?,
+        };
+        if !given.is_empty() {
+            credentials.merge(given);
+            let saved = self.vault.save(&record.id, &target, &credentials);
+            saved.map_err(|e| failed(texts::NOT_SAVED, e))?;
+            let names = credentials.names();
+            let given = |r: &mut Record| {
+                r.credentials = names;
+                r.asks.clear();
+            };
+            self.amend(&record.id, given).await?;
+        }
+        record.credentials = credentials.names();
+        record.connected = false;
+        record.restore = false;
+        record.authorization_url = None;
+        record.asks.clear();
+        record.login = None;
+        let optional = |c: &Credential| *c == Credential::ClientSecret;
+        if !record.missing().iter().all(optional) {
+            return self.set_aside(record).await;
+        }
+
         let api = self.api().await?;
-        let credentials = self.credentials(&record.id)?;
-        record.relay = match &target {
-            Target::Remote { url } if credentials.bearer_token.is_none() => {
-                relay::discover(&self.vendors, url).await.map_err(|e| {
+        match &target {
+            Target::Remote { url } => {
+                let access = relay::probe(&self.vendors, &self.pages, url, &credentials).await;
+                let access = access.map_err(|e| {
                     let detail = format!("{}: {}", record.id, e.without_url());
                     failed(texts::UNREACHABLE, detail)
-                })?
+                })?;
+                match access {
+                    Access::Open => {}
+                    Access::Login(login) => record.login = Some(login),
+                    Access::Missing(asks) => {
+                        record.asks = asks;
+                        return self.set_aside(record).await;
+                    }
+                }
             }
-            _ => None,
-        };
-        self.route(&record);
-        let input = self.server_input(&record, target, credentials);
+            Target::Stdio { command, .. } if !is_installed(command, &self.dir) => {
+                return Err(texts::NO_COMMAND);
+            }
+            Target::Stdio { .. } => {}
+        }
+        if self.api_if_connected(&record.id).await?.is_some() {
+            self.set_aside(record.clone()).await?;
+        }
+        record.key = seal::new_key();
+        self.route(&record, &credentials);
+        let input = self.server_input(&record, &target, &credentials);
         api.deregister(&record.id).await?;
         let registered = api.register(&input).await;
+        if registered.as_ref().is_err_and(jungle::Error::needs_client) {
+            record.login = None;
+            record.asks = relay::client();
+            return self.set_aside(record).await;
+        }
         match self.registered(&record, registered).await {
             Ok(Registration::Done) => self.finish(&api, record).await,
             Ok(Registration::Authorize { session, url }) => {
                 self.await_authorization(record, session, url).await
             }
             Err(e) => {
-                lock(&self.relays).remove(&record.id);
+                lock(&self.routes).remove(&record.id);
                 Err(e)
             }
         }
+    }
+
+    async fn set_aside(&self, record: Record) -> Result<(), Text> {
+        let server = record.id.clone();
+        self.take_down(&server, |records| {
+            upsert(records, record);
+        })
+        .await
     }
 
     async fn registered<T>(
@@ -328,7 +441,7 @@ impl Inner {
     ) -> Result<T, Text> {
         if let Err(jungle::Error::Transport(e)) = &result {
             if e.is_timeout()
-                && let Err(e) = self.stop_restoring(&record.id).await
+                && let Err(e) = self.amend(&record.id, |r| r.restore = false).await
             {
                 tracing::warn!("{}: {}", record.id, e.get(Lang::En));
             }
@@ -337,12 +450,13 @@ impl Inner {
         result.map_err(|e| explain(record, &e))
     }
 
-    async fn stop_restoring(&self, server: &str) -> Result<(), Text> {
+    async fn amend(&self, server: &str, edit: impl FnOnce(&mut Record)) -> Result<(), Text> {
         let mut records = self.records.lock().await;
         let mut next = records.clone();
-        for record in next.iter_mut().filter(|r| r.id == server) {
-            record.restore = false;
-        }
+        let Ok(record) = find_mut(&mut next, server) else {
+            return Ok(());
+        };
+        edit(record);
         self.commit(&mut records, next)
     }
 
@@ -350,7 +464,7 @@ impl Inner {
         &self,
         record: Record,
         session: String,
-        url: Url,
+        mut url: Url,
     ) -> Result<(), Text> {
         let state = url
             .query_pairs()
@@ -359,6 +473,9 @@ impl Inner {
                 let detail = format!("{}: its login page has no state", record.id);
                 failed(texts::UNREACHABLE, detail)
             })?;
+        if let Some(row) = record.target.as_ref().and_then(catalog::row) {
+            url = row.login_page(url);
+        }
         let server = record.id.clone();
         {
             let mut pending = lock(&self.pending);
@@ -401,16 +518,21 @@ impl Inner {
             }
             _ => Err(texts::LOGIN_DENIED),
         };
-        if result.is_err() {
-            self.close_login(&pending.server).await?;
+        if let Err(problem) = result {
+            let own_client = record.credentials.contains(&Credential::ClientId);
+            let refused = own_client && problem == texts::LOGIN_REJECTED;
+            let asks = if refused { relay::client() } else { vec![] };
+            self.close_login(&pending.server, asks).await?;
         }
         result.map(|()| name)
     }
 
-    async fn close_login(&self, server: &str) -> Result<(), Text> {
+    async fn close_login(&self, server: &str, asks: Vec<Credential>) -> Result<(), Text> {
         let mut records = self.records.lock().await;
         let mut next = records.clone();
-        find_mut(&mut next, server)?.authorization_url = None;
+        let record = find_mut(&mut next, server)?;
+        record.authorization_url = None;
+        record.asks = asks;
         self.commit(&mut records, next)
     }
 
@@ -436,7 +558,7 @@ impl Inner {
         let closed = async {
             let _operation = self.begin(server).await?;
             if lock(&self.pending).values().any(expired) {
-                self.close_login(server).await?;
+                self.close_login(server, vec![]).await?;
             }
             Ok::<_, Text>(())
         };
@@ -473,22 +595,40 @@ impl Inner {
 
     async fn disconnect(&self, server: &str) -> Result<(), Text> {
         let _operation = self.begin(server).await?;
+        let target = find(&self.records.lock().await, server)?.target.clone();
+        let stays = catalog::has(server);
+        self.take_down(server, |records| {
+            if !stays {
+                return records.retain(|r| r.id != server);
+            }
+            for record in records.iter_mut().filter(|r| r.id == server) {
+                record.connected = false;
+                record.restore = false;
+                record.authorization_url = None;
+            }
+        })
+        .await?;
+        match target {
+            Some(target) if !stays => self.forget(server, &target),
+            _ => Ok(()),
+        }
+    }
+
+    async fn take_down(
+        &self,
+        server: &str,
+        edit: impl FnOnce(&mut Vec<Record>),
+    ) -> Result<(), Text> {
         let api = self.api_if_connected(server).await?;
         lock(&self.pending).retain(|_, p| p.server != server);
         let mut records = self.records.lock().await;
         let mut next = records.clone();
-        let record = find_mut(&mut next, server)?;
-        record.connected = false;
-        record.restore = false;
-        record.authorization_url = None;
-        if !catalog::records().iter().any(|r| r.id == server) {
-            next.retain(|r| r.id != server);
-        }
+        edit(&mut next);
         match api {
             Some(api) => self.publish(&api, server, &mut records, next).await?,
             None => self.commit(&mut records, next)?,
         }
-        lock(&self.relays).remove(server);
+        lock(&self.routes).remove(server);
         Ok(())
     }
 
@@ -566,9 +706,9 @@ impl Inner {
         let mut next = records.clone();
         let mut missing = Vec::new();
         for record in next.iter_mut().filter(|r| r.connected || r.restore) {
+            let is_remote = matches!(record.target, Some(Target::Remote { .. }));
             let reachable = registered.iter().any(|s| {
-                s.name == record.id
-                    && (record.relay.is_none() || s.url == self.relay_url(&record.id))
+                s.name == record.id && (!is_remote || s.url == self.relay_url(&record.id))
             });
             if record.connected && reachable {
                 api.set_server(&record.id, true).await?;
@@ -646,11 +786,13 @@ impl Inner {
     }
 
     async fn api_if_connected(&self, server: &str) -> Result<Option<Jungle>, Text> {
-        let connected = find(&self.records.lock().await, server)?.connected;
-        Ok(match connected {
-            true => Some(self.api().await?),
-            false => None,
-        })
+        let records = self.records.lock().await.clone();
+        Ok(
+            match records.iter().any(|r| r.connected && r.id == server) {
+                true => Some(self.api().await?),
+                false => None,
+            },
+        )
     }
 
     fn refusal(&self, server: &str, tool: &str) -> Option<String> {
@@ -666,16 +808,24 @@ impl Inner {
         })
     }
 
-    fn route(&self, record: &Record) {
-        let mut relays = lock(&self.relays);
-        match &record.relay {
-            Some(relay) => relays.insert(record.id.clone(), relay.clone()),
-            None => relays.remove(&record.id),
-        };
+    fn route(&self, record: &Record, credentials: &Credentials) {
+        if let Some(Target::Remote { url }) = &record.target {
+            let route = Route {
+                url: url.clone(),
+                key: record.key.clone(),
+                login: record.login.clone(),
+                headers: credentials::headers(credentials),
+                client_secret: credentials
+                    .client_id
+                    .as_ref()
+                    .and(credentials.client_secret.clone()),
+            };
+            lock(&self.routes).insert(record.id.clone(), route);
+        }
     }
 
-    fn relay(&self, server: &str) -> Option<Relay> {
-        lock(&self.relays).get(server).cloned()
+    fn routed(&self, server: &str) -> Option<Route> {
+        lock(&self.routes).get(server).cloned()
     }
 
     fn relay_url(&self, server: &str) -> String {
@@ -690,54 +840,46 @@ impl Inner {
     fn server_input(
         &self,
         record: &Record,
-        target: Target,
-        mut credentials: Credentials,
+        target: &Target,
+        credentials: &Credentials,
     ) -> ServerInput {
         let input = ServerInput {
             name: record.id.clone(),
             description: record.name.clone(),
             ..ServerInput::default()
         };
-        match target {
-            Target::Remote { url } => ServerInput {
-                transport: "streamable_http",
-                session_mode: "stateless",
-                url: Some(match record.relay {
-                    Some(_) => self.relay_url(&record.id),
-                    None => url.into(),
-                }),
-                oauth_redirect_uri: Some(self.local_url("localhost", door::CALLBACK_PATH)),
-                credentials,
+        if let Some((command, args)) = self.vault.command(&record.id, target, credentials) {
+            return ServerInput {
+                transport: "stdio",
+                session_mode: "stateful",
+                command: Some(command),
+                args,
                 ..input
-            },
-            Target::Stdio { command, args, env } => {
-                credentials.env.extend(env);
-                ServerInput {
-                    transport: "stdio",
-                    session_mode: "stateful",
-                    command: Some(command),
-                    args,
-                    credentials,
-                    ..input
-                }
-            }
+            };
         }
-    }
-
-    fn credentials(&self, server: &str) -> Result<Credentials, Text> {
-        let path = self.dir.join("credentials.json");
-        let damaged = |detail: String| {
-            let detail = format!("{}: {detail}", path.display());
-            failed(texts::BAD_CREDENTIALS, detail)
+        let input = ServerInput {
+            transport: "streamable_http",
+            session_mode: "stateless",
+            url: Some(self.relay_url(&record.id)),
+            ..input
         };
-        let bytes = match fs::read(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Credentials::default()),
-            bytes => bytes.map_err(|e| damaged(e.to_string()))?,
-        };
-        let all: Result<BTreeMap<String, Credentials>, _> = serde_json::from_slice(&bytes);
-        let mut all =
-            all.map_err(|e| damaged(format!("line {}, column {}", e.line(), e.column())))?;
-        Ok(all.remove(server).unwrap_or_default())
+        if record.login.is_none() {
+            return ServerInput {
+                bearer_token: Some(record.key.clone()),
+                ..input
+            };
+        }
+        let suggested = || catalog::row(target).map(|row| row.scopes.clone());
+        ServerInput {
+            oauth_redirect_uri: Some(self.local_url("localhost", door::CALLBACK_PATH)),
+            oauth_client_id: credentials.client_id.clone(),
+            oauth_scopes: credentials
+                .scopes
+                .clone()
+                .or_else(suggested)
+                .unwrap_or_default(),
+            ..input
+        }
     }
 
     async fn api(&self) -> Result<Jungle, Text> {
@@ -863,7 +1005,7 @@ async fn run(inner: &Inner, slot: &mut Option<Process>) -> Result<String, Text> 
     inner.set_phase(Phase::Ready(process.api.clone()));
     let restore = async {
         for id in missing {
-            if let Err(e) = inner.connect(&id).await {
+            if let Err(e) = inner.connect(&id, Credentials::default()).await {
                 tracing::warn!("{id}: {}", e.get(Lang::En));
             }
         }
@@ -974,27 +1116,26 @@ fn loopback_client() -> reqwest::Client {
 
 fn explain(record: &Record, error: &jungle::Error) -> Text {
     let timed_out = matches!(error, jungle::Error::Transport(e) if e.is_timeout());
-    let mut detail = error.to_string();
-    if let Some(Target::Remote { url }) = &record.target {
-        detail = target::hide_url(&detail, url, &record.endpoint);
-    }
-    let says = |texts: &[&str]| texts.iter().any(|text| detail.contains(text));
-    let problem = if says(&["exchange OAuth authorization code"]) {
+    let detail = error.to_string();
+    let says = |text: &str| detail.contains(text);
+    let problem = if says("exchange OAuth authorization code") && !says("with status 5") {
         texts::LOGIN_REJECTED
-    } else if says(&["OAuth session expired", "OAuth session not found"]) {
+    } else if says("OAuth session expired") || says("OAuth session not found") {
         texts::LOGIN_EXPIRED
-    } else if says(&["dynamic client registration"]) {
-        texts::NEEDS_CLIENT
-    } else if matches!(record.target, Some(Target::Stdio { .. }))
-        && says(&["executable file not found", "no such file or directory"])
-    {
-        texts::NO_COMMAND
     } else if timed_out {
         texts::TIMED_OUT
     } else {
         texts::UNREACHABLE
     };
     failed(problem, format!("{}: {detail}", record.id))
+}
+
+fn is_installed(command: &str, dir: &Path) -> bool {
+    if command.contains('/') {
+        return dir.join(command).is_file();
+    }
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&folders).any(|folder| folder.join(command).is_file())
 }
 
 fn failed(problem: Text, detail: impl std::fmt::Display) -> Text {

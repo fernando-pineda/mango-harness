@@ -10,10 +10,10 @@ use std::time::Duration;
 use mh_connectors::Options;
 use mh_core::{Domain, DomainError, Hub};
 use mh_protocol::Event;
-use mh_protocol::connectors::{self, Command, GatewayStatus, State};
+use mh_protocol::connectors::{self, Command, Credentials, GatewayStatus, State};
 use mh_protocol::settings;
 use reqwest::{Client, StatusCode, header};
-use support::{Agent, Harness, mcpjungle, next_event, options, vendor};
+use support::{Agent, Harness, callback, mcpjungle, next_event, options, vendor};
 use url::Url;
 
 const SEND: &str = "messenger__slack_send_message";
@@ -96,6 +96,27 @@ async fn sending_tools_are_unreachable_while_a_server_registers() {
     }
     assert!(agent.call(SEND).await.is_err());
     assert_eq!(harness.calls(), [""; 0]);
+}
+
+#[tokio::test]
+async fn sending_tools_stay_hidden_while_a_server_reconnects() {
+    let harness = Harness::start().await;
+    harness.add_messenger().await;
+    let watcher = harness.agent().await;
+    let reconnects = async {
+        for _ in 0..5 {
+            let variables = harness.messenger_variables();
+            harness.connect("messenger", variables).await.unwrap();
+        }
+    };
+    tokio::pin!(reconnects);
+    loop {
+        tokio::select! {
+            () = &mut reconnects => break,
+            sees_blocked = watcher.sees(SEND) => assert!(!sees_blocked),
+        }
+    }
+    assert!(watcher.sees(DRAFT).await);
 }
 
 fn private_address(harness: &Harness) -> String {
@@ -303,27 +324,16 @@ async fn a_damaged_file_is_never_overwritten() {
 async fn errors_never_show_the_secrets_of_a_url() {
     let harness = Harness::start().await;
     harness.ready().await;
-    let credentials = r#"{"token":{"bearer_token":"unused"}}"#;
-    harness.write("credentials.json", credentials);
-    for name in ["OAuth", "Token"] {
-        let add = Command::AddServer {
-            name: Some(name.into()),
-            target: "http://127.0.0.1:1/mcp?key=secret".into(),
-            credentials: Default::default(),
-        };
-        let error = harness.send(add).await.unwrap_err().to_string();
+    let token = Credentials {
+        token: Some("unused".into()),
+        ..Credentials::default()
+    };
+    for (name, credentials) in [("OAuth", Credentials::default()), ("Token", token)] {
+        let added = harness.add(name, "http://127.0.0.1:1/mcp?key=secret", credentials);
+        let error = added.await.unwrap_err().to_string();
         let expected = "could not connect to the server; check the daemon's log";
         assert_eq!(error, expected);
     }
-
-    harness.write("credentials.json", r#"{"slack":"secret"}"#);
-    let connect = Command::Connect {
-        server: "slack".into(),
-        credentials: Default::default(),
-    };
-    let error = harness.send(connect).await.unwrap_err().to_string();
-    let expected = "credentials.json could not be read; check the daemon's log";
-    assert_eq!(error, expected);
 }
 
 #[tokio::test]
@@ -334,11 +344,8 @@ async fn errors_follow_the_language_of_the_settings() {
     harness
         .hub
         .emit(Event::Settings(settings::Event::General(general)));
-    let hide = Command::SetExposed {
-        server: "nobody".into(),
-        exposed: false,
-    };
-    let error = harness.send(hide).await.unwrap_err().to_string();
+    let connected = harness.connect("nobody", Default::default()).await;
+    let error = connected.unwrap_err().to_string();
     assert_eq!(error, "no existe ese servidor");
 }
 
@@ -513,23 +520,7 @@ async fn disconnecting_removes_the_tools() {
 }
 
 async fn add_vendor(harness: &Harness, url: &str) -> Result<(), DomainError> {
-    let add = Command::AddServer {
-        name: Some("Vendor".into()),
-        target: url.into(),
-        credentials: Default::default(),
-    };
-    harness.send(add).await
-}
-
-fn callback(authorization_url: &str, code: &str) -> Url {
-    let authorize = Url::parse(authorization_url).unwrap();
-    let value = |key| authorize.query_pairs().find(|(k, _)| k == key).unwrap().1;
-    let mut callback = Url::parse(&value("redirect_uri")).unwrap();
-    callback
-        .query_pairs_mut()
-        .append_pair("code", code)
-        .append_pair("state", &value("state"));
-    callback
+    harness.add("Vendor", url, Default::default()).await
 }
 
 #[tokio::test]
@@ -538,6 +529,7 @@ async fn oauth_opens_the_vendor_page_and_finishes_on_the_callback() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: true,
+        ..Default::default()
     })
     .await;
     harness.ready().await;
@@ -567,6 +559,7 @@ async fn closing_the_tab_does_not_cancel_the_login() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: true,
+        ..Default::default()
     })
     .await;
     harness.ready().await;
@@ -591,6 +584,7 @@ async fn a_relayed_server_asks_for_a_login_when_the_endpoint_moves() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: false,
+        ..Default::default()
     })
     .await;
     let address = harness.ready().await.gateway_url;
@@ -617,6 +611,7 @@ async fn a_vendor_with_misplaced_metadata_connects_through_the_relay() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: false,
+        ..Default::default()
     })
     .await;
     let endpoint = harness.ready().await.gateway_url;
@@ -634,15 +629,9 @@ async fn a_vendor_with_misplaced_metadata_connects_through_the_relay() {
     assert!(agent.call("vendor__list_issues").await.is_ok());
 
     let relay = endpoint.replace("/mcp", "/upstream/vendor");
-    let send = Client::new()
-        .post(relay)
-        .bearer_auth("vendor-access")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message"}}"#)
-        .send()
-        .await
-        .unwrap();
-    let refused = send.text().await.unwrap();
-    assert!(refused.contains("blocked at the gateway"), "{refused}");
+    let request = Client::new().post(relay).bearer_auth("access-marker");
+    let status = request.send().await.unwrap().status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(*remote.calls.lock().unwrap(), ["list_issues"]);
 }
 
@@ -658,6 +647,7 @@ async fn a_client_on_another_machine_can_hand_over_the_callback() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: true,
+        ..Default::default()
     })
     .await;
     let port = Url::parse(&harness.ready().await.gateway_url)
@@ -678,6 +668,7 @@ async fn a_failed_login_is_closed_with_a_clear_error() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: true,
+        ..Default::default()
     })
     .await;
     harness.ready().await;
@@ -720,6 +711,7 @@ async fn an_abandoned_login_expires() {
     let remote = vendor::start(vendor::Options {
         registers_clients: true,
         discoverable: true,
+        ..Default::default()
     })
     .await;
     harness.ready().await;
@@ -741,46 +733,19 @@ async fn an_abandoned_login_expires() {
 }
 
 #[tokio::test]
-async fn a_vendor_without_client_registration_uses_the_credentials_file() {
-    let harness = Harness::start().await;
-    let remote = vendor::start(vendor::Options {
-        registers_clients: false,
-        discoverable: false,
-    })
-    .await;
-    harness.ready().await;
-    let error = add_vendor(&harness, &remote.url).await.unwrap_err();
-    assert!(error.to_string().contains("credentials.json"), "{error}");
-
-    let credentials = r#"{"vendor":{"oauth_client_id":"owned","oauth_scopes":["read"]}}"#;
-    harness.write("credentials.json", credentials);
-    add_vendor(&harness, &remote.url).await.unwrap();
-    let url = harness.server("vendor").authorization_url.unwrap();
-    assert!(
-        url.contains("client_id=owned") && url.contains("scope=read"),
-        "{url}"
-    );
-}
-
-#[tokio::test]
 async fn a_failed_server_is_reported_and_not_kept() {
     let harness = Harness::start().await;
-    let add = Command::AddServer {
-        name: None,
-        target: "/nonexistent/mcp-server".into(),
-        credentials: Default::default(),
+    let credentials = Credentials {
+        variables: [("KEY".to_owned(), "secret".into())].into(),
+        ..Credentials::default()
     };
-    let error = harness.send(add).await.unwrap_err().to_string();
+    let added = harness.add("Notes", "/nonexistent/mcp-server", credentials);
+    let error = added.await.unwrap_err().to_string();
     let expected = "the server's command is not installed on the daemon's computer";
     assert_eq!(error, expected);
     assert_eq!(harness.state().servers.len(), 10);
-
-    let connect = Command::Connect {
-        server: "gmail".into(),
-        credentials: Default::default(),
-    };
-    let error = harness.send(connect).await.unwrap_err().to_string();
-    assert_eq!(error, expected);
+    let left = std::fs::read_dir(harness.file("credentials")).unwrap();
+    assert_eq!(left.count(), 0);
 }
 
 #[tokio::test]
@@ -810,7 +775,7 @@ async fn the_gateway_starts_on_demand() {
     let url = harness.ready().await.gateway_url;
     assert!(!harness.file("").exists());
 
-    harness.write("credentials.json", "{}");
+    harness.write("connectors.json", "[]");
     let world_readable = Permissions::from_mode(0o755);
     std::fs::set_permissions(harness.file(""), world_readable).unwrap();
     Agent::connect(&url).await;

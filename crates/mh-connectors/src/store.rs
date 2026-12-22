@@ -5,12 +5,12 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use mh_i18n::Text;
-use mh_protocol::connectors::{Server, Tool, Transport};
+use mh_protocol::connectors::{Credential, Server, Tool, Transport};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog;
 use crate::policy::{self, Rule};
-use crate::relay::Relay;
+use crate::relay::Login;
 use crate::target::Target;
 use crate::texts;
 
@@ -26,7 +26,11 @@ pub struct Record {
     pub toggles: BTreeMap<String, bool>,
     pub known: Option<BTreeSet<String>>,
     pub restore: bool,
-    pub relay: Option<Relay>,
+    pub login: Option<Login>,
+    pub key: String,
+    pub asks: Vec<Credential>,
+    #[serde(skip)]
+    pub credentials: Vec<Credential>,
     #[serde(skip)]
     pub authorization_url: Option<String>,
 }
@@ -44,7 +48,10 @@ impl Record {
             toggles: BTreeMap::new(),
             known: None,
             restore: false,
-            relay: None,
+            login: None,
+            key: String::new(),
+            asks: Vec::new(),
+            credentials: Vec::new(),
             authorization_url: None,
         }
     }
@@ -79,6 +86,17 @@ impl Record {
         }
     }
 
+    pub fn missing(&self) -> Vec<Credential> {
+        if self.connected || self.authorization_url.is_some() {
+            return Vec::new();
+        }
+        let row = self.target.as_ref().and_then(catalog::row);
+        let needs = row.iter().flat_map(|row| &row.needs);
+        let needs = needs.filter(|c| !c.is_covered_by(&self.credentials));
+        let missing: BTreeSet<_> = self.asks.iter().chain(needs).cloned().collect();
+        missing.into_iter().collect()
+    }
+
     pub fn set_tool(&mut self, tool: &str, enabled: bool) -> Result<(), Text> {
         let mut tools = self.tools.iter_mut();
         let tool = tools.find(|t| t.name == tool).ok_or(texts::NO_TOOL)?;
@@ -92,8 +110,9 @@ impl Record {
 
     pub fn discovered(&mut self, tools: impl IntoIterator<Item = (String, String)>) {
         self.list(tools.into_iter().map(|(name, description)| {
-            let description = description.lines().next().unwrap_or_default().to_owned();
-            (name, description)
+            let mut lines = description.lines().map(str::trim);
+            let summary = lines.find(|line| !line.is_empty()).unwrap_or_default();
+            (name, summary.to_owned())
         }));
         let slack = self.is_slack();
         let first = self.known.is_none();
@@ -121,8 +140,8 @@ impl Record {
             summary: String::new(),
             tools: self.tools.clone(),
             authorization_url: self.authorization_url.clone(),
-            credentials: Vec::new(),
-            missing: Vec::new(),
+            credentials: self.credentials.clone(),
+            missing: self.missing(),
         }
     }
 }
@@ -222,8 +241,8 @@ mod tests {
             ("Linear", "mcp.linear.app/mcp"),
             ("Atlassian / Jira", "mcp.atlassian.com/v1/mcp"),
             ("Notion", "mcp.notion.com/mcp"),
-            ("Google Calendar", "stdio · calendar-mcp"),
-            ("Gmail", "stdio · gmail-mcp"),
+            ("Google Calendar", "calendarmcp.googleapis.com/mcp/v1self"),
+            ("Gmail", "gmailmcp.googleapis.com/mcp/v1self"),
             ("Sentry", "mcp.sentry.dev/mcp"),
             ("Postgres", "stdio · postgres-mcp"),
             ("Custom MCP", ""),
@@ -258,7 +277,7 @@ mod tests {
         records[0] = slack();
         records[0].set_tool("slack_read_channel", false).unwrap();
         records[0].exposed = false;
-        let target = Target::parse("KEY=v server --flag").unwrap();
+        let (target, _) = Target::parse("server --flag").unwrap();
         records.push(Record::new("notes", "Notes", Some(target)));
         store.save(&records).unwrap();
         assert_eq!(store.load().unwrap(), records);
@@ -274,7 +293,7 @@ mod tests {
     }
 
     fn row(target: &str) -> Record {
-        let target = Target::parse(target).unwrap();
+        let (target, _) = Target::parse(target).unwrap();
         Record::new("trabajo", "Trabajo", Some(target))
     }
 
@@ -339,6 +358,15 @@ mod tests {
         assert_eq!(enabled(&record), [""; 0]);
         record.discovered([changes()]);
         assert_eq!(enabled(&record), [""; 0]);
+    }
+
+    #[test]
+    fn a_tool_shows_the_first_line_of_its_description() {
+        let mut record = row("npx notes");
+        let docstring = "\n    Lists the notes.\n\n    Args: none\n";
+        record.discovered([described("a", docstring), described("b", " \n ")]);
+        let shown: Vec<_> = record.tools.iter().map(|t| &*t.description).collect();
+        assert_eq!(shown, ["Lists the notes.", ""]);
     }
 
     #[test]

@@ -3,19 +3,20 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use mh_i18n::Lang;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
-use url::{Host, Url};
+use url::{Host, Url, form_urlencoded};
 
 use crate::Inner;
-use crate::texts;
+use crate::relay::{REGISTRATION_ENDPOINT, Route, TOKEN_ENDPOINT};
+use crate::{seal, texts};
 
 pub const CALLBACK_PATH: &str = "/oauth/callback";
 pub const RELAY_PATH: &str = "/upstream";
@@ -30,6 +31,16 @@ const CONNECTION_HEADERS: [header::HeaderName; 6] = [
     header::TRANSFER_ENCODING,
     header::UPGRADE,
 ];
+
+const GRANTS: [&str; 2] = ["authorization_code", "refresh_token"];
+const LOGIN_FIELDS: [&str; 5] = [
+    "client_id",
+    "code",
+    "code_verifier",
+    "redirect_uri",
+    "resource",
+];
+const ISSUED: [&str; 4] = ["access_token", "refresh_token", "id_token", "client_secret"];
 
 type Failure = (StatusCode, String);
 
@@ -106,9 +117,15 @@ pub async fn serve(inner: Arc<Inner>) {
         .route("/mcp", any(proxy))
         .route(CALLBACK_PATH, get(callback))
         .route(&format!("{RELAY_PATH}/{{server}}"), any(relay))
+        .route(&format!("{RELAY_PATH}/{{server}}/token"), post(token))
+        .route(&format!("{RELAY_PATH}/{{server}}/register"), post(register))
         .route(
             &format!("/.well-known/oauth-protected-resource{RELAY_PATH}/{{server}}"),
-            get(relay_metadata),
+            get(resource_metadata),
+        )
+        .route(
+            &format!("/.well-known/oauth-authorization-server{RELAY_PATH}/{{server}}"),
+            get(login_metadata),
         )
         .with_state(inner.clone());
     tokio::select! {
@@ -167,8 +184,21 @@ async fn relay(
     Path(server): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
-    let relay = inner.relay(&server).ok_or_else(not_relayed)?;
+    let route = inner.routed(&server).ok_or_else(not_relayed)?;
     let (parts, body) = request.into_parts();
+    let mut headers = end_to_end(parts.headers);
+    let caller = headers.remove(header::AUTHORIZATION);
+    let caller = caller.as_ref().and_then(|value| value.to_str().ok());
+    let caller = caller.and_then(|value| value.split_once(' '));
+    if route.login.is_some() {
+        let Some(token) = caller.and_then(|(kind, token)| opened(&route.key, kind, token)) else {
+            let challenge = [(header::WWW_AUTHENTICATE, "Bearer")];
+            return Ok((StatusCode::UNAUTHORIZED, challenge).into_response());
+        };
+        headers.insert(header::AUTHORIZATION, token);
+    } else if caller.is_none_or(|(_, key)| key != route.key) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
     let body = read(body).await?;
     let message = Message::parse(&body)?;
     if let Some(tool) = &message.tool
@@ -176,23 +206,121 @@ async fn relay(
     {
         return Ok(message.refused(&reason));
     }
+    for (name, value) in &route.headers {
+        headers.insert(name, value.clone());
+    }
     let upstream = inner
         .vendors
-        .request(parts.method, relay.url)
-        .headers(end_to_end(parts.headers))
+        .request(parts.method, route.url)
+        .headers(headers)
         .body(body);
     upstream.send().await.map(streamed).map_err(bad_gateway)
 }
 
-async fn relay_metadata(
+async fn token(
+    State(inner): State<Arc<Inner>>,
+    Path(server): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    ask_vendor(&inner, &server, TOKEN_ENDPOINT, request, opened_form).await
+}
+
+async fn register(
+    State(inner): State<Arc<Inner>>,
+    Path(server): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let unchanged = |_: &Route, body| Some(body);
+    ask_vendor(&inner, &server, REGISTRATION_ENDPOINT, request, unchanged).await
+}
+
+async fn ask_vendor(
+    inner: &Inner,
+    server: &str,
+    endpoint: &str,
+    request: Request,
+    opened: impl FnOnce(&Route, Bytes) -> Option<Bytes>,
+) -> Result<Response, Failure> {
+    if !local_origin(request.headers()) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let route = inner.routed(server).ok_or_else(not_relayed)?;
+    let login = route.login.as_ref().ok_or_else(not_relayed)?;
+    let endpoint = login.endpoint(endpoint).ok_or_else(not_relayed)?;
+    let (parts, body) = request.into_parts();
+    let body = opened(&route, read(body).await?);
+    let body = body.ok_or_else(|| (StatusCode::BAD_REQUEST, "unknown request".to_owned()))?;
+    let mut headers = end_to_end(parts.headers);
+    headers.remove(header::ACCEPT_ENCODING);
+    let upstream = inner.vendors.post(endpoint).headers(headers).body(body);
+    let response = upstream.send().await.map_err(bad_gateway)?;
+    let (status, headers) = (response.status(), end_to_end(response.headers().clone()));
+    let mut body = response.bytes().await.map_err(bad_gateway)?;
+    if status.is_success() {
+        let sealed = sealed_reply(&route.key, &body);
+        body = sealed.ok_or_else(|| (StatusCode::BAD_GATEWAY, "unknown answer".to_owned()))?;
+    }
+    Ok((status, headers, body).into_response())
+}
+
+fn opened(key: &str, kind: &str, token: &str) -> Option<HeaderValue> {
+    let token = format!("{kind} {}", seal::open(key, token)?);
+    let mut token = HeaderValue::try_from(token).ok()?;
+    token.set_sensitive(true);
+    Some(token)
+}
+
+fn opened_form(route: &Route, form: Bytes) -> Option<Bytes> {
+    let mut opened = form_urlencoded::Serializer::new(String::new());
+    let mut granted = false;
+    for (name, value) in form_urlencoded::parse(&form) {
+        let value = match &*name {
+            "refresh_token" | "client_secret" => seal::open(&route.key, &value)?.into(),
+            "grant_type" if GRANTS.contains(&&*value) => {
+                granted = true;
+                value
+            }
+            name if LOGIN_FIELDS.contains(&name) => value,
+            _ => return None,
+        };
+        opened.append_pair(&name, &value);
+    }
+    let own = route.client_secret.as_ref();
+    opened.extend_pairs(own.map(|secret| ("client_secret", secret.expose())));
+    granted.then(|| opened.finish().into())
+}
+
+fn sealed_reply(key: &str, reply: &[u8]) -> Option<Bytes> {
+    let mut reply: Map<String, Value> = serde_json::from_slice(reply).ok()?;
+    for name in ISSUED {
+        if let Some(Value::String(secret)) = reply.get_mut(name)
+            && !secret.is_empty()
+        {
+            *secret = seal::close(key, secret)?;
+        }
+    }
+    serde_json::to_vec(&reply).ok().map(Bytes::from)
+}
+
+async fn resource_metadata(
     State(inner): State<Arc<Inner>>,
     Path(server): Path<String>,
 ) -> Result<Json<Value>, Failure> {
-    let relay = inner.relay(&server).ok_or_else(not_relayed)?;
+    let route = inner.routed(&server).ok_or_else(not_relayed)?;
+    let login = route.login.ok_or_else(not_relayed)?;
     Ok(Json(json!({
-        "resource": relay.resource,
-        "authorization_servers": [relay.issuer],
+        "resource": login.resource,
+        "authorization_servers": [inner.relay_url(&server)],
     })))
+}
+
+async fn login_metadata(
+    State(inner): State<Arc<Inner>>,
+    Path(server): Path<String>,
+) -> Result<Json<Map<String, Value>>, Failure> {
+    let route = inner.routed(&server).ok_or_else(not_relayed)?;
+    let login = route.login.ok_or_else(not_relayed)?;
+    Ok(Json(login.metadata(&inner.relay_url(&server))))
 }
 
 fn not_relayed() -> Failure {

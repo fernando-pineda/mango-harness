@@ -107,7 +107,7 @@ fn credentials() -> Credentials {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn credentials_never_reach_the_disk_the_log_or_a_client() {
+async fn credentials_stay_in_their_store() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Running::start(home.path());
     let token = fs::read_to_string(home.path().join(".config/mango-harness/token")).unwrap();
@@ -136,12 +136,13 @@ async fn credentials_never_reach_the_disk_the_log_or_a_client() {
         }
     }
     phone.close().await;
-    let while_running = files_with(home.path(), MARKER);
+    let store = home.path().join("data/connectors/credentials/github.json");
+    let store = [store.display().to_string()];
+    assert_eq!(files_with(home.path(), MARKER), store);
     let log = daemon.stop();
 
     assert!(!files_with(home.path(), "visible-project").is_empty());
-    assert_eq!(while_running, Vec::<String>::new());
-    assert_eq!(files_with(home.path(), MARKER), Vec::<String>::new());
+    assert_eq!(files_with(home.path(), MARKER), store);
     assert!(!received.contains(MARKER), "{received}");
     let leaked: Vec<&str> = log.lines().filter(|line| line.contains(MARKER)).collect();
     assert!(leaked.is_empty(), "{leaked:#?}");
