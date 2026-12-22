@@ -2,13 +2,15 @@ use mh_i18n::Text;
 use mh_protocol::agents::Agent;
 use rune::{Color, El, Shadow, Tx, auto_grow, col, el, icon, row, spacer, text, text_input};
 
-use super::{actions, texts};
+use super::{actions, texts, voice};
 use crate::app::AppState;
+use crate::shell::texts as words;
 use crate::theme::Tokens;
-use crate::ui::{icons, sans};
+use crate::ui::{self, icons, sans};
 
 pub const NOTE_KEY: &str = "request-note";
 pub const SEND_KEY: &str = "request-send";
+pub const MIC_KEY: &str = "request-mic";
 
 pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let shades = if s.dark() {
@@ -29,6 +31,11 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         let stale = draft.is_some_and(|draft| draft.gate != agent.gate_id());
         stale.then_some((texts::STALE_GATE, t.amber))
     };
+    let recorded = draft.and_then(|draft| Some((draft, draft.voice.as_ref()?)));
+    let content = match recorded {
+        Some((draft, recording)) => voice::view(t, agent, draft, recording),
+        None => [note(t, s, agent), bar(t, agent, held)],
+    };
     let escaping = agent.id.clone();
     let float = col()
         .key("request-float")
@@ -45,8 +52,7 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .border(1.0, t.composer_border)
         .border_layout()
         .on_escape(move |s: &mut AppState, tx| actions::cancel_request(s, escaping.clone(), tx))
-        .child(note(t, s, agent))
-        .child(bar(t, agent, held));
+        .children(content);
     shades.into_iter().fold(float, |float, (y, blur, color)| {
         float.box_shadow(Shadow {
             x: 0.0,
@@ -87,6 +93,7 @@ fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
 
 fn bar(t: &Tokens, agent: &Agent, held: Option<(Text, Color)>) -> El {
     let (cancelling, sending, name) = (agent.id.clone(), agent.id.clone(), agent.name.clone());
+    let recording = agent.id.clone();
     let send = texts::send_to(t.lang, &agent.name);
     let off = held.is_some();
     let (hint, ink) = held.map_or((send.as_str(), t.muted), |(why, ink)| {
@@ -134,28 +141,48 @@ fn bar(t: &Tokens, agent: &Agent, held: Option<(Text, Color)>) -> El {
         .child(text(hint).font(sans(10.5, 400.0, 15.2, 0.0)).color(ink))
         .child(
             row()
-                .key(SEND_KEY)
-                .role("button")
-                .label(send.clone())
-                .help(send)
-                .size(30.0, 30.0)
-                .center()
-                .radius(15.0)
-                .fill(t.blue_btn)
-                .hover_brightness(1.08)
-                .press_scale(0.95)
-                .cursor(rune::Cursor::Pointer)
-                .focusable(true)
-                .focus_ring(2.0, 2.0, t.blue)
-                .opacity(if off { 0.5 } else { 1.0 })
-                .disabled(off)
+                .gap(5.0)
+                .center_y()
                 .child(
-                    icon(&icons::SEND, 16.0)
-                        .color(t.blue_btn_text)
-                        .a11y_hidden(),
+                    ui::icon_button(
+                        t,
+                        MIC_KEY,
+                        words::SEND_AUDIO.get(t.lang),
+                        &icons::MIC,
+                        16.0,
+                        28.0,
+                    )
+                    .radius(14.0)
+                    .disabled(off)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        voice::start(s, recording.clone(), tx);
+                    }),
                 )
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    actions::send_request(s, sending.clone(), &name, tx);
-                }),
+                .child(
+                    row()
+                        .key(SEND_KEY)
+                        .role("button")
+                        .label(send.clone())
+                        .help(send)
+                        .size(30.0, 30.0)
+                        .center()
+                        .radius(15.0)
+                        .fill(t.blue_btn)
+                        .hover_brightness(1.08)
+                        .press_scale(0.95)
+                        .cursor(rune::Cursor::Pointer)
+                        .focusable(true)
+                        .focus_ring(2.0, 2.0, t.blue)
+                        .opacity(if off { 0.5 } else { 1.0 })
+                        .disabled(off)
+                        .child(
+                            icon(&icons::SEND, 16.0)
+                                .color(t.blue_btn_text)
+                                .a11y_hidden(),
+                        )
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            actions::send_request(s, sending.clone(), &name, tx);
+                        }),
+                ),
         )
 }

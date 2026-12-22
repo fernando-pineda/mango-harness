@@ -176,7 +176,7 @@ pub fn write(path: &Path, content: &impl Serialize) -> io::Result<()> {
     fs::rename(&staged, path)
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),

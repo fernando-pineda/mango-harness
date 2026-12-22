@@ -4,7 +4,7 @@ use rune::{
     Color, Cx, El, ScrollSpec, Span, SpanBox, SpanStyle, Tx, col, el, icon, rich, row, text,
 };
 
-use super::{actions, diff, images, list, request, texts, time};
+use super::{actions, diff, images, list, request, texts, time, voice};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::{TOPBAR_H, Tokens};
@@ -42,8 +42,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Some(Inspector::Pr(pr)) => pr_inspector(&t, s, pr, now),
         Some(Inspector::Visual(evidence)) => visual_inspector(&t, s, agent, evidence),
         Some(Inspector::Gate(gate)) => gate_inspector(&t, s, agent, gate, now),
-        Some(Inspector::Task { note }) => task_inspector(&t, agent, note, now),
-        None => task_inspector(&t, agent, "", now),
+        Some(Inspector::Task { note }) => task_inspector(&t, s, agent, note, now),
+        None => task_inspector(&t, s, agent, "", now),
     };
     let drawer = ui::drawer(
         &t,
@@ -123,6 +123,10 @@ fn foot(t: &Tokens, note: String, actions: impl IntoIterator<Item = El>) -> El {
                 .truncate(),
         )
         .child(row().gap(8.0).children(actions))
+}
+
+fn review_note(s: &AppState, agent: &Agent, note: String) -> String {
+    voice::status(s, &agent.id).map_or(note, |told| told.get(s.lang()).into())
 }
 
 fn foot_button(t: &Tokens, key: &str, label: Text, kind: ButtonKind) -> Button {
@@ -410,7 +414,7 @@ fn visual_inspector(
         body,
         foot(
             t,
-            note,
+            review_note(s, agent, note),
             [
                 request_button(t, agent),
                 approve_button(t, agent, approve, done),
@@ -579,7 +583,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
         body,
         foot(
             t,
-            texts::GATE_NOTE.get(t.lang).into(),
+            review_note(s, agent, texts::GATE_NOTE.get(t.lang).into()),
             [
                 request_button(t, agent),
                 approve_button(t, agent, texts::APPROVE, done),
@@ -588,7 +592,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
     )
 }
 
-fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
+fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, now: i64) -> (El, El) {
     let value = |content: String| {
         text(content)
             .font(mono(10.5, 400.0, 16.0, -0.02))
@@ -599,7 +603,7 @@ fn task_inspector(t: &Tokens, agent: &Agent, note: &str, now: i64) -> (El, El) {
         .center_y()
         .child(ui::status_dot(t, list::status_tone(agent.status)))
         .child(
-            text(list::status_line(agent))
+            text(list::status_line(s, agent))
                 .font(sans(11.5, 400.0, 16.7, 0.0))
                 .color(t.text_2),
         );

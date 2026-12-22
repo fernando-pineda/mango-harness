@@ -3,8 +3,9 @@ use mh_protocol::browser::{Command as BrowserCommand, Controller, Navigation};
 use mh_protocol::{AgentId, Command};
 use rune::Tx;
 
-use super::{Draft, browser, drawer, list, request, texts};
+use super::{Draft, browser, drawer, list, request, texts, voice};
 use crate::app::{AppState, Drawer};
+use crate::shell::texts as words;
 use crate::ui::UNFOLD;
 
 fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
@@ -71,14 +72,20 @@ pub fn request_changes(s: &mut AppState, agent: AgentId, gate: Option<String>, t
         draft.gate = gate;
     }
     draft.note.set_caret(draft.note.text.len());
+    let first = if draft.voice.is_some() {
+        voice::SEND_KEY
+    } else {
+        request::NOTE_KEY
+    };
     s.nav.drawer = Some(Drawer::RequestChanges(agent));
-    tx.focus(request::NOTE_KEY, false);
+    tx.focus(first, false);
 }
 
 pub fn cancel_request(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
     let gate = drawer::agent(s).and_then(Agent::gate_id);
     let draft = s.panel.drafts.get_mut(&agent);
-    if let Some(draft) = draft.filter(|draft| draft.sent.is_none()) {
+    let answers = |draft: &&mut Draft| draft.voice.is_none() || gate.is_some();
+    if let Some(draft) = draft.filter(|draft| draft.sent.is_none()).filter(answers) {
         draft.gate = gate;
     }
     s.nav.drawer = Some(Drawer::Inspector(agent));
@@ -93,11 +100,26 @@ pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
         tx.focus(request::NOTE_KEY, false);
         return;
     };
+    if let Some(voice) = &mut draft.voice {
+        voice.stop();
+        if voice.is_empty() {
+            draft.drop_voice();
+            s.notify(words::NO_AUDIO.get(s.lang()), tx);
+            tx.focus_when_shown(request::NOTE_KEY, false);
+            return;
+        }
+    }
+    let done = if draft.voice.is_some() {
+        texts::voice_sent
+    } else {
+        texts::changes_sent
+    };
     let request = draft.request(&agent);
+    draft.refused = None;
     draft.sent = Some(request.clone());
     s.client.send(request);
     close_drawer(s, tx);
-    announce(s, texts::changes_sent(s.lang(), name), tx);
+    announce(s, done(s.lang(), name), tx);
 }
 
 pub fn open_browser(s: &mut AppState, agent: AgentId, tx: &mut Tx) {

@@ -70,6 +70,7 @@ pub struct AppState {
     retry_at: f64,
     focused: bool,
     visible: bool,
+    told_in_use: bool,
     pub ready: bool,
     pub startup_notice: Option<String>,
     pub images: ImageCache,
@@ -115,6 +116,7 @@ impl AppState {
             retry_at: 0.0,
             focused: false,
             visible: true,
+            told_in_use: false,
             ready: true,
             startup_notice: None,
             images: ImageCache::new(Arc::new(|| {})),
@@ -174,7 +176,8 @@ impl AppState {
     }
 
     fn in_use(&self) -> bool {
-        self.focused && self.visible
+        let in_front = self.focused && self.visible;
+        in_front || shell::is_recording(self) || panel::is_recording(self)
     }
 
     pub fn accepts_commands(&self) -> bool {
@@ -207,14 +210,21 @@ pub fn setup(s: &mut AppState, waker: Waker) {
     s.waker = Some(waker);
 }
 
+fn tell_use(s: &mut AppState) {
+    let in_use = s.in_use();
+    if std::mem::replace(&mut s.told_in_use, in_use) != in_use {
+        s.client.set_active(in_use);
+    }
+}
+
 pub fn focus_changed(s: &mut AppState, focused: bool, _: &mut Tx) {
     s.focused = focused;
-    s.client.set_active(s.in_use());
+    tell_use(s);
 }
 
 pub fn visibility_changed(s: &mut AppState, visible: bool, _: &mut Tx) {
     s.visible = visible;
-    s.client.set_active(s.in_use());
+    tell_use(s);
 }
 
 fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool {
@@ -225,7 +235,8 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
         Ok(config) => {
             let folder = config.outbox.clone();
             s.client = Client::connect(config, waker);
-            s.client.set_active(s.in_use());
+            s.told_in_use = s.in_use();
+            s.client.set_active(s.told_in_use);
             if let Some(folder) = folder {
                 shell::open(s, &folder, tx);
             }
@@ -276,7 +287,7 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
     let reason = failure.problem.text(lang);
     s.notify_error(shell::texts::failed(lang, &reason), tx);
     settings::restore(s, &failure.command);
-    panel::restore(s, &failure.command);
+    panel::restore(s, &failure);
     journeys::restore(s, &failure.command);
     shell::restore(s, failure.command);
 }
@@ -292,7 +303,8 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= shell::poll(s, tx);
-    changed |= panel::poll(s);
+    changed |= panel::poll(s, tx);
+    tell_use(s);
     changed |= s.toasts.poll(clock, tx);
     changed
 }
@@ -361,7 +373,7 @@ mod tests {
     use mh_client::{Endpoint, Problem};
     use mh_protocol::envelope::BUILD;
     use mh_protocol::{Command, PROTOCOL_VERSION, ServerMsg, providers};
-    use rune::{Env, Runtime};
+    use rune::{AudioInputFeeder, AudioInputStream, Env, Runtime};
     use tungstenite::Message;
 
     use super::*;
@@ -503,6 +515,56 @@ mod tests {
         rt.window_focus(false);
         rt.frame(0.0);
         assert!(!rt.state.in_use());
+    }
+
+    #[test]
+    fn a_recording_counts_as_use_until_it_ends_by_any_path() {
+        type Ending = fn(&mut Runtime<AppState>, AudioInputFeeder);
+        let endings: [(&str, Ending); 4] = [
+            ("cancelled", |rt, _| {
+                rt.click("rec-cancel");
+            }),
+            ("sent", |rt, _| {
+                rt.click("rec-send");
+            }),
+            ("unplugged", |_, microphone| microphone.disconnect("gone")),
+            ("five minutes", |_, microphone| {
+                microphone.push_sine(440.0, 0.5, 300 * 16_000);
+            }),
+        ];
+        for (name, end) in endings {
+            let mut rt = crate::app_with(AppState::demo())
+                .headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert!(!rt.state.told_in_use, "{name}");
+            let mut microphone = None;
+            rt.update(|s, tx| {
+                shell::recording::start_with(s, tx, |config, opened| {
+                    let (stream, feeder) = AudioInputStream::open_synthetic(config).unwrap();
+                    microphone = Some(feeder);
+                    opened.send(Ok(stream)).unwrap();
+                });
+            });
+            rt.frame(1.0);
+            assert!(rt.state.told_in_use, "{name}");
+            end(&mut rt, microphone.unwrap());
+            rt.frame(0.0);
+            assert!(!rt.state.told_in_use, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_change_request_being_recorded_counts_as_use() {
+        let app = crate::app_with(AppState::demo());
+        let rt = app.headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        let mut ui = panel::testing::Harness(rt);
+        ui.0.frame(0.0);
+        ui.click("agent-row-nori");
+        ui.click("drawer-request-changes");
+        ui.record(1);
+        assert!(ui.state().told_in_use);
+        ui.click("drawer-close");
+        assert!(!ui.state().told_in_use);
     }
 
     #[test]

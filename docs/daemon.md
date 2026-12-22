@@ -198,7 +198,7 @@ content hash.
 4. It waits until the Chief, every agent and self-learning are idle, and until no client of the owner
    was in use for 60 seconds: the desktop starts again with the update, and an open edit, a voice note
    being recorded or an unsaved form would be lost. In use means what each connection says with
-   `SetActive`, so a window left open behind others does not count. The start of the daemon counts as a
+   `SetActive`, so a window left open behind others does not count unless it is recording. The start of the daemon counts as a
    use, because it cannot know who was there before. 12 hours after the release is ready, without the
    time the computer sleeps, it only waits for the work, so a window left in front does not hold a
    release for good.

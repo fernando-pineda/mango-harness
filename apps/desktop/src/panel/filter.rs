@@ -66,7 +66,7 @@ impl Filter {
 
     pub fn apply<'a>(&self, query: &str, agents: &'a State) -> Vec<&'a Agent> {
         let query = query.trim().to_lowercase();
-        tree::roots(agents)
+        let mut shown: Vec<_> = tree::roots(agents)
             .filter(|a| self.status.accepts(a, agents))
             .filter(|a| self.provider.is_none_or(|p| a.provider == p))
             .filter(|a| {
@@ -74,7 +74,9 @@ impl Filter {
                     .to_lowercase()
                     .contains(&query)
             })
-            .collect()
+            .collect();
+        shown.sort_by_key(|agent| !StatusFilter::Gate.accepts(agent, agents));
+        shown
     }
 }
 
@@ -124,6 +126,27 @@ mod tests {
         assert!(ids(&filter, "medstone").is_empty());
         let agents = mh_fixtures::demo().agents;
         assert_eq!(filter.label(&agents), "Active (4) · fireworks");
+    }
+
+    #[test]
+    fn what_waits_for_the_owner_goes_first_and_the_rest_keeps_its_order() {
+        let mut agents = mh_fixtures::demo().agents;
+        let order = |agents: &State| -> Vec<String> {
+            let shown = Filter::default().apply("", agents);
+            shown.into_iter().map(|agent| agent.id.clone()).collect()
+        };
+        let mut expected = [
+            "nori", "tito", "brisa", "milo", "sora", "paco", "kira", "beto", "luma", "nico",
+        ];
+        assert_eq!(order(&agents), expected);
+
+        let mut helper = agents.agents[9].clone();
+        helper.id = "helper".into();
+        helper.parent = Some("nico".into());
+        helper.status = Status::Gate;
+        agents.agents.push(helper);
+        expected[1..].rotate_right(1);
+        assert_eq!(order(&agents), expected);
     }
 
     #[test]

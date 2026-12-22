@@ -1,3 +1,5 @@
+mod voice;
+
 use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::sync::Arc;
@@ -19,6 +21,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 struct Daemon {
     addr: SocketAddr,
     commands: Receiver<(u64, Command)>,
+    uses: Receiver<bool>,
     says: Sender<ServerMsg>,
 }
 
@@ -27,11 +30,13 @@ impl Daemon {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (sender, commands) = channel();
+        let (used, uses) = channel();
         let (says, lines) = channel();
-        thread::spawn(move || serve(&listener, &sender, &lines));
+        thread::spawn(move || serve(&listener, &sender, &used, &lines));
         Self {
             addr,
             commands,
+            uses,
             says,
         }
     }
@@ -49,6 +54,7 @@ impl Daemon {
 fn serve(
     listener: &TcpListener,
     commands: &Sender<(u64, Command)>,
+    uses: &Sender<bool>,
     says: &Receiver<ServerMsg>,
 ) -> Option<()> {
     let mut socket = tungstenite::accept(listener.accept().ok()?.0).ok()?;
@@ -66,11 +72,14 @@ fn serve(
     }
     loop {
         let message = socket.read().ok()?;
-        let Ok(ClientMsg::Command { id, command }) = serde_json::from_slice(&message.into_data())
-        else {
-            continue;
-        };
-        commands.send((id, command)).ok()?;
+        match serde_json::from_slice(&message.into_data()) {
+            Ok(ClientMsg::Command { id, command }) => commands.send((id, command)).ok()?,
+            Ok(ClientMsg::SetActive { active }) => {
+                uses.send(active).ok()?;
+                continue;
+            }
+            _ => continue,
+        }
         loop {
             let message = says.recv().ok()?;
             socket.send(text(&message)).ok()?;
@@ -103,6 +112,7 @@ impl Linked {
         let app = crate::app_with(AppState::demo());
         let mut rt = app.headless_runtime(WINDOW, Env::new(true, 1.0));
         rt.frame(0.0);
+        rt.state.ready = false;
         rt.state.client = Client::connect(config, waker);
         rt.update(|s, tx| shell::open(s, folder, tx));
         let mut linked = Self {
