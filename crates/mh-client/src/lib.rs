@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 pub use config::{Config, ConfigError, Endpoint};
 use outbox::{Outbox, Shelf, waits_forever};
 pub use texts::Problem;
+use update::Outdated;
 
 const OFFLINE_PAIRING_LINK: &str = "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b5a69788796a5b4c3d2e1f00f";
 
@@ -47,6 +48,7 @@ pub(crate) enum Update {
         failure: Option<Box<Failure>>,
     },
     Pairing(Pairing),
+    Outdated(Option<Outdated>),
 }
 
 enum Backend {
@@ -69,6 +71,7 @@ pub struct Client {
     unanswered: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
+    outdated: Option<Outdated>,
     failures: Vec<Failure>,
     pairing: Pairing,
     backend: Backend,
@@ -109,6 +112,7 @@ impl Client {
             unanswered: Vec::new(),
             revision: 0,
             online: false,
+            outdated: None,
             failures: Vec::new(),
             pairing: Pairing::None,
             backend,
@@ -125,6 +129,10 @@ impl Client {
 
     pub fn online(&self) -> bool {
         self.online
+    }
+
+    pub fn outdated(&self) -> Option<&Outdated> {
+        self.outdated.as_ref()
     }
 
     pub fn endpoint(&self) -> Option<&Endpoint> {
@@ -241,6 +249,7 @@ impl Client {
                     events.push(*event);
                 }
                 Update::Pairing(pairing) => self.pairing = pairing,
+                Update::Outdated(outdated) => self.outdated = outdated,
                 Update::Settled { id, failure } => {
                     self.failures.extend(failure.map(|failure| *failure));
                     self.settle(id);

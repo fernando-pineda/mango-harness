@@ -258,15 +258,17 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     if let Some(load) = s.load_config.filter(|_| s.client.endpoint().is_none()) {
         return connect(s, load, clock, tx);
     }
-    if s.startup_notice.is_some() {
-        return false;
-    }
-    if clock < CONNECT_GRACE_SECS {
-        tx.wake_at(CONNECT_GRACE_SECS);
-        return false;
-    }
-    s.startup_notice = Some(shell::texts::CONNECTING.get(s.lang()).into());
-    true
+    let notice = match s.client.outdated() {
+        Some(outdated) => outdated.text(s.lang()),
+        None if clock < CONNECT_GRACE_SECS => {
+            tx.wake_at(CONNECT_GRACE_SECS);
+            return false;
+        }
+        None => shell::texts::CONNECTING.get(s.lang()).into(),
+    };
+    let changed = s.startup_notice.as_deref() != Some(notice.as_str());
+    s.startup_notice = Some(notice);
+    changed
 }
 
 pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
@@ -351,11 +353,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::thread;
     use std::time::{Duration, SystemTime};
 
-    use mh_client::Problem;
-    use mh_protocol::{Command, providers};
+    use mh_client::{Endpoint, Problem};
+    use mh_protocol::envelope::BUILD;
+    use mh_protocol::{Command, PROTOCOL_VERSION, ServerMsg, providers};
     use rune::{Env, Runtime};
+    use tungstenite::Message;
 
     use super::*;
 
@@ -391,6 +398,95 @@ mod tests {
         assert_eq!(TRIES.get(), 1);
         rt.frame(1.0);
         assert_eq!(TRIES.get(), 2);
+    }
+
+    enum Answer {
+        Refuse,
+        Welcome,
+    }
+
+    fn answer(listener: &TcpListener, answers: &Receiver<Answer>) -> Option<()> {
+        let mut open = None;
+        loop {
+            let answer = answers.recv().ok()?;
+            drop(open.take());
+            let mut socket = tungstenite::accept(listener.accept().ok()?.0).ok()?;
+            socket.read().ok()?;
+            let messages = match answer {
+                Answer::Refuse => vec![ServerMsg::UpdateRequired {
+                    build: "9.9.9".into(),
+                }],
+                Answer::Welcome => vec![
+                    ServerMsg::Welcome {
+                        protocol: PROTOCOL_VERSION,
+                        build: BUILD.into(),
+                    },
+                    ServerMsg::Snapshot {
+                        seq: 1,
+                        state: Box::new(mh_fixtures::empty()),
+                    },
+                ],
+            };
+            for message in messages {
+                let text = serde_json::to_string(&message).unwrap();
+                socket.send(Message::text(text)).ok()?;
+            }
+            open = Some(socket);
+        }
+    }
+
+    fn daemon() -> (Endpoint, Sender<Answer>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: "token".into(),
+        };
+        let (says, answers) = channel();
+        thread::spawn(move || answer(&listener, &answers));
+        (endpoint, says)
+    }
+
+    #[test]
+    fn versions_that_cannot_match_are_explained_until_they_do() {
+        let (endpoint, says) = daemon();
+        let (wake, wakes) = channel();
+        let waker = Arc::new(move || {
+            wake.send(()).ok();
+        });
+        let mut state = AppState::with(mh_fixtures::empty());
+        state.ready = false;
+        state.client = Client::connect(Config::new(endpoint, ClientKind::Desktop), waker);
+        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        let until = |rt: &mut Runtime<AppState>, done: fn(&AppState) -> bool| {
+            rt.frame(0.0);
+            while !done(&rt.state) {
+                wakes.recv_timeout(Duration::from_secs(20)).unwrap();
+                rt.frame(0.0);
+            }
+        };
+        rt.frame(1.0);
+        let connecting = "Connecting to the daemon...";
+        assert!(rt.find_by_role("status", connecting).is_ok());
+
+        says.send(Answer::Refuse).unwrap();
+        until(&mut rt, |s| s.client.outdated().is_some());
+        let reason = rt.state.client.outdated().unwrap().text(Lang::En);
+        assert!(reason.contains("9.9.9"));
+        assert!(rt.find_by_role("status", &reason).is_ok());
+        assert!(rt.find_by_role("status", connecting).is_err());
+
+        says.send(Answer::Welcome).unwrap();
+        until(&mut rt, |s| s.ready);
+        assert_eq!(rt.state.startup_notice, None);
+
+        says.send(Answer::Refuse).unwrap();
+        until(&mut rt, |s| s.client.outdated().is_some());
+        let offline = shell::texts::OFFLINE.get(Lang::En);
+        assert!(
+            rt.find_by_role("status", &reason.replace('\n', " "))
+                .is_ok()
+        );
+        assert!(rt.find_by_role("status", offline).is_err());
     }
 
     #[test]
