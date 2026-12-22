@@ -452,6 +452,26 @@ fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState))
 }
 
 #[test]
+fn a_window_that_already_reset_shows_only_its_length() {
+    let expected = [
+        ("5 h window", "5 h window · resets in 2h 10m"),
+        ("Ventana 5 h", "Ventana 5 h · reinicia en 2 h 10 m"),
+    ];
+    for (lang, (passed, ahead)) in Lang::ALL.into_iter().zip(expected) {
+        let mut state = AppState::demo_in(lang);
+        let now = state.frozen_now.unwrap();
+        state.edit_offline(|state| {
+            let anthropic = &mut state.providers.providers[0];
+            anthropic.usage.as_mut().unwrap().resets_at = Some(now - 1);
+        });
+        open(&mut state, SettingsSection::Providers);
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(shows(&rt, passed) && shows(&rt, ahead), "{lang:?}");
+    }
+}
+
+#[test]
 fn connecting_a_server_opens_the_vendor_page_once() {
     let mut rt = at(SettingsSection::Connectors);
     click(&mut rt, "connect-linear");

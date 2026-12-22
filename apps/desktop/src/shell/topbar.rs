@@ -1,4 +1,4 @@
-use mh_i18n::{Lang, resets_in, time_until, used, window};
+use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::UnixMs;
 use rune::{Align, Color, El, Side, Tx, el, row, text};
 
@@ -142,14 +142,14 @@ fn usage(
 
 fn title(lang: Lang, id: &str, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
     let used = used(lang, usage.used_pct);
-    format!("{id} · {used}{}", reset_note(lang, usage, now))
+    format!("{id} · {used}{}", resets(lang, usage, now))
 }
 
-fn reset_note(lang: Lang, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
+fn resets(lang: Lang, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
     usage
         .resets_at
-        .map(|at| time_until(lang, at, now))
-        .map(|left| format!(" · {}", resets_in(lang, &left)))
+        .and_then(|at| reset_note(lang, at, now))
+        .map(|note| format!(" · {note}"))
         .unwrap_or_default()
 }
 
@@ -242,7 +242,7 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                             text(format!(
                                 "{}{}",
                                 window(t.lang, &usage.window),
-                                reset_note(t.lang, usage, now)
+                                resets(t.lang, usage, now)
                             ))
                             .font(ui::body_regular())
                             .color(b.text_tertiary)
