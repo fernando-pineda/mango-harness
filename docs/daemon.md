@@ -215,12 +215,16 @@ unless the owner was using it. A desktop that was started from `current/bin` jus
 starts again from there. If it still has another build after that, it does not try the same release
 twice. The desktop keeps the draft of the composer itself.
 
-An update that goes well is silent. When the desktop cannot update itself, `Client::outdated()` has the
-two versions and the reason, and the window says it with the one thing the owner can do: on the
-connecting screen, or above the composer when the chat is already there. It tries again as after any
-lost link, at most every 10 seconds, and the reason goes away with the first try that works. A reason
-that can pass by itself, such as a failed download, shows after two failed tries in a row. No updater,
-a release without this platform, another signing key and a folder without write permission show at once.
+An update that goes well is silent. With the chat open, the line about a lost connection waits 5
+seconds. It never shows while the desktop downloads and installs a version (`Client::installing()`), and
+the 5 seconds start again after that.
+
+When the desktop cannot update itself, `Client::outdated()` has the two versions and the reason, and the
+window says it with the one thing the owner can do: on the connecting screen, or above the composer when
+the chat is already there. It tries again as after any lost link, at most every 10 seconds, and the
+reason goes away with the first try that works. A reason that can pass by itself, such as a failed
+download, shows after two failed tries in a row. No updater, a release without this platform, another
+signing key and a folder without write permission show at once.
 
 To change the signing key, set the new `key` and `update_key` first, then publish.
 
