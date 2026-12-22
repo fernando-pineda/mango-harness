@@ -2,6 +2,7 @@ mod chat;
 mod composer;
 mod draft;
 mod learning;
+mod look;
 mod picker;
 mod recording;
 pub mod texts;
@@ -11,17 +12,21 @@ mod topbar;
 #[cfg(test)]
 mod tests;
 
+use std::path::Path;
+
 use mh_protocol::learning::Store;
 use mh_protocol::{Command, MessageId};
 use rune::{Cx, El, TextEdit, Tx, col};
 
 use crate::app::AppState;
 
-pub use draft::{keep as keep_draft, open as open_draft};
+pub use draft::keep as keep_draft;
+pub use look::Look;
 
 pub struct ShellState {
     composer: TextEdit,
     draft: draft::DraftFile,
+    pub last_look: look::LastLook,
     picker: Option<picker::Picker>,
     recording: Option<recording::Recording>,
     returned_audio: Vec<recording::Recording>,
@@ -41,6 +46,7 @@ impl Default for ShellState {
         Self {
             composer: TextEdit::default(),
             draft: draft::DraftFile::default(),
+            last_look: look::LastLook::default(),
             picker: None,
             recording: None,
             returned_audio: Vec::new(),
@@ -98,6 +104,11 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
 }
 
+pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
+    look::open(s, folder);
+    draft::open(s, folder, tx);
+}
+
 pub fn restore(s: &mut AppState, command: Command) {
     use mh_protocol::chat::Command as Chat;
     match command {
@@ -125,6 +136,8 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     if std::mem::take(&mut s.shell.focus_composer) {
         tx.focus_when_shown(composer::COMPOSER, false);
     }
+    look::keep(s);
+    chat::forget_orphan_edit(s);
     draft::poll(s, tx) | recording::poll(s, tx)
 }
 

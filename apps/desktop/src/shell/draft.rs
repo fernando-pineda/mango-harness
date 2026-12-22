@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 use mh_protocol::MessageId;
 use rune::{TextEdit, Tx};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{ShellState, composer, texts};
+use super::chat::Editing;
+use super::{composer, texts};
 use crate::app::AppState;
 
 const WRITE_EVERY: f64 = 1.0;
@@ -16,6 +18,32 @@ const WRITE_EVERY: f64 = 1.0;
 struct Draft {
     text: String,
     reply_to: Option<MessageId>,
+    edit: Option<Edit>,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Edit {
+    id: MessageId,
+    text: String,
+}
+
+impl Draft {
+    fn of(s: &AppState) -> Self {
+        Self {
+            text: s.shell.composer.text.clone(),
+            reply_to: s.shell.reply_to.clone(),
+            edit: s.shell.editing.as_ref().map(|editing| Edit {
+                id: editing.id.clone(),
+                text: editing.draft.text.clone(),
+            }),
+        }
+    }
+
+    fn finishes_part_of(&self, saved: &Self) -> bool {
+        (self.text.is_empty() && !saved.text.is_empty())
+            || (self.reply_to.is_none() && saved.reply_to.is_some())
+            || (self.edit.is_none() && saved.edit.is_some())
+    }
 }
 
 #[derive(Default)]
@@ -28,13 +56,16 @@ pub struct DraftFile {
 
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
     let path = folder.join("draft.json");
-    match read(&path) {
+    match read::<Draft>(&path) {
         Ok(draft) => {
             let text = composer::joined(&draft.text, &s.shell.composer.text);
             let end = text.len();
             s.shell.composer = TextEdit::new(text);
             s.shell.composer.set_caret(end);
             s.shell.reply_to = s.shell.reply_to.take().or(draft.reply_to.clone());
+            if let Some(edit) = draft.edit.as_ref().filter(|_| s.shell.editing.is_none()) {
+                s.shell.editing = Some(Editing::new(edit.id.clone(), edit.text.clone()));
+            }
             s.shell.draft.saved = draft;
         }
         Err(error) => {
@@ -47,11 +78,15 @@ pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     let file = &s.shell.draft;
-    if file.path.is_none() || is_saved(&s.shell) {
+    if file.path.is_none() {
         return false;
     }
-    let is_empty = s.shell.composer.text.is_empty() && s.shell.reply_to.is_none();
-    if !is_empty && tx.clock() < file.next_write {
+    let draft = Draft::of(s);
+    if draft == file.saved {
+        return false;
+    }
+    let is_urgent = !file.failing && draft.finishes_part_of(&file.saved);
+    if !is_urgent && tx.clock() < file.next_write {
         tx.wake_at(file.next_write);
         return false;
     }
@@ -64,15 +99,12 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
 }
 
 pub fn keep(s: &mut AppState, tx: &mut Tx) {
-    if is_saved(&s.shell) {
+    let draft = Draft::of(s);
+    if draft == s.shell.draft.saved {
         return;
     }
     let Some(path) = &s.shell.draft.path else {
         return;
-    };
-    let draft = Draft {
-        text: s.shell.composer.text.clone(),
-        reply_to: s.shell.reply_to.clone(),
     };
     let kept = if draft == Draft::default() {
         remove(path)
@@ -92,20 +124,15 @@ pub fn keep(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-fn is_saved(shell: &ShellState) -> bool {
-    let saved = &shell.draft.saved;
-    shell.composer.text == saved.text && shell.reply_to == saved.reply_to
-}
-
-fn read(path: &Path) -> io::Result<Draft> {
+pub fn read<T: Default + DeserializeOwned>(path: &Path) -> io::Result<T> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Draft::default()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error),
     }
 }
 
-fn write(path: &Path, draft: &Draft) -> io::Result<()> {
+pub fn write(path: &Path, content: &impl Serialize) -> io::Result<()> {
     let staged = path.with_extension("staged");
     OpenOptions::new()
         .write(true)
@@ -113,7 +140,7 @@ fn write(path: &Path, draft: &Draft) -> io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&staged)?
-        .write_all(&serde_json::to_vec(draft)?)?;
+        .write_all(&serde_json::to_vec(content)?)?;
     fs::rename(&staged, path)
 }
 
@@ -161,7 +188,17 @@ mod tests {
     }
 
     fn on_disk(folder: &Path) -> String {
-        read(&folder.join("draft.json")).unwrap().text
+        read::<Draft>(&folder.join("draft.json")).unwrap().text
+    }
+
+    fn edit_on_disk(folder: &Path) -> Option<String> {
+        let draft: Draft = read(&folder.join("draft.json")).unwrap();
+        draft.edit.map(|edit| edit.text)
+    }
+
+    fn start_editing(rt: &mut Runtime<AppState>, id: &str, text: &str) {
+        rt.update(|s, _| s.shell.editing = Some(Editing::new(id.into(), text.into())));
+        rt.frame(0.0);
     }
 
     #[test]
@@ -215,6 +252,57 @@ mod tests {
         let mut rt = drafting(dir.path());
         type_in(&mut rt, "hola");
         press(&mut rt, Key::Enter);
+        assert!(!dir.path().join("draft.json").exists());
+    }
+
+    #[test]
+    fn an_open_edit_comes_back_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        start_editing(&mut rt, "m1", "Lanza solo el checkout");
+        assert_eq!(edit_on_disk(dir.path()).unwrap(), "Lanza solo el checkout");
+        drop(rt);
+
+        let mut rt = drafting(dir.path());
+        assert!(rt.find("msg-edit-input").is_some());
+        let editing = rt.state.shell.editing.as_ref().unwrap();
+        assert_eq!(editing.draft.text, "Lanza solo el checkout");
+        rt.click("msg-edit-save");
+        rt.frame(0.0);
+        assert!(!dir.path().join("draft.json").exists());
+    }
+
+    #[test]
+    fn what_was_sent_leaves_the_file_at_once_while_an_edit_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        type_in(&mut rt, "hola");
+        start_editing(&mut rt, "m1", "otra cosa");
+        press(&mut rt, Key::Enter);
+        assert_eq!(on_disk(dir.path()), "");
+        assert_eq!(edit_on_disk(dir.path()).unwrap(), "otra cosa");
+    }
+
+    #[test]
+    fn a_cancelled_reply_leaves_the_file_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        rt.update(|s, _| s.shell.reply_to = Some("m2".into()));
+        rt.frame(0.0);
+        assert!(dir.path().join("draft.json").exists());
+        rt.click("reply-close");
+        rt.frame(0.0);
+        assert!(!dir.path().join("draft.json").exists());
+    }
+
+    #[test]
+    fn an_edit_of_a_removed_message_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        start_editing(&mut rt, "m1", "otra cosa");
+        rt.update(|s, _| s.edit_offline(|w| w.chat.messages.retain(|m| m.id != "m1")));
+        rt.frame(0.0);
+        assert!(rt.state.shell.editing.is_none());
         assert!(!dir.path().join("draft.json").exists());
     }
 

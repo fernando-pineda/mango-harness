@@ -23,8 +23,8 @@ const VOICE_WAVE: [f32; 20] = [
 ];
 
 pub struct Editing {
-    id: MessageId,
-    draft: TextEdit,
+    pub id: MessageId,
+    pub draft: TextEdit,
 }
 
 impl Editing {
@@ -43,6 +43,14 @@ fn has_unsaved_edit(s: &AppState) -> bool {
             .iter()
             .any(|m| m.id == editing.id && m.text != editing.draft.text)
     })
+}
+
+pub fn forget_orphan_edit(s: &mut AppState) {
+    let messages = &s.client.state().chat.messages;
+    let is_orphan = |editing: &Editing| messages.iter().all(|m| m.id != editing.id);
+    if s.ready && s.shell.editing.as_ref().is_some_and(is_orphan) {
+        s.shell.editing = None;
+    }
 }
 
 pub fn stream(s: &AppState, now: UnixMs) -> El {
