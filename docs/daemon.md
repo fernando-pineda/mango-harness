@@ -65,8 +65,9 @@ token answers `401` from then on.
 ### Agents
 
 Each agent, the Chief included (`chief`), gets its own token from `Hub::issue_agent_token`. It only
-opens `/v1/ws` and `/v1/browser/<its own id>/mcp`; any other path answers `403`. A new route is closed
-to agents until `permissions::may_open` names it. The token works until `Hub::revoke_agent_token`,
+opens `/v1/ws`, `/v1/browser/<its own id>/mcp`, `PUT /v1/journeys/{id}` to publish a journey and
+`GET /v1/journeys/{id}/{file}` to see a capture; any other path answers `403`. A new route is closed to
+agents until `permissions::may_open` names it. The token works until `Hub::revoke_agent_token`,
 which also cuts the agent's connections, or until the daemon stops. Tokens are only in memory. Asking
 again for the same agent returns the same token.
 
@@ -75,8 +76,8 @@ The daemon tells every domain who sent a command (`Domain::handle_from`): the de
 
 | Sender | Refused |
 |---|---|
-| Any agent | Settings, paired devices, pairing, connectors, providers, taking or releasing a browser |
-| A deployed agent | Also the chat, `ApproveGate`, `RequestChanges`, `Stop`, `Dismiss`, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
+| Any agent | Settings, paired devices, pairing, connectors, providers and every browser command: a deployed agent drives its browser through its own `mcp` route |
+| A deployed agent | Also the chat, `Forget`, removing a journey, `ApproveGate`, `RequestChanges`, `Stop`, `Dismiss`, a `Dispatch` whose `parent` is not itself, and `Report`, `OpenGate`, `AttachPr` or `AttachEvidence` for another agent |
 
 An agent's connection never counts as presence. This gives every command a name, it is not a wall
 against a hostile process of the same user.

@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use mh_protocol::envelope::ClientKind;
-use mh_protocol::{ClientMsg, Command, ServerMsg, agents, learning, settings};
+use mh_protocol::{ClientMsg, Command, Event, ServerMsg, agents, journeys, learning, settings};
 
 async fn answer(wire: &mut Wire, id: u64) -> Option<String> {
     loop {
@@ -85,6 +85,55 @@ async fn an_agent_is_refused_what_only_the_owner_does() {
         assert_eq!(is_ours, name == "chief");
     }
     assert_eq!(hub.snapshot().settings, before);
+    drop(hub);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_answers_a_comment_with_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let hub = daemon.hub();
+    let demo = mh_fixtures::demo();
+    let find = |id: &str| demo.agents.agents.iter().find(|a| a.id == id).unwrap();
+    let agent = Box::new(find("tito").clone());
+    hub.emit(Event::Agents(agents::Event::AgentUpserted(agent)));
+    let journey = "kinal-onboarding";
+    let stored = |hub: &dyn mh_core::Hub| {
+        let journeys = hub.snapshot().journeys.journeys;
+        journeys.into_iter().find(|j| j.id == journey).unwrap()
+    };
+    let published = demo.journeys.journeys.iter().find(|j| j.id == journey);
+    let published = published.unwrap().clone();
+    let comment = published.comments[0].id.clone();
+    let upserted = journeys::Event::JourneyUpserted(published);
+    hub.emit(Event::Journeys(upserted));
+
+    let token = hub.issue_agent_token("tito").unwrap();
+    let mut tito = Wire::agent("tito", &token, daemon.addr()).await;
+    tito.snapshot().await;
+    let reply = journeys::Command::Reply {
+        journey: journey.into(),
+        comment,
+        body: "The button is smaller now".into(),
+    };
+    tito.command(1, Command::Journeys(reply)).await;
+    assert_eq!(answer(&mut tito, 1).await, None);
+    let replies = stored(&*hub).comments.remove(0).replies;
+    let reply = replies.last().unwrap();
+    assert_eq!(reply.body, "The button is smaller now");
+    assert_eq!((reply.author.as_str(), reply.by_agent), ("Tito", true));
+
+    let remove = journeys::Command::Remove {
+        journey: journey.into(),
+    };
+    tito.command(2, Command::Journeys(remove)).await;
+    let reason = "only the owner and the Chief delete a journey";
+    assert_eq!(refusal(&mut tito, 2).await, reason);
+    let ask = |method, path| http(daemon.addr(), method, path, Some(&token), "");
+    assert_eq!(ask("PUT", "/v1/journeys/login").await.0, 400);
+    assert_eq!(ask("GET", "/v1/journeys/login/a.png").await.0, 404);
+    assert_eq!(ask("GET", "/v1/journeys/login").await.0, 403);
     drop(hub);
     daemon.stop().await.unwrap();
 }
