@@ -8,8 +8,8 @@ use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{Event as AnyEvent, WorkspaceState};
 use support::{World, options};
 
-const REVIEW: &str = r#"{"memorias":[{"category":"Error evitado","text":"Agregar política DELETE para admin en RLS"}],
-"wiki":[{"category":"Lección","text":"Las migraciones RLS viven en policy.sql"}]}"#;
+const REVIEW: &str = r#"{"memories":[{"category":"avoided_mistake","text":"Agregar política DELETE para admin en RLS"}],
+"wiki":[{"category":"lesson","text":"Las migraciones RLS viven en policy.sql"}]}"#;
 
 fn learning(state: &mut WorkspaceState) {
     state.settings.chief.self_learning.enabled = true;
@@ -72,7 +72,7 @@ async fn a_finished_task_leaves_memorias_and_wiki_without_blocking_the_chat() {
     let dir = world.data().join("learning/shield/memorias");
     let file = dir.join(format!("{}.md", entries[0].id));
     let saved = std::fs::read_to_string(&file).unwrap();
-    assert!(saved.contains("category: \"Error evitado\""));
+    assert!(saved.contains("category: \"avoided_mistake\""));
     assert!(saved.ends_with("Agregar política DELETE para admin en RLS\n"));
 
     let forget = Command::Forget {

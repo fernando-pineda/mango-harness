@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "mh",
     version,
-    about = "Despacha y reporta trabajo en Mango Harness"
+    about = "Dispatch and report work in Mango Harness"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -15,59 +15,59 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Verb {
-    /// Lista las carpetas de proyecto
+    /// List the project folders
     Projects,
-    /// Lista los agentes y lo que hace cada uno
+    /// List the agents and what each one is doing
     Status,
-    /// Despliega un agente en una carpeta
+    /// Deploy an agent in a folder
     Dispatch {
-        /// Carpeta, por ejemplo '#kinal-web'
+        /// The folder, for example '#kinal-web'
         folder: String,
-        /// Tarea completa para el agente
+        /// The whole task for the agent
         task: String,
-        /// Proveedor que ejecuta la tarea
+        /// The provider that runs the task
         #[arg(long)]
         provider: Option<String>,
     },
-    /// Reporta el avance del agente actual
+    /// Report the progress of this agent
     Report {
-        /// Estado en pocas palabras
+        /// The state in a few words
         text: Option<String>,
-        /// Avance de 0 a 100
+        /// Progress from 0 to 100
         #[arg(long)]
         progress: Option<u8>,
     },
-    /// Pide la aprobación del owner con el diff del worktree
+    /// Ask for the owner's approval with the diff of the worktree
     Gate(GateArgs),
-    /// Muestra el pull request de la rama actual en el panel
+    /// Show the pull request of this branch in the panel
     Pr,
-    /// Muestra la evidencia visual en el panel
+    /// Show visual evidence in the panel
     Evidence(EvidenceArgs),
-    /// Aprueba el gate abierto o el pull request de un agente
+    /// Approve an agent's open gate or its pull request
     Approve {
         agent: String,
-        /// Id del gate que vio el owner (sale en mh status)
+        /// The id of the gate the owner saw (mh status shows it)
         #[arg(long)]
         gate: Option<String>,
     },
-    /// Devuelve una nota al agente
+    /// Send a note back to the agent
     Changes {
         agent: String,
         note: String,
-        /// Id del gate que vio el owner (sale en mh status)
+        /// The id of the gate the owner saw (mh status shows it)
         #[arg(long)]
         gate: Option<String>,
     },
-    /// Detiene un agente
+    /// Stop an agent
     Stop { agent: String },
-    /// Quita del panel un agente terminado
+    /// Take a finished agent off the panel
     Dismiss { agent: String },
     /// Publish screen captures for the owner to review
     #[command(subcommand)]
     Journey(JourneyVerb),
-    /// Lee las memorias de una carpeta
-    Memorias { folder: String },
-    /// Lee la wiki de una carpeta
+    /// Read the memories of a folder
+    Memories { folder: String },
+    /// Read the wiki of a folder
     Wiki { folder: String },
 }
 
@@ -106,16 +106,16 @@ published, review or changes. Only the owner approves a journey."#;
 #[derive(Debug, Args)]
 pub struct GateArgs {
     pub title: String,
-    /// Qué se aprueba
+    /// What is approved
     #[arg(long, default_value = "")]
     pub summary: String,
-    /// Dato para decidir; se puede repetir
+    /// A fact to decide with; repeat it for more
     #[arg(long)]
     pub fact: Vec<String>,
-    /// Dato que pide atención; se puede repetir
+    /// A fact that needs attention; repeat it for more
     #[arg(long)]
     pub warn: Vec<String>,
-    /// Archivo que entra en el diff; sin ninguno entran todos
+    /// A file for the diff; without any, all of them
     #[arg(long)]
     pub path: Vec<String>,
 }
@@ -123,7 +123,7 @@ pub struct GateArgs {
 #[derive(Debug, Args)]
 pub struct EvidenceArgs {
     pub title: String,
-    /// Qué cambió
+    /// What changed
     #[arg(long, default_value = "")]
     pub summary: String,
     #[arg(long)]
@@ -138,7 +138,7 @@ pub struct EvidenceArgs {
     pub after_label: String,
     #[arg(long, default_value = "")]
     pub after_caption: String,
-    /// Comprobación hecha; se puede repetir
+    /// A check that was done; repeat it for more
     #[arg(long)]
     pub note: Vec<String>,
 }

@@ -3,6 +3,7 @@ mod agents;
 mod chief;
 mod context;
 mod conversation;
+mod error;
 mod git;
 mod host;
 mod names;
@@ -12,6 +13,7 @@ mod routing;
 mod rules;
 mod session;
 mod slack;
+mod texts;
 mod thread;
 mod usage;
 
@@ -19,10 +21,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mh_core::{BoxFuture, Ctx, Domain, DomainError, Sender};
+use mh_i18n::Lang;
 use mh_protocol::{UnixMs, providers as providers_protocol};
 
-pub use acp::ProviderError;
 pub use context::{Line, SKILL, Speaker};
+pub use error::{ProviderError, lang_of};
 pub use host::Options;
 pub use oneshot::{OneShot, OneShots};
 pub use thread::transcript;
@@ -71,11 +74,18 @@ impl Domain for Chat {
         sender: Sender,
         command: Self::Command,
     ) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(async move { self.0.chat(&sender, command) })
+        Box::pin(async move {
+            let lang = lang_of(&*self.0.host.ctx.hub, &sender);
+            let done = self.0.chat(&sender, command);
+            done.map_err(|refused| refused.into_error(lang))
+        })
     }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(async { self.0.clone().start_chief() })
+        Box::pin(async {
+            let started = self.0.clone().start_chief();
+            started.map_err(|refused| refused.into_error(Lang::En))
+        })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
@@ -95,7 +105,11 @@ impl Domain for Agents {
         sender: Sender,
         command: Self::Command,
     ) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(self.0.clone().agents(sender, command))
+        Box::pin(async move {
+            let lang = lang_of(&*self.0.host.ctx.hub, &sender);
+            let done = self.0.clone().agents(sender, command).await;
+            done.map_err(|refused| refused.into_error(lang))
+        })
     }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
@@ -154,8 +168,4 @@ pub(crate) fn random() -> u32 {
 
 pub(crate) fn unique(prefix: &str) -> String {
     format!("{prefix}-{:x}{:04x}", now_ms(), random() & 0xffff)
-}
-
-pub(crate) fn internal(error: impl std::fmt::Display) -> DomainError {
-    DomainError::Internal(error.to_string())
 }

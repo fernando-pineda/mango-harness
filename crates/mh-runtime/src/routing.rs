@@ -1,26 +1,14 @@
-use mh_core::DomainError;
 use mh_protocol::agents::find_project;
 use mh_protocol::settings::Project;
 
-pub(crate) fn resolve<'a>(
-    projects: &'a [Project],
-    folder: &str,
-) -> Result<&'a Project, DomainError> {
+use crate::error::Refusal;
+
+pub(crate) fn resolve<'a>(projects: &'a [Project], folder: &str) -> Result<&'a Project, Refusal> {
     let folder = folder.trim();
     if folder.starts_with('@') {
-        return Err(DomainError::Invalid(format!(
-            "las carpetas se escriben con #, por ejemplo #{}",
-            folder.trim_start_matches('@')
-        )));
+        return Err(Refusal::FolderWithAt);
     }
-    find_project(projects, folder).ok_or_else(|| {
-        let known: Vec<_> = projects.iter().map(|p| format!("#{}", p.id)).collect();
-        DomainError::NotFound(format!(
-            "la carpeta #{}; las carpetas son {}",
-            folder.trim_start_matches('#'),
-            known.join(", ")
-        ))
-    })
+    find_project(projects, folder).ok_or(Refusal::NoFolder)
 }
 
 #[cfg(test)]
@@ -56,10 +44,10 @@ mod tests {
     }
 
     #[test]
-    fn an_at_sign_or_an_unknown_folder_is_refused_with_the_way_out() {
+    fn an_at_sign_or_an_unknown_folder_is_refused() {
         let projects = projects();
-        let reason = |folder: &str| resolve(&projects, folder).unwrap_err().to_string();
-        assert!(reason("@kinal-web").contains("#kinal-web"));
-        assert!(reason("#other").contains("#kinal-web, #p2, #shield-ui"));
+        let reason = |folder: &str| resolve(&projects, folder).unwrap_err();
+        assert_eq!(reason("@kinal-web"), Refusal::FolderWithAt);
+        assert_eq!(reason("#other"), Refusal::NoFolder);
     }
 }

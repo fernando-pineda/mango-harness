@@ -1,5 +1,6 @@
 use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
+use mh_protocol::learning::Category;
 
 pub const CONNECTING: Text =
     Text::new("Connecting to the daemon...", "Conectando con el daemon...");
@@ -201,6 +202,14 @@ pub fn open_learning(lang: Lang, tasks: usize, model: &str) -> String {
     match lang {
         En => format!("Learning in the background{tasks} · {model} · open memories and wiki"),
         Es => format!("Aprendiendo en segundo plano{tasks} · {model} · abrir memorias y wiki"),
+    }
+}
+
+pub fn category(category: Category) -> Text {
+    match category {
+        Category::Decision => Text::new("Decision", "Decisión"),
+        Category::AvoidedMistake => Text::new("Avoided mistake", "Error evitado"),
+        Category::Lesson => Text::new("Lesson", "Lección"),
     }
 }
 

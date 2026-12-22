@@ -1,6 +1,6 @@
 use mh_i18n::{Units, ago};
 use mh_protocol::UnixMs;
-use mh_protocol::learning::{Entry, EntryStatus, Store};
+use mh_protocol::learning::{Category, Entry, EntryStatus, Store};
 use rune::{Cursor, El, Tx, col, row, text};
 
 use super::texts;
@@ -173,10 +173,9 @@ fn item(s: &AppState, t: &Tokens, entry: &Entry, now: UnixMs) -> El {
         Some(agent) => format!("{} · {when}", agent.name),
         None => when,
     };
-    let kind = if entry.category == "Lección" {
-        t.amber
-    } else {
-        t.green
+    let kind = match entry.category {
+        Category::Lesson => t.amber,
+        Category::Decision | Category::AvoidedMistake => t.green,
     };
     col()
         .key(format!("learning-{}", entry.id))
@@ -199,7 +198,7 @@ fn item(s: &AppState, t: &Tokens, entry: &Entry, now: UnixMs) -> El {
                         .a11y_hidden(),
                 )
                 .child(
-                    text(entry.category.clone())
+                    text(texts::category(entry.category).get(t.lang))
                         .font(sans(9.0, 600.0, 11.0, 0.0))
                         .color(kind)
                         .grow(1.0),

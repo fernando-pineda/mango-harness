@@ -9,6 +9,47 @@ pub enum Store {
     Wiki,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Option<String>", into = "&'static str")]
+pub enum Category {
+    Decision,
+    AvoidedMistake,
+    #[default]
+    Lesson,
+}
+
+impl Category {
+    pub const ALL: [Self; 3] = [Self::Decision, Self::AvoidedMistake, Self::Lesson];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Decision => "decision",
+            Self::AvoidedMistake => "avoided_mistake",
+            Self::Lesson => "lesson",
+        }
+    }
+}
+
+impl From<Category> for &'static str {
+    fn from(category: Category) -> Self {
+        category.id()
+    }
+}
+
+impl From<Option<String>> for Category {
+    fn from(text: Option<String>) -> Self {
+        let text = text.unwrap_or_default();
+        match text.trim() {
+            "Error evitado" => Self::AvoidedMistake,
+            "Decisión" => Self::Decision,
+            id => {
+                let known = Self::ALL.into_iter().find(|category| category.id() == id);
+                known.unwrap_or_default()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryStatus {
@@ -21,7 +62,8 @@ pub struct Entry {
     pub id: String,
     pub store: Store,
     pub folder: ProjectId,
-    pub category: String,
+    #[serde(default)]
+    pub category: Category,
     pub text: String,
     pub agent: Option<AgentId>,
     pub at: UnixMs,
@@ -86,6 +128,32 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_category_is_a_lesson_and_never_loses_the_entry() {
+        for category in Category::ALL {
+            let json = serde_json::to_value(category).unwrap();
+            assert_eq!(json, category.id());
+            assert_eq!(serde_json::from_value::<Category>(json).unwrap(), category);
+        }
+        let stored = serde_json::json!({
+            "id": "e", "store": "wiki", "folder": "shield", "text": "t",
+            "agent": null, "at": 0, "status": "saved",
+        });
+        let read = |entry| serde_json::from_value::<Entry>(entry).unwrap().category;
+        assert_eq!(read(stored.clone()), Category::Lesson);
+        for (written, category) in [
+            (serde_json::json!("Error evitado"), Category::AvoidedMistake),
+            (serde_json::json!("Decisión"), Category::Decision),
+            (serde_json::json!("Lección"), Category::Lesson),
+            (serde_json::json!("Gotcha"), Category::Lesson),
+            (serde_json::Value::Null, Category::Lesson),
+        ] {
+            let mut entry = stored.clone();
+            entry["category"] = written;
+            assert_eq!(read(entry), category);
+        }
+    }
 
     fn started(agent: &str) -> Event {
         Event::ReviewStarted {

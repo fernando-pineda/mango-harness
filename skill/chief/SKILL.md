@@ -73,6 +73,6 @@ Each finished task is reviewed in the background and leaves short entries per pr
 before you write a task for that folder, and add to the task the ones that matter.
 
 ```
-mh memorias '#folder'                decisions and mistakes to avoid
+mh memories '#folder'                decisions and mistakes to avoid
 mh wiki '#folder'                    lessons and how things work
 ```

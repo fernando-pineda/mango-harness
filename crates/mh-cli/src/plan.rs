@@ -6,6 +6,7 @@ use mh_protocol::agents::{
     find_project,
 };
 use mh_protocol::learning::Store;
+use mh_protocol::settings::Project;
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{EvidenceArgs, GateArgs, JourneyVerb, Verb};
@@ -36,18 +37,18 @@ pub fn plan(
         Verb::Approve { .. } | Verb::Changes { .. } | Verb::Stop { .. } | Verb::Dismiss { .. }
     );
     if owner_only && me.is_some_and(|me| me != "chief") {
-        bail!("solo el owner decide esto; termina tu turno y espera su decisión");
+        bail!("only the owner decides this; end your turn and wait for their decision");
     }
     let own = || {
         me.filter(|me| *me != "chief")
             .map(str::to_owned)
-            .context("este comando solo funciona dentro de un agente desplegado")
+            .context("this command only works inside a deployed agent")
     };
     Ok(match verb {
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status => Plan::Print(status(state, now)),
         Verb::Journey(JourneyVerb::Publish { id, file }) => Plan::Publish { id, file },
-        Verb::Memorias { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
+        Verb::Memories { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
         Verb::Wiki { folder } => Plan::Print(entries(state, &folder, Store::Wiki)?),
         Verb::Dispatch {
             folder,
@@ -56,7 +57,7 @@ pub fn plan(
         } => Plan::Dispatch {
             task: task.clone(),
             command: AnyCommand::Agents(Command::Dispatch {
-                project: folder,
+                project: project(state, &folder)?.id.clone(),
                 task,
                 provider,
                 parent: me.map(str::to_owned),
@@ -64,27 +65,27 @@ pub fn plan(
         },
         Verb::Report { text, progress } => {
             if text.is_none() && progress.is_none() {
-                bail!("falta el texto o --progress");
+                bail!("add the text or --progress");
             }
             let command = Command::Report {
                 agent: own()?,
                 progress,
                 output: text,
             };
-            send(command, "Avance publicado.")
+            send(command, "Progress published.")
         }
         Verb::Gate(gate) => send(
             open_gate(own()?, gate),
-            "Gate abierto. Termina tu turno; la decisión del owner llega como tu próximo mensaje.",
+            "Gate open. End your turn; the owner's decision arrives as your next message.",
         ),
         Verb::Pr => send(
             Command::AttachPr { agent: own()? },
-            "Pull request publicado.",
+            "Pull request published.",
         ),
-        Verb::Evidence(evidence) => send(attach(own()?, evidence)?, "Evidencia publicada."),
+        Verb::Evidence(evidence) => send(attach(own()?, evidence)?, "Evidence published."),
         Verb::Approve { agent, gate } => {
             let agent = decided(state, &agent, gate.as_deref())?;
-            let done = format!("Aprobado. {} continúa.", agent.name);
+            let done = format!("Approved. {} continues.", agent.name);
             send(
                 Command::ApproveGate {
                     agent: agent.id.clone(),
@@ -95,7 +96,7 @@ pub fn plan(
         }
         Verb::Changes { agent, note, gate } => {
             let agent = decided(state, &agent, gate.as_deref())?;
-            let done = format!("Nota enviada a {}.", agent.name);
+            let done = format!("Note sent to {}.", agent.name);
             send(
                 Command::RequestChanges {
                     agent: agent.id.clone(),
@@ -105,8 +106,8 @@ pub fn plan(
                 done,
             )
         }
-        Verb::Stop { agent } => send(Command::Stop { agent }, "Agente detenido."),
-        Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agente fuera del panel."),
+        Verb::Stop { agent } => send(Command::Stop { agent }, "Agent stopped."),
+        Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agent off the panel."),
     })
 }
 
@@ -128,7 +129,7 @@ fn attach(agent: String, evidence: EvidenceArgs) -> anyhow::Result<Command> {
     let shot = |file: &Path, label, caption| -> anyhow::Result<ShotFile> {
         let file: PathBuf = file
             .canonicalize()
-            .with_context(|| format!("no existe {}", file.display()))?;
+            .with_context(|| format!("{} does not exist", file.display()))?;
         Ok(ShotFile {
             file: file.display().to_string(),
             label,
@@ -166,10 +167,10 @@ fn decided<'a>(
                 .iter()
                 .find(|agent| agent.name.to_lowercase() == wanted.to_lowercase())
         })
-        .with_context(|| format!("no hay un agente {wanted}"))?;
+        .with_context(|| format!("there is no agent {wanted}"))?;
     if let (Some(Inspector::Gate(open)), None) = (&agent.inspector, gate) {
         bail!(
-            "{} tiene abierto \"{}\". Si es el que decidió el owner, repite con --gate {}",
+            "{} has \"{}\" open. If that is the one the owner decided on, repeat with --gate {}",
             agent.name,
             open.title,
             open.id
@@ -178,19 +179,25 @@ fn decided<'a>(
     Ok(agent)
 }
 
+fn project<'a>(state: &'a WorkspaceState, folder: &str) -> anyhow::Result<&'a Project> {
+    find_project(&state.settings.projects, folder)
+        .with_context(|| format!("there is no folder {folder}; see mh projects"))
+}
+
 fn projects(state: &WorkspaceState) -> String {
     let projects = &state.settings.projects;
     if projects.is_empty() {
-        return "No hay carpetas; se agregan en Settings > Proyectos.".to_owned();
+        return "There are no project folders. The owner adds them in Settings > Projects."
+            .to_owned();
     }
-    let line = |p: &mh_protocol::settings::Project| format!("#{}  {}  {}", p.id, p.name, p.path);
+    let line = |p: &Project| format!("#{}  {}  {}", p.id, p.name, p.path);
     projects.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn status(state: &WorkspaceState, now: i64) -> String {
     let agents = &state.agents;
     if agents.agents.is_empty() {
-        return "No hay agentes desplegados.".to_owned();
+        return "There are no deployed agents.".to_owned();
     }
     let mut lines = Vec::new();
     for agent in agents.top_level() {
@@ -237,18 +244,16 @@ fn elapsed(ms: i64) -> String {
 }
 
 fn entries(state: &WorkspaceState, folder: &str, store: Store) -> anyhow::Result<String> {
-    let project = find_project(&state.settings.projects, folder)
-        .with_context(|| format!("no existe la carpeta {folder}; mira mh projects"))?;
-    let folder = &project.id;
+    let folder = &project(state, folder)?.id;
     let found: Vec<_> = state
         .learning
         .entries
         .iter()
         .filter(|entry| entry.store == store && entry.folder == *folder)
-        .map(|entry| format!("- {}: {}", entry.category, entry.text))
+        .map(|entry| format!("- {}: {}", entry.category.id(), entry.text))
         .collect();
     Ok(if found.is_empty() {
-        format!("#{folder} todavía no tiene entradas.")
+        format!("#{folder} has no entries yet.")
     } else {
         found.join("\n")
     })
@@ -268,8 +273,7 @@ pub fn deployed<'a>(state: &'a WorkspaceState, before: &[String], task: &str) ->
 mod tests {
     use clap::Parser;
     use mh_protocol::agents::{AgentAvatar, Gate};
-    use mh_protocol::learning::{Entry, EntryStatus};
-    use mh_protocol::settings::Project;
+    use mh_protocol::learning::{Category, Entry, EntryStatus};
 
     use super::*;
     use crate::args::Cli;
@@ -313,7 +317,7 @@ mod tests {
             id: "e".to_owned(),
             store: Store::Memorias,
             folder: "shield".to_owned(),
-            category: "Error evitado".to_owned(),
+            category: Category::AvoidedMistake,
             text: "Agregar política DELETE".to_owned(),
             agent: None,
             at: 0,
@@ -350,12 +354,20 @@ mod tests {
         assert_eq!(
             agents_command(plan.unwrap()),
             Command::Dispatch {
-                project: "#shield".to_owned(),
+                project: "shield".to_owned(),
                 task: "arregla RLS".to_owned(),
                 provider: Some("google".to_owned()),
                 parent: Some("chief".to_owned()),
             }
         );
+    }
+
+    #[test]
+    fn a_dispatch_to_an_unknown_folder_says_where_to_look() {
+        for folder in ["#shild", "@shield"] {
+            let refused = run(Some("chief"), &["dispatch", folder, "x"]).unwrap_err();
+            assert!(refused.to_string().contains("mh projects"), "{refused}");
+        }
     }
 
     #[test]
@@ -451,7 +463,7 @@ mod tests {
             &["dismiss", "nori"],
         ] {
             let refused = run(Some("nori-1"), args).unwrap_err().to_string();
-            assert!(refused.contains("solo el owner"), "{refused}");
+            assert!(refused.contains("only the owner"), "{refused}");
             assert!(run(Some("chief"), args).is_ok() && run(None, args).is_ok());
         }
     }
@@ -468,14 +480,11 @@ mod tests {
             "Nori  #shield  gate  2m 45s  SQL review  --gate g-7  RLS migration policies"
         );
         assert_eq!(
-            shown(&["memorias", "#shield"]),
-            "- Error evitado: Agregar política DELETE"
+            shown(&["memories", "#shield"]),
+            "- avoided_mistake: Agregar política DELETE"
         );
-        assert_eq!(
-            shown(&["wiki", "Shield"]),
-            "#shield todavía no tiene entradas."
-        );
-        assert!(run(None, &["memorias", "#shild"]).is_err());
+        assert_eq!(shown(&["wiki", "Shield"]), "#shield has no entries yet.");
+        assert!(run(None, &["memories", "#shild"]).is_err());
     }
 
     #[test]

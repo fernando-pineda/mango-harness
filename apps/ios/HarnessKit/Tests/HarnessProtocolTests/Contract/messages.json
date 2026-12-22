@@ -927,7 +927,7 @@
               "id": "mem-1",
               "store": "memorias",
               "folder": "shield",
-              "category": "Lección",
+              "category": "lesson",
               "text": "Agregar política DELETE para admin en RLS",
               "agent": "nori",
               "at": 1798360880000,

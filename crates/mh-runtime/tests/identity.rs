@@ -314,7 +314,7 @@ async fn a_voice_note_nobody_understands_leaves_the_gate_open() {
     let agent = gated(&world).await;
     let refused = world.agents(by_voice(&agent.id, agent.gate_id())).await;
     let refused = refused.unwrap_err().to_string();
-    assert!(refused.contains("transcribe audio"), "{refused}");
+    assert!(refused.contains("transcribes audio"), "{refused}");
     assert_eq!(world.state().agents.agents[0].gate_id(), agent.gate_id());
     let broken = Command::RequestChangesAudio {
         agent: agent.id.clone(),
@@ -348,7 +348,12 @@ async fn a_newer_gate_or_a_stop_wins_over_a_voice_note_still_being_heard() {
     };
     let note = world.agents(by_voice(&agent.id, agent.gate_id()));
     let (refused, ()) = tokio::join!(note, late);
-    assert!(refused.unwrap_err().to_string().contains("Borrar tabla"));
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("not for the gate")
+    );
     let now = world.state().agents.agents[0].clone();
     assert!(matches!(&now.inspector, Some(Inspector::Gate(gate)) if gate.title == "Borrar tabla"));
 
@@ -376,6 +381,9 @@ async fn a_voice_note_has_a_time_limit() {
     let note = world.agents(by_voice(&agent.id, agent.gate_id()));
     let refused = tokio::time::timeout(LIMIT, note).await;
     let refused = refused.expect("the note has a limit").unwrap_err();
-    assert_eq!(refused.to_string(), "the voice note took too long");
+    assert_eq!(
+        refused.to_string(),
+        "the voice note took too long to transcribe"
+    );
     assert_eq!(world.state().agents.agents[0].gate_id(), agent.gate_id());
 }

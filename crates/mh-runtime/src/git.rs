@@ -47,7 +47,7 @@ async fn run(
         .output();
     let output = tokio::time::timeout(limit, output)
         .await
-        .map_err(|_| format!("{program} no respondió"))?
+        .map_err(|_| format!("{program} did not answer"))?
         .map_err(|error| format!("{program}: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -60,15 +60,16 @@ async fn git(args: &[&str], cwd: &Path, env: Env<'_>) -> Result<String, String> 
     run("git", args, cwd, env, COMMAND_LIMIT).await
 }
 
+pub(crate) async fn is_repository(repo: &Path, env: Env<'_>) -> bool {
+    git(&["rev-parse", "--git-dir"], repo, env).await.is_ok()
+}
+
 pub(crate) async fn add_worktree(
     repo: &Path,
     path: &Path,
     branch: &str,
     env: Env<'_>,
 ) -> Result<Worktree, String> {
-    git(&["rev-parse", "--git-dir"], repo, env)
-        .await
-        .map_err(|_| format!("{} no es un repositorio Git", repo.display()))?;
     let remote_head = git(
         &[
             "symbolic-ref",

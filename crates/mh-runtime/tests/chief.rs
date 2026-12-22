@@ -85,9 +85,9 @@ async fn a_turn_cut_by_a_restart_continues_on_its_own() {
         .await;
     let world = world.restart(|_| {}).await;
     let reply = world.idle().await;
-    assert_eq!(world.prompts(), ["!wait", "Continúa."]);
+    assert_eq!(world.prompts(), ["!wait", "Continue."]);
     assert_eq!(world.state().chat.messages.len(), 2);
-    assert_eq!(reply.text, "working\n\ngot: Continúa.");
+    assert_eq!(reply.text, "working\n\ngot: Continue.");
 }
 
 #[tokio::test]
@@ -105,7 +105,7 @@ async fn a_message_queued_behind_a_turn_is_still_answered_after_a_restart() {
     let world = world.restart(|_| {}).await;
     let reply = world.idle().await;
     assert_eq!(reply.text, "got: segunda");
-    assert_eq!(world.prompts(), ["!wait", "Continúa.", "segunda"]);
+    assert_eq!(world.prompts(), ["!wait", "Continue.", "segunda"]);
 }
 
 #[tokio::test]
@@ -149,7 +149,10 @@ async fn a_provider_that_never_opens_ends_the_turn_with_the_reason() {
     };
     let world = World::with("resume,hold", quick, |_| {}).await;
     let reason = world.ask("hola").await.error.unwrap();
-    assert!(reason.contains("no abrió la sesión a tiempo"), "{reason}");
+    assert!(
+        reason.contains("did not open the session in time"),
+        "{reason}"
+    );
 }
 
 #[tokio::test]
@@ -388,10 +391,15 @@ async fn a_failed_turn_says_why_without_internal_words_and_the_next_one_works() 
     let refused = world.ask("!refuse ACP adapter overloaded").await;
     assert_eq!(
         refused.error.as_deref(),
-        Some("el proveedor devolvió un error")
+        Some("the provider returned an error")
     );
     let crashed = world.ask("!crash").await;
-    assert!(crashed.error.unwrap().contains("se detuvo"));
+    assert!(
+        crashed
+            .error
+            .unwrap()
+            .contains("stopped before it finished")
+    );
     assert_eq!(world.ask("hola").await.error, None);
 
     let missing = World::with("", options(), |state| {
@@ -399,5 +407,8 @@ async fn a_failed_turn_says_why_without_internal_words_and_the_next_one_works() 
     })
     .await;
     let reason = missing.ask("hola").await.error.unwrap();
-    assert!(reason.contains("anthropic no está instalada"), "{reason}");
+    assert!(
+        reason.contains("the CLI of Anthropic is not installed"),
+        "{reason}"
+    );
 }

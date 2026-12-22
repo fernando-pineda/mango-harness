@@ -205,7 +205,7 @@ mh approve NAME [--gate ID]
 mh changes NAME "note" [--gate ID]
 mh stop NAME | dismiss NAME
 mh journey publish ID FILE
-mh memorias '#folder' | wiki '#folder'
+mh memories '#folder' | wiki '#folder'
 ```
 
 `mh journey publish` sends a `journey.json` and its captures (`docs/journeys.md`). A refusal of the
@@ -233,6 +233,13 @@ The address comes from `client.toml` or `MANGO_HARNESS_URL` of the daemon's own 
 
 What an agent gets from the Chief, or from the agent that dispatched it, is kept as `lead` in its
 transcript and never as the owner's words.
+
+## Languages
+
+What the owner reads, such as an error in the chat or why a command was refused, is in the app's
+language. The texts live in `texts.rs` of each crate. What only an agent reads is in English: `mh`,
+the skill, the prompts, and a refusal sent to an agent. The provider's own errors are shown as they
+came.
 
 ## Data
 

@@ -4,7 +4,7 @@ use mh_core::Ctx;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::acp::ProviderError;
+use crate::error::{ProviderError, because};
 use crate::host::{Host, Options, Pass};
 use crate::rules::Permissions;
 use crate::session::{Session, Setup, Step, Wish, scratch, text_blocks};
@@ -45,8 +45,8 @@ impl OneShots {
         model: Wish<'_>,
     ) -> Result<OneShot, ProviderError> {
         let host = &self.0;
-        let cwd = scratch(&host.ctx.data_dir, "scratch")
-            .map_err(|error| ProviderError::Setup(error.to_string()))?;
+        let cwd =
+            scratch(&host.ctx.data_dir, "scratch").map_err(because(ProviderError::NotSaved))?;
         let pass = host.pass(&unique("oneshot"))?;
         let session = Session::open(Setup {
             launch: host.launch(provider, &pass, cwd, Permissions::Deny).await?,
