@@ -37,9 +37,10 @@ public enum Moment {
         }
     }
 
-    public static func remaining(until at: Int, now: Int) -> Left {
-        let minutes = max(at - now, 0) / 60_000
+    public static func remaining(until at: Int, now: Int) -> Left? {
+        let minutes = (at - now) / 60_000
         return switch minutes {
+        case ..<1: nil
         case ..<60: .minutes(minutes)
         case ..<1440: .hours(minutes / 60, minutes: minutes % 60)
         default: .days(minutes / 1440, hours: minutes % 1440 / 60)
