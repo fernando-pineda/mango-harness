@@ -44,12 +44,14 @@ impl Runtime {
     }
 
     pub fn with_options(ctx: Ctx, options: Options) -> Self {
-        Self {
+        let runtime = Self {
             host: Arc::new(Host::new(ctx, options)),
             chief: chief::Chief::default(),
             agents: agents::Agents::default(),
             providers: providers::Providers::default(),
-        }
+        };
+        runtime.replace_unknown_avatars();
+        runtime
     }
 }
 

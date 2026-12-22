@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use mh_protocol::agents::AgentAvatar;
+use mh_protocol::agents::{AGENT_SHAPES, AgentAvatar};
 
 const NAMES: &[&str] = &[
     "Tito", "Brisa", "Nori", "Milo", "Sora", "Paco", "Kira", "Beto", "Luma", "Nico", "Duna",
@@ -10,13 +10,15 @@ const NAMES: &[&str] = &[
     "Miel", "Lalo", "Zoe", "Nacho", "Ciro", "Frida", "Bruno", "Menta", "Hugo", "Paz", "Tomi",
     "Uma", "Rocco", "Cielo", "Leo",
 ];
-const SHAPES: &[&str] = &["diamante", "escudo", "bean", "squircle", "pebble"];
 const COLORS: &[&str] = &[
     "azul", "menta", "lavanda", "rosa", "coral", "durazno", "celeste", "lima", "salvia",
 ];
 
-pub(crate) fn pick(live: &HashSet<String>, roll: u32) -> String {
-    let free: Vec<_> = NAMES.iter().filter(|name| !live.contains(**name)).collect();
+pub(crate) fn pick(live: &HashSet<String>, taken: &HashSet<String>, roll: u32) -> String {
+    let free: Vec<_> = NAMES
+        .iter()
+        .filter(|name| !live.contains(**name) && !taken.contains(&name.to_lowercase()))
+        .collect();
     if let Some(name) = free.get(roll as usize % free.len().max(1)) {
         return (**name).to_owned();
     }
@@ -27,11 +29,18 @@ pub(crate) fn pick(live: &HashSet<String>, roll: u32) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-pub(crate) fn avatar(roll: u32) -> AgentAvatar {
+pub(crate) fn avatar(name: &str, taken: &HashSet<String>, roll: u32) -> AgentAvatar {
     let roll = roll as usize;
+    let own = name.to_lowercase();
+    let mut choices = AGENT_SHAPES.to_vec();
+    if choices.contains(&own.as_str()) {
+        choices.retain(|shape| *shape == own);
+    } else if choices.iter().any(|shape| !taken.contains(*shape)) {
+        choices.retain(|shape| !taken.contains(*shape));
+    }
     AgentAvatar {
-        shape: SHAPES[roll % SHAPES.len()].to_owned(),
-        color: COLORS[roll / SHAPES.len() % COLORS.len()].to_owned(),
+        shape: choices[roll % choices.len()].to_owned(),
+        color: COLORS[roll % COLORS.len()].to_owned(),
     }
 }
 
@@ -66,7 +75,7 @@ mod tests {
     fn a_live_name_is_never_reused() {
         let mut live = HashSet::new();
         for roll in 0..(NAMES.len() as u32 * 2 + 5) {
-            let name = pick(&live, roll.wrapping_mul(2_654_435_761));
+            let name = pick(&live, &HashSet::new(), roll.wrapping_mul(2_654_435_761));
             assert!(live.insert(name.clone()), "{name} was live");
         }
     }
@@ -74,7 +83,36 @@ mod tests {
     #[test]
     fn a_name_is_free_again_once_its_agent_is_gone() {
         let live: HashSet<_> = NAMES[1..].iter().map(|name| (*name).to_owned()).collect();
-        assert_eq!(pick(&live, 41), NAMES[0]);
+        assert_eq!(pick(&live, &HashSet::new(), 41), NAMES[0]);
+    }
+
+    #[test]
+    fn a_name_waits_while_another_agent_has_its_avatar() {
+        let live: HashSet<_> = NAMES[2..].iter().map(|name| (*name).to_owned()).collect();
+        let taken = HashSet::from(["tito".to_owned()]);
+        for roll in 0..20 {
+            assert_eq!(pick(&live, &taken, roll), "Brisa");
+        }
+    }
+
+    #[test]
+    fn a_name_with_its_own_avatar_uses_it_even_if_another_agent_has_it() {
+        let taken = HashSet::from(["brisa".to_owned()]);
+        for roll in 0..20 {
+            assert_eq!(avatar("Brisa", &taken, roll).shape, "brisa");
+        }
+    }
+
+    #[test]
+    fn another_name_gets_a_free_avatar_while_there_is_one() {
+        let mut taken = HashSet::new();
+        for roll in 0..AGENT_SHAPES.len() as u32 {
+            let shape = avatar("Pipo", &taken, roll.wrapping_mul(2_654_435_761)).shape;
+            assert!(AGENT_SHAPES.contains(&shape.as_str()), "{shape}");
+            assert!(taken.insert(shape), "a free avatar was left");
+        }
+        let shared = avatar("Pipo", &taken, 7).shape;
+        assert!(AGENT_SHAPES.contains(&shared.as_str()), "{shared}");
     }
 
     #[test]

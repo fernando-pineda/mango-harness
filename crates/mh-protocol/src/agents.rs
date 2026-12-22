@@ -27,6 +27,11 @@ pub enum Status {
     Failed,
 }
 
+pub const AGENT_SHAPES: [&str; 13] = [
+    "tito", "brisa", "nori", "milo", "sora", "paco", "kira", "beto", "luma", "nico", "duna",
+    "rolo", "vera",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAvatar {
     pub shape: String,
