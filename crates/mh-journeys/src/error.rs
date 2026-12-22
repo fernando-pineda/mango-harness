@@ -3,30 +3,20 @@ use std::io;
 use axum::extract::multipart::{MultipartError, MultipartRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use mh_core::DomainError;
 
 use crate::png::MAX_SIDE;
 use crate::routes::MAX_UPLOAD_MB;
-use crate::service::MAX_TEXT_CHARS;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("that journey no longer exists")]
-    NoJourney,
-    #[error("that screen is no longer in the journey")]
-    NoScreen,
-    #[error("that comment no longer exists")]
-    NoComment,
     #[error("that capture no longer exists")]
     NoCapture,
-    #[error("that agent is no longer in the workspace")]
-    NoAgent,
-    #[error("the text is empty")]
-    EmptyText,
-    #[error("the text is over {MAX_TEXT_CHARS} characters")]
-    LongText,
-    #[error("the pin is outside the screen")]
-    PinOutside,
+    #[error(
+        "only the owner, the Chief or the agent that first published this journey may replace it"
+    )]
+    NotPublisher,
+    #[error("only the owner approves a journey, publish it without that status")]
+    NotApprover,
     #[error("a journey id has only lowercase letters, digits and hyphens, up to 64")]
     BadId,
     #[error("the `journey` part with the JSON is missing")]
@@ -61,8 +51,18 @@ pub enum Error {
     Unsaved,
     #[error("the captures folder failed: {0}")]
     Disk(#[from] io::Error),
-    #[error("no randomness for a new id: {0}")]
-    NoRandomness(#[from] getrandom::Error),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NoJourney,
+    NoScreen,
+    NoComment,
+    NoAgent,
+    EmptyText,
+    LongText,
+    PinOutside,
+    NoId,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -70,15 +70,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 impl Error {
     fn status(&self) -> StatusCode {
         match self {
-            Self::NoJourney
-            | Self::NoScreen
-            | Self::NoComment
-            | Self::NoCapture
-            | Self::NoAgent => StatusCode::NOT_FOUND,
+            Self::NoCapture => StatusCode::NOT_FOUND,
+            Self::NotPublisher | Self::NotApprover => StatusCode::FORBIDDEN,
             Self::LargePart(..) | Self::LargeUpload => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Unsaved | Self::Disk(_) | Self::NoRandomness(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::Unsaved | Self::Disk(_) => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -91,12 +86,6 @@ impl From<MultipartError> for Error {
         } else {
             Self::BadUpload(error)
         }
-    }
-}
-
-impl From<Error> for DomainError {
-    fn from(error: Error) -> Self {
-        Self::Internal(error.to_string())
     }
 }
 

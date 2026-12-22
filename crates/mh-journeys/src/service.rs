@@ -1,16 +1,17 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mh_core::{BoxFuture, Ctx, Domain, DomainError, Hub, Sender, now_ms};
+use mh_i18n::Lang;
 use mh_protocol::WorkspaceState;
 use mh_protocol::journeys::{Command, Comment, Event, Journey, JourneyStatus, Reply, Screen};
 use tokio::task::spawn_blocking;
 
 use crate::captures::{self, Delivery, Shelf};
-use crate::error::{Error, Result};
+use crate::error::{Error, Refusal, Result};
 use crate::manifest::Manifest;
-use crate::routes;
+use crate::{routes, texts};
 
-pub const MAX_TEXT_CHARS: usize = 10_000;
+const MAX_TEXT_CHARS: usize = 10_000;
 const CHIEF: &str = "chief";
 
 pub struct Service {
@@ -53,10 +54,13 @@ impl Domain for Service {
     ) -> BoxFuture<'_, Result<(), DomainError>> {
         let desk = self.desk.clone();
         Box::pin(async move {
-            spawn_blocking(move || desk.run(sender, command))
-                .await
-                .expect("a journey command does not panic")?;
-            Ok(())
+            spawn_blocking(move || {
+                desk.run(sender.clone(), command)
+                    .map_err(|refusal| texts::refusal(refusal).get(desk.lang(&sender)))
+            })
+            .await
+            .expect("a journey command does not panic")
+            .map_err(|reason| DomainError::Invalid(reason.into()))
         })
     }
 
@@ -66,7 +70,14 @@ impl Domain for Service {
 }
 
 impl Desk {
-    fn run(&self, sender: Sender, command: Command) -> Result<()> {
+    fn lang(&self, sender: &Sender) -> Lang {
+        match sender {
+            Sender::Owner => self.hub.lang(),
+            Sender::Agent(_) => Lang::En,
+        }
+    }
+
+    fn run(&self, sender: Sender, command: Command) -> Result<(), Refusal> {
         match command {
             Command::AddComment {
                 journey,
@@ -78,12 +89,12 @@ impl Desk {
                 let (author, by_agent) = self.author(sender)?;
                 let body = written(&body)?;
                 if ![pin_x, pin_y].iter().all(|at| (0.0..=1.0).contains(at)) {
-                    return Err(Error::PinOutside);
+                    return Err(Refusal::PinOutside);
                 }
-                let id = format!("c-{:016x}", getrandom::u64()?);
+                let id = new_id()?;
                 self.edit(&journey, |journey| {
                     if journey.screens.iter().all(|s| s.id != screen) {
-                        return Err(Error::NoScreen);
+                        return Err(Refusal::NoScreen);
                     }
                     journey.comments.push(Comment {
                         id,
@@ -132,12 +143,12 @@ impl Desk {
         journeys.into_iter().find(|journey| journey.id == id)
     }
 
-    fn author(&self, sender: Sender) -> Result<(String, bool)> {
+    fn author(&self, sender: Sender) -> Result<(String, bool), Refusal> {
         match sender {
             Sender::Owner => Ok((String::new(), false)),
             Sender::Agent(id) => agent_name(&self.hub.snapshot(), &id)
                 .map(|name| (name, true))
-                .ok_or(Error::NoAgent),
+                .ok_or(Refusal::NoAgent),
         }
     }
 
@@ -145,25 +156,29 @@ impl Desk {
         self.hub.emit(mh_protocol::Event::Journeys(event));
     }
 
-    fn edit(&self, id: &str, change: impl FnOnce(&mut Journey) -> Result<()>) -> Result<()> {
+    fn edit(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Journey) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
         let _turn = self.turn();
-        let mut journey = self.journey(id).ok_or(Error::NoJourney)?;
+        let mut journey = self.journey(id).ok_or(Refusal::NoJourney)?;
         change(&mut journey)?;
         journey.updated_at = now_ms();
         self.emit(Event::JourneyUpserted(journey));
         Ok(())
     }
 
-    fn settle(&self, journey: &str, comment: &str, resolved: bool) -> Result<()> {
+    fn settle(&self, journey: &str, comment: &str, resolved: bool) -> Result<(), Refusal> {
         self.edit(journey, |journey| {
             find(journey, comment)?.resolved = resolved;
             Ok(())
         })
     }
 
-    fn remove(&self, id: String) -> Result<()> {
+    fn remove(&self, id: String) -> Result<(), Refusal> {
         let _turn = self.turn();
-        self.journey(&id).ok_or(Error::NoJourney)?;
+        self.journey(&id).ok_or(Refusal::NoJourney)?;
         self.emit(Event::JourneyRemoved { id: id.clone() });
         self.tidy(&id, &Vec::from_iter(&self.journey(&id)));
         Ok(())
@@ -171,10 +186,15 @@ impl Desk {
 
     pub fn publish(
         &self,
+        sender: Sender,
         id: &str,
         mut manifest: Manifest,
         delivery: Delivery,
     ) -> Result<(Journey, bool)> {
+        let status = manifest.status.unwrap_or(JourneyStatus::Published);
+        if status == JourneyStatus::Approved && sender != Sender::Owner {
+            return Err(Error::NotApprover);
+        }
         let shots = manifest.shots()?;
         if let Some(unknown) = delivery.labels().find(|label| !manifest.names(label)) {
             return Err(Error::UnknownCapture(unknown.into()));
@@ -202,17 +222,28 @@ impl Desk {
 
         let _turn = self.turn();
         let replaced = self.journey(id);
+        if replaced
+            .as_ref()
+            .is_some_and(|it| !may_replace(&sender, it))
+        {
+            return Err(Error::NotPublisher);
+        }
         let created = replaced.is_none();
         let journey = Journey {
             id: id.into(),
             platform: manifest.platform,
             title: manifest.title,
-            status: manifest.status.unwrap_or(JourneyStatus::Published),
+            status,
             updated_at: now_ms(),
             screens,
             comments: replaced
                 .as_ref()
                 .map_or_else(Vec::new, |journey| journey.comments.clone()),
+            published_by: match (&replaced, sender) {
+                (Some(journey), _) => journey.published_by.clone(),
+                (None, Sender::Agent(id)) => Some(id),
+                (None, Sender::Owner) => None,
+            },
         };
         let placed = self.shelf.place(id, &delivery);
         if placed.is_ok() {
@@ -234,6 +265,13 @@ impl Desk {
     }
 }
 
+fn may_replace(sender: &Sender, journey: &Journey) -> bool {
+    match sender {
+        Sender::Owner => true,
+        Sender::Agent(id) => id == CHIEF || journey.published_by.as_ref() == Some(id),
+    }
+}
+
 fn agent_name(state: &WorkspaceState, id: &str) -> Option<String> {
     if id == CHIEF {
         return Some(state.settings.chief.name.clone());
@@ -244,20 +282,28 @@ fn agent_name(state: &WorkspaceState, id: &str) -> Option<String> {
         .map(|agent| agent.name.clone())
 }
 
-fn written(text: &str) -> Result<String> {
+fn new_id() -> Result<String, Refusal> {
+    let number = getrandom::u64().map_err(|error| {
+        tracing::error!(%error, "no randomness for a comment id");
+        Refusal::NoId
+    })?;
+    Ok(format!("c-{number:016x}"))
+}
+
+fn written(text: &str) -> Result<String, Refusal> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(Error::EmptyText);
+        return Err(Refusal::EmptyText);
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(Error::LongText);
+        return Err(Refusal::LongText);
     }
     Ok(text.into())
 }
 
-fn find<'a>(journey: &'a mut Journey, comment: &str) -> Result<&'a mut Comment> {
+fn find<'a>(journey: &'a mut Journey, comment: &str) -> Result<&'a mut Comment, Refusal> {
     let mut comments = journey.comments.iter_mut();
-    comments.find(|c| c.id == comment).ok_or(Error::NoComment)
+    comments.find(|c| c.id == comment).ok_or(Refusal::NoComment)
 }
 
 #[cfg(test)]
@@ -313,12 +359,12 @@ mod tests {
             delivery
                 .add("/tmp/all.png".into(), &png(8, 8, &[pixels]))
                 .unwrap();
-            self.service.desk.publish("kinal", manifest, delivery)
+            let desk = &self.service.desk;
+            desk.publish(Sender::Owner, "kinal", manifest, delivery)
         }
 
-        fn run(&self, sender: Sender, command: Command) -> Result<(), String> {
-            let ran = self.service.desk.run(sender, command);
-            ran.map_err(|error| DomainError::from(error).to_string())
+        fn run(&self, sender: Sender, command: Command) -> Result<(), Refusal> {
+            self.service.desk.run(sender, command)
         }
 
         fn journey(&self) -> Journey {
@@ -399,10 +445,7 @@ mod tests {
             .collect();
         assert_eq!(signed, [("", false), ("Mango", true), ("Tito", true)]);
         assert_eq!(comments[0].replies[0].body, "De acuerdo");
-        assert_eq!(
-            room.run(agent("nadie"), reply(&id)),
-            Err(Error::NoAgent.to_string())
-        );
+        assert_eq!(room.run(agent("nadie"), reply(&id)), Err(Refusal::NoAgent));
     }
 
     fn comment_on_chat(body: &str) -> Command {
@@ -437,17 +480,32 @@ mod tests {
         };
         let long = "a".repeat(MAX_TEXT_CHARS + 1);
         for (command, reason) in [
-            (gone, Error::NoJourney),
-            (reply("c-0"), Error::NoComment),
-            (comment("pago", 0.5, "Hola"), Error::NoScreen),
-            (comment_on_chat(" \n"), Error::EmptyText),
-            (comment_on_chat(&long), Error::LongText),
-            (comment("chat", 1.1, "Hola"), Error::PinOutside),
-            (comment("chat", f32::NAN, "Hola"), Error::PinOutside),
+            (gone, Refusal::NoJourney),
+            (reply("c-0"), Refusal::NoComment),
+            (comment("pago", 0.5, "Hola"), Refusal::NoScreen),
+            (comment_on_chat(" \n"), Refusal::EmptyText),
+            (comment_on_chat(&long), Refusal::LongText),
+            (comment("chat", 1.1, "Hola"), Refusal::PinOutside),
+            (comment("chat", f32::NAN, "Hola"), Refusal::PinOutside),
         ] {
-            assert_eq!(room.run(Sender::Owner, command), Err(reason.to_string()));
+            assert_eq!(room.run(Sender::Owner, command), Err(reason));
         }
         assert_eq!(room.journey(), before);
+    }
+
+    #[tokio::test]
+    async fn the_owner_reads_refusals_in_the_language_of_the_app_and_agents_in_english() {
+        let room = Room::published();
+        let mut general = room.store.snapshot().settings.general;
+        general.language = Lang::Es.code().into();
+        let general = settings::Event::General(general);
+        room.store.emit(mh_protocol::Event::Settings(general));
+        let refusal = async |sender| {
+            let refused = room.service.handle_from(sender, reply("c-0")).await;
+            refused.unwrap_err().to_string()
+        };
+        assert_eq!(refusal(Sender::Owner).await, "ese comentario ya no existe");
+        assert_eq!(refusal(agent(CHIEF)).await, "that comment no longer exists");
     }
 
     #[test]

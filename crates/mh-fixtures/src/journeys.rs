@@ -47,6 +47,7 @@ pub fn demo() -> State {
                     .map(|(id, title)| screen(id, title, "matte"))
                     .collect(),
                 comments: Vec::new(),
+                published_by: None,
             },
             Journey {
                 id: "kinal-onboarding".into(),
@@ -75,6 +76,7 @@ pub fn demo() -> State {
                         "El paso de empresa sobra para el lunes; probemos solo correo o Google.",
                     )
                 }],
+                published_by: None,
             },
             Journey {
                 id: "medstone-checkout".into(),
@@ -90,6 +92,7 @@ pub fn demo() -> State {
                     screen("listo", "Listo", "checkout-done"),
                 ],
                 comments: Vec::new(),
+                published_by: None,
             },
             Journey {
                 id: "shield-rls".into(),
@@ -118,6 +121,7 @@ pub fn demo() -> State {
                         "Añadir prueba de aislamiento entre organizaciones.",
                     ),
                 ],
+                published_by: None,
             },
         ],
     }

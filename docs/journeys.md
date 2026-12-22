@@ -17,9 +17,10 @@ A journey is a set of screen captures the owner reviews, with comments pinned on
 No command names its author. The daemon takes it from `mh_core::Sender`. For `Agent(id)` it stores the
 agent's name in `author` and sets `by_agent`; the id `chief` takes the Chief's name from Settings. For
 `Owner` both stay empty, and each client shows its own word. An agent that is no longer in the
-workspace cannot write.
+workspace cannot comment or reply.
 
-A text has 1 to 10,000 characters.
+A text has 1 to 10,000 characters. A refused command answers in the app's language when the owner sent
+it, and in English when an agent did.
 
 Every change sends `JourneyUpserted` with the whole journey and sets its `updated_at`.
 
@@ -28,6 +29,11 @@ Every change sends `JourneyUpserted` with the whole journey and sets its `update
 `PUT /v1/journeys/{id}` creates or replaces a journey. It needs `Authorization: Bearer <token>`, like every
 `/v1` path. The id has lowercase letters, digits and hyphens, starts with a letter or a digit, and has
 up to 64 characters. Publishing again with the same id makes a new version of that journey.
+
+The journey keeps who published it first in `published_by`. Only the owner, the Chief and that agent may
+replace it. It is empty for the owner and for journeys older than this field, so those only the owner
+and the Chief replace. `approved` is a decision of the owner, so an agent, the Chief included, must
+leave that status out. A new version is not approved until the owner says so again.
 
 The body is `multipart/form-data` with these parts, in any order:
 
@@ -67,7 +73,7 @@ A client such as `mh` does this:
 2. Open each one as a file. The daemon does not care how a relative path is resolved.
 3. Send the JSON unchanged and one part per file, named with the text from step 1. Send all of them
    also for a new version. Equal files are stored once.
-4. On `200` or `201` the body is the stored `mh_protocol::journeys::Journey`. On `400`, `413` and `500` the
+4. On `200` or `201` the body is the stored `mh_protocol::journeys::Journey`. On `400`, `403`, `413` and `500` the
    body is one line in English that says what is wrong, with the name of the capture or the screen.
 
 The same in a shell, from the folder of `journey.json`:
@@ -84,6 +90,7 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" "${args[@]}" "$URL/v1/journeys/kin
 | `201`, `200` | Created or replaced. The body is the stored journey |
 | `400` | The id, the JSON or a part is wrong: a capture not sent, not named in the JSON or repeated, or a file that is not a whole PNG |
 | `401` | No valid token. The body is empty |
+| `403` | An agent tried to replace a journey it did not publish, or to publish it as `approved` |
 | `413` | A capture, the JSON or the request is too big |
 | `500` | The daemon could not write to its disk |
 
