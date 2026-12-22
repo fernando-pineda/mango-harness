@@ -33,7 +33,7 @@ struct AgentRow: View {
                         .frame(minHeight: 20)
                     StatusLine(agent: agent, size: 13).frame(minHeight: 19)
                 }
-                if agent.browserActive, client.workspace.browser.session(of: agent.id) != nil {
+                if agent.hasLiveBrowser(in: client.workspace.browser) {
                     LiveThumbnail(agent: agent)
                 }
             }
