@@ -10,6 +10,7 @@ use mh_protocol::chat::Command;
 use rune::{AudioInputConfig, AudioInputError, AudioInputStream, El, Tx, el, row, text};
 
 use super::composer::{self, COMPOSER};
+use super::texts;
 use super::time::elapsed;
 use crate::app::AppState;
 use crate::theme::Tokens;
@@ -175,14 +176,10 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                 recording.source = Source::Live(stream);
                 None
             }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => Some("No se pudo abrir el micrófono"),
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => Some(texts::NO_MICROPHONE),
         },
-        Source::Live(stream) if !stream.is_running() => {
-            Some("Se desconectó el micrófono. Puedes enviar lo grabado.")
-        }
-        Source::Live(_) if recording.seconds() >= MAX_SECS => {
-            Some("La nota llegó a 5 minutos. Ya puedes enviarla.")
-        }
+        Source::Live(stream) if !stream.is_running() => Some(texts::MICROPHONE_LOST),
+        Source::Live(_) if recording.seconds() >= MAX_SECS => Some(texts::RECORDING_FULL),
         Source::Live(_) => None,
     };
     let Some(notice) = notice else {
@@ -194,7 +191,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         s.shell.recording = None;
         tx.focus_when_shown(COMPOSER, false);
     }
-    s.notify(notice, tx);
+    s.notify(notice.get(s.lang()), tx);
     true
 }
 
@@ -214,7 +211,7 @@ fn send(s: &mut AppState, tx: &mut Tx) {
     };
     let (samples, duration_ms) = recording.finish();
     if samples.is_empty() {
-        s.notify("No se grabó audio", tx);
+        s.notify(texts::NO_AUDIO.get(s.lang()), tx);
     } else {
         let reply_to = composer::take_reply(s);
         s.client.send(Workspace::Chat(Command::SendAudio {
@@ -231,9 +228,10 @@ fn send(s: &mut AppState, tx: &mut Tx) {
 pub fn strip(t: &Tokens, recording: &Recording) -> El {
     let levels = recording.levels();
     let title = match recording.source {
-        Source::Stopped => "Nota de voz",
-        _ => "Grabando audio",
-    };
+        Source::Stopped => texts::VOICE,
+        _ => texts::RECORDING,
+    }
+    .get(t.lang);
     let mut wave = row()
         .max_w(448.0)
         .grow(1.0)
@@ -287,7 +285,7 @@ pub fn footer(t: &Tokens) -> El {
         .center_y()
         .justify_between()
         .child(
-            text("Se enviará como audio")
+            text(texts::SENT_AS_AUDIO.get(t.lang))
                 .font(sans(11.0, 400.0, 16.0, 0.006))
                 .color(t.muted),
         )
@@ -295,14 +293,14 @@ pub fn footer(t: &Tokens) -> El {
             row()
                 .gap(6.0)
                 .child(
-                    Button::new("rec-cancel", "Cancelar")
+                    Button::new("rec-cancel", texts::CANCEL.get(t.lang))
                         .kind(ButtonKind::Secondary)
                         .size(ButtonSize::Small)
                         .build(t)
                         .on_press(cancel),
                 )
                 .child(
-                    Button::new("rec-send", "Enviar audio")
+                    Button::new("rec-send", texts::SEND_AUDIO.get(t.lang))
                         .size(ButtonSize::Small)
                         .leading_icon(&icons::SEND)
                         .build(t)

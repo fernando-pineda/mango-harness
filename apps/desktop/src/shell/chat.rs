@@ -1,3 +1,4 @@
+use mh_i18n::{Lang, Text};
 use mh_protocol::agents::{Agent, AgentAvatar};
 use mh_protocol::chat::{Audio, Command, Message, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
@@ -7,7 +8,7 @@ use rune::{
 };
 
 use super::composer::{self, COMPOSER};
-use super::time;
+use super::{texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
@@ -63,7 +64,7 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
     let mut column = col()
         .key("chat-messages")
         .role("list")
-        .label("Conversación")
+        .label(texts::CONVERSATION.get(t.lang))
         .focus_group()
         .w_full()
         .max_w(COLUMN_W)
@@ -75,7 +76,7 @@ pub fn stream(s: &AppState, now: UnixMs) -> El {
         let day = time::day(message.at, local);
         if last_day.replace(day) != Some(day) {
             column = column.child(
-                text(time::date_marker(local, today - day))
+                text(time::date_marker(t.lang, local, today - day))
                     .font(sans(11.0, 400.0, 16.0, 0.02))
                     .color(t.muted)
                     .self_center()
@@ -141,14 +142,14 @@ fn list_item(t: &Tokens, key: String, label: String) -> El {
 }
 
 fn waiting_bubble(s: &AppState, t: &Tokens, index: usize, message: &Message) -> El {
-    let label = format!("Mensaje de ti, en espera: {}", plain_text(message));
+    let label = texts::waiting_message(t.lang, &plain_text(t.lang, message));
     let mut item = list_item(t, format!("waiting-{index}"), label)
         .items_end()
         .mb(14.0)
         .child(owner_bubble(t, message).opacity(WAITING_OPACITY));
     if !s.client.online() {
         item = item.child(
-            text("En espera")
+            text(texts::WAITING.get(t.lang))
                 .font(sans(11.0, 400.0, 16.0, 0.006))
                 .color(t.muted)
                 .mt(4.0)
@@ -160,13 +161,16 @@ fn waiting_bubble(s: &AppState, t: &Tokens, index: usize, message: &Message) -> 
 
 fn bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
     let (id, focused) = (message.id.clone(), message.id.clone());
-    let author = match message.role {
-        Role::Owner => "ti",
-        Role::Chief => s.client.state().settings.chief.name.as_str(),
+    let content = plain_text(t.lang, message);
+    let label = match message.role {
+        Role::Owner => texts::your_message(t.lang, &content),
+        Role::Chief => {
+            let chief = &s.client.state().settings.chief.name;
+            texts::message_from(t.lang, chief, &content)
+        }
     };
     let shown = s.shell.active_message.as_ref() == Some(&message.id)
         || s.shell.pinned_actions.contains(&message.id);
-    let label = format!("Mensaje de {author}: {}", plain_text(message));
     let mut item = list_item(t, format!("msg-{id}"), label)
         .on_focus_within_change(move |s: &mut AppState, inside, _| {
             s.shell.touch_message(&focused, inside);
@@ -253,7 +257,7 @@ fn owner_bubble(t: &Tokens, message: &Message) -> El {
     bubble
         .key("voice")
         .role("img")
-        .label("Nota de voz")
+        .label(texts::VOICE.get(t.lang))
         .center_y()
         .gap(8.0)
         .child(icon(&icons::MIC, 14.0).color(t.text))
@@ -282,38 +286,38 @@ fn chief_head(s: &AppState, t: &Tokens) -> El {
         )
 }
 
-fn plain_text(message: &Message) -> String {
+fn plain_text(lang: Lang, message: &Message) -> String {
     match &message.audio {
         Some(audio) => audio
             .transcript
             .clone()
-            .unwrap_or_else(|| "Nota de voz".into()),
+            .unwrap_or_else(|| texts::VOICE.get(lang).into()),
         None => message.text.clone(),
     }
 }
 
 fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
     let id = &message.id;
-    let content = plain_text(message);
+    let content = plain_text(t.lang, message);
     let copied = content.clone();
     let mut group = row()
         .key("actions")
         .role("group")
-        .label("Acciones del mensaje")
+        .label(texts::MESSAGE_ACTIONS.get(t.lang))
         .mt(2.0)
         .h(24.0)
         .px(6.0)
         .center_y()
         .gap(12.0)
-        .child(action(t, id, "copy", "Copiar", &icons::COPY).on_press(
+        .child(action(t, id, "copy", texts::COPY, &icons::COPY).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
                 tx.copy(copied.clone());
-                s.notify("Copiado", tx);
+                s.notify(texts::COPIED.get(s.lang()), tx);
             },
         ));
     if message.role == Role::Owner && message.audio.is_none() {
         let editing = message.clone();
-        group = group.child(action(t, id, "edit", "Editar", &icons::EDIT).on_press(
+        group = group.child(action(t, id, "edit", texts::EDIT, &icons::EDIT).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
                 if !has_unsaved_edit(s) {
                     s.shell.editing = Some(Editing::new(editing.id.clone(), editing.text.clone()));
@@ -323,16 +327,18 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
         ));
     }
     let replied = id.clone();
-    group = group.child(action(t, id, "reply", "Responder", &icons::REPLY).on_press(
-        move |s: &mut AppState, tx: &mut Tx| {
-            s.shell.reply_to = Some(replied.clone());
-            tx.focus(COMPOSER, false);
-        },
-    ));
+    group = group.child(
+        action(t, id, "reply", texts::REPLY, &icons::REPLY).on_press(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.shell.reply_to = Some(replied.clone());
+                tx.focus(COMPOSER, false);
+            },
+        ),
+    );
     if message.role == Role::Chief {
         let regenerated = id.clone();
         group = group.child(
-            action(t, id, "regen", "Regenerar", &icons::REGENERATE).on_press(
+            action(t, id, "regen", texts::REGENERATE, &icons::REGENERATE).on_press(
                 move |s: &mut AppState| {
                     s.client.send(Workspace::Chat(Command::Regenerate {
                         id: regenerated.clone(),
@@ -346,7 +352,7 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
     let mut trigger = ui::icon_button(
         t,
         more_key.clone(),
-        "Más acciones",
+        texts::MORE.get(t.lang),
         &icons::MORE,
         16.0,
         24.0,
@@ -369,31 +375,32 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
 
 fn more_menu(t: &Tokens, trigger: &str, content: String) -> El {
     let quote = content.clone();
-    let item = |key: &str, label: &str| {
+    let item = |key: &str, label: Text| {
+        let label = label.get(t.lang);
         ui::menu_item(t, key, label, false).h(28.0).child(
-            text(label.to_string())
+            text(label)
                 .font(sans(11.5, 400.0, 16.0, 0.0))
                 .color(t.text_2)
                 .group_color(t.text)
                 .a11y_hidden(),
         )
     };
-    let menu = ui::popover_surface(t, "msg-more", "Más acciones", 10.0)
+    let menu = ui::popover_surface(t, "msg-more", texts::MORE.get(t.lang), 10.0)
         .role("menu")
         .focus_group()
         .padding(5.0)
         .gap(1.0)
         .child(
-            item("msg-more-quote", "Copiar como cita")
+            item("msg-more-quote", texts::COPY_QUOTE)
                 .role("menuitem")
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     tx.copy(quoted(&quote));
                     s.shell.close_more();
-                    s.notify("Copiado", tx);
+                    s.notify(texts::COPIED.get(s.lang()), tx);
                 }),
         )
         .child(
-            item("msg-more-reuse", "Usar en el composer")
+            item("msg-more-reuse", texts::REUSE)
                 .role("menuitem")
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.shell.close_more();
@@ -417,8 +424,8 @@ fn quoted(content: &str) -> String {
         .join("\n")
 }
 
-fn action(t: &Tokens, id: &str, name: &str, label: &str, glyph: &'static Icon) -> El {
-    LinkButton::new(format!("msg-{id}-{name}"), label)
+fn action(t: &Tokens, id: &str, name: &str, label: Text, glyph: &'static Icon) -> El {
+    LinkButton::new(format!("msg-{id}-{name}"), label.get(t.lang))
         .kind(LinkKind::Secondary)
         .size(ButtonSize::Xs)
         .leading_icon(glyph)
@@ -432,7 +439,7 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
         .gap(4.0)
         .child(icon(&icons::ROUTED, 14.0).color(t.muted.alpha(0.85)))
         .child(
-            text("Enrutado")
+            text(texts::ROUTED.get(t.lang))
                 .font(sans(11.0, 400.0, 24.0, 0.006))
                 .color(t.muted),
         );
@@ -449,7 +456,7 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
             row()
                 .key(format!("route-{}-{}", message.id, agent.id))
                 .role("button")
-                .label(format!("Abrir {}, {}", agent.name, agent.folder))
+                .label(texts::open_agent(t.lang, &agent.name, &agent.folder))
                 .h(24.0)
                 .pl(6.0)
                 .pr(9.0)
@@ -506,7 +513,7 @@ fn editor(t: &Tokens, editing: &Editing) -> El {
             text_input(&editing.draft, sans(13.5, 400.0, 21.06, 0.001))
                 .key("msg-edit-input")
                 .wrap_anywhere()
-                .label("Editar mensaje")
+                .label(texts::EDIT_MESSAGE.get(t.lang))
                 .color(t.text)
                 .caret_color(t.blue)
                 .selection_color(t.blue.alpha(0.28))
@@ -529,14 +536,14 @@ fn editor(t: &Tokens, editing: &Editing) -> El {
                 .justify_end()
                 .gap(4.0)
                 .child(
-                    Button::new("msg-edit-cancel", "Cancelar")
+                    Button::new("msg-edit-cancel", texts::CANCEL.get(t.lang))
                         .kind(ButtonKind::Secondary)
                         .size(ButtonSize::Xs)
                         .build(t)
                         .on_press(|s: &mut AppState| s.shell.editing = None),
                 )
                 .child(
-                    Button::new("msg-edit-save", "Guardar")
+                    Button::new("msg-edit-save", texts::SAVE.get(t.lang))
                         .size(ButtonSize::Xs)
                         .build(t)
                         .on_press(save_edit),
@@ -592,12 +599,12 @@ fn welcome(t: &Tokens) -> El {
         .pb(34.0)
         .child(el().mb(20.0).child(avatar::agent(&art, 58.0)))
         .child(
-            text("¿Qué construimos hoy?")
+            text(texts::WELCOME.get(t.lang))
                 .font(sans(26.0, 600.0, 31.2, -0.025))
                 .color(t.text),
         )
         .child(
-            text("Habla con Mango Harness o asigna una tarea a cualquiera de tus proyectos. El equipo aparece a la derecha sin interrumpir la conversación.")
+            text(texts::WELCOME_ABOUT.get(t.lang))
                 .font(sans(13.5, 400.0, 22.275, 0.0))
                 .color(t.muted)
                 .mt(10.0)
@@ -618,7 +625,7 @@ fn welcome(t: &Tokens) -> El {
                     ),
                 )
                 .child(
-                    text("asigna directo a una carpeta")
+                    text(texts::ASSIGNS.get(t.lang))
                         .font(sans(11.5, 400.0, 16.7, 0.0))
                         .color(t.muted),
                 ),

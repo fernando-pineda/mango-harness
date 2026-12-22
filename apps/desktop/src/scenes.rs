@@ -15,12 +15,12 @@ macro_rules! scenes {
 }
 
 fn show(s: &mut AppState, theme: Theme, apply: fn(&mut AppState)) {
-    let language = s.lang().code();
-    *s = AppState::demo();
+    let lang = s.lang();
+    *s = AppState::demo_in(lang);
     apply(s);
     s.edit_offline(|state| {
         state.settings.general.theme = theme;
-        state.settings.general.language = language.into();
+        state.settings.general.language = lang.code().into();
     });
 }
 
@@ -67,5 +67,14 @@ mod tests {
             apply(&mut state);
             assert_eq!(state.lang(), Lang::Es, "{name}");
         }
+    }
+
+    #[test]
+    fn a_scene_shows_the_conversation_in_its_language() {
+        let (_, main_chat) = SCENES[0];
+        let mut state = AppState::demo_in(Lang::Es);
+        main_chat(&mut state);
+        let spanish = mh_fixtures::demo_in(Lang::Es);
+        assert_eq!(state.client.state().chat, spanish.chat);
     }
 }

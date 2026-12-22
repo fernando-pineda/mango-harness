@@ -11,6 +11,7 @@ mod shell;
 mod theme;
 mod ui;
 
+use mh_i18n::Lang;
 use rune::{App, AppSpec, Titlebar};
 
 const WINDOW: (f32, f32) = (1440.0, 900.0);
@@ -50,14 +51,13 @@ fn app_with(state: app::AppState) -> App<app::AppState> {
 }
 
 fn demo() -> app::AppState {
-    let mut state = app::AppState::demo();
-    let mut args = rune::extra_args().iter();
-    if args.any(|arg| arg == "--lang")
-        && let Some(lang) = args.next()
-    {
-        state.edit_offline(|state| state.settings.general.language.clone_from(lang));
-    }
-    state
+    app::AppState::demo_in(language(rune::extra_args()))
+}
+
+fn language(args: &[String]) -> Lang {
+    let mut args = args.iter().skip_while(|arg| *arg != "--lang");
+    let code = args.nth(1).map_or("", String::as_str);
+    Lang::from_code(code)
 }
 
 fn main() {
@@ -74,4 +74,19 @@ fn main() {
                 .own_frame(true),
         )
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_is_in_english_unless_another_language_is_asked() {
+        let chosen =
+            |args: &[&str]| language(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        assert_eq!(chosen(&["--demo", "--lang", "es"]), Lang::Es);
+        for args in [&["--demo"][..], &["--lang"], &["--lang", "fr"], &["es"]] {
+            assert_eq!(chosen(args), Lang::En, "{args:?}");
+        }
+    }
 }

@@ -7,7 +7,7 @@ use mh_protocol::MessageId;
 use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
 
-use super::{ShellState, composer};
+use super::{ShellState, composer, texts};
 use crate::app::AppState;
 
 const WRITE_EVERY: f64 = 1.0;
@@ -37,7 +37,10 @@ pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
             s.shell.reply_to = s.shell.reply_to.take().or(draft.reply_to.clone());
             s.shell.draft.saved = draft;
         }
-        Err(error) => s.notify(format!("No se pudo leer el borrador: {error}"), tx),
+        Err(error) => {
+            let notice = texts::unreadable_draft(s.lang(), &error.to_string());
+            s.notify(notice, tx);
+        }
     }
     s.shell.draft.path = Some(path);
 }
@@ -82,7 +85,8 @@ pub fn keep(s: &mut AppState, tx: &mut Tx) {
     match kept {
         Ok(()) => file.saved = draft,
         Err(error) if !was_failing => {
-            s.notify(format!("No se pudo guardar el borrador: {error}"), tx);
+            let notice = texts::unsaved_draft(s.lang(), &error.to_string());
+            s.notify(notice, tx);
         }
         Err(_) => {}
     }
@@ -220,7 +224,7 @@ mod tests {
         fs::write(dir.path().join("draft.json"), "{\"text").unwrap();
         let mut rt = drafting(dir.path());
         let toast = rt.state.toast.take().unwrap().text;
-        assert!(toast.starts_with("No se pudo leer el borrador"), "{toast}");
+        assert!(toast.starts_with("The draft could not be read"), "{toast}");
         type_in(&mut rt, "hola");
         assert_eq!(on_disk(dir.path()), "hola");
     }
@@ -232,7 +236,7 @@ mod tests {
         let mut rt = drafting(&folder);
         type_in(&mut rt, "uno");
         let toast = rt.state.toast.take().unwrap().text;
-        assert!(toast.starts_with("No se pudo guardar"), "{toast}");
+        assert!(toast.starts_with("The draft could not be saved"), "{toast}");
         wait_for_wake(&mut rt);
         assert!(rt.state.toast.is_none());
 

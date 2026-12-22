@@ -474,7 +474,10 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
     };
     rt.update(|s, tx| app::report_failure(s, failure, tx));
     rt.frame(STEP.into());
-    assert!(shows(&rt, "No se pudo completar: Linear no responde"));
+    assert!(shows(
+        &rt,
+        "The action could not be completed: Linear no responde"
+    ));
     assert!(!shows(&rt, "Connecting"));
     assert!(rt.find_by_role("button", "Connect Linear").is_ok());
 }

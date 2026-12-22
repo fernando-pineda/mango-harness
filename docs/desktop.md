@@ -8,14 +8,17 @@ Native Rune client (`apps/desktop`, binary `mango-harness`). No webview.
 cargo run -p mango-harness-desktop            # connects to the daemon, see docs/daemon.md
 cargo run -p mango-harness-desktop -- --demo  # prototype data, no daemon
 cargo run -p mango-harness-desktop -- --list-scenes
-cargo run -p mango-harness-desktop -- --snap main-chat.png --scene main-chat --settle
-cargo run -p mango-harness-desktop -- --snap main-chat-light.png --scene main-chat-light --settle
+cargo run -p mango-harness-desktop -- --demo --snap main-chat.png --scene main-chat --settle
+cargo run -p mango-harness-desktop -- --demo --lang es --snap chat-es.png --scene main-chat-light --settle
 ```
 
 Every scene in `src/scenes.rs` exists twice: `<name>` renders dark and `<name>-light` renders light.
-Both start from `mh_fixtures::demo()` with the clock fixed at `mh_fixtures::NOW_MS` (UTC), so a
+Both start from `mh_fixtures::demo_in(lang)` with the clock fixed at `mh_fixtures::NOW_MS` (UTC), so a
 snapshot is the same on every machine: the text fonts are bundled, and only emoji come from the
 system. Snapshots are 1440x900 at 2x.
+
+Scenes are in English. `--lang es` shows them in Spanish, as in the prototype, and needs `--demo`.
+Texts and their translation: `docs/i18n.md`.
 
 ## Structure
 
@@ -34,7 +37,7 @@ itself with `pin` relative to the window.
 ## State helpers
 
 - `s.tokens()` and `s.dark()` follow `settings.general.theme`; `System` follows the OS.
-- `s.notify("Copiado", tx)` shows a toast for 2.4 s. A command the daemon rejects shows one too.
+- `s.notify(texts::COPIED.get(s.lang()), tx)` shows a toast for 2.4 s. A command the daemon rejects shows one too.
 - `s.ready` is false until a live client has the first snapshot. Do not draw an empty state before it.
 - `s.now_ms(cx)` is the time to use for ages and countdowns, and `s.local_time(ms)` its local date.
   Scenes freeze both at `mh_fixtures::NOW_MS` in UTC. With a live client the view rebuilds every
@@ -44,7 +47,7 @@ itself with `pin` relative to the window.
   sent. A silent update replaces the program without a quit, so up to one second of typing can be lost.
   While the client configuration cannot be read there is no data folder, and nothing is saved.
 - `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,
-  with "En espera" while there is no connection.
+  with "Waiting" while there is no connection.
 - `s.images` is the shared `rune::ImageCache`. Its images repaint the window when they finish loading.
 
 ## Primitives (`crate::ui`)
@@ -90,9 +93,9 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Screen element | BoardUI component | Rune function | State |
 |---|---|---|---|
 | Dialog and form buttons, Open PR, Take control | Button | `Button` | ported |
-| Copiar, Editar, Responder, Regenerar, Gestionar | Link Button | `LinkButton` | ported |
+| Copy, Edit, Reply, Regenerate, Manage | Link Button | `LinkButton` | ported |
 | Close of the learning popover and of the reply | Close Button | `close_button` | ported |
-| Topbar and "Más acciones" icons | Action button of Agent Chat | `icon_button` | ported, except its disabled look |
+| Topbar and "More actions" icons | Action button of Agent Chat | `icon_button` | ported, except its disabled look |
 | Composer box and its add, voice and send buttons | Composer Panel | | pending |
 | Text fields, edit box, project search | Input, Textarea, Search Field | `text_field`, `text_area`, `search_field` | pending |
 | `#` project picker | Token Input | | pending |

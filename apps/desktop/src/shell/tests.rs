@@ -138,6 +138,18 @@ fn enter_sends_and_clears_the_composer() {
 }
 
 #[test]
+fn the_shell_follows_the_language_at_once() {
+    let mut rt = demo(|_| {});
+    assert!(rt.find_by_role("button", "Send message").is_ok());
+    rt.update(|s, _| s.edit_offline(|w| w.settings.general.language = "es".into()));
+    rt.frame(FRAME);
+    assert!(rt.find_by_role("button", "Enviar mensaje").is_ok());
+    hover(&mut rt, "msg-m1");
+    rt.click("msg-m1-copy");
+    assert_eq!(rt.state.toast.as_ref().map(|t| &*t.text), Some("Copiado"));
+}
+
+#[test]
 fn hovering_a_message_shows_only_its_actions() {
     let mut rt = demo(|_| {});
     assert!(!shown(&rt, "msg-m1-copy"));
@@ -302,7 +314,7 @@ fn reusing_a_message_keeps_the_draft() {
     rt.click("msg-m5-more");
     rt.click("msg-more-reuse");
     let text = &rt.state.shell.composer.text;
-    assert!(text.starts_with("borrador\nBien. Ahora"), "{text}");
+    assert!(text.starts_with("borrador\nGood. Now"), "{text}");
 }
 
 #[test]
@@ -344,7 +356,7 @@ fn clicking_the_composer_closes_the_learning_popover_and_types_there() {
 #[test]
 fn the_learning_title_has_no_count_without_reviews() {
     let rt = demo(|s| s.shell.learning_open = true);
-    let title = "Aprendiendo en segundo plano · gemini-3-flash · abrir memorias y wiki";
+    let title = "Learning in the background · gemini-3-flash · open memories and wiki";
     assert!(rt.find_by_role("button", title).is_ok());
 }
 
@@ -382,7 +394,7 @@ fn starting_never_shows_the_empty_state() {
     assert!(rt.state.startup_notice.is_none());
     rt.frame(1.0);
     assert!(
-        rt.find_by_role("status", "Conectando con el daemon...")
+        rt.find_by_role("status", "Connecting to the daemon...")
             .is_ok()
     );
 }
@@ -398,7 +410,7 @@ fn a_restart_keeps_the_waiting_messages_and_the_draft() {
     drop(rt);
 
     let mut rt = without_daemon(dir.path());
-    let waiting = "Mensaje de ti, en espera: primero";
+    let waiting = "Message from you, waiting: primero";
     assert!(rt.find_by_role("listitem", waiting).is_ok());
     assert!(!shown(&rt, "waiting-1") && !shown(&rt, "chat-starting"));
     assert_eq!(rt.state.shell.composer.text, "#kinal-web segundo");
@@ -426,7 +438,7 @@ fn a_waiting_voice_note_is_shown_as_one() {
         }));
     });
     rt.frame(FRAME);
-    let waiting = "Mensaje de ti, en espera: Nota de voz";
+    let waiting = "Message from you, waiting: Voice message";
     assert!(rt.find_by_role("listitem", waiting).is_ok() && shown(&rt, "voice"));
 }
 
@@ -560,7 +572,7 @@ fn an_empty_recording_sends_nothing() {
     rt.click("rec-send");
     assert_eq!(
         rt.state.toast.as_ref().map(|t| t.text.as_str()),
-        Some("No se grabó audio")
+        Some("Nothing was recorded")
     );
     record(&mut rt).disconnect("unplugged");
     rt.frame(FRAME);
