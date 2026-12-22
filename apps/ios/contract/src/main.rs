@@ -344,6 +344,8 @@ fn connector_events() -> Vec<Event> {
                     blocked: true,
                 },
             ],
+            credentials: Vec::new(),
+            missing: Vec::new(),
             authorization_url: (!connected).then(|| s("https://slack.com/oauth/v2/authorize")),
         })
     };
@@ -608,6 +610,7 @@ fn commands() -> Vec<Command> {
         [
             connectors::Command::Connect {
                 server: s("linear"),
+                credentials: Default::default(),
             },
             connectors::Command::CompleteAuthorization {
                 callback_url: s("http://127.0.0.1:4870/callback?code=abc"),
@@ -618,6 +621,7 @@ fn commands() -> Vec<Command> {
             connectors::Command::AddServer {
                 name: None,
                 target: s("https://mcp.example.test"),
+                credentials: Default::default(),
             },
             connectors::Command::SetExposed {
                 server: s("slack"),

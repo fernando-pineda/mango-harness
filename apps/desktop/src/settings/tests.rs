@@ -415,6 +415,7 @@ fn adding_a_server_needs_a_target() {
         [Command::Connectors(connectors::Command::AddServer {
             name: None,
             target: "https://mcp.example.com/mcp".into(),
+            credentials: Default::default(),
         })]
     );
     assert!(shows(&rt, "11 servers"));
@@ -467,6 +468,7 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
     let failure = Failure {
         command: Command::Connectors(connectors::Command::Connect {
             server: "linear".into(),
+            credentials: Default::default(),
         }),
         error: "Linear no responde".into(),
     };

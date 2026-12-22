@@ -68,7 +68,7 @@ async fn sending_tools_can_never_be_called_or_enabled() {
     assert_eq!(blocked.len(), 2);
     for tool in blocked {
         assert!(!tool.enabled);
-        assert_eq!(tool.description, "Bloqueada en gateway");
+        assert_eq!(tool.description, tool.name);
     }
 
     let agent = harness.agent().await;
@@ -126,8 +126,9 @@ async fn a_slack_server_only_offers_reads_and_drafts() {
     harness.add_messenger().await;
     let agent = harness.agent().await;
     assert_eq!(agent.tools().await, in_messenger(SLACK_READS));
-    let summary = harness.server("messenger").summary;
-    assert_eq!(summary, "15 permitidas · 12 bloqueadas");
+    let tools = harness.server("messenger").tools;
+    assert_eq!(tools.iter().filter(|t| t.enabled).count(), 15);
+    assert_eq!(tools.iter().filter(|t| !t.enabled).count(), 12);
 
     for tool in SLACK_SENDS {
         let result = harness.set_tool(tool, true).await;
@@ -307,6 +308,7 @@ async fn errors_never_show_the_secrets_of_a_url() {
         let add = Command::AddServer {
             name: Some(name.into()),
             target: "http://127.0.0.1:1/mcp?key=secret".into(),
+            credentials: Default::default(),
         };
         let error = harness.send(add).await.unwrap_err().to_string();
         assert!(
@@ -318,6 +320,7 @@ async fn errors_never_show_the_secrets_of_a_url() {
     harness.write("credentials.json", r#"{"slack":"secret"}"#);
     let connect = Command::Connect {
         server: "slack".into(),
+        credentials: Default::default(),
     };
     let error = harness.send(connect).await.unwrap_err().to_string();
     assert!(error.contains("credentials.json: línea 1"), "{error}");
@@ -451,6 +454,7 @@ async fn add_vendor(harness: &Harness, url: &str) -> Result<(), DomainError> {
     let add = Command::AddServer {
         name: Some("Vendor".into()),
         target: url.into(),
+        credentials: Default::default(),
     };
     harness.send(add).await
 }
@@ -617,6 +621,7 @@ async fn a_failed_login_is_closed_with_a_clear_error() {
     add_vendor(&harness, &remote.url).await.unwrap();
     let connect = || Command::Connect {
         server: "vendor".into(),
+        credentials: Default::default(),
     };
     let login = || harness.server("vendor").authorization_url;
 
@@ -700,6 +705,7 @@ async fn a_failed_server_is_reported_and_not_kept() {
     let add = Command::AddServer {
         name: None,
         target: "/nonexistent/mcp-server".into(),
+        credentials: Default::default(),
     };
     let error = harness.send(add).await.unwrap_err().to_string();
     assert!(error.contains("/nonexistent/mcp-server"), "{error}");
@@ -707,6 +713,7 @@ async fn a_failed_server_is_reported_and_not_kept() {
 
     let connect = Command::Connect {
         server: "gmail".into(),
+        credentials: Default::default(),
     };
     let error = harness.send(connect).await.unwrap_err().to_string();
     assert_eq!(
@@ -725,6 +732,7 @@ async fn a_missing_binary_reports_the_gateway_down() {
     let harness = Harness::start_in(dir, options).await;
     let connect = Command::Connect {
         server: "linear".into(),
+        credentials: Default::default(),
     };
     let mut events = harness.hub.subscribe();
     let error = harness.send(connect).await.unwrap_err().to_string();

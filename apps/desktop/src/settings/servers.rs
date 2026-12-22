@@ -58,7 +58,7 @@ pub struct Awaited {
 impl Awaited {
     fn is(&self, server: &Server) -> bool {
         match &self.command {
-            Command::Connect { server: id } => *id == server.id,
+            Command::Connect { server: id, .. } => *id == server.id,
             _ => !self.known.contains(&server.id),
         }
     }
@@ -79,7 +79,7 @@ pub fn forget_connected(s: &mut AppState) {
 
 pub fn restore(s: &mut AppState, rejected: &Command) {
     s.settings.awaiting.retain(|x| x.command != *rejected);
-    if let Command::AddServer { name, target } = rejected
+    if let Command::AddServer { name, target, .. } = rejected
         && s.settings.server_target.text.is_empty()
     {
         s.settings.add_server = true;
@@ -122,7 +122,7 @@ fn request(s: &mut AppState, command: Command) {
 fn added(s: &AppState) -> Vec<Server> {
     let servers = &s.client.state().connectors.servers;
     let missing = s.settings.awaiting.iter().filter_map(|awaited| {
-        let Command::AddServer { name, target } = &awaited.command else {
+        let Command::AddServer { name, target, .. } = &awaited.command else {
             return None;
         };
         (!servers.iter().any(|x| awaited.is(x))).then(|| Server {
@@ -137,6 +137,8 @@ fn added(s: &AppState) -> Vec<Server> {
             summary: String::new(),
             tools: Vec::new(),
             authorization_url: None,
+            credentials: Vec::new(),
+            missing: Vec::new(),
         })
     });
     missing.collect()
@@ -373,7 +375,14 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
     s.settings.server_name = Default::default();
     s.settings.server_target = Default::default();
     s.notify(texts::connecting(s.lang(), name.as_deref()), tx);
-    request(s, Command::AddServer { name, target });
+    request(
+        s,
+        Command::AddServer {
+            name,
+            target,
+            credentials: Default::default(),
+        },
+    );
 }
 
 fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
@@ -414,7 +423,13 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                     open_form(s, tx);
                 } else {
                     s.notify(texts::connecting(s.lang(), Some(&name)), tx);
-                    request(s, Command::Connect { server: id.clone() });
+                    request(
+                        s,
+                        Command::Connect {
+                            server: id.clone(),
+                            credentials: Default::default(),
+                        },
+                    );
                 }
             })
     };
