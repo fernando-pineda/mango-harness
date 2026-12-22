@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 use crate::chief::Voice;
-use crate::context::{Speaker, agent_system, collapse, truncate};
+use crate::context::{Speaker, agent_system, collapse, first_words, truncate};
 use crate::conversation::{Conversation, Input, Need, Turn};
 use crate::error::{ProviderError, Refusal, failed};
 use crate::session::{End, Step, SubagentState};
@@ -176,7 +176,7 @@ fn output(agent: &Agent, papers: &Papers) -> String {
         (None, None) => match (agent.status, agent.progress) {
             (Status::Running, Some(progress)) => format!("{progress}%"),
             (Status::Done, _) if papers.said.is_empty() => {
-                truncate(papers.note.lines().next().unwrap_or(""), OUTPUT_CHARS)
+                truncate(&first_words(&papers.note), OUTPUT_CHARS)
             }
             _ => truncate(&papers.said, OUTPUT_CHARS),
         },
@@ -1345,6 +1345,37 @@ mod tests {
             "Borré saludo.txt."
         );
         assert_eq!(output(&agent(Status::Running, None), &papers), "");
+    }
+
+    #[test]
+    fn a_finished_task_shows_plain_words_cut_after_the_marks_are_gone() {
+        for (note, shown) in [
+            ("- `notas.py` es un programa", "notas.py es un programa"),
+            (
+                "## Revisión de `server.js`\n\nTexto",
+                "Revisión de server.js",
+            ),
+            ("---\n\n> 1. **Listo**, sin errores", "Listo, sin errores"),
+            ("| Caso | Antes |\n|---|---|\n| a | b |", "Caso Antes"),
+            ("```sh\nnpm test\n```", "npm test"),
+            ("Ver [el PR](https://example.com/pull/7) ya", "Ver el PR ya"),
+            (
+                "#482 y -5 grados | snake_case",
+                "#482 y -5 grados | snake_cas...",
+            ),
+            (
+                "**Quedó en un commit muy largo** hoy",
+                "Quedó en un commit muy largo...",
+            ),
+            ("Borré `src/*.rs` **ya**", "Borré src/*.rs ya"),
+            ("***", ""),
+        ] {
+            let papers = Papers {
+                note: note.to_owned(),
+                ..Papers::default()
+            };
+            assert_eq!(output(&agent(Status::Done, None), &papers), shown, "{note}");
+        }
     }
 
     #[test]

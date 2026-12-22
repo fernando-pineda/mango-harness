@@ -186,6 +186,61 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
     }
 }
 
+pub(crate) fn first_words(markdown: &str) -> String {
+    let lines = markdown
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("```"));
+    let mut lines = lines.map(plain);
+    let has_words = |line: &String| line.contains(char::is_alphanumeric);
+    lines.find(has_words).unwrap_or_default()
+}
+
+fn plain(line: &str) -> String {
+    let row = line.trim_start().starts_with('|');
+    let mut text = line.trim();
+    while let Some(rest) = after_mark(text) {
+        text = rest.trim_start();
+    }
+    let text = without_links(text);
+    let text: String = text
+        .split('`')
+        .enumerate()
+        .map(|(at, part)| match at % 2 {
+            0 => part.replace('*', ""),
+            _ => part.to_owned(),
+        })
+        .collect();
+    collapse(&if row { text.replace('|', " ") } else { text })
+}
+
+fn after_mark(text: &str) -> Option<&str> {
+    let unnumbered = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = match text.chars().next()? {
+        '>' | '|' => return Some(&text[1..]),
+        '#' => text.trim_start_matches('#'),
+        '-' | '*' | '+' => &text[1..],
+        '0'..='9' => unnumbered.strip_prefix(['.', ')'])?,
+        _ => return None,
+    };
+    rest.starts_with(' ').then_some(rest)
+}
+
+fn without_links(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some((before, link)) = rest.split_once("](") {
+        let (Some((lead, label)), Some((_, after))) =
+            (before.rsplit_once('['), link.split_once(')'))
+        else {
+            break;
+        };
+        plain.push_str(lead.strip_suffix('!').unwrap_or(lead));
+        plain.push_str(label);
+        rest = after;
+    }
+    plain + rest
+}
+
 fn truncate_bytes(mut text: String, max: usize) -> String {
     if text.len() > max {
         let mut end = max - 3;

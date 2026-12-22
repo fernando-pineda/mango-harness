@@ -37,6 +37,16 @@ fn send(message: &Value) {
     out.flush().expect("the client reads");
 }
 
+fn send_at_once(messages: &[Value]) {
+    let lines: String = messages
+        .iter()
+        .map(|message| format!("{message}\n"))
+        .collect();
+    let mut out = std::io::stdout().lock();
+    out.write_all(lines.as_bytes()).expect("the client reads");
+    out.flush().expect("the client reads");
+}
+
 fn update(session: &str, update: Value) {
     send(&json!({
         "jsonrpc": "2.0",
@@ -372,12 +382,15 @@ impl Fake {
                         }),
                     );
                 }
-                "compacted" => update(
-                    &session,
-                    json!({
-                        "sessionUpdate": "compaction_update", "compactionId": "c", "status": "completed",
-                    }),
-                ),
+                "compacted" => {
+                    spoke = true;
+                    update(
+                        &session,
+                        json!({
+                            "sessionUpdate": "compaction_update", "compactionId": "c", "status": "completed",
+                        }),
+                    );
+                }
                 "plan" => {
                     let numbers: Vec<usize> =
                         rest.split(' ').filter_map(|n| n.parse().ok()).collect();
@@ -522,6 +535,23 @@ impl Fake {
                         }),
                     );
                 }
+                "wakes" => {
+                    let own = |message| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "method": "_claude/sdkMessage",
+                            "params": { "sessionId": session, "message": message },
+                        })
+                    };
+                    send_at_once(&[
+                        own(json!({
+                            "type": "system", "subtype": "background_tasks_changed", "tasks": [],
+                        })),
+                        own(json!({
+                            "type": "system", "subtype": "session_state_changed", "state": "running",
+                        })),
+                    ]);
+                }
                 "result" => {
                     let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
                     self.result(&session, kind, text);
@@ -539,6 +569,9 @@ impl Fake {
                 }
                 "crash" => std::process::exit(3),
                 "leave" => self.leaving = true,
+                "signin" => {
+                    return Err(json!({ "code": -32000, "message": "Authentication required" }));
+                }
                 "decline" => return Ok(json!({ "stopReason": "refusal" })),
                 "refuse" => return Err(json!({ "code": -32603, "message": rest })),
                 _ => {}
@@ -618,6 +651,9 @@ fn main() {
             }
         }
     });
+    if home.join("broken").exists() {
+        std::process::exit(3);
+    }
     let env: Vec<_> = std::env::vars().collect();
     let started: Vec<_> = std::env::args().collect();
     refuse_the_owners_token(&home, &format!("{env:?} {started:?}"));

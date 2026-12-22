@@ -133,7 +133,8 @@ The gateway applies the same policy to every connector behind it.
 - Edit and regenerate rewind the conversation to that message and start a new provider session with
   the earlier messages as context.
 - A voice note goes to the first enabled provider that accepts audio. The transcript becomes the
-  message. WebM/Opus, MP4/AAC, WAV and Ogg/Opus were checked with `agy`.
+  message. If none can, the command is refused before a message exists, so the client keeps the recording,
+  and the reason says what to turn on. A voice note for an agent gets the same reason. WebM/Opus, MP4/AAC, WAV and Ogg/Opus were checked with `agy`.
 - `rules.skill_path` replaces the bundled `skill/chief/SKILL.md`. If no file is there, the bundled
   one is used.
 

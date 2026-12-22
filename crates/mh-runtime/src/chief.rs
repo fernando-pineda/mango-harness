@@ -1,3 +1,4 @@
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -11,10 +12,11 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use crate::context::{self, Speaker, chief_system};
 use crate::conversation::{Conversation, Input, Need};
 use crate::error::{ProviderError, Refusal, because, failed};
-use crate::oneshot::OneShots;
+use crate::oneshot::{OneShot, OneShots};
 use crate::session::{End, Step, Wish, scratch, stopped};
-use crate::{CHIEF, Runtime, lock, now_ms, unique};
+use crate::{CHIEF, Runtime, lock, now_ms, texts, unique};
 
+const COMPACT: &str = "/compact";
 const TRANSCRIBE: &str =
     "Transcribe this voice note word for word in its own language. Reply with the transcript only.";
 
@@ -131,9 +133,12 @@ impl Runtime {
         spoken.any(|m| m.at >= at)
     }
 
-    pub(crate) fn chat(&self, sender: &Sender, command: Command) -> Result<(), Refusal> {
+    pub(crate) async fn chat(&self, sender: &Sender, command: Command) -> Result<(), Refusal> {
         if *sender != Sender::Owner {
             return Err(Refusal::OnlyOwnerWrites);
+        }
+        if let Command::SendAudio { .. } = command {
+            self.can_hear().await?;
         }
         let chat = self.host.ctx.hub.snapshot().chat;
         match command {
@@ -368,6 +373,7 @@ impl Runtime {
                     }
                 }
             };
+            pin!(self.chief.news.notified()).as_mut().enable();
             if !inbox.is_empty() {
                 self.chief.news.notify_one();
             }
@@ -443,6 +449,7 @@ impl Runtime {
                 Some(self.input(id)?)
             }
         };
+        let compacts = matches!(&input, Some(Input::Say { text, .. }) if text.starts_with(COMPACT));
         let asked = match input {
             Some(input) => Some((self.chief_need()?, input)),
             None => None,
@@ -451,6 +458,7 @@ impl Runtime {
             .as_ref()
             .map_or(conversation.provider(), |(need, _)| &need.provider);
         let provider = provider.to_owned();
+        let mut compacted = false;
         let mut on = |step: Step<'_>| match step {
             Step::Text { text, .. } => {
                 if std::mem::take(&mut cut_short) {
@@ -459,11 +467,15 @@ impl Runtime {
                 self.write(epoch, text);
             }
             Step::Said(_) => self.said(epoch),
+            Step::Compacted => compacted = true,
             Step::Quota(status) => self.observe_quota(&provider, status),
             _ => {}
         };
         let news = &self.chief.news;
         let turn = conversation.turn(asked, None, stop, news, &mut on).await?;
+        if compacts && compacted && turn.end != End::Cancelled && turn.text.is_empty() {
+            self.write(epoch, texts::COMPACTED.get(self.host.ctx.hub.lang()));
+        }
         Ok(turn.end)
     }
 
@@ -529,20 +541,33 @@ impl Runtime {
             { "type": "audio", "mimeType": voice.mime, "data": voice.data },
             { "type": "text", "text": TRANSCRIBE },
         ]);
+        let mut listener = self.listener().await?;
+        let transcript = listener.ask_blocks(blocks).await?;
+        listener.close().await;
+        match transcript.trim() {
+            "" => Err(ProviderError::UnclearVoice),
+            transcript => Ok(transcript.to_owned()),
+        }
+    }
+
+    async fn can_hear(&self) -> Result<(), ProviderError> {
+        if !self.knows_a_listener().await {
+            self.listener().await?.close().await;
+        }
+        Ok(())
+    }
+
+    async fn listener(&self) -> Result<OneShot, ProviderError> {
+        let shots = OneShots::on(self.host.clone());
         for provider in self.listeners().await {
-            let mut listener = OneShots::on(self.host.clone())
-                .open(&provider, Wish::Model(""))
-                .await?;
-            if !listener.session().audio {
-                listener.close().await;
-                continue;
+            match shots.open(&provider, Wish::Model("")).await {
+                Ok(listener) if self.hears(&provider, listener.session()) => return Ok(listener),
+                Ok(deaf) => deaf.close().await,
+                Err(error) => {
+                    tracing::warn!(%error, provider, "a provider cannot hear a voice note");
+                    self.forget_hearing(&provider);
+                }
             }
-            let transcript = listener.ask_blocks(blocks).await?;
-            listener.close().await;
-            return match transcript.trim() {
-                "" => Err(ProviderError::UnclearVoice),
-                transcript => Ok(transcript.to_owned()),
-            };
         }
         Err(ProviderError::NoListener)
     }

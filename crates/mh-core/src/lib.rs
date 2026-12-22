@@ -64,6 +64,8 @@ pub trait Hub: Send + Sync + 'static {
     }
 
     fn revoke_agent_token(&self, _agent: &str) {}
+
+    fn keeps_a_command(&self, _agent: &str, _alive: bool) {}
 }
 
 #[derive(Clone)]

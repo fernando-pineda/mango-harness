@@ -2,10 +2,12 @@ mod support;
 
 use std::time::Duration;
 
-use mh_protocol::agents::Status;
-use mh_protocol::chat::{Command, Role};
-use mh_runtime::Options;
-use support::{GATEWAY, World, alive, options};
+use mh_core::Domain;
+use mh_protocol::agents::{self, Status};
+use mh_protocol::chat::{Command, Message, Role, State};
+use mh_protocol::providers;
+use mh_runtime::{Chat, Options, Providers};
+use support::{GATEWAY, World, alive, gated, options};
 
 #[tokio::test]
 async fn a_message_reaches_the_chief_and_its_reply_lands_in_the_chat() {
@@ -274,9 +276,48 @@ async fn auto_compaction_off_keeps_the_session_over_the_threshold() {
 #[tokio::test]
 async fn a_compaction_made_by_the_provider_also_starts_a_fresh_session() {
     let world = World::new("resume").await;
-    world.ask("!compacted").await;
+    let reply = answered_before_it_is_idle(&world, "/compact\n!compacted").await;
+    let said = (reply.text.as_str(), reply.error);
+    assert_eq!(said, ("I compacted the conversation.", None));
     world.ask("sigue").await;
     assert_eq!(world.requests("session/new").len(), 2);
+}
+
+#[tokio::test]
+async fn a_compaction_is_answered_also_when_the_next_message_does_not_wait() {
+    let world = World::new("resume").await;
+    let task = "/compact\n!busy\n!compacted\n!result empty\n!answer\n!until idle\n!idle";
+    world.send(task).await;
+    world.asked("session/prompt").await;
+    world.send("hola").await;
+    world
+        .until("both answers", |state| {
+            let said = state.chat.messages.iter();
+            let said = said.filter(|message| message.role == Role::Chief);
+            let said: Vec<_> = said.map(|message| message.text.as_str()).collect();
+            (said == ["I compacted the conversation.", "got: hola"]).then_some(())
+        })
+        .await;
+}
+
+async fn answered_before_it_is_idle(world: &World, work: &str) -> Message {
+    let task = format!("{work}\n!busy\n!result empty\n!answer\n!until idle\n!idle");
+    world.send(&task).await;
+    world.asked("session/prompt").await;
+    world.reach("idle");
+    world.idle().await
+}
+
+#[tokio::test]
+async fn a_turn_without_a_word_says_so_also_when_the_provider_is_idle_later() {
+    for work in ["!plan 1 2", "!compacted"] {
+        let world = World::new("resume").await;
+        let reply = answered_before_it_is_idle(&world, work).await;
+        assert_eq!(
+            reply.error.as_deref(),
+            Some("the provider returned no answer")
+        );
+    }
 }
 
 #[tokio::test]
@@ -383,6 +424,71 @@ async fn a_voice_note_is_transcribed_and_then_answered() {
         "arregla el onboarding"
     );
     assert_eq!(reply.text, "got: arregla el onboarding");
+}
+
+fn voice_note() -> Command {
+    Command::SendAudio {
+        mime: "audio/wav".to_owned(),
+        data_b64: "UklGRg==".to_owned(),
+        duration_ms: 1200,
+        reply_to: None,
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_stopped_working_is_not_counted_on_to_hear() {
+    for checked in [true, false] {
+        let world = World::new("resume,audio").await;
+        world.chat(voice_note()).await;
+        assert_eq!(world.idle().await.error, None);
+        world.reach("broken");
+        if checked {
+            let check = providers::Command::RefreshUsage;
+            let providers = Providers(world.runtime.clone());
+            providers.handle(check).await.unwrap();
+            world
+                .until("the provider to be checked", |state| {
+                    let mut known = state.providers.providers.iter();
+                    known
+                        .any(|p| p.id == "anthropic" && !p.available)
+                        .then_some(())
+                })
+                .await;
+        } else {
+            world.chat(voice_note()).await;
+            assert!(world.idle().await.error.is_some());
+        }
+        let before = world.state().chat;
+        let refused = Chat(world.runtime.clone()).handle(voice_note()).await;
+        assert!(refused.is_err(), "checked: {checked}");
+        assert_eq!(world.state().chat, before);
+    }
+}
+
+#[tokio::test]
+async fn a_voice_note_that_nobody_can_hear_is_refused_and_leaves_no_message() {
+    let world = World::new("resume").await;
+    let agent = gated(&world).await;
+    let note = voice_note();
+    let refused = Chat(world.runtime.clone()).handle(note.clone()).await;
+    let reason = refused.unwrap_err().to_string();
+    assert!(
+        reason.contains("turn on Google in Settings, Providers"),
+        "{reason}"
+    );
+    assert_eq!(world.state().chat, State::default());
+
+    let asked = world.requests("initialize").len();
+    let changes = agents::Command::RequestChangesAudio {
+        agent: agent.id.clone(),
+        gate: agent.gate_id(),
+        mime: "audio/wav".to_owned(),
+        data_b64: "UklGRg==".to_owned(),
+    };
+    let same = world.agents(changes).await.unwrap_err().to_string();
+    assert_eq!(same, reason);
+    assert_eq!(world.state().agents.agents[0].gate_id(), agent.gate_id());
+    assert_eq!(world.requests("initialize").len(), asked);
 }
 
 #[tokio::test]

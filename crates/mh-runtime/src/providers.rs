@@ -12,7 +12,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use crate::error::ProviderError;
 use crate::host::{KINDS, kind};
 use crate::oneshot::OneShots;
-use crate::session::Wish;
+use crate::session::{Session, Wish};
 use crate::{Runtime, lock, usage};
 
 #[derive(Default)]
@@ -86,12 +86,26 @@ impl Runtime {
         ids
     }
 
+    pub(crate) async fn knows_a_listener(&self) -> bool {
+        let best = self.listeners().await.into_iter().next();
+        best.is_some_and(|id| lock(&self.providers.hears).get(&id) == Some(&true))
+    }
+
+    pub(crate) fn hears(&self, id: &str, session: &Session) -> bool {
+        lock(&self.providers.hears).insert(id.to_owned(), session.audio);
+        session.audio
+    }
+
+    pub(crate) fn forget_hearing(&self, id: &str) {
+        lock(&self.providers.hears).remove(id);
+    }
+
     async fn read_provider(&self, id: &str, command: &[String]) -> Result<Reading, ProviderError> {
         let probe = OneShots::on(self.host.clone())
             .open(id, Wish::Model(""))
             .await?;
         let session = probe.session();
-        lock(&self.providers.hears).insert(id.to_owned(), session.audio);
+        self.hears(id, session);
         let env = self.host.env().await;
         let program = command.first().map_or("", String::as_str);
         let read = if id == "fireworks" {
@@ -137,6 +151,7 @@ impl Runtime {
             }
             Err(error) => {
                 tracing::warn!(%error, provider = id, "a provider does not answer");
+                self.forget_hearing(id);
                 provider.available = false;
                 provider.usage = None;
             }

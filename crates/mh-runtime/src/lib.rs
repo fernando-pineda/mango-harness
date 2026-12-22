@@ -79,7 +79,7 @@ impl Domain for Chat {
     ) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async move {
             let lang = lang_of(&*self.0.host.ctx.hub, &sender);
-            let done = self.0.chat(&sender, command);
+            let done = self.0.chat(&sender, command).await;
             done.map_err(|refused| refused.into_error(lang))
         })
     }

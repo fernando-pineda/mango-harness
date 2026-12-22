@@ -52,7 +52,8 @@ async fn every_provider_gets_the_slack_rules_in_each_kind_of_session() {
 
         let opened = world.requests("rules");
         let kinds: Vec<_> = opened.iter().map(|rules| rules["for"].clone()).collect();
-        assert_eq!(kinds, ["review", "work", "work", "work"], "{provider}");
+        let expected = ["review", "review", "work", "work", "work"];
+        assert_eq!(kinds, expected, "{provider}");
         assert_eq!(opened[0]["servers"], serde_json::json!([]), "{provider}");
     }
 }

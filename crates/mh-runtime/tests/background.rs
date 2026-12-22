@@ -303,7 +303,7 @@ async fn a_forgotten_server_ends_the_task_and_stays_alive() {
     let agent = world.dispatch(A_SERVER).await;
     let done = world.agent(&agent.id, Status::Done).await;
     assert_eq!(done.answer, "The site is ready.");
-    assert!(alive(&provider(&world, &agent.id)));
+    assert!(alive(&provider(&world, &agent.id)) && world.hub.keeps(&agent.id));
 
     world
         .agents(follow_up(&agent, "Cambia el título."))
@@ -334,6 +334,7 @@ async fn the_process_of_a_forgotten_server_closes_in_silence() {
     let done = world.agent(&agent.id, Status::Done).await;
     world.gone(&provider(&world, &agent.id)).await;
     assert_eq!(world.state().agents.agents, [done]);
+    assert!(!world.hub.keeps(&agent.id));
 
     world
         .agents(follow_up(&agent, "¿Sigue arriba?"))
@@ -349,6 +350,7 @@ async fn the_process_of_a_forgotten_server_closes_in_silence() {
 async fn a_forgotten_command_that_ends_in_silence_changes_nothing() {
     let options = Options {
         idle_stop: Duration::from_secs(600),
+        follow_up_wait: Duration::from_millis(50),
         ..impatient()
     };
     let world = World::with("resume", options, |_| {}).await;
@@ -363,8 +365,77 @@ async fn a_forgotten_command_that_ends_in_silence_changes_nothing() {
             (world.record(&agent.id)["background"] == false).then_some(())
         })
         .await;
+    world
+        .until("an update to be free to install", |_| {
+            (!world.hub.keeps(&agent.id)).then_some(())
+        })
+        .await;
     assert!(events.try_recv().is_err());
     assert_eq!(world.state().agents.agents, [done]);
+}
+
+#[tokio::test]
+async fn an_update_knows_of_a_command_before_the_turn_is_over() {
+    let world = World::new("resume").await;
+    let agent = world.dispatch(A_SERVER).await;
+    world
+        .until("the command to be known", |_| {
+            world.hub.keeps(&agent.id).then_some(())
+        })
+        .await;
+    assert_eq!(world.state().agents.agents[0].status, Status::Running);
+}
+
+#[tokio::test]
+async fn an_update_waits_while_the_agent_thinks_after_its_command_ended() {
+    let options = Options {
+        idle_stop: Duration::from_secs(600),
+        follow_up_wait: Duration::ZERO,
+        ..impatient()
+    };
+    let world = World::with("resume", options, |_| {}).await;
+    let task = A_COMMAND.replace("!tasks\n!busy", "!wakes\n!until speaks");
+    let agent = world.dispatch(&task).await;
+    world.agent(&agent.id, Status::Done).await;
+    world.reach("built");
+    world
+        .until("the command to end", |_| {
+            (world.record(&agent.id)["background"] == false).then_some(())
+        })
+        .await;
+    world.reach("speaks");
+    world
+        .until("an update to be free to install", |_| {
+            (!world.hub.keeps(&agent.id)).then_some(())
+        })
+        .await;
+    let then = world.hub.state_when_let_go();
+    assert_eq!(then.agents.agents[0].answer, "The build passed.");
+}
+
+#[tokio::test]
+async fn an_update_also_waits_for_what_the_agent_says_when_its_command_ends() {
+    let world = World::with("resume", impatient(), |_| {}).await;
+    let task = A_COMMAND.replace("!tasks\n!busy", "!tasks\n!until speaks\n!busy");
+    let agent = world.dispatch(&task).await;
+    world.agent(&agent.id, Status::Done).await;
+    world.reach("built");
+    world
+        .until("the command to end", |_| {
+            (world.record(&agent.id)["background"] == false).then_some(())
+        })
+        .await;
+    assert!(world.hub.keeps(&agent.id));
+    world.reach("speaks");
+    world
+        .until("the closing answer", |state| {
+            let agent = &state.agents.agents[0];
+            let ended = agent.status == Status::Done;
+            (ended && agent.answer == "The build passed.").then_some(())
+        })
+        .await;
+    assert!(!world.hub.keeps(&agent.id));
+    assert_eq!(world.requests("initialize").len(), 1);
 }
 
 #[tokio::test]
@@ -403,6 +474,7 @@ async fn only_a_command_stops_counting_and_never_a_subagent() {
 async fn a_forgotten_server_does_not_keep_the_chief_busy() {
     let world = World::with("resume", impatient(), |_| {}).await;
     assert_eq!(world.ask(A_SERVER).await.text, "The site is ready.");
+    assert!(world.hub.keeps("chief"));
     assert_eq!(world.ask("hola").await.text, "got: hola");
     world.reach("later");
     chief_says(&world, "The server restarted.").await;

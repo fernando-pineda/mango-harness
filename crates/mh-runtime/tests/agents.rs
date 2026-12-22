@@ -826,6 +826,14 @@ async fn the_words_of_the_refusal_are_not_a_sign_of_the_agent() {
 }
 
 #[tokio::test]
+async fn a_limit_that_asks_to_sign_in_is_not_a_sign_of_the_agent() {
+    let banner = "!busy\n!say You've hit your limit · run /login to switch accounts\n!result error You've hit your limit\n!idle\n!signin";
+    for refused in [banner, "!signin"] {
+        after_a_decision_that_failed(refused, CLOSED).await;
+    }
+}
+
+#[tokio::test]
 async fn a_message_that_the_model_declined_is_not_heard() {
     after_a_decision_that_failed("!say I cannot help.\n!decline", CLOSED).await;
 }
