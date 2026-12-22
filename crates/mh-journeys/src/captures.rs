@@ -20,7 +20,7 @@ pub struct Shelf {
 
 pub struct Delivery {
     dir: TempDir,
-    names: HashMap<String, String>,
+    names: HashMap<String, (String, [u32; 2])>,
 }
 
 pub fn is_id(id: &str) -> bool {
@@ -48,16 +48,16 @@ fn names(journey: &Journey) -> impl Iterator<Item = &str> {
 
 impl Delivery {
     pub fn add(&mut self, label: String, bytes: &[u8]) -> Result<()> {
-        match png::check(bytes) {
-            Ok(()) => {}
+        let size = match png::dimensions(bytes) {
+            Ok(size) => size,
             Err(Flaw::Broken) => return Err(Error::NotPng(label)),
             Err(Flaw::TooBig) => return Err(Error::BigImage(label)),
-        }
+        };
         let name = format!("{}{EXTENSION}", hex::encode(&Sha256::digest(bytes)));
         let mut file = File::create(self.dir.path().join(&name))?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        match self.names.insert(label.clone(), name) {
+        match self.names.insert(label.clone(), (name, size)) {
             Some(_) => Err(Error::RepeatedPart(label)),
             None => Ok(()),
         }
@@ -68,7 +68,11 @@ impl Delivery {
     }
 
     pub fn name(&self, label: &str) -> Option<&str> {
-        self.names.get(label).map(String::as_str)
+        self.names.get(label).map(|(name, _)| name.as_str())
+    }
+
+    pub fn size(&self, label: &str) -> Option<[u32; 2]> {
+        self.names.get(label).map(|(_, size)| *size)
     }
 }
 
@@ -101,7 +105,12 @@ impl Shelf {
     pub fn place(&self, journey: &str, delivery: &Delivery) -> io::Result<()> {
         let home = self.home(journey)?;
         fs::create_dir_all(&home)?;
-        for name in delivery.names.values().collect::<HashSet<_>>() {
+        for name in delivery
+            .names
+            .values()
+            .map(|(name, _)| name)
+            .collect::<HashSet<_>>()
+        {
             fs::rename(delivery.dir.path().join(name), home.join(name))?;
         }
         Ok(())
@@ -143,6 +152,15 @@ impl Shelf {
         let expected = self.root.canonicalize().ok()?.join(journey).join(file);
         let real = expected.canonicalize().ok()?;
         (real == expected && real.is_file()).then_some(real)
+    }
+
+    pub fn png_size(&self, journey: &str, url: &str) -> Option<[u32; 2]> {
+        let file = url.rsplit('/').next()?;
+        let path = self.find(journey, file)?;
+        let mut header = [0u8; 33];
+        let mut handle = File::open(path).ok()?;
+        io::Read::read_exact(&mut handle, &mut header).ok()?;
+        png::header_size(&header)
     }
 }
 

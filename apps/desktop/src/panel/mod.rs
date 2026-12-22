@@ -33,8 +33,7 @@ use crate::app::AppState;
 use crate::shell::recording::{self, Recording};
 
 pub use demo::thumbnail;
-pub use enlarged::opener as enlargeable;
-pub use images::{aspect, image};
+pub use images::{image, known_size, whole_fitted};
 pub use voice::{is_live as is_recording, keep_all as keep_voices, open as open_voices};
 
 #[derive(Default)]
@@ -97,6 +96,7 @@ pub struct PanelState {
     voices: voice::VoiceFile,
     controlling: Option<AgentId>,
     images: RefCell<HashMap<(String, u32), images::Held>>,
+    image_sizes: RefCell<HashMap<String, [u32; 2]>>,
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {

@@ -18,6 +18,14 @@ pub struct Manifest {
 
 #[derive(Debug, Deserialize)]
 struct Branch {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    action: String,
     nodes: Vec<Node>,
 }
 
@@ -48,6 +56,15 @@ pub struct Shot {
     pub light: Option<String>,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct ParsedBranch {
+    pub id: String,
+    pub from: String,
+    pub title: String,
+    pub action: String,
+    pub screens: Vec<String>,
+}
+
 impl Manifest {
     pub fn parse(json: &[u8]) -> Result<Self> {
         Ok(serde_json::from_slice(json)?)
@@ -58,13 +75,18 @@ impl Manifest {
         named.any(|name| name.as_deref() == Some(capture))
     }
 
+    #[cfg(test)]
     pub fn shots(&mut self) -> Result<Vec<Shot>> {
-        let branches = self.branches.drain(..).flat_map(|branch| branch.nodes);
-        let nodes = std::mem::take(&mut self.nodes).into_iter().chain(branches);
+        self.parse_graph().map(|(shots, _)| shots)
+    }
+
+    pub fn parse_graph(&mut self) -> Result<(Vec<Shot>, Vec<ParsedBranch>)> {
         let mut seen = HashSet::new();
         let mut shots = Vec::new();
-        for node in nodes {
-            let Some(screen) = node.screen else { continue };
+        let mut add_node = |node: Node| -> Result<Option<String>> {
+            let Some(screen) = node.screen else {
+                return Ok(None);
+            };
             if !seen.insert(node.id.clone()) {
                 return Err(Error::RepeatedScreen(node.id));
             }
@@ -74,6 +96,7 @@ impl Manifest {
                 }
                 _ => return Err(Error::BareScreen(node.id)),
             };
+            let id = node.id.clone();
             shots.push(Shot {
                 id: node.id,
                 title: node.title,
@@ -82,11 +105,46 @@ impl Manifest {
                 dark,
                 light,
             });
+            Ok(Some(id))
+        };
+
+        for node in std::mem::take(&mut self.nodes) {
+            add_node(node)?;
         }
+
+        let mut branches = Vec::new();
+        for (idx, branch) in self.branches.drain(..).enumerate() {
+            let mut branch_screens = Vec::new();
+            for node in branch.nodes {
+                if let Some(id) = add_node(node)? {
+                    branch_screens.push(id);
+                }
+            }
+            if !branch.from.is_empty() && !branch_screens.is_empty() {
+                let id = if branch.id.is_empty() {
+                    format!("branch-{}", idx + 1)
+                } else {
+                    branch.id
+                };
+                let title = if branch.title.is_empty() {
+                    id.clone()
+                } else {
+                    branch.title
+                };
+                branches.push(ParsedBranch {
+                    id,
+                    from: branch.from,
+                    title,
+                    action: branch.action,
+                    screens: branch_screens,
+                });
+            }
+        }
+
         if shots.is_empty() {
             return Err(Error::NoScreens);
         }
-        Ok(shots)
+        Ok((shots, branches))
     }
 }
 

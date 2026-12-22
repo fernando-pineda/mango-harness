@@ -3,7 +3,7 @@ use mh_protocol::journeys::{Command as JourneyCommand, Event as JourneyEvent};
 use mh_protocol::{Command, Event};
 use rune::{Color, Key};
 
-use super::{list, scenes, viewer};
+use super::{ToolMode, list, scenes, viewer};
 use crate::app::{self, JourneysView};
 use crate::panel::testing::Harness;
 
@@ -56,19 +56,54 @@ fn escape_unwinds_reply_viewer_and_list() {
 }
 
 #[test]
-fn a_screen_opens_at_its_real_size_and_escape_goes_back_to_the_journey() {
+fn a_screen_preview_fits_cleanly_steps_and_escape_goes_back() {
     let mut ui = Harness::new(scenes::journey_viewer);
-    let screen = &super::shown(ui.state()).unwrap().screens[0];
-    let opener = format!("enlarge-{}-{}", screen.id, screen.dark.as_deref().unwrap());
+    let screen = super::shown(ui.state()).unwrap().screens[0].id.clone();
+    let opener = viewer::enlarge_key(&screen);
     ui.click(&opener);
     let elements = ui.0.elements();
     let image = elements
         .iter()
-        .find(|e| e.key.as_deref() == Some("enlarged-image"));
-    assert_eq!(image.unwrap().rect[2..], [612.0, 384.0]);
+        .find(|e| e.key.as_deref() == Some("enlarged-image"))
+        .expect("preview image visible");
+    assert_eq!(image.rect[2..], [612.0, 384.0]);
+    ui.click("journey-preview-next");
+    assert_eq!(ui.state().journeys.preview.as_deref(), Some("cuenta"));
     ui.escape();
     assert!(!ui.shows("enlarged") && ui.shows("journey-viewer"));
-    assert_eq!(ui.focused(), Some(opener));
+    assert_eq!(ui.focused(), Some(viewer::enlarge_key("cuenta")));
+}
+
+#[test]
+fn a_tall_mobile_preview_fits_inside_the_viewport_without_clipping() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let mobile = state
+                .journeys
+                .journeys
+                .iter_mut()
+                .find(|j| j.id == "medstone-checkout")
+                .unwrap();
+            mobile.screens[0].dark_size = Some([1170, 2532]);
+        });
+        s.nav.journeys = Some(JourneysView::Viewer("medstone-checkout".into()));
+    });
+    ui.click(&viewer::enlarge_key("carrito"));
+    let elements = ui.0.elements();
+    let image = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("enlarged-image"))
+        .expect("mobile preview image visible");
+    assert!(
+        image.rect[3] <= 760.0,
+        "height overflowed: {:?}",
+        image.rect
+    );
+    assert!(
+        image.rect[2] <= 1350.0,
+        "width overflowed: {:?}",
+        image.rect
+    );
 }
 
 #[test]
@@ -186,31 +221,136 @@ fn a_pin_focuses_its_comment() {
 }
 
 #[test]
-fn dragging_the_canvas_reaches_the_screens_out_of_sight() {
+fn dragging_the_canvas_pans_freely_and_go_start_returns_to_first_screen() {
     let mut ui = Harness::new(scenes::journey_viewer);
-    ui.drag_left(600.0, 300.0, 300.0);
-    assert_eq!(ui.scrolled("journey-canvas"), 0.0);
-    for _ in 0..5 {
-        ui.click("journey-zoom-in");
+    let before = ui.state().journeys.camera.get();
+    ui.drag_left(600.0, 300.0, 220.0);
+    let after = ui.state().journeys.camera.get();
+    assert!(
+        (after.x - before.x) < -150.0,
+        "camera did not pan freely: before={before:?} after={after:?}"
+    );
+    ui.click("journey-go-start");
+    let at_start = ui.state().journeys.camera.get();
+    assert!(
+        (at_start.x - after.x).abs() > 20.0 || (at_start.scale - after.scale).abs() > 0.05,
+        "go-to-start did not move camera: after={after:?} at_start={at_start:?}"
+    );
+}
+
+#[test]
+fn clicking_a_screen_in_comment_mode_saves_a_pin_and_send_button_batches_it() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    assert_eq!(ui.state().journeys.mode, ToolMode::Comment);
+    ui.click("journey-screen-frame-bienvenida");
+    assert!(ui.shows("journey-comment-composer"));
+    ui.type_text("Alinear el botón");
+    ui.click("journey-comment-save");
+    assert!(!ui.shows("journey-comment-composer"));
+    let sent = ui.sent();
+    assert_eq!(sent.len(), 1);
+    match &sent[0] {
+        Command::Journeys(JourneyCommand::AddComment {
+            journey,
+            screen,
+            bulk,
+            body,
+            ..
+        }) => {
+            assert_eq!(journey, "kinal-onboarding");
+            assert_eq!(screen, "bienvenida");
+            assert!(!bulk);
+            assert_eq!(body, "Alinear el botón");
+        }
+        other => panic!("unexpected command: {other:?}"),
     }
-    ui.drag_left(600.0, 300.0, 300.0);
-    assert!(ui.scrolled("journey-canvas") > 200.0);
+
+    let mut updated = ui.state().client.state().journeys.journeys[1].clone();
+    updated.comments.push(mh_protocol::journeys::Comment {
+        id: "c-new".into(),
+        screen: "bienvenida".into(),
+        screens: Vec::new(),
+        pin_x: 0.5,
+        pin_y: 0.5,
+        bulk: false,
+        author: String::new(),
+        body: "Alinear el botón".into(),
+        at: mh_fixtures::NOW_MS,
+        resolved: false,
+        replies: Vec::new(),
+        by_agent: false,
+        delivered: false,
+    });
+    ui.receive(&Event::Journeys(JourneyEvent::JourneyUpserted(updated)));
+
+    ui.click("journey-send-comments");
+    assert_eq!(
+        ui.sent().last(),
+        Some(&Command::Journeys(JourneyCommand::SendComments {
+            journey: "kinal-onboarding".into(),
+        }))
+    );
+}
+
+#[test]
+fn select_mode_creates_a_bulk_comment_across_selected_frames() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    ui.click("journey-tool-select");
+    assert_eq!(ui.state().journeys.mode, ToolMode::Select);
+    ui.click("journey-screen-frame-bienvenida");
+    ui.click("journey-screen-frame-cuenta");
+    assert_eq!(ui.state().journeys.selected, vec!["bienvenida", "cuenta"]);
+    assert!(ui.shows("journey-selection-bar"));
+    ui.click("journey-bulk-start");
+    assert!(ui.shows("journey-comment-composer"));
+    ui.type_text("Unificar tipografía");
+    ui.click("journey-comment-save");
+    assert_eq!(
+        ui.sent(),
+        [Command::Journeys(JourneyCommand::AddComment {
+            journey: "kinal-onboarding".into(),
+            screen: "bienvenida".into(),
+            screens: vec!["bienvenida".into(), "cuenta".into()],
+            pin_x: 0.5,
+            pin_y: 0.5,
+            bulk: true,
+            body: "Unificar tipografía".into(),
+        })]
+    );
 }
 
 #[test]
 fn zoom_stays_in_range_and_resets_with_each_journey() {
     let mut ui = Harness::new(scenes::journey_viewer);
-    for _ in 0..7 {
+    for _ in 0..12 {
         ui.click("journey-zoom-in");
     }
-    assert_eq!(ui.state().journeys.zoom, 150);
-    for _ in 0..12 {
+    assert_eq!(ui.state().journeys.zoom(), 300);
+    for _ in 0..24 {
         ui.click("journey-zoom-out");
     }
-    assert_eq!(ui.state().journeys.zoom, 50);
+    assert_eq!(ui.state().journeys.zoom(), 15);
+    ui.click("journey-zoom");
+    assert_eq!(ui.state().journeys.zoom(), 100);
     ui.click(viewer::BACK_KEY);
     ui.click(&list::card_key("kinal-onboarding"));
-    assert_eq!(ui.state().journeys.zoom, 100);
+    assert!(ui.state().journeys.zoom() <= 100);
+}
+
+#[test]
+fn switching_theme_keeps_screen_frame_size_stable() {
+    let mut ui = Harness::new(scenes::journey_viewer);
+    let size_of = |ui: &Harness| {
+        ui.0.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("journey-screen-frame-bienvenida"))
+            .map(|e| [e.rect[2], e.rect[3]])
+            .unwrap()
+    };
+    let dark_size = size_of(&ui);
+    ui.click("journey-theme-light");
+    let light_size = size_of(&ui);
+    assert_eq!(dark_size, light_size);
 }
 
 #[test]
@@ -242,14 +382,26 @@ fn arrows_and_space_choose_the_canvas_theme() {
 }
 
 #[test]
+fn expanding_a_branch_shows_its_flow_screens() {
+    let mut ui = Harness::new(|s| {
+        s.nav.journeys = Some(JourneysView::Viewer("mango-harness".into()));
+    });
+    assert!(!ui.shows("journey-screen-settings-connectors"));
+    ui.click("journey-branch-settings-flow");
+    assert!(ui.shows("journey-screen-settings-connectors"));
+    assert!(ui.shows("journey-region-settings-flow"));
+}
+
+#[test]
 fn every_demo_journey_opens() {
     let ids = mh_fixtures::demo().journeys.journeys;
     for journey in ids {
         let ui = Harness::new(|s| {
             s.nav.journeys = Some(JourneysView::Viewer(journey.id.clone()));
         });
-        for screen in &journey.screens {
-            assert!(ui.shows(&format!("journey-screen-{}", screen.id)));
-        }
+        assert!(ui.shows("journey-board"));
+        assert!(ui.shows("journey-dock"));
+        assert!(ui.shows("journey-minimap"));
+        assert!(ui.shows("journey-go-start"));
     }
 }

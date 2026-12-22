@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mh_core::{BoxFuture, Ctx, Domain, DomainError, Hub, Sender, now_ms};
 use mh_i18n::Lang;
 use mh_protocol::WorkspaceState;
-use mh_protocol::journeys::{Command, Comment, Event, Journey, JourneyStatus, Reply, Screen};
+use mh_protocol::journeys::{
+    Branch, Command, Comment, Event, Journey, JourneyStatus, Reply, Screen,
+};
 use tokio::task::spawn_blocking;
 
 use crate::captures::{self, Delivery, Shelf};
@@ -27,8 +29,34 @@ pub struct Desk {
 impl Service {
     pub fn new(ctx: Ctx) -> Self {
         let shelf = Shelf::new(&ctx.data_dir);
-        if let Err(error) = shelf.sweep(&ctx.hub.snapshot().journeys.journeys) {
+        let stored = ctx.hub.snapshot().journeys.journeys;
+        if let Err(error) = shelf.sweep(&stored) {
             tracing::warn!(%error, "cannot remove unused journey captures");
+        }
+        for mut journey in stored {
+            let mut changed = false;
+            for screen in &mut journey.screens {
+                if screen.dark_size.is_none()
+                    && let Some(url) = screen.dark.as_deref()
+                    && let Some(size) = shelf.png_size(&journey.id, url)
+                {
+                    screen.dark_size = Some(size);
+                    changed = true;
+                }
+                if screen.light_size.is_none()
+                    && let Some(url) = screen.light.as_deref()
+                    && let Some(size) = shelf.png_size(&journey.id, url)
+                {
+                    screen.light_size = Some(size);
+                    changed = true;
+                }
+            }
+            if changed {
+                ctx.hub
+                    .emit(mh_protocol::Event::Journeys(Event::JourneyUpserted(
+                        journey,
+                    )));
+            }
         }
         Self {
             desk: Arc::new(Desk {
@@ -82,31 +110,50 @@ impl Desk {
             Command::AddComment {
                 journey,
                 screen,
+                screens,
                 pin_x,
                 pin_y,
+                bulk,
                 body,
             } => {
                 let (author, by_agent) = self.author(sender)?;
                 let body = written(&body)?;
-                if ![pin_x, pin_y].iter().all(|at| (0.0..=1.0).contains(at)) {
+                if !bulk && ![pin_x, pin_y].iter().all(|at| (0.0..=1.0).contains(at)) {
                     return Err(Refusal::PinOutside);
                 }
                 let id = new_id()?;
                 self.edit(&journey, |journey| {
-                    if journey.screens.iter().all(|s| s.id != screen) {
+                    let targets = if screens.is_empty() {
+                        vec![screen.clone()]
+                    } else {
+                        screens
+                    };
+                    if targets.is_empty()
+                        || targets
+                            .iter()
+                            .any(|target| journey.screens.iter().all(|s| s.id != *target))
+                    {
                         return Err(Refusal::NoScreen);
                     }
+                    let primary = targets[0].clone();
                     journey.comments.push(Comment {
                         id,
-                        screen,
-                        pin_x,
-                        pin_y,
+                        screen: primary,
+                        screens: if bulk || targets.len() > 1 {
+                            targets
+                        } else {
+                            Vec::new()
+                        },
+                        pin_x: if bulk { 0.5 } else { pin_x },
+                        pin_y: if bulk { 0.5 } else { pin_y },
+                        bulk,
                         author,
                         body,
                         at: now_ms(),
                         resolved: false,
                         replies: Vec::new(),
                         by_agent,
+                        delivered: by_agent,
                     });
                     Ok(())
                 })
@@ -126,12 +173,32 @@ impl Desk {
                         body,
                         at: now_ms(),
                         by_agent,
+                        delivered: by_agent,
                     });
                     Ok(())
                 })
             }
             Command::Resolve { journey, comment } => self.settle(&journey, &comment, true),
             Command::Reopen { journey, comment } => self.settle(&journey, &comment, false),
+            Command::DeleteComment { journey, comment } => self.edit(&journey, |journey| {
+                let before = journey.comments.len();
+                journey.comments.retain(|c| c.id != comment);
+                if journey.comments.len() == before {
+                    return Err(Refusal::NoComment);
+                }
+                Ok(())
+            }),
+            Command::SendComments { journey } => self.edit(&journey, |journey| {
+                for comment in &mut journey.comments {
+                    if !comment.resolved {
+                        comment.delivered = true;
+                        for reply in &mut comment.replies {
+                            reply.delivered = true;
+                        }
+                    }
+                }
+                Ok(())
+            }),
             Command::Remove { journey } => self.remove(journey),
         }
     }
@@ -197,30 +264,45 @@ impl Desk {
         if status == JourneyStatus::Approved && sender != Sender::Owner {
             return Err(Error::NotApprover);
         }
-        let shots = manifest.shots()?;
+        let (shots, parsed_branches) = manifest.parse_graph()?;
         if let Some(unknown) = delivery.labels().find(|label| !manifest.names(label)) {
             return Err(Error::UnknownCapture(unknown.into()));
         }
-        let url = |label: Option<String>| match label {
-            Some(label) => match delivery.name(&label) {
-                Some(name) => Ok(Some(captures::url(id, name))),
-                None => Err(Error::MissingCapture(label)),
+        let variant = |label: Option<String>| match label {
+            Some(label) => match (delivery.name(&label), delivery.size(&label)) {
+                (Some(name), size) => Ok((Some(captures::url(id, name)), size)),
+                (None, _) => Err(Error::MissingCapture(label)),
             },
-            None => Ok(None),
+            None => Ok((None, None)),
         };
         let screens = shots
             .into_iter()
             .map(|shot| {
+                let (dark, dark_size) = variant(shot.dark)?;
+                let (light, light_size) = variant(shot.light)?;
                 Ok(Screen {
                     id: shot.id,
                     title: shot.title,
                     subtitle: shot.subtitle,
-                    dark: url(shot.dark)?,
-                    light: url(shot.light)?,
+                    dark,
+                    light,
                     next_label: shot.next_label,
+                    dark_size,
+                    light_size,
                 })
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        let branches: Vec<Branch> = parsed_branches
+            .into_iter()
+            .filter(|b| screens.iter().any(|s| s.id == b.from))
+            .map(|b| Branch {
+                id: b.id,
+                from: b.from,
+                title: b.title,
+                action: b.action,
+                screens: b.screens,
+            })
+            .collect();
 
         let _turn = self.turn();
         let replaced = self.journey(id);
@@ -238,6 +320,7 @@ impl Desk {
             status,
             updated_at: now_ms(),
             screens,
+            branches,
             comments: replaced
                 .as_ref()
                 .map_or_else(Vec::new, |journey| journey.comments.clone()),
@@ -396,8 +479,10 @@ mod tests {
         Command::AddComment {
             journey: "kinal".into(),
             screen: screen.into(),
+            screens: Vec::new(),
             pin_x: pin,
             pin_y: pin,
+            bulk: false,
             body: body.into(),
         }
     }

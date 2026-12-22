@@ -205,8 +205,10 @@ async fn a_journey_lives_the_same_on_every_device() {
     desktop.send(Command::AddComment {
         journey: "kinal".into(),
         screen: "chat".into(),
+        screens: Vec::new(),
         pin_x: 0.25,
         pin_y: 0.75,
+        bulk: false,
         body: "Sobra un paso".into(),
     });
     let comment = phone

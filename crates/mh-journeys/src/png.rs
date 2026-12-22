@@ -7,21 +7,32 @@ pub enum Flaw {
     TooBig,
 }
 
+#[cfg(test)]
 pub fn check(bytes: &[u8]) -> Result<(), Flaw> {
+    dimensions(bytes).map(|_| ())
+}
+
+pub fn dimensions(bytes: &[u8]) -> Result<[u32; 2], Flaw> {
     let mut rest = bytes.strip_prefix(&SIGNATURE).ok_or(Flaw::Broken)?;
     let (header, after) = chunk(rest).ok_or(Flaw::Broken)?;
-    check_size(header)?;
+    let size = check_size(header)?;
     rest = after;
     let mut drawn = false;
     loop {
         let (chunk, after) = chunk(rest).ok_or(Flaw::Broken)?;
         match chunk {
-            (b"IEND", _) if drawn && after.is_empty() => return Ok(()),
+            (b"IEND", _) if drawn && after.is_empty() => return Ok(size),
             (b"IEND", _) => return Err(Flaw::Broken),
             (kind, _) => drawn |= kind == b"IDAT",
         }
         rest = after;
     }
+}
+
+pub fn header_size(bytes: &[u8]) -> Option<[u32; 2]> {
+    let rest = bytes.strip_prefix(&SIGNATURE)?;
+    let (header, _) = chunk(rest)?;
+    check_size(header).ok()
 }
 
 type Chunk<'a> = (&'a [u8; 4], &'a [u8]);
@@ -36,7 +47,7 @@ fn chunk(bytes: &[u8]) -> Option<(Chunk<'_>, &[u8])> {
     intact.then_some(((kind, data), rest))
 }
 
-fn check_size((kind, data): Chunk<'_>) -> Result<(), Flaw> {
+fn check_size((kind, data): Chunk<'_>) -> Result<[u32; 2], Flaw> {
     let [w0, w1, w2, w3, h0, h1, h2, h3, _, _, _, _, _] = *data else {
         return Err(Flaw::Broken);
     };
@@ -46,7 +57,7 @@ fn check_size((kind, data): Chunk<'_>) -> Result<(), Flaw> {
     } else if sides.iter().any(|side| *side > MAX_SIDE) {
         Err(Flaw::TooBig)
     } else {
-        Ok(())
+        Ok(sides)
     }
 }
 

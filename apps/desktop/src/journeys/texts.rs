@@ -83,13 +83,39 @@ pub const LIGHT: Text = Text::new("Light", "Claro");
 pub const ZOOM: Text = Text::new("Canvas zoom", "Zoom del lienzo");
 pub const ZOOM_OUT: Text = Text::new("Zoom out", "Alejar");
 pub const ZOOM_IN: Text = Text::new("Zoom in", "Acercar");
+pub const ZOOM_RESET: Text = Text::new("Zoom to 100%", "Zoom al 100%");
+pub const FIT: Text = Text::new("Fit", "Ajustar");
+pub const FIT_SCREEN: Text = Text::new("Fit to screen (0)", "Ajustar a pantalla (0)");
+pub const GO_START: Text = Text::new("Start", "Inicio");
+pub const GO_START_TIP: Text = Text::new("Go to start (H)", "Ir al inicio (H)");
+pub const MINIMAP: Text = Text::new("Minimap", "Minimapa");
+pub const CANVAS_TOOLS: Text = Text::new("Canvas tools", "Herramientas del lienzo");
+pub const CHIEF: Text = Text::new("Chief", "Chief");
+
+pub const TOOL_COMMENT: Text = Text::new("Comment", "Comentar");
+pub const TOOL_SELECT: Text = Text::new("Select frames", "Seleccionar");
+pub const SEND_COMMENTS: Text = Text::new("Send comments", "Enviar comentarios");
+pub const SAVE: Text = Text::new("Save", "Guardar");
+pub const COMMENT_PLACEHOLDER: Text =
+    Text::new("What should change here?", "¿Qué debería cambiar aquí?");
+pub const CLEAR_SELECTION: Text = Text::new("Clear selection", "Limpiar selección");
+pub const ENLARGE_SCREEN: Text = Text::new("Preview screen", "Ver pantalla completa");
+pub const CLOSE: Text = Text::new("Close", "Cerrar");
+pub const PREV: Text = Text::new("Prev", "Anterior");
+pub const NEXT: Text = Text::new("Next", "Siguiente");
+pub const PREV_SCREEN: Text = Text::new("Previous screen", "Pantalla anterior");
+pub const NEXT_SCREEN: Text = Text::new("Next screen", "Siguiente pantalla");
+pub const PENDING: Text = Text::new("Pending", "Pendiente");
+pub const SENT: Text = Text::new("Sent", "Enviado");
+pub const DELETE_COMMENT: Text = Text::new("Delete comment", "Eliminar comentario");
+pub const COLLAPSE_BRANCH: Text = Text::new("Collapse flow", "Ocultar flujo");
 
 pub const COMMENTS: Text = Text::new("Comments", "Comentarios");
 pub const COMMENTS_LABEL: Text = Text::new("Journey comments", "Comentarios del journey");
-pub const NO_COMMENTS: Text = Text::new("No open comments.", "Sin comentarios abiertos.");
+pub const NO_COMMENTS: Text = Text::new("No comments yet.", "Sin comentarios aún.");
 pub const NO_COMMENTS_ABOUT: Text = Text::new(
-    "When the owner comments on a screen, the comment appears here.",
-    "Cuando el owner deje un comentario en una pantalla, aparecerá aquí.",
+    "Click any screen in Comment mode (C) to pin feedback, then press Send comments.",
+    "Haz clic en cualquier pantalla en modo Comentar (C) y luego pulsa Enviar comentarios.",
 );
 pub const OWNER: Text = Text::new("Owner", "Owner");
 pub const AGENT: Text = Text::new("Agent", "Agente");
@@ -108,12 +134,58 @@ pub fn open(lang: Lang, n: usize) -> String {
     }
 }
 
+pub fn selected_count(lang: Lang, n: usize) -> String {
+    count(
+        lang,
+        n,
+        ["selected", "selected"],
+        ["seleccionada", "seleccionadas"],
+    )
+}
+
+pub fn comment_on_frames(lang: Lang, n: usize) -> String {
+    match lang {
+        En => format!("Comment on {}", screens(lang, n)),
+        Es => format!("Comentar en {}", screens(lang, n)),
+    }
+}
+
+pub fn to_recipient(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("To {name}"),
+        Es => format!("Para {name}"),
+    }
+}
+
+pub fn sent_comments_toast(lang: Lang, n: usize, name: &str) -> String {
+    match (lang, n) {
+        (En, 1) => format!("Comment sent to {name}"),
+        (En, _) => format!("{n} comments sent to {name}"),
+        (Es, 1) => format!("Comentario enviado a {name}"),
+        (Es, _) => format!("{n} comentarios enviados a {name}"),
+    }
+}
+
+pub fn saved_comment_toast(lang: Lang) -> &'static str {
+    match lang {
+        En => "Comment saved. Press Send comments when ready.",
+        Es => "Comentario guardado. Pulsa Enviar comentarios al terminar.",
+    }
+}
+
 pub fn on_screen(lang: Lang, screen: Option<&str>) -> String {
     match (lang, screen) {
         (En, Some(screen)) => format!("On {screen}"),
         (Es, Some(screen)) => format!("En {screen}"),
         (En, None) => "On the journey".into(),
         (Es, None) => "En el journey".into(),
+    }
+}
+
+pub fn on_screens(lang: Lang, n: usize) -> String {
+    match lang {
+        En => format!("On {}", screens(lang, n)),
+        Es => format!("En {}", screens(lang, n)),
     }
 }
 

@@ -1,5 +1,7 @@
 use mh_protocol::UnixMs;
-use mh_protocol::journeys::{Comment, Journey, JourneyStatus, Platform, Reply, Screen, State};
+use mh_protocol::journeys::{
+    Branch, Comment, Journey, JourneyStatus, Platform, Reply, Screen, State,
+};
 
 use crate::NOW_MS;
 
@@ -44,10 +46,23 @@ pub fn demo() -> State {
                 updated_at: minutes_ago(120),
                 screens: HARNESS_SCREENS
                     .iter()
-                    .map(|(id, title)| screen(id, title, "matte"))
+                    .map(|(id, title)| screen(id, title, "matte", None, [612, 384]))
                     .collect(),
+                branches: vec![Branch {
+                    id: "settings-flow".into(),
+                    from: "main-chat".into(),
+                    title: "Settings".into(),
+                    action: "Abrir Settings".into(),
+                    screens: vec![
+                        "settings-connectors".into(),
+                        "settings-connector-tools".into(),
+                        "settings-chief".into(),
+                        "settings-projects".into(),
+                        "settings-rules-skill".into(),
+                    ],
+                }],
                 comments: Vec::new(),
-                published_by: None,
+                published_by: Some("chief".into()),
             },
             Journey {
                 id: "kinal-onboarding".into(),
@@ -56,17 +71,19 @@ pub fn demo() -> State {
                 status: JourneyStatus::Review,
                 updated_at: minutes_ago(12),
                 screens: vec![
-                    screen("bienvenida", "Bienvenida", "kinal-1"),
-                    screen("cuenta", "Cuenta", "kinal-2"),
-                    screen("intencion", "Tu intención", "kinal-3"),
-                    screen("rutina", "Primera rutina", "kinal-4"),
+                    screen("bienvenida", "Bienvenida", "kinal-1", Some("Empezar"), [612, 384]),
+                    screen("cuenta", "Cuenta", "kinal-2", Some("Continuar"), [612, 384]),
+                    screen("intencion", "Tu intención", "kinal-3", Some("Siguiente"), [612, 384]),
+                    screen("rutina", "Primera rutina", "kinal-4", None, [612, 384]),
                 ],
+                branches: Vec::new(),
                 comments: vec![Comment {
                     replies: vec![Reply {
                         author: "Chief".into(),
                         body: "Listo. Lo cambio a correo o Google y dejo el nombre del espacio para después.".into(),
                         at: minutes_ago(9),
                         by_agent: true,
+                        delivered: true,
                     }],
                     ..comment(
                         "kn-c1",
@@ -76,7 +93,7 @@ pub fn demo() -> State {
                         "El paso de empresa sobra para el lunes; probemos solo correo o Google.",
                     )
                 }],
-                published_by: None,
+                published_by: Some("chief".into()),
             },
             Journey {
                 id: "medstone-checkout".into(),
@@ -85,14 +102,15 @@ pub fn demo() -> State {
                 status: JourneyStatus::Approved,
                 updated_at: minutes_ago(38),
                 screens: vec![
-                    screen("carrito", "Carrito", "checkout-cart"),
-                    screen("datos", "Datos", "checkout-cart"),
-                    screen("pago", "Pago", "checkout-pay"),
-                    screen("revision", "Revisión", "checkout-pay"),
-                    screen("listo", "Listo", "checkout-done"),
+                    screen("carrito", "Carrito", "checkout-cart", Some("Ir a datos"), [436, 736]),
+                    screen("datos", "Datos", "checkout-cart", Some("Pagar"), [436, 736]),
+                    screen("pago", "Pago", "checkout-pay", Some("Revisar"), [436, 736]),
+                    screen("revision", "Revisión", "checkout-pay", Some("Confirmar"), [436, 736]),
+                    screen("listo", "Listo", "checkout-done", None, [436, 736]),
                 ],
+                branches: Vec::new(),
                 comments: Vec::new(),
-                published_by: None,
+                published_by: Some("tito".into()),
             },
             Journey {
                 id: "shield-rls".into(),
@@ -101,10 +119,11 @@ pub fn demo() -> State {
                 status: JourneyStatus::Changes,
                 updated_at: minutes_ago(60),
                 screens: vec![
-                    screen("politicas", "Políticas", "rls"),
-                    screen("migracion", "Migración", "rls"),
-                    screen("gate", "Gate", "rls"),
+                    screen("politicas", "Políticas", "rls", Some("Migración"), [612, 384]),
+                    screen("migracion", "Migración", "rls", Some("Abrir gate"), [612, 384]),
+                    screen("gate", "Gate", "rls", None, [612, 384]),
                 ],
+                branches: Vec::new(),
                 comments: vec![
                     comment(
                         "sh-c1",
@@ -121,20 +140,22 @@ pub fn demo() -> State {
                         "Añadir prueba de aislamiento entre organizaciones.",
                     ),
                 ],
-                published_by: None,
+                published_by: Some("nori".into()),
             },
         ],
     }
 }
 
-fn screen(id: &str, title: &str, art: &str) -> Screen {
+fn screen(id: &str, title: &str, art: &str, next: Option<&str>, size: [u32; 2]) -> Screen {
     Screen {
         id: id.into(),
         title: title.into(),
         subtitle: String::new(),
         dark: Some(format!("demo:{art}-dark")),
         light: Some(format!("demo:{art}-light")),
-        next_label: None,
+        next_label: next.map(Into::into),
+        dark_size: Some(size),
+        light_size: Some(size),
     }
 }
 
@@ -142,14 +163,17 @@ fn comment(id: &str, screen: &str, pin: [f32; 2], minutes: i64, body: &str) -> C
     Comment {
         id: id.into(),
         screen: screen.into(),
+        screens: Vec::new(),
         pin_x: pin[0],
         pin_y: pin[1],
+        bulk: false,
         author: "Fernando".into(),
         body: body.into(),
         at: minutes_ago(minutes),
         resolved: false,
         replies: Vec::new(),
         by_agent: false,
+        delivered: true,
     }
 }
 

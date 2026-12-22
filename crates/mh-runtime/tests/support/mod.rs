@@ -402,6 +402,12 @@ impl World {
         Agents(self.runtime.clone()).handle(command).await
     }
 
+    pub async fn send_journey_comments(&self, journey: &str) -> Result<(), mh_core::DomainError> {
+        Agents(self.runtime.clone())
+            .send_journey_comments(&Sender::Owner, journey)
+            .await
+    }
+
     pub async fn agents_as_the_chief(
         &self,
         command: agents::Command,

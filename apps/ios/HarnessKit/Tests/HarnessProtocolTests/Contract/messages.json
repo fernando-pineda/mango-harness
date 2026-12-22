@@ -587,8 +587,10 @@
           "data": {
             "journey": "kinal",
             "screen": "cuenta",
+            "screens": [],
             "pin_x": 0.25,
             "pin_y": 0.75,
+            "bulk": false,
             "body": "Más corto"
           }
         }
@@ -643,6 +645,33 @@
       "command": {
         "domain": "journeys",
         "command": {
+          "type": "delete_comment",
+          "data": {
+            "journey": "kinal",
+            "comment": "kn-c1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 43,
+      "command": {
+        "domain": "journeys",
+        "command": {
+          "type": "send_comments",
+          "data": {
+            "journey": "kinal"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 44,
+      "command": {
+        "domain": "journeys",
+        "command": {
           "type": "remove",
           "data": {
             "journey": "kinal"
@@ -652,7 +681,7 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 45,
       "command": {
         "domain": "push",
         "command": {
@@ -667,7 +696,7 @@
     },
     {
       "type": "command",
-      "id": 44,
+      "id": 46,
       "command": {
         "domain": "push",
         "command": {
@@ -1135,15 +1164,33 @@
                   "subtitle": "Correo o Google",
                   "dark": "/v1/journeys/kinal/cuenta-dark.png",
                   "light": null,
-                  "next_label": "Continuar"
+                  "next_label": "Continuar",
+                  "dark_size": [
+                    1440,
+                    900
+                  ],
+                  "light_size": null
+                }
+              ],
+              "branches": [
+                {
+                  "id": "error",
+                  "from": "cuenta",
+                  "title": "Error",
+                  "action": "Correo inválido",
+                  "screens": [
+                    "cuenta"
+                  ]
                 }
               ],
               "comments": [
                 {
                   "id": "kn-c1",
                   "screen": "cuenta",
+                  "screens": [],
                   "pin_x": 0.63,
                   "pin_y": 0.5,
+                  "bulk": false,
                   "author": "Fernando",
                   "body": "El paso de empresa sobra.",
                   "at": 1798360100000,
@@ -1153,10 +1200,12 @@
                       "author": "Chief",
                       "body": "Listo.",
                       "at": 1798360150000,
-                      "by_agent": true
+                      "by_agent": true,
+                      "delivered": true
                     }
                   ],
-                  "by_agent": false
+                  "by_agent": false,
+                  "delivered": true
                 }
               ],
               "published_by": null
@@ -1174,15 +1223,33 @@
                   "subtitle": "Correo o Google",
                   "dark": "/v1/journeys/kinal/cuenta-dark.png",
                   "light": null,
-                  "next_label": "Continuar"
+                  "next_label": "Continuar",
+                  "dark_size": [
+                    1440,
+                    900
+                  ],
+                  "light_size": null
+                }
+              ],
+              "branches": [
+                {
+                  "id": "error",
+                  "from": "cuenta",
+                  "title": "Error",
+                  "action": "Correo inválido",
+                  "screens": [
+                    "cuenta"
+                  ]
                 }
               ],
               "comments": [
                 {
                   "id": "kn-c1",
                   "screen": "cuenta",
+                  "screens": [],
                   "pin_x": 0.63,
                   "pin_y": 0.5,
+                  "bulk": false,
                   "author": "Fernando",
                   "body": "El paso de empresa sobra.",
                   "at": 1798360100000,
@@ -1192,10 +1259,12 @@
                       "author": "Chief",
                       "body": "Listo.",
                       "at": 1798360150000,
-                      "by_agent": true
+                      "by_agent": true,
+                      "delivered": true
                     }
                   ],
-                  "by_agent": false
+                  "by_agent": false,
+                  "delivered": true
                 }
               ],
               "published_by": null

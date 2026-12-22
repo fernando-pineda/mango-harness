@@ -68,16 +68,28 @@ fn unknown(state: &State, id: &str) -> String {
 
 fn thread(journey: &Journey, comment: &Comment) -> String {
     let state = if comment.resolved { "  resolved" } else { "" };
-    let mut screens = journey.screens.iter();
-    let place = match screens.find(|screen| screen.id == comment.screen) {
-        Some(screen) => format!(
-            "{} ({}), {:.0}% from the left, {:.0}% from the top",
-            screen.id,
-            screen.title,
-            comment.pin_x * 100.0,
-            comment.pin_y * 100.0
-        ),
-        None => format!("{}, no longer in the journey", comment.screen),
+    let targets = comment.target_screens();
+    let place = if comment.bulk || targets.len() > 1 {
+        let names: Vec<String> = targets
+            .into_iter()
+            .map(|id| match journey.screens.iter().find(|s| s.id == id) {
+                Some(screen) => format!("{} ({})", screen.id, screen.title),
+                None => format!("{id}, no longer in the journey"),
+            })
+            .collect();
+        format!("screens {}", names.join(", "))
+    } else {
+        let mut screens = journey.screens.iter();
+        match screens.find(|screen| screen.id == comment.screen) {
+            Some(screen) => format!(
+                "screen {} ({}), {:.0}% from the left, {:.0}% from the top",
+                screen.id,
+                screen.title,
+                comment.pin_x * 100.0,
+                comment.pin_y * 100.0
+            ),
+            None => format!("screen {}, no longer in the journey", comment.screen),
+        }
     };
     let said = |author: &str, by_agent: bool, body: &str| {
         let author = if by_agent { author } else { "owner" };
@@ -86,7 +98,7 @@ fn thread(journey: &Journey, comment: &Comment) -> String {
     let first = said(&comment.author, comment.by_agent, &comment.body);
     let replies = comment.replies.iter();
     let replies = replies.map(|reply| said(&reply.author, reply.by_agent, &reply.body));
-    let head = format!("{}{state}  screen {place}", comment.id);
+    let head = format!("{}{state}  {place}", comment.id);
     [head, first]
         .into_iter()
         .chain(replies)
@@ -135,20 +147,24 @@ mod tests {
         let comment = |id: &str, screen: &str, body: &str, resolved, replies| Comment {
             id: id.to_owned(),
             screen: screen.to_owned(),
+            screens: Vec::new(),
             pin_x: 0.404,
             pin_y: 0.1,
+            bulk: false,
             author: String::new(),
             body: body.to_owned(),
             at: 0,
             resolved,
             replies,
             by_agent: false,
+            delivered: true,
         };
         let reply = |author: &str, body: &str| Reply {
             author: author.to_owned(),
             body: body.to_owned(),
             at: 0,
             by_agent: !author.is_empty(),
+            delivered: true,
         };
         let answered = vec![reply("Iris", "I move it up"), reply("", "Thanks")];
         State {
@@ -165,7 +181,10 @@ mod tests {
                     dark: None,
                     light: None,
                     next_label: None,
+                    dark_size: None,
+                    light_size: None,
                 }],
+                branches: Vec::new(),
                 comments: vec![
                     comment(
                         "c-1",

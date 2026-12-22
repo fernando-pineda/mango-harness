@@ -308,13 +308,27 @@ async fn the_owner_comments_on_the_phone_and_the_agent_answers_there() {
         .send(AnyCommand::Journeys(journeys::Command::AddComment {
             journey: "sign-in".to_owned(),
             screen: "form".to_owned(),
+            screens: Vec::new(),
             pin_x: 0.5,
             pin_y: 0.25,
+            bulk: false,
             body: "Bigger button\n\
                    !run id=$(mh journey comments sign-in | grep -o 'c-[0-9a-f]\\{16\\}') && \
                    mh journey reply sign-in $id 'Done, 48 px now' && \
                    mh journey resolve sign-in $id"
                 .to_owned(),
+        }));
+    phone.wait_until("the comment is saved before sending", |c| {
+        c.state()
+            .journeys
+            .journeys
+            .first()
+            .is_some_and(|j| j.pending_owner_updates() == 1)
+    });
+    phone
+        .client
+        .send(AnyCommand::Journeys(journeys::Command::SendComments {
+            journey: "sign-in".to_owned(),
         }));
     for device in [&mut desktop, &mut phone] {
         device.wait_until("the answer below the comment", |c| {

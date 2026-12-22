@@ -18,6 +18,8 @@ const BROWSER: &str = "agents cannot send browser commands";
 const PUSH: &str = "agents cannot change which phones are notified";
 const FORGET: &str = "only the owner and the Chief delete what was learned";
 const REMOVE_JOURNEY: &str = "only the owner and the Chief delete a journey";
+const SEND_COMMENTS: &str = "only the owner sends journey comments";
+const DELETE_COMMENT: &str = "only the owner deletes a journey comment";
 const CHAT: &str = "only the owner writes in the chat";
 const DECISION: &str = "only the owner and the Chief decide on an agent's work";
 const OTHER_AGENT: &str = "an agent only reports its own work";
@@ -77,6 +79,8 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
         Command::Learning(learning::Command::Forget { .. }) => (!is_chief).then_some(FORGET),
         Command::Journeys(command) => match command {
             journeys::Command::Remove { .. } => (!is_chief).then_some(REMOVE_JOURNEY),
+            journeys::Command::SendComments { .. } => Some(SEND_COMMENTS),
+            journeys::Command::DeleteComment { .. } => Some(DELETE_COMMENT),
             journeys::Command::AddComment { .. }
             | journeys::Command::Reply { .. }
             | journeys::Command::Resolve { .. }
@@ -130,8 +134,10 @@ mod tests {
             Command::Journeys(journeys::Command::AddComment {
                 journey: "login".into(),
                 screen: "form".into(),
+                screens: Vec::new(),
                 pin_x: 0.5,
                 pin_y: 0.5,
+                bulk: false,
                 body: "smaller".into(),
             }),
             Command::Journeys(journeys::Command::Reply {
@@ -187,6 +193,13 @@ mod tests {
                 agent: "nico".into(),
             }),
             Command::Push(push::Command::Unregister { device: "a".into() }),
+            Command::Journeys(journeys::Command::SendComments {
+                journey: "login".into(),
+            }),
+            Command::Journeys(journeys::Command::DeleteComment {
+                journey: "login".into(),
+                comment: "c1".into(),
+            }),
         ]
     }
 

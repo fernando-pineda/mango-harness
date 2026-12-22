@@ -87,6 +87,9 @@ impl Domains {
             Command::Connectors(c) => self.connectors.handle_from(sender, c).await,
             Command::Browser(c) => self.browser.handle_from(sender, c).await,
             Command::Settings(c) => self.settings.handle_from(sender, c).await,
+            Command::Journeys(mh_protocol::journeys::Command::SendComments { journey }) => {
+                self.agents.send_journey_comments(&sender, &journey).await
+            }
             Command::Journeys(c) => self.journeys.handle_from(sender, c).await,
             Command::Push(c) => self.push.handle_from(sender, c).await,
         }

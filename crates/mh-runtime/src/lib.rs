@@ -43,6 +43,7 @@ pub struct Runtime {
     chief: chief::Chief,
     agents: agents::Agents,
     providers: providers::Providers,
+    journey_queue: Mutex<()>,
 }
 
 impl Runtime {
@@ -56,6 +57,7 @@ impl Runtime {
             chief: chief::Chief::default(),
             agents: agents::Agents::default(),
             providers: providers::Providers::default(),
+            journey_queue: Mutex::new(()),
         };
         runtime.replace_unknown_avatars();
         runtime
@@ -65,6 +67,19 @@ impl Runtime {
 pub struct Chat(pub Arc<Runtime>);
 pub struct Agents(pub Arc<Runtime>);
 pub struct Providers(pub Arc<Runtime>);
+
+impl Agents {
+    pub async fn send_journey_comments(
+        &self,
+        sender: &Sender,
+        journey: &str,
+    ) -> Result<(), DomainError> {
+        let lang = lang_of(&*self.0.host.ctx.hub, sender);
+        self.0
+            .send_journey_comments(sender, journey)
+            .map_err(|refused| refused.into_error(lang))
+    }
+}
 
 impl Domain for Chat {
     type Command = mh_protocol::chat::Command;

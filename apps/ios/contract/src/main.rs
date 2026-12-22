@@ -529,12 +529,23 @@ fn journey_events() -> Vec<Event> {
                 dark: Some(s("/v1/journeys/kinal/cuenta-dark.png")),
                 light: None,
                 next_label: Some(s("Continuar")),
+                dark_size: Some([1440, 900]),
+                light_size: None,
+            }],
+            branches: vec![journeys::Branch {
+                id: s("error"),
+                from: s("cuenta"),
+                title: s("Error"),
+                action: s("Correo inválido"),
+                screens: vec![s("cuenta")],
             }],
             comments: vec![journeys::Comment {
                 id: s("kn-c1"),
                 screen: s("cuenta"),
+                screens: Vec::new(),
                 pin_x: 0.63,
                 pin_y: 0.5,
+                bulk: false,
                 author: s("Fernando"),
                 body: s("El paso de empresa sobra."),
                 at: 1_798_360_100_000,
@@ -544,8 +555,10 @@ fn journey_events() -> Vec<Event> {
                     body: s("Listo."),
                     at: 1_798_360_150_000,
                     by_agent: true,
+                    delivered: true,
                 }],
                 by_agent: false,
+                delivered: true,
             }],
             published_by: None,
         })
@@ -722,8 +735,10 @@ fn commands() -> Vec<Command> {
             journeys::Command::AddComment {
                 journey: s("kinal"),
                 screen: s("cuenta"),
+                screens: Vec::new(),
                 pin_x: 0.25,
                 pin_y: 0.75,
+                bulk: false,
                 body: s("Más corto"),
             },
             journeys::Command::Reply {
@@ -738,6 +753,13 @@ fn commands() -> Vec<Command> {
             journeys::Command::Reopen {
                 journey: s("kinal"),
                 comment: s("kn-c1"),
+            },
+            journeys::Command::DeleteComment {
+                journey: s("kinal"),
+                comment: s("kn-c1"),
+            },
+            journeys::Command::SendComments {
+                journey: s("kinal"),
             },
             journeys::Command::Remove {
                 journey: s("kinal"),

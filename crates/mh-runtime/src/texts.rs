@@ -106,6 +106,13 @@ pub fn refusal(refusal: &Refusal) -> Text {
             "that capture is not a PNG, JPEG or WebP image",
             "esa captura no es una imagen PNG, JPEG o WebP",
         ),
+        Refusal::NoJourney => {
+            Text::new("that journey no longer exists", "ese journey ya no existe")
+        }
+        Refusal::NoPendingComments => Text::new(
+            "there are no pending comments to send",
+            "no hay comentarios pendientes por enviar",
+        ),
         Refusal::Failed | Refusal::Provider(_) => Text::new(
             "something failed in the daemon; check its log",
             "algo falló en el daemon; revisa su registro",
@@ -352,7 +359,7 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 29] = [
+    const REFUSALS: [Refusal; 31] = [
         Refusal::NoAgent,
         Refusal::NoFolder,
         Refusal::FolderWithAt,
@@ -381,6 +388,8 @@ mod tests {
         Refusal::NoWorktree,
         Refusal::NoCapture,
         Refusal::BadCapture,
+        Refusal::NoJourney,
+        Refusal::NoPendingComments,
         Refusal::Failed,
     ];
 

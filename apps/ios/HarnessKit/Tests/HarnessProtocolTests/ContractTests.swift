@@ -161,6 +161,8 @@ struct ContractTests {
             .journeys(.reply(journey: "kinal", comment: "kn-c1", body: "Va")),
             .journeys(.resolve(journey: "kinal", comment: "kn-c1")),
             .journeys(.reopen(journey: "kinal", comment: "kn-c1")),
+            .journeys(.deleteComment(journey: "kinal", comment: "kn-c1")),
+            .journeys(.sendComments(journey: "kinal")),
             .journeys(.remove(journey: "kinal")),
             .push(.register(device: "d-1", token: "aa11", environment: .production)),
             .push(.unregister(device: "d-1")),

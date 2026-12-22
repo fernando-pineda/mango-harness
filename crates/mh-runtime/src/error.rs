@@ -109,6 +109,8 @@ pub enum Refusal {
     NoWorktree,
     NoCapture,
     BadCapture,
+    NoJourney,
+    NoPendingComments,
     Failed,
     Provider(ProviderError),
 }

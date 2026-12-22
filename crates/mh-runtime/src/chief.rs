@@ -222,6 +222,10 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn tell_chief(&self, text: String) -> Result<(), Refusal> {
+        self.say(message(Role::Owner, text), None)
+    }
+
     fn say(&self, message: Message, voice: Option<Voice>) -> Result<(), Refusal> {
         let epoch = *self.chief.stop.borrow();
         let id = message.id.clone();
