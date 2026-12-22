@@ -13,7 +13,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::CHIEF;
-use crate::acp::ProviderError;
+use crate::acp::{Launch, ProviderError};
+use crate::rules::{Cli, Permissions, Rules, Start, Tested};
 
 const ENV_MARK: &str = "mh-login-env";
 const LOGIN_LIMIT: Duration = Duration::from_secs(20);
@@ -61,6 +62,7 @@ pub(crate) struct Kind {
     pub label: &'static str,
     commands: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
+    tested: Option<Tested>,
     pub model_prefix: Option<&'static str>,
 }
 
@@ -70,13 +72,23 @@ pub(crate) const KINDS: &[Kind] = &[
         label: "Anthropic",
         commands: &["claude-agent-acp"],
         env: &[("ENABLE_CLAUDEAI_MCP_SERVERS", "false")],
+        tested: Some(Tested {
+            cli: Cli::Claude,
+            reports: "@agentclientprotocol/claude-agent-acp",
+            since: [0, 119, 0],
+        }),
         model_prefix: None,
     },
     Kind {
         id: "google",
         label: "Google",
-        commands: &["agy acp", "gemini --acp"],
+        commands: &["agy acp"],
         env: &[],
+        tested: Some(Tested {
+            cli: Cli::Antigravity,
+            reports: "Antigravity ACP Server",
+            since: [1, 6, 1],
+        }),
         model_prefix: None,
     },
     Kind {
@@ -84,6 +96,7 @@ pub(crate) const KINDS: &[Kind] = &[
         label: "OpenAI",
         commands: &["codex-acp"],
         env: &[],
+        tested: None,
         model_prefix: None,
     },
     Kind {
@@ -91,12 +104,29 @@ pub(crate) const KINDS: &[Kind] = &[
         label: "Fireworks",
         commands: &["opencode acp"],
         env: &[],
+        tested: Some(Tested {
+            cli: Cli::OpenCode,
+            reports: "OpenCode",
+            since: [2, 6, 6],
+        }),
         model_prefix: Some("fireworks-ai/"),
     },
 ];
 
 pub(crate) fn kind(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.id == id)
+}
+
+fn tested(id: &str) -> Result<(&'static Kind, &'static Tested), ProviderError> {
+    let kind =
+        kind(id).ok_or_else(|| ProviderError::Setup(format!("no existe el proveedor {id}")))?;
+    let tested = kind.tested.as_ref().ok_or_else(|| {
+        ProviderError::Setup(format!(
+            "{} stays off: its CLI cannot take the Slack safety rules yet",
+            kind.label
+        ))
+    })?;
+    Ok((kind, tested))
 }
 
 pub(crate) struct Server {
@@ -168,11 +198,36 @@ impl Host {
             .await
     }
 
-    pub(crate) async fn launch_env(&self, provider: &str, agent: &str) -> Vec<(String, String)> {
+    pub(crate) async fn launch(
+        &self,
+        provider: &str,
+        agent: &str,
+        cwd: PathBuf,
+        permissions: Permissions,
+    ) -> Result<Launch, ProviderError> {
+        let mut command = self.command(provider).await?;
+        let (kind, tested) = tested(provider)?;
+        let mut env = self.launch_env(kind, agent).await;
+        let mut start = Start {
+            command: &mut command,
+            env: &mut env,
+            cwd: &cwd,
+            data_dir: &self.ctx.data_dir,
+        };
+        let rules = Rules::apply(kind.label, tested, permissions, &mut start)?;
+        Ok(Launch {
+            provider: provider.to_owned(),
+            command,
+            env,
+            cwd,
+            rules,
+        })
+    }
+
+    async fn launch_env(&self, kind: &Kind, agent: &str) -> Vec<(String, String)> {
         let mut env = self.env().await.to_vec();
-        let extra = kind(provider).map_or(&[][..], |kind| kind.env);
         env.extend(
-            extra
+            kind.env
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
         );
@@ -280,18 +335,11 @@ pub(crate) fn resolve_command(
             "el proveedor {provider} está desactivado en Settings"
         )));
     }
+    let (kind, _) = tested(provider)?;
     let own = config
         .map(|config| config.command.trim())
         .filter(|command| !command.is_empty());
-    let candidates: Vec<&str> = match (own, kind(provider)) {
-        (Some(command), _) => vec![command],
-        (None, Some(kind)) => kind.commands.to_vec(),
-        (None, None) => {
-            return Err(ProviderError::Setup(format!(
-                "no existe el proveedor {provider}"
-            )));
-        }
-    };
+    let candidates = own.map_or_else(|| kind.commands.to_vec(), |command| vec![command]);
     for candidate in candidates {
         let mut words = shlex::split(candidate).ok_or_else(|| {
             ProviderError::Setup(format!(
@@ -418,6 +466,7 @@ mod tests {
         };
         assert!(reason(&[config("openai", false, "")], "openai").contains("desactivado"));
         assert!(reason(&[], "other").contains("no existe"));
-        assert!(reason(&[], "openai").contains("no está instalada"));
+        assert!(reason(&[], "fireworks").contains("no está instalada"));
+        assert!(reason(&[config("openai", true, "sh")], "openai").contains("stays off"));
     }
 }

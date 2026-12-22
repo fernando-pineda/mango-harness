@@ -4,8 +4,9 @@ use mh_core::Ctx;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::acp::{Launch, Permissions, ProviderError};
+use crate::acp::ProviderError;
 use crate::host::{Host, Options};
+use crate::rules::Permissions;
 use crate::session::{Session, Setup, Step, Wish, scratch, text_blocks};
 
 pub struct OneShots(Arc<Host>);
@@ -45,13 +46,7 @@ impl OneShots {
         let cwd = scratch(&host.ctx.data_dir, "scratch")
             .map_err(|error| ProviderError::Setup(error.to_string()))?;
         let session = Session::open(Setup {
-            launch: Launch {
-                provider: provider.to_owned(),
-                command: host.command(provider).await?,
-                env: host.launch_env(provider, "").await,
-                cwd,
-                permissions: Permissions::Deny,
-            },
+            launch: host.launch(provider, "", cwd, Permissions::Deny).await?,
             system: "",
             model,
             servers: Vec::new(),

@@ -16,20 +16,22 @@ async fn a_refresh_shows_real_models_and_usage_and_marks_what_is_not_installed()
         .handle(Command::RefreshUsage)
         .await
         .unwrap();
-    let google = world
-        .until("the usage of google", |state| {
-            state
-                .providers
-                .providers
-                .iter()
-                .find(|p| p.id == "google" && p.usage.is_some())
-                .cloned()
-        })
-        .await;
-    let usage = google.usage.unwrap();
-    assert_eq!((usage.used_pct, usage.window.as_str()), (42, "5 h"));
-    assert_eq!(google.models, ["fake-large", "fake-small"]);
-    assert!(google.available);
+    for id in ["anthropic", "google"] {
+        let provider = world
+            .until(&format!("the usage of {id}"), |state| {
+                state
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| p.id == id && p.usage.is_some())
+                    .cloned()
+            })
+            .await;
+        let usage = provider.usage.unwrap();
+        assert_eq!((usage.used_pct, usage.window.as_str()), (42, "5 h"));
+        assert_eq!(provider.models, ["fake-large", "fake-small"]);
+        assert!(provider.available);
+    }
     assert!(!world.requests("session/delete").is_empty());
 }
 

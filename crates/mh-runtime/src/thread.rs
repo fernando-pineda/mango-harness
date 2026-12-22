@@ -137,7 +137,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let staged = path.with_extension("tmp");
+    let staged = path.with_extension(format!("{}.tmp", crate::random()));
     std::fs::write(&staged, bytes)?;
     std::fs::rename(&staged, path)
 }

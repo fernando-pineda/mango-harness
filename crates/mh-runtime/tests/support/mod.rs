@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -22,6 +23,18 @@ use tokio::sync::broadcast;
 pub const LIMIT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(20);
 pub const GATEWAY: &str = "http://127.0.0.1:8080/mcp";
+const OWN_SETUP: &[&str] = &[
+    "FIREWORKS_API_KEY",
+    "XDG_CONFIG_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "OPENCODE_",
+];
+const CLIS: [(&str, &str); 4] = [
+    ("anthropic", "claude-agent-acp"),
+    ("google", "agy"),
+    ("openai", "codex-acp"),
+    ("fireworks", "opencode"),
+];
 
 pub struct OwnerHub {
     store: Store,
@@ -82,7 +95,7 @@ pub fn options() -> Options {
     Options {
         env: Some(
             std::env::vars()
-                .filter(|(key, _)| key != "FIREWORKS_API_KEY")
+                .filter(|(key, _)| !OWN_SETUP.iter().any(|own| key.starts_with(own)))
                 .collect(),
         ),
         daemon: Some(Endpoint {
@@ -116,16 +129,22 @@ fn state(dir: &Path, caps: &str) -> WorkspaceState {
     git(&repo, &["commit", "--quiet", "-m", "first"]);
 
     let mut state = WorkspaceState::default();
-    let fake = env!("CARGO_BIN_EXE_mh-fake-agent");
     let home = dir.join("fake");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(dir.join("home")).unwrap();
     state.settings.chief.name = "Chief".to_owned();
     state.settings.chief.provider = "anthropic".to_owned();
-    state.settings.providers = ["anthropic", "google", "openai", "fireworks"]
-        .map(|id| ProviderConfig {
-            id: id.to_owned(),
-            enabled: matches!(id, "anthropic" | "google"),
-            command: format!("'{fake}' '{}' {caps}", home.display()),
-            default_model: String::new(),
+    state.settings.providers = CLIS
+        .map(|(id, cli)| {
+            let program = bin.join(cli);
+            symlink(env!("CARGO_BIN_EXE_mh-fake-agent"), &program).unwrap();
+            ProviderConfig {
+                id: id.to_owned(),
+                enabled: matches!(id, "anthropic" | "google"),
+                command: format!("'{}' acp '{}' {caps}", program.display(), home.display()),
+                default_model: String::new(),
+            }
         })
         .to_vec();
     state.settings.projects = vec![Project {
@@ -177,10 +196,13 @@ impl World {
 
     pub async fn with(
         caps: &str,
-        options: Options,
+        mut options: Options,
         change: impl FnOnce(&mut WorkspaceState),
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home").display().to_string();
+        let env = options.env.get_or_insert_default();
+        env.push(("HOME".to_owned(), home));
         let mut state = state(dir.path(), caps);
         change(&mut state);
         let hub = Arc::new(OwnerHub::new());

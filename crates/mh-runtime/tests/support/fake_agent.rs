@@ -4,12 +4,25 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Cli {
+    Claude,
+    Antigravity,
+    OpenCode,
+}
+
 struct Fake {
+    cli: Cli,
+    flags: Vec<String>,
     home: PathBuf,
     caps: String,
     input: Lines<StdinLock<'static>>,
     model: String,
     next: u64,
+}
+
+fn lists(rules: &Value, rule: &Value) -> bool {
+    rules.as_array().is_some_and(|rules| rules.contains(rule))
 }
 
 fn send(message: &Value) {
@@ -80,12 +93,92 @@ impl Fake {
     }
 
     fn options(&self) -> Value {
+        let own = if self.cli == Cli::OpenCode {
+            "fireworks-ai/"
+        } else {
+            ""
+        };
         json!([{
             "id": "model",
             "category": "model",
-            "currentValue": self.model,
-            "options": [{ "value": "fake-large" }, { "value": "fake-small" }],
+            "currentValue": format!("{own}{}", self.model.trim_start_matches(own)),
+            "options": [
+                { "value": format!("{own}fake-large") },
+                { "value": format!("{own}fake-small") },
+            ],
         }])
+    }
+
+    fn info(&self) -> Value {
+        if let Ok(info) = std::fs::read_to_string(self.home.join("agent-info")) {
+            return serde_json::from_str(&info).expect("the test writes JSON");
+        }
+        let (name, version) = match self.cli {
+            Cli::Claude => ("@agentclientprotocol/claude-agent-acp", "0.119.0"),
+            Cli::Antigravity => ("Antigravity ACP Server", "1.6.1"),
+            Cli::OpenCode => ("OpenCode", "2.6.6"),
+        };
+        json!({ "name": name, "version": version })
+    }
+
+    fn flag(&self, name: &str) -> Option<PathBuf> {
+        let at = self.flags.iter().position(|flag| flag == name)?;
+        self.flags.get(at + 1).map(PathBuf::from)
+    }
+
+    fn rules(&self, params: &Value) -> Option<&'static str> {
+        let read = |file: PathBuf| -> Value {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            serde_json::from_str(&text).unwrap_or_default()
+        };
+        let (work, review) = match self.cli {
+            Cli::Claude => {
+                let options = &params["_meta"]["claudeCode"]["options"];
+                let rules = &options["settings"]["permissions"];
+                let work = lists(&rules["deny"], &json!("mcp__*__slack_send_message"))
+                    && lists(&rules["ask"], &json!("mcp__*slack*"))
+                    && lists(&rules["ask"], &json!("Bash(*slack*)"));
+                let alone = options["strictMcpConfig"] == true;
+                (work, alone && rules["ask"] == json!(["*"]))
+            }
+            Cli::Antigravity => {
+                let settings = self
+                    .flag("--cli_dir_name")
+                    .map(|dir| read(dir.join("settings.json")));
+                let settings = settings.unwrap_or_default();
+                let ask = &settings["permissions"]["ask"];
+                let asks = lists(ask, &json!("mcp(*)")) && lists(ask, &json!("command(*)"));
+                let alone = self.flag("--gemini-dir").is_some_and(|home| {
+                    read(home.join("config/mcp_config.json")) == json!({ "mcpServers": {} })
+                });
+                let mode = &settings["toolPermission"];
+                (
+                    asks && mode == "request-review",
+                    asks && mode == "strict" && alone,
+                )
+            }
+            Cli::OpenCode => {
+                let var = |name: &str| std::env::var(name).unwrap_or_default();
+                let config: Value =
+                    serde_json::from_str(&var("OPENCODE_CONFIG_CONTENT")).unwrap_or_default();
+                let denies = |action: &str, resource: &str| {
+                    let rule = json!({ "action": action, "resource": resource, "effect": "deny" });
+                    lists(&config["policies"], &rule)
+                };
+                let alone = var("OPENCODE_DISABLE_PROJECT_CONFIG") == "1";
+                let asks = |tool: &str| denies("experimental.tool.auto", tool);
+                let work = denies("tool.use", "*slack_send_message:*");
+                (
+                    alone && work && asks("*slack*:*") && asks("shell:*"),
+                    alone && denies("mcp.use", "*") && asks("*"),
+                )
+            }
+        };
+        match (work, review) {
+            (true, _) => Some("work"),
+            (_, true) => Some("review"),
+            _ => None,
+        }
     }
 
     fn hold(&self) {
@@ -99,10 +192,24 @@ impl Fake {
     }
 
     fn answer(&mut self, method: &str, params: &Value) -> Result<Value, Value> {
+        let opens = matches!(method, "session/new" | "session/load" | "session/resume");
+        if opens {
+            let Some(rules) = self.rules(params) else {
+                return Err(
+                    json!({ "code": -32602, "message": "started without the Slack rules" }),
+                );
+            };
+            self.log(&json!({
+                "method": "rules",
+                "params": { "for": rules, "servers": params["mcpServers"] },
+            }));
+        }
         match method {
-            "initialize" => {
-                Ok(json!({ "protocolVersion": 1, "agentCapabilities": self.capabilities() }))
-            }
+            "initialize" => Ok(json!({
+                "protocolVersion": 1,
+                "agentInfo": self.info(),
+                "agentCapabilities": self.capabilities(),
+            })),
             "session/new" => {
                 self.hold();
                 let id = format!("{}-{}", std::process::id(), self.next);
@@ -238,6 +345,26 @@ impl Fake {
                         }),
                     );
                 }
+                "ask" => {
+                    send(&json!({
+                        "jsonrpc": "2.0", "id": "ask", "method": "session/request_permission",
+                        "params": {
+                            "sessionId": session,
+                            "toolCall": { "toolCallId": "a", "name": rest, "kind": "other" },
+                            "options": [
+                                { "optionId": "yes", "kind": "allow_once" },
+                                { "optionId": "no", "kind": "reject_once" },
+                            ],
+                        },
+                    }));
+                    let reply = self.read().expect("the client answers");
+                    let allowed = reply["result"]["outcome"]["optionId"] == "yes";
+                    if !allowed && self.has("quits") {
+                        return Ok(json!({ "stopReason": "end_turn" }));
+                    }
+                    say(&session, if allowed { "allowed" } else { "rejected" });
+                    spoke = true;
+                }
                 "wait" => {
                     say(&session, "working");
                     while let Some(message) = self.read() {
@@ -304,10 +431,28 @@ impl Fake {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let home = PathBuf::from(args.next().expect("usage: mh-fake-agent HOME CAPS"));
+    let mut args = std::env::args();
+    let program = PathBuf::from(args.next().expect("a program has a name"));
+    let cli = match program.file_name().and_then(|name| name.to_str()) {
+        Some("claude-agent-acp") => Cli::Claude,
+        Some("agy") => Cli::Antigravity,
+        Some("opencode") => Cli::OpenCode,
+        other => panic!("no provider is called {other:?}"),
+    };
+    let mut args = args.skip_while(|arg| arg == "acp").peekable();
+    if cli == Cli::Antigravity && args.peek().is_some_and(|arg| arg == "usage") {
+        let bucket = json!({
+            "window": "5h", "remaining_fraction": 0.58, "reset_time": "2026-12-22T00:00:00Z",
+        });
+        let groups = json!([{ "name": "Gemini models", "buckets": [bucket] }]);
+        send(&json!({ "command": { "data": { "groups": groups } } }));
+        return;
+    }
+    let home = PathBuf::from(args.next().expect("usage: CLI [acp] HOME CAPS [FLAGS]"));
     let caps = args.next().unwrap_or_default();
     Fake {
+        cli,
+        flags: args.collect(),
         home,
         caps,
         input: std::io::stdin().lines(),

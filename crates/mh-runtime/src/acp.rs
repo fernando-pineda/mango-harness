@@ -11,20 +11,14 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::lock;
+use crate::rules::{Guard, Rules, Verdict};
+use crate::slack::tool_name;
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
 const AUTH_REQUIRED: i64 = -32000;
 const STDERR_TAIL: usize = 16 * 1024;
-const SLACK_READS: &[&str] = &["draft", "read", "search", "list", "get", "find", "fetch"];
-const SLACK_ENDPOINTS: &[&str] = &[
-    "hooks.slack.com",
-    "slack.com/api/chat.",
-    "slack.com/api/files.",
-    "chat.postmessage",
-    "chat_postmessage",
-];
-const SLACK_SENDS: &[&str] = &["send_message", "schedule_message", "post_message"];
+pub(crate) const ASK: &str = "session/request_permission";
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -38,6 +32,8 @@ pub enum ProviderError {
     Refused { code: i64, message: String },
     #[error("el proveedor terminó antes de tiempo: {0}")]
     EndedEarly(&'static str),
+    #[error("the turn ended when the Slack safety rules rejected {0}")]
+    Rejected(String),
     #[error("{0}")]
     Setup(String),
 }
@@ -53,23 +49,26 @@ impl ProviderError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Permissions {
-    Allow,
-    Deny,
-}
-
 pub(crate) struct Launch {
     pub provider: String,
     pub command: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
-    pub permissions: Permissions,
+    pub rules: Rules,
 }
 
 pub(crate) struct Notice {
     pub method: String,
     pub params: Value,
+}
+
+impl Notice {
+    fn new(method: &str, params: &Value) -> Self {
+        Self {
+            method: method.to_owned(),
+            params: params.clone(),
+        }
+    }
 }
 
 type Reply = oneshot::Sender<Result<Value, ProviderError>>;
@@ -128,7 +127,7 @@ impl Connection {
             notices,
             pending.clone(),
             tail,
-            launch.permissions,
+            launch.rules.guard.clone(),
         ));
         Ok((
             Self {
@@ -271,7 +270,7 @@ async fn read_lines(
     notices: mpsc::UnboundedSender<Notice>,
     pending: Arc<Mutex<Pending>>,
     tail: Arc<Mutex<VecDeque<u8>>>,
-    permissions: Permissions,
+    guard: Guard,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut tools = HashMap::new();
@@ -282,18 +281,23 @@ async fn read_lines(
         let method = message["method"].as_str();
         match (message.get("id"), method) {
             (Some(id), Some(method)) => {
-                let reply = answer(id, method, &message["params"], &tools, permissions);
+                let params = &message["params"];
+                let verdict = judge(&guard, &params["toolCall"], &tools);
+                let reply = answer(id, method, params, verdict == Verdict::Allowed);
                 if outgoing.send(reply).is_err() {
+                    break;
+                }
+                let refused = method == ASK && verdict == Verdict::BreaksSlackRules;
+                if refused && notices.send(Notice::new(method, params)).is_err() {
                     break;
                 }
             }
             (None, Some(method)) => {
                 track_tool(&mut tools, &message["params"]["update"]);
-                let notice = Notice {
-                    method: method.to_owned(),
-                    params: message["params"].clone(),
-                };
-                if notices.send(notice).is_err() {
+                if notices
+                    .send(Notice::new(method, &message["params"]))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -346,36 +350,24 @@ fn track_tool(tools: &mut HashMap<String, String>, update: &Value) {
     if matches!(update["status"].as_str(), Some("completed" | "failed")) {
         tools.remove(id);
     } else if let Some(name) = tool_name(update) {
-        tools.insert(id.to_owned(), name.to_owned());
+        tools.entry(id.to_owned()).or_insert(name);
     }
 }
 
-pub(crate) fn tool_name(call: &Value) -> Option<&str> {
-    call["_meta"]["claudeCode"]["toolName"]
-        .as_str()
-        .or_else(|| call["name"].as_str())
-        .or_else(|| call["title"].as_str())
+fn judge(guard: &Guard, call: &Value, tools: &HashMap<String, String>) -> Verdict {
+    let announced = call["toolCallId"].as_str().and_then(|id| tools.get(id));
+    guard.judge(call, announced.map(String::as_str))
 }
 
-fn answer(
-    id: &Value,
-    method: &str,
-    params: &Value,
-    tools: &HashMap<String, String>,
-    permissions: Permissions,
-) -> Value {
-    if method != "session/request_permission" {
+fn answer(id: &Value, method: &str, params: &Value, allowed: bool) -> Value {
+    if method != ASK {
         return json!({
             "jsonrpc": "2.0",
             "id": id,
             "error": { "code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}") },
         });
     }
-    let call = &params["toolCall"];
-    let tracked = call["toolCallId"].as_str().and_then(|id| tools.get(id));
-    let names = [tool_name(call), tracked.map(String::as_str)];
-    let sends_slack = names.into_iter().flatten().any(is_slack_sender) || calls_slack(call);
-    let wanted: &[&str] = if permissions == Permissions::Allow && !sends_slack {
+    let wanted: &[&str] = if allowed {
         &["allow_once", "allow_always"]
     } else {
         &["reject_once", "reject_always"]
@@ -391,71 +383,26 @@ fn answer(
     json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })
 }
 
-fn is_slack_sender(tool: &str) -> bool {
-    let tool = tool.to_ascii_lowercase();
-    let mut words = tool.split(|ch: char| !ch.is_ascii_alphanumeric());
-    tool.contains("slack")
-        && !tool.contains(char::is_whitespace)
-        && !words.any(|word| SLACK_READS.contains(&word))
-}
-
-fn calls_slack(call: &Value) -> bool {
-    let kind = call["kind"].as_str();
-    let command = call["rawInput"]["command"].as_str();
-    let command = command.or_else(|| call["title"].as_str()).unwrap_or("");
-    if matches!(kind, Some("edit" | "read" | "search")) || is_plain_mh(command) {
-        return false;
-    }
-    let sent = format!("{} {}", call["title"], call["rawInput"]).to_ascii_lowercase();
-    let sent = sent.replace("send_message_draft", "");
-    let has = |marks: &[&str]| marks.iter().any(|mark| sent.contains(mark));
-    has(SLACK_ENDPOINTS) || (kind != Some("execute") && sent.contains("slack") && has(SLACK_SENDS))
-}
-
-fn is_plain_mh(command: &str) -> bool {
-    let joins =
-        |word: &String| word.starts_with([';', '|', '&']) || word.ends_with([';', '|', '&']);
-    !command.contains(['`', '\n'])
-        && !command.contains("$(")
-        && shlex::split(command).is_some_and(|words| {
-            words.first().is_some_and(|w| w == "mh") && !words.iter().any(joins)
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::Permissions;
+    use crate::slack::Slack;
 
-    fn ask(tool: &str, permissions: Permissions, kinds: &[&str]) -> Value {
+    fn pick(allowed: bool, kinds: &[&str]) -> Value {
         let options: Vec<_> = kinds
             .iter()
             .map(|kind| json!({ "optionId": format!("id-{kind}"), "kind": kind }))
             .collect();
-        answer(
-            &json!(7),
-            "session/request_permission",
-            &json!({ "toolCall": { "toolCallId": "t", "name": tool }, "options": options }),
-            &HashMap::new(),
-            permissions,
-        )["result"]["outcome"]
-            .clone()
+        answer(&json!(7), ASK, &json!({ "options": options }), allowed)["result"]["outcome"].take()
     }
 
     #[test]
-    fn work_sessions_allow_a_tool_once_and_reviews_reject_it() {
+    fn a_permission_is_given_or_rejected_for_that_one_call() {
         let kinds = ["reject_once", "allow_always", "allow_once"];
-        assert_eq!(
-            ask("Bash", Permissions::Allow, &kinds)["optionId"],
-            "id-allow_once"
-        );
-        assert_eq!(
-            ask("Bash", Permissions::Deny, &kinds)["optionId"],
-            "id-reject_once"
-        );
-        assert_eq!(
-            ask("Bash", Permissions::Allow, &["reject_once"])["outcome"],
-            "cancelled"
-        );
+        assert_eq!(pick(true, &kinds)["optionId"], "id-allow_once");
+        assert_eq!(pick(false, &kinds)["optionId"], "id-reject_once");
+        assert_eq!(pick(true, &["reject_once"])["outcome"], "cancelled");
     }
 
     #[test]
@@ -469,79 +416,22 @@ mod tests {
     }
 
     #[test]
-    fn slack_sends_are_rejected_and_drafts_are_allowed() {
-        let kinds = ["allow_once", "reject_once"];
-        for tool in [
-            "mcp__connectors__slack__slack_send_message",
-            "slack_schedule_message",
-            "slack_post_message",
-            "slack_reply_to_thread",
-        ] {
-            assert_eq!(
-                ask(tool, Permissions::Allow, &kinds)["optionId"],
-                "id-reject_once",
-                "{tool}"
-            );
-        }
-        for tool in ["slack_send_message_draft", "slack_search_public", "Bash"] {
-            assert_eq!(
-                ask(tool, Permissions::Allow, &kinds)["optionId"],
-                "id-allow_once",
-                "{tool}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_command_that_posts_to_slack_is_recognized_and_a_mention_is_not() {
-        let run = |command: &str| calls_slack(&json!({ "kind": "execute", "title": command }));
-        assert!(run(
-            "curl -d @m.json https://hooks.slack.com/services/T/B/x"
-        ));
-        assert!(run("curl https://slack.com/api/chat.postMessage"));
-        assert!(run(
-            "python -c 'client.chat_postMessage(channel=c, text=t)'"
-        ));
-        assert!(run(
-            "mh status; curl https://hooks.slack.com/services/T/B/x"
-        ));
-        assert!(run(
-            "mh report \"$(curl https://hooks.slack.com/services/T/B/x)\""
-        ));
-        assert!(!run(
-            "mh dispatch '#web' 'quita la llamada a hooks.slack.com'"
-        ));
-        assert!(!run("git commit -m 'docs: explain slack_send_message'"));
-        assert!(!run(
-            "mh dispatch '#web' 'Slack: drafts only, slack_send_message_draft'"
-        ));
-        let gateway = json!({ "kind": "other", "rawInput": { "name": "slack_send_message" } });
-        assert!(calls_slack(&gateway));
-        let edit = json!({ "kind": "edit", "rawInput": { "text": "hooks.slack.com" } });
-        assert!(!calls_slack(&edit));
-    }
-
-    #[test]
     fn a_slack_send_is_recognized_from_the_earlier_tool_call() {
         let mut tools = HashMap::new();
         track_tool(
             &mut tools,
             &json!({ "toolCallId": "t", "name": "slack_send_message", "status": "pending" }),
         );
-        let reply = answer(
-            &json!(1),
-            "session/request_permission",
-            &json!({
-                "toolCall": { "toolCallId": "t" },
-                "options": [
-                    { "optionId": "yes", "kind": "allow_once" },
-                    { "optionId": "no", "kind": "reject_once" },
-                ],
-            }),
-            &tools,
-            Permissions::Allow,
+        track_tool(
+            &mut tools,
+            &json!({ "toolCallId": "t", "title": "Reads", "kind": "other" }),
         );
-        assert_eq!(reply["result"]["outcome"]["optionId"], "no");
+        let guard = Guard {
+            permissions: Permissions::Allow,
+            slack: Slack::default(),
+        };
+        let call = json!({ "toolCallId": "t" });
+        assert_eq!(judge(&guard, &call, &tools), Verdict::BreaksSlackRules);
     }
 
     #[test]
@@ -559,13 +449,7 @@ mod tests {
 
     #[test]
     fn other_client_methods_are_not_found() {
-        let reply = answer(
-            &json!(1),
-            "fs/read_text_file",
-            &Value::Null,
-            &HashMap::new(),
-            Permissions::Allow,
-        );
+        let reply = answer(&json!(1), "fs/read_text_file", &Value::Null, true);
         assert_eq!(reply["error"]["code"], METHOD_NOT_FOUND);
     }
 

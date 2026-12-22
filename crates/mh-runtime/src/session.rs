@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::acp::{Connection, Launch, Notice, ProviderError, Response, tool_name};
+use crate::acp::{ASK, Connection, Launch, Notice, ProviderError, Response};
 use crate::context::truncate;
 use crate::host::{Server, kind};
+use crate::slack::tool_name;
 
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const QUOTA_LIMIT: Duration = Duration::from_secs(45);
@@ -62,6 +63,9 @@ pub(crate) enum Step<'a> {
     ToolFailed {
         text: String,
     },
+    Rejected {
+        tool: String,
+    },
     Plan {
         done: usize,
         active: bool,
@@ -111,7 +115,9 @@ impl Session {
 
     async fn negotiate(setup: Setup<'_>) -> Result<Self, ProviderError> {
         let (connection, notices) = Connection::spawn(&setup.launch)?;
-        let capabilities = connection.initialize().await?["agentCapabilities"].take();
+        let mut cli = connection.initialize().await?;
+        setup.launch.rules.hold_in(&cli["agentInfo"])?;
+        let capabilities = cli["agentCapabilities"].take();
         let system_prompt = system_prompt(&capabilities);
         let params = session_params(&setup, &capabilities, system_prompt);
         let resumed = match (setup.resume, resume_method(&capabilities)) {
@@ -281,6 +287,13 @@ fn take(
         on(Step::Quota(&notice.params));
         return;
     }
+    if notice.method == ASK {
+        let tool = tool_name(&notice.params["toolCall"]);
+        on(Step::Rejected {
+            tool: tool.unwrap_or_else(|| "a command".to_owned()),
+        });
+        return;
+    }
     let update = &notice.params["update"];
     if notice.params["sessionId"] == root
         && update["sessionUpdate"] == "usage_update"
@@ -343,7 +356,7 @@ fn failure(update: &Value) -> String {
         (true, Some(raw)) => raw.to_owned(),
         _ => output,
     };
-    let tool = tool_name(update).unwrap_or("tool");
+    let tool = tool_name(update).unwrap_or_else(|| "tool".to_owned());
     truncate(&format!("{tool}: {}", output.trim()), FAILURE_CHARS)
 }
 
@@ -392,6 +405,9 @@ fn session_params(setup: &Setup<'_>, capabilities: &Value, system: SystemPrompt)
         })
         .collect();
     let mut params = json!({ "cwd": setup.launch.cwd, "mcpServers": servers });
+    if let Some(options) = &setup.launch.rules.options {
+        params["_meta"]["claudeCode"]["options"] = options.clone();
+    }
     if !setup.system.is_empty() {
         match system {
             SystemPrompt::Standard => {
@@ -401,9 +417,8 @@ fn session_params(setup: &Setup<'_>, capabilities: &Value, system: SystemPrompt)
                 });
             }
             SystemPrompt::Antigravity => {
-                params["_meta"] = json!({
-                    "antigravity": { "systemPrompt": { "append": setup.system } },
-                });
+                params["_meta"]["antigravity"] =
+                    json!({ "systemPrompt": { "append": setup.system } });
             }
             SystemPrompt::FirstPrompt => {}
         }

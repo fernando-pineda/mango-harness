@@ -1,5 +1,26 @@
 pub const BLOCKED_REASON: &str = "Bloqueada en gateway";
 
+pub const SLACK_SENDS: [&str; 18] = [
+    "slack_send_message",
+    "slack_schedule_message",
+    "slack_post_message",
+    "slack_reply_to_thread",
+    "slack_edit_message",
+    "slack_update_message",
+    "slack_send_draft",
+    "slack_submit_draft",
+    "slack_get_file_upload_url",
+    "slack_complete_file_upload",
+    "slack_upload_file",
+    "slack_share_file",
+    "slack_add_reaction",
+    "chat_postMessage",
+    "chat_postEphemeral",
+    "chat_scheduleMessage",
+    "chat_update",
+    "conversations_add_message",
+];
+
 const DRAFT_TOOL: &str = "slack_send_message_draft";
 const SENDING: [&str; 7] = [
     "send",
@@ -51,7 +72,7 @@ const HANDLING: [&str; 15] = [
     "todo",
 ];
 const PULL_REQUEST: [&str; 6] = ["pull", "pulls", "pr", "prs", "mr", "mrs"];
-const READING: [&str; 4] = ["read", "search", "list", "get"];
+pub const READING: [&str; 4] = ["read", "search", "list", "get"];
 const CHANGING: [&str; 21] = [
     "add", "archive", "close", "complete", "create", "delete", "edit", "insert", "invite", "join",
     "leave", "mark", "move", "open", "pin", "remove", "rename", "set", "unpin", "update", "write",
@@ -255,6 +276,13 @@ mod tests {
             "send_message2",
         ] {
             assert_eq!(rule(tool, false), Rule::Blocked, "{tool}");
+        }
+    }
+
+    #[test]
+    fn no_known_slack_send_is_ever_on() {
+        for tool in SLACK_SENDS {
+            assert_ne!(rule(tool, true), Rule::On, "{tool}");
         }
     }
 
