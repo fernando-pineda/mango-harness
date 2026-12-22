@@ -3,13 +3,14 @@ use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, bail};
 use axum::Extension;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use mh_core::{Hub, Presence, Sender};
+use mh_core::{DomainError, Hub, Presence, Sender};
+use mh_i18n::Text;
 use mh_protocol::envelope::{ClientKind, MAX_MESSAGE_BYTES};
 use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
 use mh_store::{Claim, Follower, StoreError, Update};
@@ -20,7 +21,7 @@ use tokio::time::{MissedTickBehavior, timeout};
 use crate::auth::Caller;
 use crate::hub::Seat;
 use crate::sockets::Connection;
-use crate::{App, pairing, partial, permissions};
+use crate::{App, pairing, partial, permissions, texts};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,14 +29,7 @@ const FAREWELL_TIMEOUT: Duration = Duration::from_millis(500);
 const PING_EVERY: Duration = Duration::from_secs(10);
 const MAX_SILENT_PINGS: u32 = 3;
 const MAX_LOGGED_KIND: usize = 64;
-const NO_ADDRESS: &str = "Tu teléfono no puede llegar a este daemon. Agrega la dirección del tailnet a `bind` o define `public_url` en daemon.toml.";
-const PHONE_CANNOT_PAIR: &str =
-    "Un teléfono vinculado no puede vincular otro. Hazlo desde la computadora.";
-const UNKNOWN_REQUEST: &str = "este daemon todavía no conoce esa función, hay que actualizarlo";
-const REVOKED: &str = "este dispositivo ya no está vinculado";
 const AGENT_REVOKED: &str = "this agent's token was revoked";
-const INTERNAL: &str = "el daemon tuvo un error interno, revisa su registro";
-const NOT_SAVED: &str = "el daemon no pudo guardar el cambio, revisa el espacio en disco";
 
 type Reply = (u64, Option<String>);
 
@@ -162,7 +156,8 @@ impl Session {
                             return self.peer.close("already connected").await;
                         }
                         Ok(Incoming::Unknown { id: Some(id) }) => {
-                            let error = Some(UNKNOWN_REQUEST.into());
+                            let lang = self.app.lang(&self.caller.sender());
+                            let error = Some(texts::UNKNOWN_REQUEST.get(lang).into());
                             self.peer.send(&ServerMsg::Reply { id, error }).await?;
                         }
                         Ok(Incoming::Unknown { id: None } | Incoming::Control) => {}
@@ -208,11 +203,11 @@ impl Session {
             },
             (Caller::Device(_), _) => ServerMsg::Reply {
                 id,
-                error: Some(PHONE_CANNOT_PAIR.into()),
+                error: Some(texts::PHONE_CANNOT_PAIR.get(app.hub.lang()).into()),
             },
             (Caller::Owner, None) => ServerMsg::Reply {
                 id,
-                error: Some(NO_ADDRESS.into()),
+                error: Some(texts::NO_ADDRESS.get(app.hub.lang()).into()),
             },
             (Caller::Owner, Some(base_url)) => {
                 let link = app.codes.issue(&base_url)?;
@@ -295,9 +290,10 @@ async fn run_lane(
     mut requests: mpsc::UnboundedReceiver<Request>,
     replies: mpsc::UnboundedSender<Reply>,
 ) {
-    let (sender, revoked) = match caller.sender() {
-        Sender::Owner => (Sender::Owner, REVOKED),
-        agent @ Sender::Agent(_) => (agent, AGENT_REVOKED),
+    let sender = caller.sender();
+    let revoked = || match sender {
+        Sender::Owner => texts::REVOKED.get(app.hub.lang()),
+        Sender::Agent(_) => AGENT_REVOKED,
     };
     while let Some(request) = requests.recv().await {
         let id = request.id;
@@ -306,12 +302,12 @@ async fn run_lane(
                 Some(reason) => Ok(Some(reason.into())),
                 None => run_once(&app, &client_id, sender.clone(), request).await,
             },
-            Ok(false) => Ok(Some(revoked.into())),
+            Ok(false) => Ok(Some(revoked().into())),
             Err(error) => Err(error),
         };
         let error = outcome.unwrap_or_else(|error| {
             tracing::error!(%error, "cannot record a command");
-            Some(NOT_SAVED.into())
+            Some(texts::NOT_SAVED.get(app.lang(&sender)).into())
         });
         let _ = replies.send((id, error));
     }
@@ -334,14 +330,15 @@ async fn run_once(
             Claim::Settled(outcome) => return Ok(outcome),
         }
     }
-    let handler = app.clone();
-    let handled = tokio::spawn(async move { request.run(&handler, sender).await }).await;
+    let (handler, from) = (app.clone(), sender.clone());
+    let handled = tokio::spawn(async move { request.run(&handler, from).await }).await;
+    let say = |text: Text| text.get(app.lang(&sender)).into();
     let outcome = match handled {
-        Ok(Ok(())) => app.store.failure().map(|_| NOT_SAVED.into()),
+        Ok(Ok(())) => app.store.failure().map(|_| say(texts::NOT_SAVED)),
         Ok(Err(error)) => Some(error.to_string()),
         Err(panic) => {
             tracing::error!(%panic, "a command handler panicked");
-            Some(INTERNAL.into())
+            Some(say(texts::INTERNAL))
         }
     };
     app.store.settle(client_id, id, outcome.as_deref())?;
@@ -356,19 +353,16 @@ struct Request {
 }
 
 impl Request {
-    async fn run(self, app: &App, sender: Sender) -> anyhow::Result<()> {
+    async fn run(self, app: &App, sender: Sender) -> Result<(), DomainError> {
         let Some(sent) = self.sent_settings else {
-            return Ok(app.domains.handle(sender, self.command).await?);
+            return app.domains.handle(sender, self.command).await;
         };
         let _turn = app.settings_turn.lock().await;
         let command = partial::complete(sent, &app.hub.snapshot().settings).map_err(|error| {
             tracing::warn!(kind = ?error.classify(), "cannot complete a settings command");
-            anyhow!(UNKNOWN_REQUEST)
+            DomainError::Invalid(texts::UNKNOWN_REQUEST.get(app.lang(&sender)).into())
         })?;
-        Ok(app
-            .domains
-            .handle(sender, Command::Settings(command))
-            .await?)
+        app.domains.handle(sender, Command::Settings(command)).await
     }
 }
 
@@ -447,28 +441,10 @@ impl Peer {
 
 #[cfg(test)]
 mod tests {
-    use mh_protocol::learning;
+    use mh_i18n::Lang;
+    use mh_protocol::{Event, learning, settings};
 
     use super::*;
-    use crate::Config;
-
-    fn app(dir: &std::path::Path) -> Arc<App> {
-        let config = Config {
-            bind: Vec::new(),
-            public_url: None,
-            data_dir: dir.into(),
-            token: "owner".into(),
-            build: "test".into(),
-            connectors: mh_connectors::Options::from_env(),
-            update: None,
-            runtime: mh_runtime::Options {
-                env: Some(Vec::new()),
-                ..mh_runtime::Options::default()
-            },
-        };
-        let store = Arc::new(mh_store::Store::open(dir).unwrap());
-        Arc::new(App::new(config, store, Vec::new()))
-    }
 
     async fn answers(app: &Arc<App>, caller: Caller) -> Vec<Reply> {
         let (replies, mut answered) = mpsc::unbounded_channel();
@@ -492,9 +468,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_owner_reads_refusals_in_the_app_language_and_agents_in_english() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_test(dir.path());
+        for lang in Lang::ALL {
+            let mut general = app.hub.snapshot().settings.general;
+            general.language = lang.code().into();
+            let changed = settings::Command::SetGeneral(general).event();
+            app.hub.emit(Event::Settings(changed));
+
+            let unpaired = Caller::Device("iphone".into());
+            for (_, error) in answers(&app, unpaired).await {
+                assert_eq!(error.as_deref(), Some(texts::REVOKED.get(lang)));
+            }
+            assert_eq!(app.lang(&Sender::Owner), lang);
+            assert_eq!(app.lang(&Sender::Agent("nico".into())), Lang::En);
+        }
+    }
+
+    #[tokio::test]
     async fn commands_queued_before_a_revocation_never_run() {
         let dir = tempfile::tempdir().unwrap();
-        let app = app(dir.path());
+        let app = App::for_test(dir.path());
         let token = app.hub.issue_agent_token("nico").unwrap();
         let caller = app.hub.agent_with_token(&token).unwrap();
         let revoked = |id| (id, Some(AGENT_REVOKED.to_string()));

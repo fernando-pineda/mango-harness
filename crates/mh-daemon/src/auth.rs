@@ -103,6 +103,7 @@ pub async fn require_token(
         .transpose()
     {
         Ok(Some(Some(caller))) => {
+            request.extensions_mut().insert(caller.sender());
             request.extensions_mut().insert(caller);
             tokio::select! {
                 response = next.run(request) => response,
@@ -136,7 +137,38 @@ fn admit(app: &App, token: &str, connection: &Connection) -> Result<Option<Calle
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use axum::body::{Body, to_bytes};
+    use axum::extract::connect_info::MockConnectInfo;
+    use axum::middleware::from_fn_with_state;
+    use axum::routing::get;
+    use axum::{Extension, Router};
+    use mh_core::Hub;
+    use tower::ServiceExt;
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_route_reads_who_asks_from_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_test(dir.path());
+        let who = |Extension(sender): Extension<Sender>| async move { format!("{sender:?}") };
+        let routes = Router::new()
+            .route("/v1/who", get(who))
+            .layer(from_fn_with_state(app.clone(), require_token))
+            .layer(MockConnectInfo(Connection::new()));
+        let token = app.hub.issue_agent_token("nico").unwrap();
+        for (token, sender) in [
+            ("owner", Sender::Owner),
+            (token.as_str(), Sender::Agent("nico".into())),
+        ] {
+            let request =
+                Request::get("/v1/who").header("Authorization", format!("Bearer {token}"));
+            let request = request.body(Body::empty()).unwrap();
+            let response = routes.clone().oneshot(request).await.unwrap();
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(body, format!("{sender:?}"));
+        }
+    }
 
     #[test]
     fn the_token_is_created_once_and_private() {

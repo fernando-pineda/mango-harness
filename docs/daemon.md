@@ -72,7 +72,8 @@ which also cuts the agent's connections, or until the daemon stops. Tokens are o
 again for the same agent returns the same token.
 
 The daemon tells every domain who sent a command (`Domain::handle_from`): the desktop, a phone and
-`mh` with the owner's token are `Sender::Owner`. It refuses these commands before they reach a domain:
+`mh` with the owner's token are `Sender::Owner`. A route reads the same from the request with
+`Extension<mh_core::Sender>`. The daemon refuses these commands before they reach a domain:
 
 | Sender | Refused |
 |---|---|
@@ -120,8 +121,11 @@ the command is not run again.
    and `active`.
 
 The `error` of a `Reply` and the body of a refused `/v1/pair` are shown to the owner as they are, so
-they are in Spanish and never repeat what the command said: no message, id, URL or code. Reasons that
-follow "No se pudo completar:" start in lower case. Logs stay in English.
+they use the language in `settings.general.language` and never repeat what the command said: no message,
+id, URL or code. Reasons that follow "No se pudo completar:" start in lower case. A domain asks
+`Hub::lang()` for the language and puts a whole sentence in `DomainError::Invalid`. `DomainError::NotFound`
+adds "no existe" in Spanish, so use it only in a domain whose texts are not translated yet. What the
+daemon itself answers to an agent is in English, and so are the logs.
 
 A phone can be newer than the daemon. A request the daemon does not know gets `Reply { id, error }`,
 and an unknown message without `id` is ignored. Only invalid JSON closes the socket.

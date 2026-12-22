@@ -114,6 +114,14 @@ pub fn project(id: &str) -> settings::Project {
     }
 }
 
+pub fn speak(daemon: &Daemon, language: &str) {
+    let hub = daemon.hub();
+    let mut general = hub.snapshot().settings.general;
+    general.language = language.into();
+    let changed = settings::Command::SetGeneral(general).event();
+    hub.emit(Event::Settings(changed));
+}
+
 pub fn say(text: &str) -> Command {
     Command::Chat(chat::Command::Send {
         text: text.into(),

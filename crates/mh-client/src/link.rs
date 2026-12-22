@@ -19,8 +19,9 @@ use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 use tokio_util::io::InspectReader;
 
 use crate::outbox::{Outbox, Saved, Shelf, now_ms, waits_forever};
+use crate::texts::Problem;
 use crate::update::was_updated_to;
-use crate::{Config, Failure, Pairing, Update, Waker};
+use crate::{Config, Pairing, Update, Waker};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
@@ -271,7 +272,7 @@ impl Link {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            self.settle(id, Some("no hubo conexión con el daemon".into()));
+            self.settle(id, Some(Problem::Offline));
         }
     }
 
@@ -281,8 +282,8 @@ impl Link {
         };
         oldest.attempts += 1;
         if oldest.attempts >= MAX_ATTEMPTS {
-            let error = format!("la conexión se cortó {MAX_ATTEMPTS} veces al enviarlo");
-            self.settle(id, Some(error));
+            let times = oldest.attempts;
+            self.settle(id, Some(Problem::Dropped { times }));
         }
     }
 
@@ -375,7 +376,7 @@ impl Link {
             return Ok(Some(text));
         }
         if let ClientMsg::Command { id, .. } = message {
-            self.settle(*id, Some("es demasiado grande para enviarlo".into()));
+            self.settle(*id, Some(Problem::TooLarge));
         }
         Ok(None)
     }
@@ -408,7 +409,7 @@ impl Link {
                 self.last_seq = Some(seq);
                 self.outlet.push(Update::Event(Box::new(event)));
             }
-            ServerMsg::Reply { id, error } => self.settle(id, error),
+            ServerMsg::Reply { id, error } => self.settle(id, error.map(Problem::Refused)),
             ServerMsg::PairingLink {
                 id,
                 link,
@@ -424,16 +425,16 @@ impl Link {
         Ok(())
     }
 
-    fn settle(&mut self, id: u64, error: Option<String>) {
+    fn settle(&mut self, id: u64, problem: Option<Problem>) {
         match self.in_flight.remove(&id).map(|request| request.message) {
             Some(ClientMsg::Command { command, .. }) => {
                 self.shelf.remove(id);
-                let failure = error.map(|error| Box::new(Failure { command, error }));
+                let failure = problem.map(|problem| Box::new((command, problem)));
                 self.outlet.push(Update::Settled { id, failure });
             }
             Some(ClientMsg::RequestPairing { .. }) => {
-                let pairing = Pairing::Failed(error.unwrap_or_default());
-                self.outlet.push(Update::Pairing(pairing));
+                let problem = problem.unwrap_or(Problem::Refused(String::new()));
+                self.outlet.push(Update::PairingFailed(problem));
             }
             _ => {}
         }

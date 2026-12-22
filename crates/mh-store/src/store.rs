@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mh_core::{Hub, now_ms};
+use mh_i18n::Lang;
 use mh_protocol::{Event, UnixMs, WorkspaceState, settings};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokio::sync::broadcast::{
@@ -12,6 +13,8 @@ use tokio::sync::broadcast::{
 };
 use tokio::sync::watch;
 
+use crate::texts;
+
 const DATABASE: &str = "workspace.sqlite3";
 const SNAPSHOT_EVERY: u64 = 500;
 const RETAINED_EVENTS: u64 = 10_000;
@@ -19,7 +22,6 @@ const REPLAY_LIMIT: u64 = 1_000;
 const LIVE_CAPACITY: usize = 1_024;
 const RESTART_GAP: u64 = 1_000_000;
 const COMMAND_MEMORY_MS: UnixMs = 30 * 24 * 60 * 60 * 1_000;
-const INTERRUPTED: &str = "el daemon se detuvo antes de terminar, revisa si el cambio quedó hecho";
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS events (
@@ -322,6 +324,10 @@ impl Hub for Store {
         self.log().state.clone()
     }
 
+    fn lang(&self) -> Lang {
+        Lang::from_code(&self.log().state.settings.general.language)
+    }
+
     fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>> {
         self.live.subscribe()
     }
@@ -335,10 +341,6 @@ impl Log {
         db.execute(
             "DELETE FROM commands WHERE at < ?1",
             params![now_ms() - COMMAND_MEMORY_MS],
-        )?;
-        db.execute(
-            "UPDATE commands SET settled = 1, error = ?1 WHERE settled = 0",
-            params![INTERRUPTED],
         )?;
 
         let now = now_ms() as u64;
@@ -356,6 +358,11 @@ impl Log {
             log.checkpoint()?;
             return Ok(log);
         };
+        let lang = Lang::from_code(&stored.state.settings.general.language);
+        db.execute(
+            "UPDATE commands SET settled = 1, error = ?1 WHERE settled = 0",
+            params![texts::INTERRUPTED.get(lang)],
+        )?;
         Ok(Self {
             db,
             state: stored.state,
@@ -716,6 +723,26 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_command_is_told_in_the_language_of_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        for (id, lang) in (1..).zip(Lang::ALL) {
+            let mut general = store.snapshot().settings.general;
+            general.language = lang.code().into();
+            let changed = settings::Command::SetGeneral(general).event();
+            store.emit(Event::Settings(changed));
+            assert_eq!(store.claim("mac", id).unwrap(), Claim::New);
+            drop(store);
+            store = open(&dir);
+            let reason = texts::INTERRUPTED.get(lang).into();
+            assert_eq!(
+                store.claim("mac", id).unwrap(),
+                Claim::Settled(Some(reason))
+            );
+        }
+    }
+
+    #[test]
     fn a_command_is_claimed_once_and_keeps_its_outcome() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir);
@@ -729,7 +756,7 @@ mod tests {
         assert_eq!(store.claim("mac", 1).unwrap(), Claim::Settled(None));
         assert_eq!(
             store.claim("phone", 1).unwrap(),
-            Claim::Settled(Some(INTERRUPTED.into()))
+            Claim::Settled(Some(texts::INTERRUPTED.get(Lang::En).into()))
         );
     }
 

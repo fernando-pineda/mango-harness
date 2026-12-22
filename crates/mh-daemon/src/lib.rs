@@ -7,6 +7,7 @@ mod partial;
 mod permissions;
 mod sockets;
 mod sync;
+mod texts;
 mod update;
 
 use std::net::SocketAddr;
@@ -17,7 +18,8 @@ use std::time::Duration;
 use anyhow::{Context, anyhow};
 use axum::routing::get;
 use axum::{Extension, Router};
-use mh_core::{Ctx, Hub};
+use mh_core::{Ctx, Hub, Sender};
+use mh_i18n::Lang;
 use mh_protocol::{Event, settings};
 use mh_store::{Store, StoreError, Update};
 use mh_update::Releases;
@@ -75,12 +77,40 @@ impl App {
         }
     }
 
+    fn lang(&self, sender: &Sender) -> Lang {
+        match sender {
+            Sender::Owner => self.hub.lang(),
+            Sender::Agent(_) => Lang::En,
+        }
+    }
+
     fn allows(&self, caller: &Caller) -> Result<bool, StoreError> {
         match caller {
             Caller::Owner => Ok(true),
             Caller::Device(device) => self.store.is_paired(device),
             Caller::Agent { id, grant } => Ok(self.hub.is_granted(id, *grant)),
         }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    fn for_test(dir: &Path) -> Arc<Self> {
+        let config = Config {
+            bind: Vec::new(),
+            public_url: None,
+            data_dir: dir.into(),
+            token: "owner".into(),
+            build: "test".into(),
+            connectors: mh_connectors::Options::from_env(),
+            update: None,
+            runtime: mh_runtime::Options {
+                env: Some(Vec::new()),
+                ..mh_runtime::Options::default()
+            },
+        };
+        let store = Arc::new(Store::open(dir).unwrap());
+        Arc::new(Self::new(config, store, Vec::new()))
     }
 }
 

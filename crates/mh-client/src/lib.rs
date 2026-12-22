@@ -1,6 +1,7 @@
 mod config;
 mod link;
 mod outbox;
+mod texts;
 pub mod update;
 
 use std::io::Read;
@@ -8,11 +9,13 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
+use mh_i18n::Lang;
 use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
 use outbox::{Outbox, Shelf, waits_forever};
+use texts::Problem;
 
 const OFFLINE_PAIRING_LINK: &str = "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b5a69788796a5b4c3d2e1f00f";
 
@@ -42,9 +45,10 @@ pub(crate) enum Update {
     Event(Box<Event>),
     Settled {
         id: u64,
-        failure: Option<Box<Failure>>,
+        failure: Option<Box<(Command, Problem)>>,
     },
     Pairing(Pairing),
+    PairingFailed(Problem),
 }
 
 enum Backend {
@@ -67,7 +71,7 @@ pub struct Client {
     queued: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
-    failures: Vec<Failure>,
+    failures: Vec<(Command, Problem)>,
     pairing: Pairing,
     backend: Backend,
 }
@@ -147,14 +151,14 @@ impl Client {
             .endpoint()
             .map(|endpoint| (endpoint.url(path), endpoint.token.clone()));
         move |max_bytes| {
-            let (url, token) = request.context("no hay un daemon al que pedirle el archivo")?;
+            let (url, token) = request.context("no daemon to get the file from")?;
             let mut bytes = Vec::new();
             mh_update::http::get(&url, Some(&token))?
                 .take(max_bytes as u64 + 1)
                 .read_to_end(&mut bytes)?;
             ensure!(
                 bytes.len() <= max_bytes,
-                "el archivo supera {max_bytes} bytes"
+                "the file is larger than {max_bytes} bytes"
             );
             Ok(bytes)
         }
@@ -239,6 +243,9 @@ impl Client {
                     events.push(*event);
                 }
                 Update::Pairing(pairing) => self.pairing = pairing,
+                Update::PairingFailed(problem) => {
+                    self.pairing = Pairing::Failed(problem.text(self.lang()));
+                }
                 Update::Settled { id, failure } => {
                     self.failures.extend(failure.map(|failure| *failure));
                     self.settle(id);
@@ -254,7 +261,18 @@ impl Client {
     }
 
     pub fn take_failures(&mut self) -> Vec<Failure> {
-        std::mem::take(&mut self.failures)
+        let lang = self.lang();
+        let failures = self.failures.drain(..);
+        failures
+            .map(|(command, problem)| Failure {
+                command,
+                error: problem.text(lang),
+            })
+            .collect()
+    }
+
+    fn lang(&self) -> Lang {
+        Lang::from_code(&self.state.settings.general.language)
     }
 
     fn daemon_state(&mut self) -> &mut WorkspaceState {
@@ -328,6 +346,58 @@ mod tests {
     use mh_protocol::{connectors, providers, settings};
 
     use super::*;
+
+    #[test]
+    fn a_problem_is_told_in_the_language_of_the_settings() {
+        let (updates, inbox) = mpsc::channel();
+        let (outgoing, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let backend = Backend::Online {
+            endpoint: Endpoint {
+                url: "http://mango:4870".into(),
+                token: "token".into(),
+            },
+            outgoing,
+            updates: inbox,
+            next_id: 1,
+            shelf: Outbox::in_memory().shelf,
+        };
+        let mut client = Client::new(WorkspaceState::default(), backend);
+        let texts = [
+            (
+                Lang::En,
+                "there was no connection to the daemon",
+                "the connection dropped 5 times while sending it",
+                "it is too large to send",
+            ),
+            (
+                Lang::Es,
+                "no hubo conexión con el daemon",
+                "la conexión se cortó 5 veces al enviarlo",
+                "es demasiado grande para enviarlo",
+            ),
+        ];
+        for (lang, offline, dropped, too_large) in texts {
+            let mut state = WorkspaceState::default();
+            state.settings.general.language = lang.code().into();
+            updates.send(Update::Snapshot(Box::new(state))).unwrap();
+            updates
+                .send(Update::PairingFailed(Problem::Offline))
+                .unwrap();
+            for problem in [Problem::Dropped { times: 5 }, Problem::TooLarge] {
+                let command = Command::Providers(providers::Command::RefreshUsage);
+                let failure = Some(Box::new((command, problem)));
+                updates.send(Update::Settled { id: 1, failure }).unwrap();
+            }
+            client.poll();
+            assert_eq!(*client.pairing(), Pairing::Failed(offline.into()));
+            let told: Vec<String> = client
+                .take_failures()
+                .into_iter()
+                .map(|failure| failure.error)
+                .collect();
+            assert_eq!(told, [dropped, too_large]);
+        }
+    }
 
     #[test]
     fn an_offline_client_plays_the_daemon_and_records_every_command() {

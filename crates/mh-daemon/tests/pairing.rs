@@ -121,6 +121,15 @@ async fn guessing_codes_is_slowed_down() {
     }
     assert_eq!(statuses[..10], [403; 10]);
     assert_eq!(statuses[10], 429);
+    for (language, reason) in [
+        ("en", "Too many wrong codes. Wait a minute."),
+        ("es", "Demasiados códigos equivocados. Espera un minuto."),
+    ] {
+        speak(&daemon, language);
+        let guess = r#"{"code":"guess","name":"iPhone"}"#;
+        let refused = http(daemon.addr(), "POST", "/v1/pair", None, guess).await;
+        assert_eq!(refused, (429, reason.into()));
+    }
     daemon.stop().await.unwrap();
 }
 
@@ -131,11 +140,14 @@ async fn a_daemon_no_phone_can_reach_gives_no_link() {
     config.public_url = None;
     let daemon = mh_daemon::Daemon::start(config).await.unwrap();
     let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
-    desktop.client.request_pairing();
-    desktop.wait_until(
-        "the daemon answers",
-        |c| matches!(c.pairing(), Pairing::Failed(reason) if !reason.is_empty()),
-    );
+    for (language, start) in [("en", "Your phone cannot"), ("es", "Tu teléfono no puede")] {
+        speak(&daemon, language);
+        desktop.client.request_pairing();
+        desktop.wait_until(
+            "the daemon answers",
+            |c| matches!(c.pairing(), Pairing::Failed(reason) if reason.starts_with(start)),
+        );
+    }
     daemon.stop().await.unwrap();
 }
 

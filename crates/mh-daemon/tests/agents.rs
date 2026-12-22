@@ -139,6 +139,31 @@ async fn an_agent_answers_a_comment_with_its_own_name() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_answered_in_english_whatever_the_owner_speaks() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    speak(&daemon, "es");
+    let token = daemon.hub().issue_agent_token("nico").unwrap();
+    let mut nico = Wire::agent("nico", &token, daemon.addr()).await;
+    let mut owner = Wire::hello(daemon.addr(), None).await;
+    for (wire, reason) in [
+        (
+            &mut nico,
+            "this daemon does not know that feature yet, it has to be updated",
+        ),
+        (
+            &mut owner,
+            "este daemon todavía no conoce esa función, hay que actualizarlo",
+        ),
+    ] {
+        wire.snapshot().await;
+        wire.send_text(r#"{"type":"request_song","id":1}"#).await;
+        assert_eq!(refusal(wire, 1).await, reason);
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_not_someone_using_the_app() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;

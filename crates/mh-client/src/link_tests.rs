@@ -116,7 +116,7 @@ impl Side {
         self.updates
             .try_iter()
             .filter_map(|update| match update {
-                Update::Settled { id, failure } => Some((id, failure?.command)),
+                Update::Settled { id, failure } => Some((id, failure?.0)),
                 _ => None,
             })
             .collect()
