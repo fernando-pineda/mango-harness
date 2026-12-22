@@ -1,12 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use mh_core::{Hub, Presence};
 use mh_i18n::Lang;
 use mh_protocol::{AgentId, Event, WorkspaceState};
 use mh_store::Store;
 use subtle::ConstantTimeEq;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
+use tokio::time::{Instant, timeout_at};
 
 use crate::auth::{self, Caller};
 use crate::sockets::CallerSockets;
@@ -15,6 +17,7 @@ pub struct DaemonHub {
     pub sockets: CallerSockets,
     store: Arc<Store>,
     seats: Mutex<Seats>,
+    unused_since: watch::Sender<Option<Instant>>,
     grants: Mutex<Grants>,
 }
 
@@ -33,6 +36,7 @@ struct Grant {
 struct Seats {
     next: u64,
     taken: HashMap<u64, Presence>,
+    in_use: HashSet<u64>,
 }
 
 pub struct Seat {
@@ -46,6 +50,7 @@ impl DaemonHub {
             sockets: CallerSockets::default(),
             store,
             seats: Mutex::default(),
+            unused_since: watch::Sender::new(Some(Instant::now())),
             grants: Mutex::default(),
         }
     }
@@ -62,6 +67,42 @@ impl DaemonHub {
             hub: self.clone(),
             number,
         }
+    }
+
+    pub async fn until_unused_for(&self, quiet: Duration) {
+        let mut unused = self.unused_since.subscribe();
+        loop {
+            let since = *unused.borrow_and_update();
+            let changed = unused.changed();
+            let changed = match since {
+                Some(since) => timeout_at(since + quiet, changed).await,
+                None => Ok(changed.await),
+            };
+            match changed {
+                Ok(changed) => changed.expect("the hub outlives its waiters"),
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn note_use(&self, seat: u64, in_use: bool) {
+        let mut seats = self.seats();
+        if let Some(presence) = seats.taken.get_mut(&seat) {
+            presence.active = in_use;
+        }
+        if in_use {
+            seats.in_use.insert(seat);
+        } else {
+            seats.in_use.remove(&seat);
+        }
+        let is_unused = seats.in_use.is_empty();
+        self.unused_since.send_if_modified(|since| {
+            let changed = is_unused != since.is_some();
+            if changed {
+                *since = is_unused.then(Instant::now);
+            }
+            changed
+        });
     }
 
     pub fn agent_with_token(&self, given: &str) -> Option<Caller> {
@@ -91,14 +132,13 @@ impl DaemonHub {
 
 impl Seat {
     pub fn set_active(&self, active: bool) {
-        if let Some(presence) = self.hub.seats().taken.get_mut(&self.number) {
-            presence.active = active;
-        }
+        self.hub.note_use(self.number, active);
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
+        self.hub.note_use(self.number, false);
         self.hub.seats().taken.remove(&self.number);
     }
 }

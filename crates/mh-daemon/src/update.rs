@@ -6,16 +6,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use mh_core::Hub;
 use mh_protocol::WorkspaceState;
 use mh_protocol::agents::Status;
 use mh_store::{Store, StoreError, Update};
 use mh_update::{Manifest, PublicKey, Releases, Source, UpdateError};
 use tokio::process::Command;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::hub::DaemonHub;
 
 const DAEMON: &str = "bin/mango-harnessd";
 const TRIAL_TIMEOUT: Duration = Duration::from_secs(30);
 const BUSY_FILE_PAUSE: Duration = Duration::from_millis(10);
+const LONGEST_HOLD: Duration = Duration::from_secs(12 * 60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct UpdateConfig {
@@ -23,6 +27,7 @@ pub struct UpdateConfig {
     pub key: PublicKey,
     pub every: Duration,
     pub trial: Duration,
+    pub quiet: Duration,
     pub check_args: Vec<OsString>,
 }
 
@@ -66,11 +71,12 @@ impl Updater {
         Ok(Some(self.current_exe()))
     }
 
-    pub async fn run(&self, store: &Arc<Store>) -> anyhow::Result<PathBuf> {
+    pub(crate) async fn run(&self, store: &Arc<Store>, hub: &DaemonHub) -> anyhow::Result<PathBuf> {
         if let Err(error) = self.finish_trial().await {
             tracing::warn!(%error, "cannot settle this release");
         }
         let mut refused = None;
+        let mut ready = (0, Instant::now());
         let mut checks = tokio::time::interval(self.config.every);
         loop {
             checks.tick().await;
@@ -95,7 +101,10 @@ impl Updater {
                     continue;
                 }
             }
-            wait_until_idle(store).await?;
+            if ready.0 != latest.release {
+                ready = (latest.release, Instant::now());
+            }
+            wait_until_idle(store, hub, self.config.quiet, ready.1 + LONGEST_HOLD).await?;
             match self.activate(&build).await {
                 Ok(exe) => return Ok(exe),
                 Err(error) => tracing::warn!(build, %error, "cannot switch to an update yet"),
@@ -216,16 +225,24 @@ fn is_news(running: &str, current: &Current, latest: &Manifest) -> bool {
     }
 }
 
-async fn wait_until_idle(store: &Arc<Store>) -> Result<(), StoreError> {
+async fn wait_until_idle(
+    store: &Arc<Store>,
+    hub: &DaemonHub,
+    quiet: Duration,
+    deadline: Instant,
+) -> Result<(), StoreError> {
     let mut follower = store.follow(None)?;
-    let mut state = WorkspaceState::default();
+    let mut state = store.snapshot();
     loop {
-        match follower.next().await? {
-            Update::Snapshot { state: fresh, .. } => state = *fresh,
-            Update::Event(event) => state.apply(&event.1),
-        }
-        if is_idle(&state) {
-            return Ok(());
+        tokio::select! {
+            biased;
+            update = follower.next() => match update? {
+                Update::Snapshot { state: fresh, .. } => state = *fresh,
+                Update::Event(event) => state.apply(&event.1),
+            },
+            _ = timeout_at(deadline, hub.until_unused_for(quiet)), if is_idle(&state) => {
+                return Ok(());
+            }
         }
     }
 }
@@ -239,11 +256,58 @@ fn is_idle(state: &WorkspaceState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use futures_util::poll;
-    use mh_core::Hub;
+    use std::pin::pin;
+
+    use mh_core::Presence;
+    use mh_protocol::envelope::ClientKind;
     use mh_protocol::{Event, chat};
+    use tokio::time::sleep;
 
     use super::*;
+    use crate::hub::Seat;
+
+    const QUIET: Duration = Duration::from_secs(60);
+    const MOMENT: Duration = Duration::from_millis(10);
+
+    struct Bench {
+        store: Arc<Store>,
+        hub: Arc<DaemonHub>,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let store = Arc::new(Store::in_memory().unwrap());
+            let hub = Arc::new(DaemonHub::new(store.clone()));
+            Self { store, hub }
+        }
+
+        fn connect(&self, client_id: &str) -> Seat {
+            self.hub.join(Presence {
+                client_id: client_id.into(),
+                client: ClientKind::Desktop,
+                device: None,
+                active: false,
+            })
+        }
+
+        fn chief_is_busy(&self, busy: bool) {
+            self.store.emit(Event::Chat(chat::Event::ChiefBusy(busy)));
+        }
+
+        async fn wait(&self) {
+            let deadline = Instant::now() + LONGEST_HOLD;
+            let idle = wait_until_idle(&self.store, &self.hub, QUIET, deadline);
+            idle.await.unwrap();
+        }
+    }
+
+    async fn holds_for(waiting: &mut (impl Future<Output = ()> + Unpin), time: Duration) {
+        assert!(timeout(time - MOMENT, &mut *waiting).await.is_err());
+    }
+
+    async fn ends_now(waiting: impl Future<Output = ()>) {
+        assert!(timeout(MOMENT * 2, waiting).await.is_ok());
+    }
 
     fn manifest(build: &str, release: u64) -> Manifest {
         Manifest {
@@ -271,17 +335,95 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_update_waits_until_nobody_works() {
-        let store = Arc::new(Store::in_memory().unwrap());
-        let busy = |busy| Event::Chat(chat::Event::ChiefBusy(busy));
-        store.emit(busy(true));
-        let waiting = wait_until_idle(&store);
-        tokio::pin!(waiting);
-        assert!(poll!(&mut waiting).is_pending());
-        store.emit(Event::Chat(chat::Event::MessageRemoved { id: "x".into() }));
-        assert!(poll!(&mut waiting).is_pending());
-        store.emit(busy(false));
-        waiting.await.unwrap();
+        let bench = Bench::new();
+        sleep(QUIET).await;
+        bench.chief_is_busy(true);
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, LONGEST_HOLD * 2).await;
+        let removed = chat::Event::MessageRemoved { id: "x".into() };
+        bench.store.emit(Event::Chat(removed));
+        holds_for(&mut waiting, QUIET).await;
+        bench.chief_is_busy(false);
+        ends_now(waiting).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_waits_until_the_owner_left_for_a_minute() {
+        let bench = Bench::new();
+        let desktop = bench.connect("mac");
+        let phone = bench.connect("iphone");
+        sleep(QUIET).await;
+        desktop.set_active(true);
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, QUIET * 10).await;
+
+        desktop.set_active(false);
+        holds_for(&mut waiting, QUIET).await;
+        phone.set_active(true);
+        holds_for(&mut waiting, QUIET * 2).await;
+        phone.set_active(false);
+        desktop.set_active(false);
+        holds_for(&mut waiting, QUIET).await;
+        ends_now(waiting).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_was_in_use_counts_after_its_link_drops() {
+        let bench = Bench::new();
+        let dead = bench.connect("mac");
+        dead.set_active(true);
+        sleep(QUIET).await;
+        let mut waiting = pin!(bench.wait());
+        let back = bench.connect("mac");
+        drop(dead);
+        holds_for(&mut waiting, QUIET).await;
+        ends_now(waiting).await;
+
+        back.set_active(true);
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, QUIET * 2).await;
+        drop(back);
+        holds_for(&mut waiting, QUIET).await;
+        ends_now(waiting).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_window_of_one_computer_holds_an_update() {
+        let bench = Bench::new();
+        let first = bench.connect("mac");
+        let second = bench.connect("mac");
+        second.set_active(true);
+        first.set_active(true);
+        second.set_active(false);
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, QUIET * 2).await;
+        first.set_active(false);
+        holds_for(&mut waiting, QUIET).await;
+        ends_now(waiting).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_left_open_or_never_used_does_not_hold_an_update() {
+        let bench = Bench::new();
+        let _left_open = bench.connect("mac");
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, QUIET).await;
+        ends_now(waiting).await;
+        ends_now(bench.wait()).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_window_left_in_front_holds_an_update_for_twelve_hours() {
+        let bench = Bench::new();
+        let desktop = bench.connect("mac");
+        desktop.set_active(true);
+        let mut waiting = pin!(bench.wait());
+        holds_for(&mut waiting, Duration::from_secs(12 * 60 * 60)).await;
+        bench.chief_is_busy(true);
+        holds_for(&mut waiting, QUIET).await;
+        bench.chief_is_busy(false);
+        ends_now(waiting).await;
     }
 }

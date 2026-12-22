@@ -13,7 +13,7 @@ use common::*;
 use mh_client::update::Updater;
 use mh_daemon::{Config, Daemon, Exit, UpdateConfig};
 use mh_protocol::envelope::{self, ClientKind};
-use mh_protocol::{Command, Event, chat, connectors, settings};
+use mh_protocol::{ClientMsg, Command, Event, chat, connectors, settings};
 use mh_update::{SecretKey, Source, bundle};
 
 struct Bench {
@@ -54,6 +54,7 @@ impl Bench {
                 key: self.key.public(),
                 every: Duration::from_millis(5),
                 trial: Duration::from_millis(5),
+                quiet: Duration::from_millis(5),
                 check_args: Vec::new(),
             }),
             ..config(self.dir.path())
@@ -105,8 +106,23 @@ async fn a_release_waits_for_the_chief_and_then_restarts_the_daemon() {
     let current = bench.path("data/current");
     assert!(!current.exists());
 
+    let mut phone = Wire::phone("phone", TOKEN, daemon.addr()).await;
+    phone.snapshot().await;
+    phone.send(&ClientMsg::SetActive { active: true }).await;
+    until("the phone is in use", || {
+        hub.presence().iter().any(|p| p.active)
+    })
+    .await;
     hub.emit(Event::Chat(chat::Event::ChiefBusy(false)));
+    for id in 2..=20 {
+        phone.command(id, add_project("kinal-web")).await;
+        assert_eq!(phone.reply(&mut state).await, Some(id));
+    }
+    assert!(!current.exists());
+
     drop(hub);
+    phone.send(&ClientMsg::SetActive { active: false }).await;
+    drop(phone);
     let exe = current.join("bin/mango-harnessd");
     assert_eq!(daemon.wait().await.unwrap(), Exit::Restart(exe.clone()));
     assert_eq!(
