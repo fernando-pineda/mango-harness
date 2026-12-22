@@ -284,6 +284,14 @@ impl Wire {
         assert!(matches!(self.next().await, Some(ServerMsg::Welcome { .. })));
     }
 
+    pub async fn commands_at_once(&mut self, commands: &[Command]) {
+        for (id, command) in (1..).zip(commands.iter().cloned()) {
+            let text = serde_json::to_string(&ClientMsg::Command { id, command }).unwrap();
+            self.0.feed(Message::text(text)).await.unwrap();
+        }
+        self.0.flush().await.unwrap();
+    }
+
     pub async fn send(&mut self, message: &ClientMsg) {
         let text = serde_json::to_string(message).unwrap();
         self.0.send(Message::text(text)).await.unwrap();

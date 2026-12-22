@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +12,7 @@ use axum::response::Response;
 use mh_core::{DomainError, Hub, Presence, Sender};
 use mh_i18n::Text;
 use mh_protocol::envelope::{ClientKind, MAX_MESSAGE_BYTES};
-use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, agents};
+use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, agents, chat};
 use mh_store::{Claim, Follower, INTERRUPTED, StoreError, Update};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -282,7 +282,7 @@ impl Lanes {
                 ));
                 tx
             });
-        lane.send(request).expect("a lane outlives its session");
+        let _ = lane.send(request);
     }
 }
 
@@ -293,27 +293,77 @@ async fn run_lane(
     mut requests: mpsc::UnboundedReceiver<Request>,
     replies: mpsc::UnboundedSender<Reply>,
 ) {
-    let sender = caller.sender();
-    let revoked = || match sender {
-        Sender::Owner => texts::REVOKED.get(app.hub.lang()),
-        Sender::Agent(_) => AGENT_REVOKED,
-    };
-    while let Some(request) = requests.recv().await {
-        let id = request.id;
-        let outcome = match app.allows(&caller) {
-            Ok(true) => match permissions::refusal(&sender, &request.command) {
-                Some(reason) => Ok(Some(reason.into())),
-                None => run_once(&app, &client_id, sender.clone(), request).await,
-            },
-            Ok(false) => Ok(Some(revoked().into())),
-            Err(error) => Err(error),
+    let mut later = VecDeque::new();
+    loop {
+        let request = match later.pop_front() {
+            Some(request) => Some(request),
+            None => requests.recv().await,
         };
-        let error = outcome.unwrap_or_else(|error| {
-            tracing::error!(%error, "cannot record a command");
-            Some(texts::NOT_SAVED.get(app.lang(&sender)).into())
-        });
-        let _ = replies.send((id, error));
+        let Some(request) = request else { return };
+        let is_note = request.is_note();
+        let running = answer(&app, &caller, &client_id, request);
+        tokio::pin!(running);
+        let reply = loop {
+            let next: Request = tokio::select! {
+                biased;
+                reply = &mut running => break reply,
+                Some(next) = requests.recv(), if is_note => next,
+            };
+            if next.is_stop() && later.is_empty() {
+                if let Some(reply) = answer(&app, &caller, &client_id, next).await {
+                    let _ = replies.send(reply);
+                }
+                continue;
+            }
+            if next.is_stop() && matches!(refusal(&app, &caller, &next.command), Ok(None)) {
+                let _ = app
+                    .domains
+                    .handle(caller.sender(), next.command.clone())
+                    .await;
+            }
+            later.push_back(next);
+        };
+        let Some(reply) = reply else { return };
+        let _ = replies.send(reply);
     }
+}
+
+fn refusal(app: &App, caller: &Caller, command: &Command) -> Result<Option<String>, StoreError> {
+    let sender = caller.sender();
+    Ok(if app.allows(caller)? {
+        permissions::refusal(&sender, command).map(Into::into)
+    } else {
+        Some(match sender {
+            Sender::Owner => texts::REVOKED.get(app.hub.lang()).into(),
+            Sender::Agent(_) => AGENT_REVOKED.into(),
+        })
+    })
+}
+
+async fn answer(
+    app: &Arc<App>,
+    caller: &Caller,
+    client_id: &str,
+    request: Request,
+) -> Option<Reply> {
+    let (id, sender) = (request.id, caller.sender());
+    let outcome = match refusal(app, caller, &request.command) {
+        Ok(None) => run_once(app, client_id, sender.clone(), request).await,
+        refused => refused.map(Ran::Ended),
+    };
+    match outcome {
+        Ok(Ran::Ended(error)) => Some((id, error)),
+        Ok(Ran::Cut) => None,
+        Err(error) => {
+            tracing::error!(%error, "cannot record a command");
+            Some((id, Some(texts::NOT_SAVED.get(app.lang(&sender)).into())))
+        }
+    }
+}
+
+enum Ran {
+    Ended(Option<String>),
+    Cut,
 }
 
 async fn run_once(
@@ -321,7 +371,7 @@ async fn run_once(
     client_id: &str,
     sender: Sender,
     request: Request,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Ran, StoreError> {
     let id = request.id;
     loop {
         let settled = app.settled.notified();
@@ -329,16 +379,19 @@ async fn run_once(
         settled.as_mut().enable();
         match app.store.claim(client_id, id)? {
             Claim::New => break,
-            Claim::Running => settled.await,
-            Claim::Settled(outcome) => return Ok(outcome),
+            Claim::Running => tokio::select! {
+                () = settled => {}
+                () = app.stop.cancelled(), if request.is_note() => return Ok(Ran::Cut),
+            },
+            Claim::Settled(outcome) => return Ok(Ran::Ended(outcome)),
         }
     }
-    let is_heard = request.is_heard();
+    let (is_heard, is_note) = (request.is_heard(), request.is_note());
     let (handler, from) = (app.clone(), sender.clone());
     let mut handled = tokio::spawn(async move { request.run(&handler, from).await });
     let handled = tokio::select! {
         handled = &mut handled => handled,
-        () = app.stop.cancelled(), if is_heard => {
+        () = app.stop.cancelled(), if is_heard || is_note => {
             handled.abort();
             handled.await
         }
@@ -347,6 +400,7 @@ async fn run_once(
     let outcome = match handled {
         Ok(Ok(())) => app.store.failure().map(|_| say(texts::NOT_SAVED)),
         Ok(Err(error)) => Some(error.to_string()),
+        Err(stopped) if stopped.is_cancelled() && is_note => return Ok(Ran::Cut),
         Err(stopped) if stopped.is_cancelled() => Some(say(INTERRUPTED)),
         Err(panic) => {
             tracing::error!(%panic, "a command handler panicked");
@@ -355,7 +409,7 @@ async fn run_once(
     };
     app.store.settle(client_id, id, outcome.as_deref())?;
     app.settled.notify_waiters();
-    Ok(outcome)
+    Ok(Ran::Ended(outcome))
 }
 
 struct Request {
@@ -370,6 +424,14 @@ impl Request {
             self.command,
             Command::Agents(agents::Command::RequestChangesAudio { .. })
         )
+    }
+
+    fn is_note(&self) -> bool {
+        matches!(self.command, Command::Chat(chat::Command::SendAudio { .. }))
+    }
+
+    fn is_stop(&self) -> bool {
+        matches!(self.command, Command::Chat(chat::Command::Stop))
     }
 
     async fn run(self, app: &App, sender: Sender) -> Result<(), DomainError> {
