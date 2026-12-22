@@ -77,6 +77,8 @@ mobile, CLI) sees the same state.
 - English and Spanish. English is the default for new installs and the fallback for an unknown code.
 - `settings.general.language` (`en`, `es`) is the only source. It is synced, so every device and the
   daemon use the same language, and a change applies at once without a restart.
+- The desktop keeps a copy of the last synced language and theme on the device and uses it only until
+  the first snapshot. It is not a setting: only a snapshot or a settings change writes it.
 - `crates/mh-i18n` holds `Lang` and `Text { en, es }`. Each area keeps its own texts, both languages
   side by side, so a missing translation does not compile. The iPhone app uses a String Catalog.
 - What the workspace state stores is neutral (ids and enums) and each client translates it. What the

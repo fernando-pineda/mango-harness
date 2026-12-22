@@ -143,12 +143,20 @@ impl AppState {
         }
     }
 
+    pub fn look(&self) -> shell::Look {
+        if self.ready {
+            shell::Look::from(&self.client.state().settings.general)
+        } else {
+            self.shell.last_look.look
+        }
+    }
+
     pub fn lang(&self) -> Lang {
-        Lang::from_code(&self.client.state().settings.general.language)
+        self.look().lang
     }
 
     pub fn dark(&self) -> bool {
-        match self.client.state().settings.general.theme {
+        match self.look().theme {
             Theme::Dark => true,
             Theme::Light => false,
             Theme::System => self.system_dark.get(),
@@ -231,7 +239,7 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
             s.client = Client::connect(config, waker);
             s.client.set_active(s.in_use());
             if let Some(folder) = folder {
-                shell::open_draft(s, &folder, tx);
+                shell::open(s, &folder, tx);
             }
             s.startup_notice = None;
             true

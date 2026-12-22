@@ -36,15 +36,19 @@ itself with `pin` relative to the window.
 
 ## State helpers
 
-- `s.tokens()` and `s.dark()` follow `settings.general.theme`; `System` follows the OS.
+- `s.tokens()` and `s.dark()` follow `settings.general.theme`; `System` follows the OS. Before the first
+  snapshot they, and `s.lang()`, use the copy in `look.json`, next to the client's outbox. `shell/look.rs`
+  writes it when the synced language or theme changes. A value it cannot read is the default.
 - `s.notify(texts::COPIED.get(s.lang()), tx)` shows a toast for 2.4 s. A command the daemon rejects shows one too.
 - `s.ready` is false until a live client has the first snapshot. Do not draw an empty state before it.
 - `s.now_ms(cx)` is the time to use for ages and countdowns, and `s.local_time(ms)` its local date.
   Scenes freeze both at `mh_fixtures::NOW_MS` in UTC. With a live client the view rebuilds every
   minute; a view that shows seconds also calls `cx.wake_at_unix(next_second)`.
-- The composer draft (text and reply target) is in `draft.json` next to the client's outbox, mode 0600.
-  `shell/draft.rs` writes it at most once per second and on quit, and removes it when the message is
-  sent. A silent update replaces the program without a quit, so up to one second of typing can be lost.
+- The composer draft (text and reply target) and the open message edit are in `draft.json`, next to the
+  client's outbox, mode 0600. `shell/draft.rs` writes them at most once per second and on quit. What is
+  sent or cancelled leaves the file at once, and an empty file is removed. An edit whose message no
+  longer exists is dropped after the first snapshot. A silent update replaces the program without a
+  quit, so up to one second of typing can be lost.
   While the client configuration cannot be read there is no data folder, and nothing is saved.
 - `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,
   with "Waiting" while there is no connection.

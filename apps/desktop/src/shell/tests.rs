@@ -2,14 +2,16 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use mh_client::{Config, Endpoint};
+use mh_i18n::Lang;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{Agent, AgentAvatar, Status};
 use mh_protocol::chat::Command;
 use mh_protocol::envelope::ClientKind;
-use mh_protocol::settings::Project;
+use mh_protocol::settings::{Project, Theme};
 use rune::{AudioInputFeeder, AudioInputStream, Env, Key, KeyEvent, Mods, QuitReason, Runtime};
 
-use super::{composer, recording, scenes};
+use super::chat::Editing;
+use super::{composer, recording, scenes, texts};
 use crate::app::{AppState, Drawer};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -406,6 +408,7 @@ fn a_restart_keeps_the_waiting_messages_and_the_draft() {
     type_in(&mut rt, composer::COMPOSER, "primero");
     press(&mut rt, Key::Enter);
     type_in(&mut rt, composer::COMPOSER, "#kinal-web segundo");
+    rt.state.shell.editing = Some(Editing::new("m1".into(), "corregido".into()));
     rt.request_quit(QuitReason::User);
     drop(rt);
 
@@ -414,6 +417,8 @@ fn a_restart_keeps_the_waiting_messages_and_the_draft() {
     assert!(rt.find_by_role("listitem", waiting).is_ok());
     assert!(!shown(&rt, "waiting-1") && !shown(&rt, "chat-starting"));
     assert_eq!(rt.state.shell.composer.text, "#kinal-web segundo");
+    let editing = rt.state.shell.editing.as_ref();
+    assert_eq!(editing.map(|e| e.draft.text.as_str()), Some("corregido"));
     assert!(!shown(&rt, "connection-notice"));
     rt.frame(1.0);
     assert!(shown(&rt, "connection-notice"));
@@ -423,6 +428,60 @@ fn a_restart_keeps_the_waiting_messages_and_the_draft() {
     let elements = rt.elements();
     let focused = elements.iter().find(|e| e.focus_visible);
     assert_eq!(focused.and_then(|e| e.key.as_deref()), Some("waiting-0"));
+}
+
+fn starts_in(folder: &Path) -> (Lang, bool) {
+    let rt = without_daemon(folder);
+    let placeholder = rt.find_by_role("textbox", texts::MESSAGE.get(Lang::Es));
+    let lang = if placeholder.is_ok() {
+        Lang::Es
+    } else {
+        Lang::En
+    };
+    let canvas = rt.elements().into_iter().find_map(|e| e.effective_fill);
+    let dark = canvas == Some(crate::theme::tokens(true).canvas);
+    (lang, dark)
+}
+
+fn synced(rt: &mut Runtime<AppState>, language: &str, theme: Theme) {
+    rt.update(|s, _| {
+        s.ready = true;
+        s.edit_offline(|w| {
+            w.settings.general.language = language.into();
+            w.settings.general.theme = theme;
+        });
+    });
+    rt.frame(FRAME);
+}
+
+#[test]
+fn a_start_looks_like_the_last_synced_settings_until_the_first_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(starts_in(dir.path()), (Lang::En, true));
+    let mut rt = without_daemon(dir.path());
+    synced(&mut rt, "es", Theme::Light);
+    assert_eq!(starts_in(dir.path()), (Lang::Es, false));
+
+    let mut rt = without_daemon(dir.path());
+    synced(&mut rt, "es", Theme::Dark);
+    assert_eq!(starts_in(dir.path()), (Lang::Es, true));
+    synced(&mut rt, "en", Theme::Dark);
+    assert_eq!((rt.state.lang(), rt.state.dark()), (Lang::En, true));
+    assert_eq!(starts_in(dir.path()), (Lang::En, true));
+}
+
+#[test]
+fn an_unknown_last_look_falls_back_to_the_default_without_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    for (saved, look) in [
+        ("{\"lang", (Lang::En, true)),
+        (r#"{"language":"es","theme":"sepia"}"#, (Lang::Es, true)),
+        (r#"{"language":"fr","theme":"light"}"#, (Lang::En, false)),
+    ] {
+        std::fs::write(dir.path().join("look.json"), saved).unwrap();
+        assert_eq!(starts_in(dir.path()), look, "{saved}");
+        assert!(without_daemon(dir.path()).state.toast.is_none());
+    }
 }
 
 #[test]
