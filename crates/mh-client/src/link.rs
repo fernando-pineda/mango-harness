@@ -306,7 +306,7 @@ impl Link {
             self.remember(&message);
         }
         self.save_all();
-        Err((updater.relaunch)(&updater.exe, build).into())
+        Err((updater.relaunch)(&updater.exe, build, self.active).into())
     }
 
     fn save_all(&self) {

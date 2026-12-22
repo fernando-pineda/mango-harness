@@ -5,8 +5,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
-use std::sync::mpsc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use common::*;
@@ -14,7 +13,7 @@ use mh_client::update::Updater;
 use mh_daemon::{Config, Daemon, Exit, UpdateConfig};
 use mh_protocol::envelope::{self, ClientKind};
 use mh_protocol::{ClientMsg, Command, Event, chat, connectors, settings};
-use mh_update::{SecretKey, Source, bundle};
+use mh_update::{APP, SecretKey, Source, bundle};
 
 struct Bench {
     dir: tempfile::TempDir,
@@ -46,6 +45,8 @@ impl Bench {
         let daemon = format!("#!/bin/sh\n[ \"$1\" = check ] && echo {says}\n");
         executable(&tree.join("bin/mango-harnessd"), &daemon);
         executable(&tree.join("bin/mango-harness"), &format!("desktop {build}"));
+        let app = tree.join(APP).join("Contents/MacOS/mango-harness");
+        executable(&app, &format!("app {build}"));
         let trees = [(mh_update::platform(), tree)];
         bundle::write(&self.path("feed"), build, release, &trees, key).unwrap();
     }
@@ -72,6 +73,26 @@ impl Bench {
 
     fn release(&self, build: &str) -> PathBuf {
         self.path("data/releases").join(build)
+    }
+
+    async fn updated_daemon(&self) -> Daemon {
+        self.publish("b2", 2, "b2");
+        let daemon = Daemon::start(self.config("b1")).await.unwrap();
+        assert!(matches!(daemon.wait().await.unwrap(), Exit::Restart(_)));
+        Daemon::start(self.config("b2")).await.unwrap()
+    }
+
+    fn desktop(&self, daemon: &Daemon, exe: &Path, build: &str) -> Device {
+        let mut config =
+            mh_client::Config::new(endpoint(daemon.addr(), &self.token()), ClientKind::Desktop);
+        config.build = build.into();
+        config.updater = Some(Updater {
+            key: self.key.public(),
+            exe: exe.into(),
+            relaunch,
+        });
+        config.outbox = Some(self.path("outbox"));
+        Device::with_config(config)
     }
 }
 
@@ -231,44 +252,50 @@ async fn only_a_token_opens_the_release() {
     daemon.stop().await.unwrap();
 }
 
+static RELAUNCHES: Mutex<Vec<(PathBuf, String, bool)>> = Mutex::new(Vec::new());
+
+fn relaunch(exe: &Path, build: &str, in_use: bool) -> io::Error {
+    let call = (exe.to_path_buf(), build.to_string(), in_use);
+    RELAUNCHES.lock().unwrap().push(call);
+    io::ErrorKind::Unsupported.into()
+}
+
+async fn relaunched(exe: &Path) -> (String, bool) {
+    let call = || {
+        let calls = RELAUNCHES.lock().unwrap();
+        let (_, build, in_use) = calls.iter().find(|(path, ..)| path == exe)?;
+        Some((build.clone(), *in_use))
+    };
+    until("the desktop starts again", || call().is_some()).await;
+    call().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_nobody_uses_replaces_its_whole_folder() {
+    let bench = Bench::new();
+    let daemon = bench.updated_daemon().await;
+    let exe = bench.path("Mine.app/Contents/MacOS/mango-harness");
+    executable(&exe, "app b1");
+    let old = bench.path("Mine.app/Contents/old");
+    fs::write(&old, "").unwrap();
+
+    let desktop = bench.desktop(&daemon, &exe, "b1");
+    assert_eq!(relaunched(&exe).await, ("b2".into(), false));
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "app b2");
+    assert!(!old.exists());
+    drop(desktop);
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_old_desktop_replaces_itself_before_it_syncs() {
-    static RELAUNCHED: OnceLock<Mutex<mpsc::Sender<(PathBuf, String)>>> = OnceLock::new();
-    fn relaunch(exe: &Path, build: &str) -> io::Error {
-        let call = (exe.to_path_buf(), build.to_string());
-        RELAUNCHED
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .send(call)
-            .unwrap();
-        io::ErrorKind::Unsupported.into()
-    }
-    let (sender, relaunched) = mpsc::channel();
-    RELAUNCHED.set(Mutex::new(sender)).unwrap();
-
     let bench = Bench::new();
-    bench.publish("b2", 2, "b2");
-    let daemon = Daemon::start(bench.config("b1")).await.unwrap();
-    assert!(matches!(daemon.wait().await.unwrap(), Exit::Restart(_)));
-    let daemon = Daemon::start(bench.config("b2")).await.unwrap();
-
+    let daemon = bench.updated_daemon().await;
     let exe = bench.path("app/mango-harness");
     executable(&exe, "desktop b1");
-    let desktop = |build: &str| {
-        let mut config =
-            mh_client::Config::new(endpoint(daemon.addr(), &bench.token()), ClientKind::Desktop);
-        config.build = build.into();
-        config.updater = Some(Updater {
-            key: bench.key.public(),
-            exe: exe.clone(),
-            relaunch,
-        });
-        config.outbox = Some(bench.path("outbox"));
-        Device::with_config(config)
-    };
+    let desktop = |build: &str| bench.desktop(&daemon, &exe, build);
     let mut old = desktop("b1");
+    old.client.set_active(true);
     let queued = settings::Command::UpsertProject(project("while-updating"));
     old.client.send(Command::Settings(queued.clone()));
     let message = say("hola");
@@ -292,8 +319,7 @@ async fn an_old_desktop_replaces_itself_before_it_syncs() {
     ] {
         old.client.send(Command::Connectors(secret));
     }
-    let (relaunched_exe, build) = relaunched.recv_timeout(Duration::from_secs(20)).unwrap();
-    assert_eq!((relaunched_exe, build.as_str()), (exe.clone(), "b2"));
+    assert_eq!(relaunched(&exe).await, ("b2".into(), true));
     assert_eq!(fs::read_to_string(&exe).unwrap(), "desktop b2");
     assert!(daemon.hub().snapshot().settings.projects.is_empty());
     drop(old);

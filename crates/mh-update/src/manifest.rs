@@ -4,7 +4,7 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{FileContext, PublicKey, SecretKey, UpdateError, hex, platform};
+use crate::{APP, FileContext, PublicKey, SecretKey, UpdateError, hex, platform};
 
 pub const ANY_PLATFORM: &str = "any";
 
@@ -28,8 +28,12 @@ impl BundledFile {
     pub fn is_at(&self, path: &Path) -> Result<bool, UpdateError> {
         match std::fs::read(path) {
             Ok(bytes) => Ok(hex::encode(&Sha256::digest(&bytes)) == self.sha256),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error).at(path),
+            Err(error) => match error.kind() {
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::IsADirectory => {
+                    Ok(false)
+                }
+                _ => Err(error).at(path),
+            },
         }
     }
 }
@@ -61,6 +65,20 @@ impl Manifest {
                 path: path.into(),
                 platform: platform(),
             })
+    }
+
+    pub fn app_files(&self) -> Result<Vec<(&BundledFile, &Path)>, UpdateError> {
+        let files: Vec<_> = self
+            .local_files()
+            .filter_map(|file| Some((file, Path::new(&file.path).strip_prefix(APP).ok()?)))
+            .collect();
+        if files.is_empty() {
+            return Err(UpdateError::Missing {
+                path: APP.into(),
+                platform: platform(),
+            });
+        }
+        Ok(files)
     }
 
     fn check(&self) -> Result<(), UpdateError> {

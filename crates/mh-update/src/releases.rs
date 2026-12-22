@@ -169,16 +169,13 @@ impl Releases {
 }
 
 pub fn launch_path(exe: PathBuf) -> PathBuf {
-    let mut folders = exe.ancestors().skip(2);
-    if let (Some(release), Some(releases), Some(data_dir)) =
-        (folders.next(), folders.next(), folders.next())
-        && releases.ends_with(RELEASES)
-        && let Ok(program) = exe.strip_prefix(release)
-        && data_dir.join(CURRENT).join(program).exists()
-    {
-        return data_dir.join(CURRENT).join(program);
-    }
-    exe
+    let current = exe.ancestors().skip(1).find_map(|release| {
+        let releases = release.parent().filter(|it| it.ends_with(RELEASES))?;
+        let program = exe.strip_prefix(release).ok()?;
+        let current = releases.parent()?.join(CURRENT).join(program);
+        current.exists().then_some(current)
+    });
+    current.unwrap_or(exe)
 }
 
 fn fill(release: &Path, source: &Source, signed: &SignedManifest) -> Result<(), UpdateError> {

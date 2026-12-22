@@ -10,9 +10,9 @@ const USAGE: &str = "usage:
   mh-bundle keygen <secret-key-file>
   mh-bundle write <secret-key-file> <build> <out-dir> <platform>=<folder>...
 
-A folder holds what the release installs: bin/mango-harnessd, bin/mango-harness, bin/mh, bin/voxl,
-bin/mcpjungle. Platforms look like linux-x86_64 and macos-aarch64. Files under the platform 'any'
-go to every platform.";
+A folder holds what the release installs, as packaging/stage.sh and packaging/macos/build-app.sh leave
+it. Platforms look like linux-x86_64 and macos-aarch64. Files under the platform 'any' go to every
+platform.";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();

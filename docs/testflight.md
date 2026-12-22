@@ -9,7 +9,7 @@ On a Mac with Xcode 27, from the repository:
 
 ```sh
 apps/ios/release/release.py \
-  --version 0.1.0 --build 1 --out <new folder> \
+  --version 0.0.1 --build 1 --out <new folder> \
   --certificate <distribution.p12> --certificate-password <file> \
   --profile <app.mobileprovision> \
   --asc-key <AuthKey.p8> --asc-env <file with ASC_KEY_ID and ASC_ISSUER_ID>
