@@ -1,9 +1,11 @@
+use std::cmp::Reverse;
+
 use mh_protocol::journeys::{Journey, Screen};
 use rune::{
     Color, Cursor, Cx, El, LineCap, ScrollSpec, Shape, Tx, canvas, col, el, icon, row, text,
 };
 
-use super::{actions, open_comments, shot, status};
+use super::{actions, open_comments, platform, shot, status};
 use crate::app::AppState;
 use crate::panel::{self, count};
 use crate::theme::Tokens;
@@ -19,14 +21,21 @@ pub fn card_key(journey: &str) -> String {
 
 fn matching<'a>(query: &str, journeys: &'a [Journey], t: &Tokens) -> Vec<&'a Journey> {
     let query = query.trim().to_lowercase();
-    journeys
+    let mut found: Vec<_> = journeys
         .iter()
         .filter(|j| {
-            format!("{} {} {}", j.title, j.platform, status(t, j.status).1)
-                .to_lowercase()
-                .contains(&query)
+            format!(
+                "{} {} {}",
+                j.title,
+                platform(j.platform),
+                status(t, j.status).1
+            )
+            .to_lowercase()
+            .contains(&query)
         })
-        .collect()
+        .collect();
+    found.sort_by_key(|j| Reverse(j.updated_at));
+    found
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -142,7 +151,7 @@ fn card(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
         count(open, "comentario abierto", "comentarios abiertos")
     };
     let details = [
-        journey.platform.clone(),
+        platform(journey.platform).into(),
         count(journey.screens.len(), "pantalla", "pantallas"),
         comments,
     ]
@@ -158,7 +167,7 @@ fn card(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
                 .group_color(t.text),
         )
         .child(
-            icon(&icons::OPEN, 11.0)
+            icon(&icons::ARROW_RIGHT, 14.0)
                 .color(t.text_2)
                 .group_color(t.text)
                 .a11y_hidden(),
@@ -303,10 +312,20 @@ mod tests {
 
     #[test]
     fn search_matches_title_platform_and_status() {
-        assert_eq!(ids("").len(), 4);
         assert_eq!(ids(" KINAL "), ["kinal-onboarding"]);
         assert_eq!(ids("mobile"), ["medstone-checkout"]);
         assert_eq!(ids("cambios"), ["shield-rls"]);
         assert!(ids("nada").is_empty());
+    }
+
+    #[test]
+    fn the_newest_journey_comes_first() {
+        let newest_first = [
+            "kinal-onboarding",
+            "medstone-checkout",
+            "shield-rls",
+            "mango-harness",
+        ];
+        assert_eq!(ids(""), newest_first);
     }
 }

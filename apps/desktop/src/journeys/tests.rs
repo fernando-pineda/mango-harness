@@ -107,6 +107,17 @@ fn escape_closes_the_list_left_by_a_removed_journey() {
 }
 
 #[test]
+fn a_nameless_author_is_the_owner() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| state.journeys.journeys[1].comments[0].author.clear());
+        scenes::journey_viewer(s);
+    });
+    assert!(ui.labels().contains("Comentario de Owner"));
+    ui.click(&viewer::reply_button_key(COMMENT));
+    assert!(ui.labels().contains("Respuesta para Owner"));
+}
+
+#[test]
 fn a_reply_reaches_its_comment() {
     let mut ui = Harness::new(scenes::journey_viewer);
     ui.click(&viewer::reply_button_key(COMMENT));
@@ -126,24 +137,26 @@ fn a_reply_reaches_its_comment() {
 }
 
 #[test]
-fn resolving_sends_the_command_and_a_resolved_comment_loses_its_pin() {
+fn a_comment_is_resolved_loses_its_pin_and_can_be_reopened() {
     let mut ui = Harness::new(scenes::journey_viewer);
     let pin = format!("journey-pin-{COMMENT}");
+    let settle = format!("journey-settle-{COMMENT}");
+    let (journey, comment) = (String::from("kinal-onboarding"), String::from(COMMENT));
     assert!(ui.shows(&pin));
-    ui.click(&format!("journey-resolve-{COMMENT}"));
-    assert_eq!(
-        ui.sent(),
-        [Command::Journeys(JourneyCommand::Resolve {
-            journey: "kinal-onboarding".into(),
-            comment: COMMENT.into(),
-        })]
-    );
-    let mut journey = ui.state().client.state().journeys.journeys[1].clone();
-    journey.comments[0].resolved = true;
-    ui.receive(&Event::Journeys(JourneyEvent::JourneyUpserted(journey)));
+    ui.click(&settle);
+    let resolve = JourneyCommand::Resolve {
+        journey: journey.clone(),
+        comment: comment.clone(),
+    };
+    assert_eq!(ui.sent(), [Command::Journeys(resolve)]);
+    let mut resolved = ui.state().client.state().journeys.journeys[1].clone();
+    resolved.comments[0].resolved = true;
+    ui.receive(&Event::Journeys(JourneyEvent::JourneyUpserted(resolved)));
     assert!(!ui.shows(&pin));
-    assert!(ui.labels().contains("Resuelto"));
     assert!(ui.labels().contains("Sin abiertos"));
+    ui.click(&settle);
+    let reopen = JourneyCommand::Reopen { journey, comment };
+    assert_eq!(ui.sent(), [Command::Journeys(reopen)]);
 }
 
 #[test]

@@ -8,7 +8,7 @@ mod tests;
 use std::collections::HashMap;
 
 use mh_protocol::Command;
-use mh_protocol::journeys::{Command as JourneyCommand, Journey, JourneyStatus, Screen};
+use mh_protocol::journeys::{Command as JourneyCommand, Journey, JourneyStatus, Platform, Screen};
 use rune::{Color, Cx, El, TextEdit, TxHandler, col, el};
 
 use crate::app::{AppState, JourneysView};
@@ -80,6 +80,13 @@ fn status(t: &Tokens, status: JourneyStatus) -> (Color, &'static str) {
         JourneyStatus::Review => (t.blue, "En revisión"),
         JourneyStatus::Approved => (t.green, "Aprobado"),
         JourneyStatus::Changes => (t.amber, "Cambios solicitados"),
+    }
+}
+
+fn platform(platform: Platform) -> &'static str {
+    match platform {
+        Platform::DesktopWeb => "Desktop web",
+        Platform::Mobile => "Mobile",
     }
 }
 

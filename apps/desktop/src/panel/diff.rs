@@ -65,7 +65,7 @@ fn build(t: &Tokens, file: &FileDiff, dark: bool) -> El {
                         .gap(8.0)
                         .center_y()
                         .shrink()
-                        .child(icon(&icons::FILE, 13.0).color(t.muted).a11y_hidden())
+                        .child(icon(&icons::FILE, 14.0).color(t.muted).a11y_hidden())
                         .child(
                             text(file.path.clone())
                                 .font(mono(10.5, 500.0, 15.0, -0.02))

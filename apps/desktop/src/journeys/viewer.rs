@@ -1,14 +1,14 @@
-use mh_protocol::journeys::{Comment, Journey, Reply, Screen};
+use mh_protocol::journeys::{Comment, Journey, Platform, Reply, Screen};
 use rune::{
     Color, Cursor, Cx, El, Icon, LineCap, ScrollSpec, Shape, TextEdit, Tx, auto_grow, canvas,
     canvas_with, col, el, icon, row, spacer, text, text_input,
 };
 
-use super::{actions, open_comments, shot, status};
+use super::{actions, open_comments, platform, shot, status};
 use crate::app::AppState;
 use crate::panel::{self, count};
 use crate::theme::{TOPBAR_H, Tokens};
-use crate::ui::{Button, ButtonKind, icons, mono, sans};
+use crate::ui::{Button, ButtonKind, ButtonSize, icons, mono, sans};
 
 pub const BACK_KEY: &str = "journey-back";
 pub const REPLY_KEY: &str = "journey-reply";
@@ -43,7 +43,7 @@ struct Stage {
 fn stage(s: &AppState, journey: &Journey) -> Stage {
     let dark = canvas_is_dark(s);
     let zoom = s.journeys.zoom as f32 / 100.0;
-    let frame_size = if journey.platform == "Mobile" {
+    let frame_size = if journey.platform == Platform::Mobile {
         (148.0, 248.0)
     } else {
         (206.0, 130.0)
@@ -120,7 +120,7 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
         .focus_ring(2.0, 2.0, t.blue)
         .on_press(actions::back)
         .child(
-            icon(&icons::BACK_SMALL, 13.0)
+            icon(&icons::BACK, 18.0)
                 .color(t.text_2)
                 .group_color(t.text)
                 .a11y_hidden(),
@@ -133,7 +133,7 @@ fn bar(t: &Tokens, s: &AppState, journey: &Journey) -> El {
                 .a11y_hidden(),
         );
     let subtitle = [
-        journey.platform.clone(),
+        platform(journey.platform).into(),
         count(journey.screens.len(), "pantalla", "pantallas"),
         status(t, journey.status).1.into(),
     ]
@@ -212,7 +212,7 @@ fn theme_button(t: &Tokens, label: &str, glyph: &'static Icon, dark: bool, curre
         .focus_ring(2.0, 0.0, t.blue)
         .on_press(move |s: &mut AppState| s.journeys.dark = Some(dark))
         .child(
-            icon(glyph, 11.0)
+            icon(glyph, 14.0)
                 .color(ink)
                 .group_color(t.text)
                 .a11y_hidden(),
@@ -503,16 +503,25 @@ fn comments(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
         .child(list)
 }
 
-fn author_role(s: &AppState, author: &str) -> &'static str {
-    let state = s.client.state();
-    let agent =
-        author == state.settings.chief.name || state.agents.agents.iter().any(|a| a.name == author);
-    if agent { "Agente" } else { "Owner" }
+fn role(by_agent: bool) -> &'static str {
+    if by_agent { "Agente" } else { "Owner" }
 }
 
-fn byline(s: &AppState, author: &str, at: i64, now: i64) -> String {
+fn signer(author: &str, by_agent: bool) -> &str {
+    if author.is_empty() {
+        role(by_agent)
+    } else {
+        author
+    }
+}
+
+fn byline(author: &str, by_agent: bool, at: i64, now: i64) -> String {
     let when = panel::ago(at, now, panel::LONG);
-    format!("{} · {when}", author_role(s, author))
+    if author.is_empty() {
+        when
+    } else {
+        format!("{} · {when}", role(by_agent))
+    }
 }
 
 fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: i64) -> El {
@@ -523,7 +532,8 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
         .iter()
         .find(|screen| screen.id == comment.screen)
         .map_or("journey", |screen| &screen.title);
-    let initial: String = comment.author.chars().take(1).collect();
+    let signer = signer(&comment.author, comment.by_agent);
+    let initial: String = signer.chars().take(1).collect();
     let top = row()
         .gap(8.0)
         .center_y()
@@ -543,13 +553,13 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
             col()
                 .shrink()
                 .child(
-                    text(comment.author.clone())
+                    text(signer.to_string())
                         .font(sans(11.5, 600.0, 15.0, 0.0))
                         .color(t.text)
                         .truncate(),
                 )
                 .child(
-                    text(byline(s, &comment.author, comment.at, now))
+                    text(byline(&comment.author, comment.by_agent, comment.at, now))
                         .font(sans(10.0, 400.0, 14.0, 0.0))
                         .color(t.muted)
                         .truncate(),
@@ -567,7 +577,7 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
     let mut article = col()
         .key(comment_key(&comment.id))
         .role("article")
-        .label(format!("Comentario de {}", comment.author))
+        .label(format!("Comentario de {signer}"))
         .gap(9.0)
         .py(12.0)
         .pr(2.0)
@@ -586,20 +596,23 @@ fn comment(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment, now: 
     if !comment.replies.is_empty() {
         article = article.child(
             col()
+                .key(format!("journey-replies-{}", comment.id))
                 .gap(8.0)
                 .pl(11.0)
                 .border_sides([0.0, 0.0, 0.0, 1.0], t.line)
                 .border_layout()
-                .children(comment.replies.iter().map(|r| reply(t, s, r, now))),
+                .children(comment.replies.iter().map(|r| reply(t, r, now))),
         );
     }
     if replying {
-        article = article.child(composer(t, s, journey, comment));
+        article = article.child(composer(t, s, journey, comment).key("journey-reply-box"));
     }
     article.child(comment_actions(t, journey, comment, replying))
 }
 
-fn reply(t: &Tokens, s: &AppState, reply: &Reply, now: i64) -> El {
+fn reply(t: &Tokens, reply: &Reply, now: i64) -> El {
+    let signer = signer(&reply.author, reply.by_agent);
+    let byline = byline(&reply.author, reply.by_agent, reply.at, now);
     let line =
         |content: String, weight, ink| text(content).font(sans(10.5, weight, 15.2, 0.0)).color(ink);
     col()
@@ -608,12 +621,8 @@ fn reply(t: &Tokens, s: &AppState, reply: &Reply, now: i64) -> El {
             row()
                 .gap(6.0)
                 .center_y()
-                .child(line(reply.author.clone(), 600.0, t.text_2))
-                .child(line(
-                    byline(s, &reply.author, reply.at, now),
-                    400.0,
-                    t.muted,
-                )),
+                .child(line(signer.into(), 600.0, t.text_2))
+                .child(line(byline, 400.0, t.muted)),
         )
         .child(
             text(reply.body.clone())
@@ -623,18 +632,11 @@ fn reply(t: &Tokens, s: &AppState, reply: &Reply, now: i64) -> El {
         )
 }
 
-fn small_button(t: &Tokens, key: String, label: &str, primary: bool) -> El {
-    let button = Button::new(key, label)
-        .kind(ButtonKind::Outline)
-        .small()
-        .padding(9.0)
+fn small_button(t: &Tokens, key: impl Into<String>, label: &str, kind: ButtonKind) -> El {
+    Button::new(key, label)
+        .kind(kind)
+        .size(ButtonSize::Xs)
         .build(t)
-        .h(28.0);
-    if primary {
-        button
-    } else {
-        button.border(1.0, t.line)
-    }
 }
 
 fn composer(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment) -> El {
@@ -643,15 +645,13 @@ fn composer(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment) -> E
         (journey.id.clone(), comment.id.clone()),
         (journey.id.clone(), comment.id.clone()),
     );
+    let signer = signer(&comment.author, comment.by_agent);
     let empty = TextEdit::default();
     let draft = s.journeys.drafts.get(&comment.id).unwrap_or(&empty);
     let input = text_input(draft, sans(11.5, 400.0, 17.25, 0.0))
         .key(REPLY_KEY)
-        .label(format!("Respuesta para {}", comment.author))
-        .placeholder(
-            format!("Escribe una respuesta para {}...", comment.author),
-            t.muted,
-        )
+        .label(format!("Respuesta para {signer}"))
+        .placeholder(format!("Escribe una respuesta para {signer}..."), t.muted)
         .color(t.text)
         .caret_color(t.blue)
         .selection_color(t.blue.alpha(0.28))
@@ -674,11 +674,11 @@ fn composer(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment) -> E
             .gap(6.0)
             .justify_end()
             .child(
-                small_button(t, "journey-reply-cancel".into(), "Cancelar", false)
+                small_button(t, "journey-reply-cancel", "Cancelar", ButtonKind::Secondary)
                     .on_press(actions::cancel_reply),
             )
             .child(
-                small_button(t, "journey-reply-send".into(), "Enviar", true).on_press(
+                small_button(t, "journey-reply-send", "Enviar", ButtonKind::Primary).on_press(
                     move |s: &mut AppState, tx: &mut Tx| {
                         actions::send_reply(s, sending.0.clone(), sending.1.clone(), tx);
                     },
@@ -688,39 +688,52 @@ fn composer(t: &Tokens, s: &AppState, journey: &Journey, comment: &Comment) -> E
 }
 
 fn comment_actions(t: &Tokens, journey: &Journey, comment: &Comment, replying: bool) -> El {
-    let line = row().pt(1.0).gap(6.0).center_y();
-    if comment.resolved {
-        return line.justify_end().child(
-            row()
-                .gap(5.0)
-                .center_y()
-                .child(icon(&icons::CHECK_SMALL, 12.0).color(t.green).a11y_hidden())
-                .child(
-                    text("Resuelto")
-                        .font(sans(10.5, 400.0, 15.2, 0.0))
-                        .color(t.green),
-                ),
-        );
-    }
-    let (answering, resolving) = (comment.id.clone(), comment.id.clone());
-    let journey = journey.id.clone();
-    let answer = (!replying).then(|| {
-        small_button(t, reply_button_key(&comment.id), "Responder", false).on_press(
-            move |s: &mut AppState, tx: &mut Tx| {
-                actions::start_reply(s, answering.clone(), tx);
-            },
-        )
-    });
-    line.children(answer).child(spacer()).child(
+    let line = row()
+        .key(format!("journey-actions-{}", comment.id))
+        .pt(1.0)
+        .gap(6.0)
+        .center_y();
+    let settle = |label: &str| {
+        let (journey, id, resolved) = (journey.id.clone(), comment.id.clone(), !comment.resolved);
         small_button(
             t,
-            format!("journey-resolve-{}", comment.id),
-            "Resolver",
-            false,
+            format!("journey-settle-{id}"),
+            label,
+            ButtonKind::Secondary,
         )
-        .focus_return(BACK_KEY)
         .on_press(move |s: &mut AppState| {
-            actions::resolve(s, journey.clone(), resolving.clone());
-        }),
-    )
+            actions::settle(s, journey.clone(), id.clone(), resolved);
+        })
+    };
+    if comment.resolved {
+        let status = row()
+            .gap(5.0)
+            .center_y()
+            .child(icon(&icons::CHECK, 14.0).color(t.green).a11y_hidden())
+            .child(
+                text("Resuelto")
+                    .font(sans(10.5, 400.0, 15.2, 0.0))
+                    .color(t.green),
+            );
+        return line
+            .child(spacer())
+            .child(status)
+            .child(spacer())
+            .child(settle("Reopen"));
+    }
+    let answering = comment.id.clone();
+    let answer = (!replying).then(|| {
+        small_button(
+            t,
+            reply_button_key(&comment.id),
+            "Responder",
+            ButtonKind::Secondary,
+        )
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            actions::start_reply(s, answering.clone(), tx);
+        })
+    });
+    line.children(answer)
+        .child(spacer())
+        .child(settle("Resolver"))
 }

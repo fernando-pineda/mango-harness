@@ -7,7 +7,7 @@ use crate::app::AppState;
 use crate::avatar;
 use crate::live;
 use crate::theme::Tokens;
-use crate::ui::{self, Button, ButtonKind, icons, mono, sans};
+use crate::ui::{self, Button, ButtonKind, ButtonSize, icons, mono, sans};
 
 pub const CLOSE_KEY: &str = "browser-close";
 pub const CONTROL_KEY: &str = "browser-control";
@@ -124,7 +124,7 @@ fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El 
         (
             "browser-forward",
             "Adelante",
-            &icons::FORWARD,
+            &icons::CHEVRON_RIGHT,
             Navigation::Forward,
         ),
         (
@@ -136,7 +136,7 @@ fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El 
     ]
     .map(|(key, label, glyph, action)| {
         let id = agent.id.clone();
-        ui::icon_button(t, key, label, glyph, 14.0, 28.0)
+        ui::icon_button(t, key, label, glyph, 18.0, 28.0)
             .radius(7.0)
             .opacity(if owner { 1.0 } else { 0.36 })
             .disabled(!owner)
@@ -151,15 +151,14 @@ fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El 
         },
     )
     .kind(if owner {
-        ButtonKind::Success
+        ButtonKind::Secondary
     } else {
         ButtonKind::Primary
     })
-    .icon(&icons::POINTER, 13.0)
+    .size(ButtonSize::Small)
+    .leading_icon(&icons::POINTER)
     .disabled(session.is_none())
     .build(t)
-    .h(32.0)
-    .gap(7.0)
     .on_press(move |s: &mut AppState| actions::toggle_control(s, id.clone()));
     row()
         .h(BAR_H)
@@ -220,7 +219,7 @@ fn address(t: &Tokens, url: &str) -> El {
         .border(1.0, t.composer_border)
         .border_layout()
         .clip_rounded(0.0)
-        .child(icon(&icons::LOCK, 12.0).color(t.muted).a11y_hidden())
+        .child(icon(&icons::LOCK, 14.0).color(t.muted).a11y_hidden())
         .child(row().children(parts))
 }
 
@@ -239,7 +238,7 @@ fn shared_session(t: &Tokens) -> El {
         .radius(8.0)
         .fill(t.chip)
         .hover_group()
-        .child(icon(&icons::KEY, 12.0).color(t.muted).a11y_hidden())
+        .child(icon(&icons::KEY, 14.0).color(t.muted).a11y_hidden())
         .child(
             text("Sesión compartida")
                 .font(sans(11.0, 500.0, 16.0, 0.0))
@@ -321,7 +320,7 @@ fn pill(glyph: Option<&'static Icon>, label: String, size: f32) -> El {
         .h(30.0)
         .px(12.0)
         .radius(15.0)
-        .children(glyph.map(|glyph| icon(glyph, 13.0).color(Color::srgb(LIVE)).a11y_hidden()))
+        .children(glyph.map(|glyph| icon(glyph, 14.0).color(Color::srgb(LIVE)).a11y_hidden()))
         .child(
             text(label)
                 .font(sans(size, 500.0, 16.7, 0.0))
