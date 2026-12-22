@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use mh_i18n::{Lang, resets_in, time_until, used, window};
+use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::settings::{Command, General, Theme};
 use rune::{Cx, El, row};
 
@@ -113,9 +113,9 @@ pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         let (detail, used) = match &provider.usage {
             Some(usage) => {
                 let mut detail = window(t.lang, &usage.window);
-                if let Some(at) = usage.resets_at {
-                    let left = time_until(t.lang, at, now);
-                    detail = format!("{detail} · {}", resets_in(t.lang, &left));
+                let reset = usage.resets_at.and_then(|at| reset_note(t.lang, at, now));
+                if let Some(reset) = reset {
+                    detail = format!("{detail} · {reset}");
                 }
                 (detail, used(t.lang, usage.used_pct))
             }

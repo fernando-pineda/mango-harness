@@ -647,6 +647,29 @@ fn the_usage_popover_toggles_and_closes() {
 }
 
 #[test]
+fn a_usage_window_that_already_reset_says_nothing_about_it() {
+    let expected = [
+        ["5 h window", "Provider usage: anthropic · 68% used"],
+        ["Ventana 5 h", "Uso de anthropic · 68% usado"],
+    ];
+    for (lang, [window, ring]) in Lang::ALL.into_iter().zip(expected) {
+        let mut rt = demo(|s| {
+            let now = s.frozen_now.unwrap();
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                let anthropic = &mut w.providers.providers[0];
+                anthropic.usage.as_mut().unwrap().resets_at = Some(now - 1);
+            });
+        });
+        assert!(rt.find_by_role("button", ring).is_ok(), "{lang:?}");
+        rt.click("usage-anthropic");
+        rt.frame(FRAME);
+        let mut shown = rt.elements().into_iter();
+        assert!(shown.any(|e| e.text.as_deref() == Some(window)), "{lang:?}");
+    }
+}
+
+#[test]
 fn the_learning_popover_switches_tabs_and_closes() {
     let mut rt = demo(scenes::chief_learning_bg);
     rt.click("learning-indicator");

@@ -103,11 +103,15 @@ pub fn window(lang: Lang, id: &str) -> String {
     }
 }
 
-pub fn resets_in(lang: Lang, left: &str) -> String {
-    match lang {
+pub fn reset_note(lang: Lang, at_ms: i64, now_ms: i64) -> Option<String> {
+    if at_ms - now_ms < MINUTE_MS {
+        return None;
+    }
+    let left = time_until(lang, at_ms, now_ms);
+    Some(match lang {
         Lang::En => format!("resets in {left}"),
         Lang::Es => format!("reinicia en {left}"),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -153,9 +157,18 @@ mod tests {
 
     #[test]
     fn usage_reads_in_both_languages() {
-        let line = |lang| [used(lang, 42), window(lang, "5h"), resets_in(lang, "2h")].join(" · ");
-        assert_eq!(line(Lang::En), "42% used · 5h window · resets in 2h");
-        assert_eq!(line(Lang::Es), "42% usado · Ventana 5h · reinicia en 2h");
+        let both = |left| Lang::ALL.map(|lang| reset_note(lang, left, 0));
+        assert_eq!(
+            Lang::ALL.map(|lang| used(lang, 42)),
+            ["42% used", "42% usado"]
+        );
+        let left = ["resets in 2h 00m", "reinicia en 2 h 00 m"];
+        assert_eq!(both(2 * HOUR_MS), left.map(|note| Some(note.into())));
+        let last_minute = ["resets in 1m", "reinicia en 1 m"];
+        assert_eq!(both(MINUTE_MS), last_minute.map(|note| Some(note.into())));
+        for passed in [MINUTE_MS - 1, 0, -HOUR_MS] {
+            assert_eq!(both(passed), [None, None], "{passed}");
+        }
     }
 
     #[test]
