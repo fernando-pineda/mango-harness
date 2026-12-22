@@ -1,0 +1,315 @@
+diff --git a/src/capture.rs b/src/capture.rs
+index a521c84..bfa178f 100644
+--- a/src/capture.rs
++++ b/src/capture.rs
+@@ -79,9 +79,37 @@ pub struct Band {
+     pub y1: u32,
+ }
+ 
++/// The part of the display to stream (--region), in desktop pixels.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Region {
++    pub x: u32,
++    pub y: u32,
++    pub w: u32,
++    pub h: u32,
++}
++
++impl Region {
++    /// `x,y,w,h` with an even origin and size, as 4:2:0 needs.
++    pub fn parse(s: &str) -> Option<Self> {
++        let v: Vec<u32> = s
++            .split(',')
++            .map(|n| n.trim().parse().ok())
++            .collect::<Option<_>>()?;
++        let [x, y, w, h] = v[..] else { return None };
++        (w > 0 && h > 0 && v.iter().all(|n| n % 2 == 0)).then_some(Region { x, y, w, h })
++    }
++}
++
++/// Set once at startup from --region; capture and input both work inside it.
++pub static REGION: std::sync::OnceLock<Region> = std::sync::OnceLock::new();
++
+ pub struct Capturer {
+     pub conn: RustConnection,
+     root: u32,
++    /// Size of the whole X screen; `width` and `height` are the streamed region's.
++    screen: (u32, u32),
++    /// Top-left corner of the streamed region on the screen.
++    origin: (u32, u32),
+     pub width: u32,
+     pub height: u32,
+     resize_pending: bool,
+@@ -125,8 +153,17 @@ impl Capturer {
+             .map_err(|e| e.to_string())?
+             .reply()
+             .map_err(|e| e.to_string())?;
+-        let width = u32::from(geometry.width);
+-        let height = u32::from(geometry.height);
++        let screen_size = (u32::from(geometry.width), u32::from(geometry.height));
++        let region = REGION.get().copied().unwrap_or(Region {
++            x: 0,
++            y: 0,
++            w: screen_size.0,
++            h: screen_size.1,
++        });
++        if region.x + region.w > screen_size.0 || region.y + region.h > screen_size.1 {
++            return Err(format!("{region:?} is outside the {screen_size:?} screen"));
++        }
++        let (width, height) = (region.w, region.h);
+         if screen.root_depth != 24 && screen.root_depth != 32 {
+             return Err(format!("unsupported root depth {}", screen.root_depth));
+         }
+@@ -149,7 +186,7 @@ impl Capturer {
+         let seg = conn.generate_id().map_err(|e| e.to_string())?;
+         let server_pid = display.and_then(xserver_pid);
+         let (buf, offset, direct) =
+-            match find_xvfb_framebuffer(&conn, root, width, height, server_pid) {
++            match find_xvfb_framebuffer(&conn, root, screen_size, region, server_pid) {
+                 Some((buf, offset, fb_stride)) => {
+                     log::info!(
+                         "capturing directly from the Xvfb framebuffer (shmid {})",
+@@ -180,6 +217,8 @@ impl Capturer {
+         Ok(Capturer {
+             conn,
+             root,
++            screen: screen_size,
++            origin: (region.x, region.y),
+             width,
+             height,
+             resize_pending: false,
+@@ -207,7 +246,7 @@ impl Capturer {
+         while let Some(ev) = self.conn.poll_for_event().map_err(|e| e.to_string())? {
+             if let Event::ConfigureNotify(e) = &ev {
+                 if e.window == self.root
+-                    && (u32::from(e.width), u32::from(e.height)) != (self.width, self.height)
++                    && (u32::from(e.width), u32::from(e.height)) != self.screen
+                 {
+                     self.resize_pending = true;
+                 }
+@@ -228,13 +267,15 @@ impl Capturer {
+                         e.area.height
+                     );
+                 }
+-                let top = (e.area.y as i32).clamp(0, self.height as i32) as u32;
+-                let bot =
+-                    (e.area.y as i32 + e.area.height as i32).clamp(0, self.height as i32) as u32;
++                let (ax, ay) = (
++                    e.area.x as i32 - self.origin.0 as i32,
++                    e.area.y as i32 - self.origin.1 as i32,
++                );
++                let top = ay.clamp(0, self.height as i32) as u32;
++                let bot = (ay + e.area.height as i32).clamp(0, self.height as i32) as u32;
+                 if bot > top {
+-                    let left = (e.area.x as i32).clamp(0, self.width as i32) as u32;
+-                    let right =
+-                        (e.area.x as i32 + e.area.width as i32).clamp(0, self.width as i32) as u32;
++                    let left = ax.clamp(0, self.width as i32) as u32;
++                    let right = (ax + e.area.width as i32).clamp(0, self.width as i32) as u32;
+                     if right <= left {
+                         continue;
+                     }
+@@ -312,7 +353,7 @@ impl Capturer {
+         self.grab(self.full())?;
+         let (row, h) = (self.width as usize * 4, self.height as usize);
+         let mut out = Vec::with_capacity(row * h);
+-        for line in self.pixels().chunks_exact(self.stride).take(h) {
++        for line in self.pixels().chunks(self.stride).take(h) {
+             out.extend_from_slice(&line[..row]);
+         }
+         Ok(out)
+@@ -334,12 +375,13 @@ impl Capturer {
+             .get_geometry(self.root)
+             .ok()
+             .and_then(|cookie| cookie.reply().ok())
+-            .is_some_and(|g| (u32::from(g.width), u32::from(g.height)) != (self.width, self.height))
++            .is_some_and(|g| (u32::from(g.width), u32::from(g.height)) != self.screen)
+     }
+ 
+-    /// Current frame pixels (BGRX, `stride` bytes per row).
++    /// Current frame pixels (BGRX, `stride` bytes per row; the last row ends with its pixels).
+     fn pixels(&self) -> &[u8] {
+-        &self.buf.as_slice()[self.offset..self.offset + self.stride * self.height as usize]
++        let len = self.stride * (self.height as usize - 1) + self.width as usize * 4;
++        &self.buf.as_slice()[self.offset..self.offset + len]
+     }
+ 
+     /// Grab a full-width band into the shm frame at its natural offset.
+@@ -352,8 +394,8 @@ impl Capturer {
+         self.conn
+             .shm_get_image(
+                 self.root,
+-                0,
+-                band.y0 as i16,
++                self.origin.0 as i16,
++                (self.origin.1 + band.y0) as i16,
+                 self.width as u16,
+                 h as u16,
+                 !0,
+@@ -386,12 +428,13 @@ fn be32(b: &[u8], i: usize) -> u32 {
+ /// Xvfb started with `-shmem` keeps each screen as an XWD image in a SysV segment.
+ /// Find it, check the header and verify pixels against the server before trusting it.
+ /// After a RandR resize the header still describes the size Xvfb started with: the
+-/// screen is the top-left `width`x`height` of it, at the header's stride.
++/// screen is the top-left of it, at the header's stride. The returned offset is that of
++/// `region`'s first pixel.
+ fn find_xvfb_framebuffer(
+     conn: &RustConnection,
+     root: u32,
+-    width: u32,
+-    height: u32,
++    (screen_w, screen_h): (u32, u32),
++    region: Region,
+     server_pid: Option<u32>,
+ ) -> Option<(ShmBuf, usize, usize)> {
+     if std::env::var("VOXL_NO_DIRECT_FB").is_ok() {
+@@ -411,7 +454,7 @@ fn find_xvfb_framebuffer(
+         if server_pid.is_some_and(|pid| f.get(4).and_then(|c| c.parse::<u32>().ok()) != Some(pid)) {
+             continue;
+         }
+-        if size < (width * height * 4) as usize {
++        if size < (screen_w * screen_h * 4) as usize {
+             continue;
+         }
+         let Some(buf) = ShmBuf::attach_readonly(shmid, size) else {
+@@ -426,13 +469,20 @@ fn find_xvfb_framebuffer(
+             be32(b, 12) as usize,
+             be32(b, 19) as usize,
+         );
+-        if be32(b, 1) != 7 || w < width || h < height || bpp != 32 || bpl < (w * 4) as usize {
++        if be32(b, 1) != 7
++            || w < screen_w
++            || h < screen_h
++            || bpp != 32
++            || bpl < (w * 4) as usize
++        {
+             continue;
+         }
+         let offset = header_size + ncolors * 12;
+         if offset + bpl * h as usize > size {
+             continue;
+         }
++        let offset = offset + region.y as usize * bpl + region.x as usize * 4;
++        let (width, height) = (region.w, region.h);
+         // Compare a strip of real pixels with what the server reports. The screen may be
+         // animating between the two reads, so retry and accept a near-total match.
+         let (sy, sh) = (height / 2, 16u32.min(height / 2));
+@@ -442,8 +492,8 @@ fn find_xvfb_framebuffer(
+                 .get_image(
+                     ImageFormat::Z_PIXMAP,
+                     root,
+-                    0,
+-                    sy as i16,
++                    region.x as i16,
++                    (region.y + sy) as i16,
+                     width as u16,
+                     sh as u16,
+                     !0,
+@@ -475,3 +525,24 @@ fn find_xvfb_framebuffer(
+     }
+     None
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn region_needs_four_even_numbers() {
++        assert_eq!(
++            Region::parse("1600, 160,1440,848"),
++            Some(Region {
++                x: 1600,
++                y: 160,
++                w: 1440,
++                h: 848
++            })
++        );
++        for bad in ["", "0,0,1440", "1,0,1440,848", "0,0,0,848", "0,0,1440,848,2"] {
++            assert_eq!(Region::parse(bad), None, "{bad}");
++        }
++    }
++}
+diff --git a/src/help.rs b/src/help.rs
+index a8879ac..eef4ac0 100644
+--- a/src/help.rs
++++ b/src/help.rs
+@@ -48,6 +48,8 @@ Video:
+ #[cfg(not(any(target_os = "macos", windows)))]
+ const DESKTOP: &str = "
+ Desktop (the X11 display in $DISPLAY):
++  --region                      x,y,w,h: stream only that part of the display
++                                (default: all of it)
+   --enable-clipboard            true, in, out or false (default true)
+   --audio-enabled               desktop audio (default true)
+   --audio-device-name           PulseAudio source (default output.monitor)
+diff --git a/src/input.rs b/src/input.rs
+index e958716..1b40b73 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -299,15 +299,28 @@ impl Injector {
+                 },
+             );
+         }
+-        if let Some((kc, t)) = self.scratch_map.get_mut(&keysym) {
+-            *t = Instant::now();
+-            return (*kc, ShiftFix::None);
++        // Another voxl on this display (--region) may have remapped the keycode since.
++        let mut taken = None;
++        if let Some(&(kc, _)) = self.scratch_map.get(&keysym) {
++            let ours = self
++                .conn
++                .get_keyboard_mapping(kc, 1)
++                .ok()
++                .and_then(|c| c.reply().ok())
++                .is_some_and(|r| r.keysyms.first() == Some(&keysym));
++            if ours {
++                self.scratch_map.insert(keysym, (kc, Instant::now()));
++                return (kc, ShiftFix::None);
++            }
++            taken = Some(kc);
+         }
+         if self.scratch.is_empty() {
+             return (0, ShiftFix::None);
+         }
+         // Map the keysym onto a spare keycode at every level.
+-        let kc = if self.scratch_map.len() < self.scratch.len() {
++        let kc = if let Some(kc) = taken {
++            kc
++        } else if self.scratch_map.len() < self.scratch.len() {
+             self.scratch[self.scratch_map.len()]
+         } else {
+             let (&old, _) = self
+@@ -350,6 +363,13 @@ impl Injector {
+     fn handle(&mut self, ev: InputEvent) {
+         match ev {
+             InputEvent::Move { x, y } => {
++                let (x, y) = match crate::capture::REGION.get() {
++                    Some(r) => (
++                        r.x as i32 + x.clamp(0, r.w as i32 - 1),
++                        r.y as i32 + y.clamp(0, r.h as i32 - 1),
++                    ),
++                    None => (x, y),
++                };
+                 self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x as i16, y as i16)
+             }
+             InputEvent::Button { button, down } => {
+diff --git a/src/lib.rs b/src/lib.rs
+index a9bc8c8..cf778c8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -127,6 +127,14 @@ async fn serve(a: HashMap<String, String>) {
+         .or_else(|| a.get("display").cloned());
+     #[cfg(not(target_os = "linux"))]
+     let display = a.get("display").cloned();
++    #[cfg(target_os = "linux")]
++    if let Some(s) = a.get("region") {
++        let Some(region) = capture::Region::parse(s) else {
++            log::error!("--region {s}: expected even x,y,w,h");
++            std::process::exit(1);
++        };
++        let _ = capture::REGION.set(region);
++    }
+     #[cfg(target_os = "macos")]
+     mac::init(&a);
+     #[cfg(windows)]

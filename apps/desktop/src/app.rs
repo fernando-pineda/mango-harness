@@ -8,7 +8,7 @@ use mh_protocol::settings::Theme;
 use mh_protocol::{AgentId, UnixMs};
 use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
 
-use crate::{journeys, panel, settings, shell, theme, ui};
+use crate::{journeys, live, panel, settings, shell, theme, ui};
 
 const TOAST_SECS: f64 = 2.4;
 const MINUTE_MS: i64 = 60_000;
@@ -85,6 +85,7 @@ pub struct AppState {
     pub gallery: bool,
     system_dark: Cell<bool>,
     pub nav: Nav,
+    pub live: live::LiveState,
     pub shell: shell::ShellState,
     pub panel: panel::PanelState,
     pub journeys: journeys::JourneysState,
@@ -129,6 +130,7 @@ impl AppState {
             gallery: false,
             system_dark: Cell::new(true),
             nav: Nav::default(),
+            live: live::LiveState::default(),
             shell: shell::ShellState::default(),
             panel: panel::PanelState::default(),
             journeys: journeys::JourneysState::default(),
@@ -214,6 +216,7 @@ impl AppState {
 }
 
 pub fn setup(s: &mut AppState, waker: Waker) {
+    s.live.set_waker(waker.clone());
     settings::setup(s, waker.clone());
     s.images = ImageCache::new(waker.clone());
     s.waker = Some(waker);

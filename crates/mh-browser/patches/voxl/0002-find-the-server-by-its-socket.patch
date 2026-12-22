@@ -1,0 +1,63 @@
+diff --git a/src/capture.rs b/src/capture.rs
+index bfa178f..288338c 100644
+--- a/src/capture.rs
++++ b/src/capture.rs
+@@ -410,15 +410,37 @@ impl Capturer {
+     }
+ }
+ 
+-/// Pid of the local X server for `display` (":N" or "host:N.S"), from its lock file.
++/// Pid of the local X server for `display` (":N" or "host:N.S"), from its lock file, or
++/// from its socket: a server started with -displayfd writes no lock file.
+ fn xserver_pid(display: &str) -> Option<u32> {
+     let after = display.rsplit(':').next()?;
+     let n: u32 = after.split('.').next()?.parse().ok()?;
+     std::fs::read_to_string(format!("/tmp/.X{n}-lock"))
+-        .ok()?
+-        .trim()
+-        .parse()
+         .ok()
++        .and_then(|lock| lock.trim().parse().ok())
++        .or_else(|| listener_pid(format!("/tmp/.X11-unix/X{n}").as_ref()))
++}
++
++/// Pid of the process listening on a Unix socket.
++fn listener_pid(socket: &std::path::Path) -> Option<u32> {
++    use std::os::fd::AsRawFd;
++    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
++    let mut peer = libc::ucred {
++        pid: 0,
++        uid: 0,
++        gid: 0,
++    };
++    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
++    let status = unsafe {
++        libc::getsockopt(
++            stream.as_raw_fd(),
++            libc::SOL_SOCKET,
++            libc::SO_PEERCRED,
++            (&mut peer as *mut libc::ucred).cast(),
++            &mut len,
++        )
++    };
++    (status == 0 && peer.pid > 0).then_some(peer.pid as u32)
+ }
+ 
+ fn be32(b: &[u8], i: usize) -> u32 {
+@@ -530,6 +552,16 @@ fn find_xvfb_framebuffer(
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_socket_names_the_process_that_listens_on_it() {
++        let path = std::env::temp_dir().join(format!("voxl-listener-{}", std::process::id()));
++        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
++        let pid = listener_pid(&path);
++        std::fs::remove_file(&path).unwrap();
++        assert_eq!(pid, Some(std::process::id()));
++        assert_eq!(listener_pid(&path), None);
++    }
++
+     #[test]
+     fn region_needs_four_even_numbers() {
+         assert_eq!(

@@ -1,0 +1,12 @@
+diff --git a/src/video.rs b/src/video.rs
+index eb2ae98..f9ccda7 100644
+--- a/src/video.rs
++++ b/src/video.rs
+@@ -752,6 +752,7 @@ fn capture_loop(
+             }
+             // A keyframe is squeezed into the rate cap; sharpen all of it once still.
+             refiner.mark_all();
++            paintover_left = cfg.paintover_burst;
+         }
+         let frame_paintover = paintover && refine.is_none();
+         if frame_paintover && paintover_left == 0 {

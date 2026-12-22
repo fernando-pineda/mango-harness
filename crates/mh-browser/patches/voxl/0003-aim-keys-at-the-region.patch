@@ -1,0 +1,92 @@
+diff --git a/src/input.rs b/src/input.rs
+index 1b40b73..c0a7a15 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -361,6 +361,87 @@ impl Injector {
+     }
+ 
+     fn handle(&mut self, ev: InputEvent) {
++        let aimed = match ev {
++            InputEvent::Key { .. } | InputEvent::Button { down: true, .. } => true,
++            InputEvent::ReleaseAll => !self.pressed.is_empty(),
++            _ => false,
++        };
++        let Some(&region) = crate::capture::REGION.get().filter(|_| aimed) else {
++            return self.inject(ev);
++        };
++        let press = if let InputEvent::Key { keysym, down: true } = ev {
++            // Clients read a remapped key back from the server, which the grab would block.
++            self.resolve(keysym);
++            true
++        } else {
++            false
++        };
++        // Windows outside the region may take the focus at any time, so nobody else runs
++        // between looking at it and the key.
++        let _ = self.conn.grab_server();
++        // Without a window here a press would land in someone else's. A release may: the
++        // key has to come up.
++        if self.focus(region) || !press {
++            self.inject(ev);
++        }
++        let _ = self.conn.ungrab_server();
++        let _ = self.conn.flush();
++    }
++
++    /// Give the keyboard to the top window that covers the region, unless it or a dialog of
++    /// its own has it. False when no window does.
++    fn focus(&self, region: crate::capture::Region) -> bool {
++        let focused = self.conn.get_input_focus().ok();
++        let focused = focused.and_then(|c| c.reply().ok()).map(|r| r.focus);
++        if let Some(w) = focused.filter(|&w| w > 1 && w != self.root) {
++            if self.covers(w, region) || self.parent(w).is_some_and(|p| self.covers(p, region)) {
++                return true;
++            }
++        }
++        let tree = self.conn.query_tree(self.root).ok();
++        let windows = tree.and_then(|c| c.reply().ok()).map(|r| r.children);
++        let window = windows.into_iter().flatten().rev().find(|&w| {
++            let attributes = self.conn.get_window_attributes(w).ok();
++            attributes
++                .and_then(|c| c.reply().ok())
++                .is_some_and(|a| a.map_state == xproto::MapState::VIEWABLE && !a.override_redirect)
++                && self.covers(w, region)
++        });
++        let Some(window) = window else {
++            return false;
++        };
++        let _ = self.conn.set_input_focus(
++            xproto::InputFocus::POINTER_ROOT,
++            window,
++            x11rb::CURRENT_TIME,
++        );
++        true
++    }
++
++    fn covers(&self, window: xproto::Window, region: crate::capture::Region) -> bool {
++        let corner = self.conn.translate_coordinates(window, self.root, 0, 0);
++        let size = self.conn.get_geometry(window);
++        let (Some(corner), Some(size)) = (
++            corner.ok().and_then(|c| c.reply().ok()),
++            size.ok().and_then(|c| c.reply().ok()),
++        ) else {
++            return false;
++        };
++        let spans = |from: i16, len: u16, start: u32, wanted: u32| {
++            from as i64 <= start as i64 && from as i64 + len as i64 >= (start + wanted) as i64
++        };
++        spans(corner.dst_x, size.width, region.x, region.w)
++            && spans(corner.dst_y, size.height, region.y, region.h)
++    }
++
++    /// The window that a dialog (a file chooser, say) belongs to.
++    fn parent(&self, dialog: xproto::Window) -> Option<xproto::Window> {
++        let (name, kind) = (xproto::AtomEnum::WM_TRANSIENT_FOR, xproto::AtomEnum::WINDOW);
++        let property = self.conn.get_property(false, dialog, name, kind, 0, 1);
++        property.ok()?.reply().ok()?.value32()?.next()
++    }
++
++    fn inject(&mut self, ev: InputEvent) {
+         match ev {
+             InputEvent::Move { x, y } => {
+                 let (x, y) = match crate::capture::REGION.get() {
