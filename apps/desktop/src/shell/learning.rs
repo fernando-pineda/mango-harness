@@ -89,27 +89,29 @@ pub fn indicator(s: &AppState, t: &Tokens, now: UnixMs) -> El {
 
 fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
     let b = t.board;
+    let on_wiki = s.shell.learning_tab == Store::Wiki;
     let tab = |store: Store, label: Text| {
-        let active = s.shell.learning_tab == store;
-        ui::tab(t, tab_key(store), label.get(t.lang), active, 24.0, 13.0)
+        let selected = s.shell.learning_tab == store;
+        ui::underline_tab(t, tab_key(store), label.get(t.lang), selected)
             .on_press(move |s: &mut AppState| s.shell.learning_tab = store)
     };
+    let tabs = ui::tab_list(
+        t,
+        "learning-tabs",
+        texts::MEMORIES_AND_WIKI.get(t.lang),
+        usize::from(on_wiki),
+        vec![
+            tab(Store::Memorias, texts::MEMORIES),
+            tab(Store::Wiki, texts::WIKI),
+        ],
+    );
     let head = row()
         .center_y()
-        .gap(8.0)
+        .justify_between()
         .child(
             text(texts::LEARNING.get(t.lang))
                 .font(ui::body_medium())
                 .color(b.text_primary),
-        )
-        .child(
-            row()
-                .role("tablist")
-                .label(texts::MEMORIES_AND_WIKI.get(t.lang))
-                .focus_group()
-                .grow(1.0)
-                .child(tab(Store::Memorias, texts::MEMORIES))
-                .child(tab(Store::Wiki, texts::WIKI)),
         )
         .child(
             ui::close_button(
@@ -147,9 +149,10 @@ fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
     let surface = ui::popover(t, "learning-popover", texts::LEARNING.get(t.lang))
         .w(404.0)
         .child(head)
+        .child(tabs)
         .child(list);
     let surface = ui::attach(surface, INDICATOR, Side::Top, Align::Start, ui::POPOVER_GAP);
-    ui::dismissable(super::keep_focus(surface).tab_index(-1), INDICATOR, close)
+    ui::dismissable(surface, INDICATOR, close)
 }
 
 fn close(s: &mut AppState, _: &mut Tx) {

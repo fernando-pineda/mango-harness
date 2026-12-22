@@ -1,18 +1,11 @@
 use mh_protocol::learning::Store;
 use mh_protocol::settings::Project;
-use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime};
 
-use super::{FRAME, composer, demo, hover, press, scenes, shown, type_in};
+use super::{FRAME, composer, demo, element, hover, press, scenes, shown, type_in};
 use crate::app::AppState;
 
 const EMPTY_PLACE: (f32, f32) = (30.0, 400.0);
-
-fn element(rt: &Runtime<AppState>, key: &str) -> ElementInfo {
-    let mut every = rt.elements().into_iter();
-    every
-        .find(|e| e.key.as_deref() == Some(key))
-        .unwrap_or_else(|| panic!("{key} is not on screen"))
-}
 
 fn focused(rt: &Runtime<AppState>) -> String {
     let mut every = rt.elements().into_iter();
@@ -162,7 +155,7 @@ fn a_press_on_a_popover_does_not_let_tab_leave_it() {
     settle(&mut rt);
     rt.click("learning-mem-shield");
     strike(&mut rt, Key::Tab);
-    assert_eq!(focused(&rt), "learning-memorias");
+    assert_eq!(focused(&rt), "learning-close");
     strike(&mut rt, Key::Escape);
     type_in(&mut rt, composer::COMPOSER, "#");
     settle(&mut rt);

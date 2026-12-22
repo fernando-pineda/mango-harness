@@ -16,7 +16,7 @@ use std::path::Path;
 
 use mh_protocol::learning::Store;
 use mh_protocol::{Command, MessageId};
-use rune::{Color, Cx, El, KeyEvent, TextEdit, Tx, col};
+use rune::{Cx, El, TextEdit, Tx, col};
 
 use crate::app::AppState;
 
@@ -84,13 +84,6 @@ impl ShellState {
     }
 }
 
-fn keep_focus(surface: El) -> El {
-    surface
-        .focusable(true)
-        .focus_ring(0.0, 0.0, Color::TRANSPARENT)
-        .key_layer(|_: &mut AppState, _: &KeyEvent, _: &mut Tx| false)
-}
-
 pub fn topbar(s: &AppState, cx: &mut Cx<AppState>) -> El {
     topbar::topbar(s, s.now_ms(cx))
 }
@@ -102,13 +95,13 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .min_h(0.0)
         .items_center()
-        .child(chat::stream(s, now))
+        .child(chat::stream(s, cx, now))
         .child(
             col()
                 .w_full()
                 .max_w(chat::COLUMN_W)
                 .pt(6.0)
-                .px(36.0)
+                .px(chat::COLUMN_PX)
                 .pb(22.0)
                 .child(composer::area(s, now)),
         )

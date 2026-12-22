@@ -15,7 +15,7 @@ struct App {
     segment: Option<usize>,
 }
 
-const MODELS: [&str; 9] = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+const MODELS: [&str; 9] = ["a", "maker/b", "c", "d", "e", "f", "g", "h", "i"];
 
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
@@ -167,6 +167,25 @@ fn a_select_opens_on_the_press_as_wide_as_asked_and_scrolls_a_long_list() {
     press_key(&mut rt, Key::Enter);
     assert!(!rt.state.open);
     assert_eq!(MODELS[rt.state.choice], "i");
+}
+
+#[test]
+fn the_arrows_light_an_option_whose_id_has_a_slash() {
+    let mut rt = runtime();
+    rt.update(|_, tx| tx.focus("model", true));
+    rt.frame(FRAME);
+    press_key(&mut rt, Key::Enter);
+    run(&mut rt);
+    press_key(&mut rt, Key::Down);
+    run(&mut rt);
+    let row = element(&rt, "model-maker-b");
+    let mut inside = rt.elements().into_iter();
+    let face = inside.find(|e| e.path != row.path && e.rect == row.rect);
+    assert!(
+        face.unwrap()
+            .effective_fill
+            .is_some_and(|fill| fill.a > 0.0)
+    );
 }
 
 #[test]

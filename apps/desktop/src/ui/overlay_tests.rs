@@ -3,7 +3,6 @@ use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
 use crate::app::{self, AppState};
-use crate::theme::tokens;
 
 const FRAME: f64 = 1.0 / 60.0;
 
@@ -31,6 +30,26 @@ fn element(rt: &Runtime<AppState>, key: &str) -> ElementInfo {
 fn focused(rt: &Runtime<AppState>) -> Option<String> {
     let mut every = rt.elements().into_iter();
     every.find(|e| e.focused)?.key
+}
+
+fn lit_rows(rt: &Runtime<AppState>) -> Vec<String> {
+    let every = rt.elements();
+    let rows = every.iter().filter(|e| e.role.starts_with("menuitem"));
+    rows.filter(|row| {
+        let inside = format!("{}/", row.path);
+        let mut parts = every
+            .iter()
+            .filter(|e| e.path == row.path || e.path.starts_with(&inside));
+        parts.any(|e| e.rect == row.rect && e.effective_fill.is_some_and(|fill| fill.a > 0.0))
+    })
+    .filter_map(|row| row.key.clone())
+    .collect()
+}
+
+fn is_in_menu(rt: &Runtime<AppState>) -> bool {
+    let menu = element(rt, "agents-menu").path;
+    let mut every = rt.elements().into_iter();
+    every.any(|e| e.focused && e.path.starts_with(&menu))
 }
 
 fn run(rt: &mut Runtime<AppState>, seconds: f64) {
@@ -324,18 +343,83 @@ fn arrows_walk_a_menu_and_return_picks_a_row() {
     run(&mut rt, 0.4);
     assert_eq!(focused(&rt).as_deref(), Some("filter-all"));
     assert!(rt.find_by_role("menuitemradio", "Active 4").is_ok());
-    let lit = tokens(true).board.dropdown_item_hover_background;
     press(&mut rt, Key::Down);
     run(&mut rt, 0.4);
     assert_eq!(focused(&rt).as_deref(), Some("filter-active"));
-    let row = format!("{}/", element(&rt, "filter-active").path);
-    let mut inside = rt.elements().into_iter();
-    let face = inside.find(|e| e.path.starts_with(&row)).unwrap();
-    assert_eq!(face.effective_fill, Some(lit));
+    assert_eq!(lit_rows(&rt), ["filter-active"]);
     press(&mut rt, Key::Enter);
     run(&mut rt, 0.4);
     assert!(find(&rt, "agents-menu").is_none());
     assert_eq!(focused(&rt).as_deref(), Some("agents-filter"));
+}
+
+#[test]
+fn only_one_row_of_a_menu_is_lit() {
+    let mut rt = runtime(|_| ());
+    rt.click("agents-filter");
+    run(&mut rt, 0.4);
+    assert!(lit_rows(&rt).is_empty());
+    let (x, y) = rt.find("filter-done").unwrap();
+    rt.pointer_move(x, y);
+    run(&mut rt, 0.4);
+    assert_eq!(lit_rows(&rt), ["filter-done"]);
+    press(&mut rt, Key::Home);
+    run(&mut rt, 0.4);
+    assert_eq!(lit_rows(&rt), ["filter-all"]);
+    rt.pointer_move(x + 1.0, y);
+    run(&mut rt, 0.4);
+    assert_eq!(lit_rows(&rt), ["filter-done"]);
+    rt.pointer_down(x + 1.0, y);
+    run(&mut rt, 0.4);
+    assert_eq!(lit_rows(&rt), ["filter-done"]);
+    rt.pointer_up(x + 1.0, y);
+    run(&mut rt, 0.4);
+    rt.update(|_, tx| assert!(!tx.focus_visible()));
+}
+
+#[test]
+fn a_menu_opened_with_the_keyboard_ignores_a_resting_pointer() {
+    let mut rt = runtime(|_| ());
+    rt.click("agents-filter");
+    run(&mut rt, 0.4);
+    let (x, y) = rt.find("filter-done").unwrap();
+    press(&mut rt, Key::Escape);
+    run(&mut rt, 0.4);
+    rt.pointer_move(x, y);
+    run(&mut rt, 0.4);
+    press(&mut rt, Key::Enter);
+    run(&mut rt, 0.4);
+    assert_eq!(lit_rows(&rt), ["filter-all"]);
+}
+
+#[test]
+fn tab_stays_inside_an_open_menu() {
+    let mut rt = runtime(|_| ());
+    rt.update(|_, tx| tx.focus("agents-filter", true));
+    rt.frame(FRAME);
+    press(&mut rt, Key::Enter);
+    run(&mut rt, 0.4);
+    for _ in 0..3 {
+        press(&mut rt, Key::Tab);
+        assert!(is_in_menu(&rt), "{:?}", focused(&rt));
+    }
+    let [x, y, ..] = element(&rt, "agents-menu").rect;
+    press_at(&mut rt, (x + 3.0, y + 3.0));
+    press(&mut rt, Key::Tab);
+    assert!(is_in_menu(&rt), "{:?}", focused(&rt));
+}
+
+#[test]
+fn the_keyboard_opens_a_connector_menu_on_a_lit_row_and_return_picks_it() {
+    let mut rt = runtime(crate::settings::scenes::settings_connectors);
+    rt.update(|_, tx| tx.focus("server-menu-github", true));
+    rt.frame(FRAME);
+    press(&mut rt, Key::Enter);
+    run(&mut rt, 0.4);
+    assert_eq!(lit_rows(&rt), ["server-change"]);
+    press(&mut rt, Key::Enter);
+    run(&mut rt, 0.4);
+    assert!(find(&rt, "server-menu").is_none());
 }
 
 #[test]

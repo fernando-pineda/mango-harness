@@ -82,7 +82,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 "agents-search",
                 &s.panel.query,
                 texts::SEARCH.get(t.lang),
-                26.0,
+                ui::FieldSize::Small,
                 |s: &mut AppState| &mut s.panel.query,
             )
             .grow(1.0),

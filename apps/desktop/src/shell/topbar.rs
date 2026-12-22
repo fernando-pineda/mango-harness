@@ -252,7 +252,6 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
         );
     }
     let surface = ui::attach(surface, HALOS, Side::Bottom, Align::End, ui::POPOVER_GAP);
-    let surface = super::keep_focus(surface);
     ui::dismissable(surface, HALOS, |s: &mut AppState, _| s.shell.usage = None)
         .focus_return(format!("usage-{opener}"))
 }
