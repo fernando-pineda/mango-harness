@@ -463,7 +463,7 @@ impl Runtime {
             _ => {}
         };
         let news = &self.chief.news;
-        let turn = conversation.turn(asked, stop, news, &mut on).await?;
+        let turn = conversation.turn(asked, None, stop, news, &mut on).await?;
         Ok(turn.end)
     }
 

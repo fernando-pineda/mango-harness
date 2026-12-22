@@ -175,6 +175,12 @@ evidence, or a pull request with another number or other files. A gate does not 
 A note that waits is never given to an agent with an open gate, because its next message would pass for the
 decision. The decision on the gate goes first, then the notes in their order, also after a restart.
 
+A gate can close with no decision for the agent: its turn fails, or the owner stops it, also with a decision that
+was still waiting. The agent still expects one as its next message, so the daemon remembers the gate until its
+decision is delivered. Any other message that comes first, whatever its source, starts with one line that says
+that the gate was closed and that the message does not approve it. The owner's words follow, word for word. Once
+the agent has answered, the gate is forgotten. If that turn fails or is stopped, the next message says it again.
+
 Inside the crate, `Runtime::tell(agent, id, text)` gives an agent the owner's words the same way. While the
 note waits, the same `id` replaces its text. Once the agent has it, or a stop dropped it, the answer is `Settled`
 and nothing is sent, also after a restart. It refuses an empty note, an agent that is gone, a subagent, and an

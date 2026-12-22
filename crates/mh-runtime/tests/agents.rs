@@ -638,7 +638,7 @@ async fn open_gate(world: &World, agent: &str) {
         .unwrap();
 }
 
-async fn decided_mid_turn(world: &World) -> (String, std::path::PathBuf) {
+async fn decided_mid_turn(world: &World, change: Option<&str>) -> (String, std::path::PathBuf) {
     let flag = world.dir.path().join("go");
     let task = format!(
         "!run while [ ! -f '{}' ]; do sleep 0.02; done\n!say fin",
@@ -648,14 +648,20 @@ async fn decided_mid_turn(world: &World) -> (String, std::path::PathBuf) {
     world.agent(&agent.id, Status::Running).await;
     open_gate(world, &agent.id).await;
     let gate = world.agent(&agent.id, Status::Gate).await.gate_id();
-    world
-        .agents(Command::ApproveGate {
-            agent: agent.id.clone(),
+    let agent = agent.id;
+    let decision = match change.map(str::to_owned) {
+        Some(note) => Command::RequestChanges {
+            agent: agent.clone(),
             gate,
-        })
-        .await
-        .unwrap();
-    (agent.id, flag)
+            note,
+        },
+        None => Command::ApproveGate {
+            agent: agent.clone(),
+            gate,
+        },
+    };
+    world.agents(decision).await.unwrap();
+    (agent, flag)
 }
 
 const APPROVED: &str = "Approved: Borrar tabla. You can continue.";
@@ -664,7 +670,7 @@ const APPROVED: &str = "Approved: Borrar tabla. You can continue.";
 async fn a_decision_made_before_the_turn_ends_is_not_shown_as_finished_until_it_is_done() {
     let world = World::new("resume").await;
     let mut events = world.hub.subscribe();
-    let (id, flag) = decided_mid_turn(&world).await;
+    let (id, flag) = decided_mid_turn(&world, None).await;
     std::fs::write(&flag, "").unwrap();
     world.agent(&id, Status::Done).await;
     assert_eq!(world.prompts().pop().unwrap(), APPROVED);
@@ -678,13 +684,146 @@ async fn a_decision_made_before_the_turn_ends_is_not_shown_as_finished_until_it_
 }
 
 #[tokio::test]
-async fn a_decision_made_before_a_restart_reaches_the_agent_after_it() {
+async fn a_decision_made_before_a_restart_is_the_first_thing_the_agent_hears() {
+    let change = "Falta el respaldo.";
+    for (asked, heard) in [(None, APPROVED), (Some(change), change)] {
+        let world = World::new("resume").await;
+        let (id, flag) = decided_mid_turn(&world, asked).await;
+        let world = world.restart(|_| {}).await;
+        std::fs::write(&flag, "").unwrap();
+        world.agent(&id, Status::Done).await;
+        assert_eq!(world.prompts()[1..], [heard]);
+    }
+}
+
+const CLOSED: &str = "The gate \"Borrar tabla\" was closed before a decision on it reached you. This message does not approve it.\n\n";
+
+#[tokio::test]
+async fn a_note_that_waited_for_a_failed_turn_says_that_its_gate_was_closed() {
     let world = World::new("resume").await;
-    let (id, flag) = decided_mid_turn(&world).await;
+    let id = world.dispatch("!until go\n!refuse no quota").await.id;
+    world
+        .until("the agent to work", |_| {
+            (!world.prompts().is_empty()).then_some(())
+        })
+        .await;
+    let tell = |note, text| world.runtime.tell(&id, note, text).unwrap();
+    assert_eq!(tell("journey-1", "se ve bien, sigue"), Told::Waiting);
+    open_gate(&world, &id).await;
+    world.reach("go");
+    answered(&world, &format!("got: {CLOSED}se ve bien, sigue")).await;
+    assert_eq!(tell("journey-2", "y el título"), Told::Waiting);
+    answered(&world, "got: y el título").await;
+    let told = format!("{CLOSED}se ve bien, sigue");
+    assert_eq!(world.prompts()[1..], [told.as_str(), "y el título"]);
+    assert_eq!(world.requests("session/new").len(), 1);
+}
+
+async fn stopped_at_its_gate(world: &World) -> String {
+    let id = world.dispatch("!say Listo.").await.id;
+    answered(world, "Listo.").await;
+    open_gate(world, &id).await;
+    let stop = Command::Stop { agent: id.clone() };
+    world.agents(stop).await.unwrap();
+    world.agent(&id, Status::Failed).await;
+    id
+}
+
+#[tokio::test]
+async fn whatever_comes_after_a_stopped_gate_says_that_it_does_not_approve_it() {
+    for restarts in [false, true] {
+        for road in ["tell", "note", "voice"] {
+            let mut world = World::new("resume,audio").await;
+            let id = stopped_at_its_gate(&world).await;
+            if restarts {
+                world = world.restart(|_| {}).await;
+            }
+            let said = match road {
+                "tell" => {
+                    let told = world.runtime.tell(&id, "journey-1", "sigue");
+                    assert_eq!(told.unwrap(), Told::Waiting);
+                    "sigue"
+                }
+                "note" => {
+                    world.agents(write(&id, "sigue")).await.unwrap();
+                    "sigue"
+                }
+                _ => {
+                    let voice = Command::RequestChangesAudio {
+                        agent: id.clone(),
+                        gate: None,
+                        mime: "audio/wav".to_owned(),
+                        data_b64: "UklGRg==".to_owned(),
+                    };
+                    world.agents(voice).await.unwrap();
+                    "arregla el onboarding"
+                }
+            };
+            answered(&world, &format!("got: {CLOSED}{said}")).await;
+            world.agents(write(&id, "otra")).await.unwrap();
+            answered(&world, "got: otra").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_closed_gate_is_forgotten_only_when_the_agent_has_answered() {
+    let world = World::new("resume,hold").await;
+    world.open_the_provider();
+    let id = stopped_at_its_gate(&world).await;
     let world = world.restart(|_| {}).await;
+    world.hold_the_provider();
+    world.agents(write(&id, "sigue")).await.unwrap();
+    world.asked("session/resume").await;
+    let world = world.restart(|_| {}).await;
+    world.open_the_provider();
+    answered(&world, &format!("got: {CLOSED}sigue")).await;
+    assert_eq!(world.prompts().len(), 2);
+
+    let world = World::new("resume").await;
+    let id = stopped_at_its_gate(&world).await;
+    let refused = write(&id, "!refuse no quota");
+    world.agents(refused).await.unwrap();
+    world.agent(&id, Status::Failed).await;
+    world.agents(write(&id, "sigue")).await.unwrap();
+    answered(&world, &format!("got: {CLOSED}sigue")).await;
+}
+
+#[tokio::test]
+async fn a_gate_that_is_asked_again_after_it_closed_is_remembered_again() {
+    let world = World::new("resume").await;
+    let id = stopped_at_its_gate(&world).await;
+    let again = write(&id, "!until asked\n!say Otra vez.");
+    world.agents(again).await.unwrap();
+    world
+        .until("the note to arrive", |_| {
+            (world.prompts().len() == 2).then_some(())
+        })
+        .await;
+    open_gate(&world, &id).await;
+    world.reach("asked");
+    world
+        .until("the turn to end", |_| {
+            (world.record(&id)["in_flight"] == false).then_some(())
+        })
+        .await;
+    let stop = Command::Stop { agent: id.clone() };
+    world.agents(stop).await.unwrap();
+    world.agent(&id, Status::Failed).await;
+    world.agents(write(&id, "sigue")).await.unwrap();
+    answered(&world, &format!("got: {CLOSED}sigue")).await;
+}
+
+#[tokio::test]
+async fn a_decision_that_a_stop_dropped_leaves_the_gate_undecided() {
+    let world = World::new("resume").await;
+    let (id, flag) = decided_mid_turn(&world, None).await;
+    let stop = Command::Stop { agent: id.clone() };
+    world.agents(stop).await.unwrap();
     std::fs::write(&flag, "").unwrap();
-    world.agent(&id, Status::Done).await;
-    assert_eq!(world.prompts()[1..], ["Continue.", APPROVED]);
+    world.agent(&id, Status::Failed).await;
+    world.agents(write(&id, "sigue")).await.unwrap();
+    answered(&world, &format!("got: {CLOSED}sigue")).await;
 }
 
 #[tokio::test]
