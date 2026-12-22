@@ -1,76 +1,10 @@
 import Foundation
 import HarnessProtocol
+import HarnessTesting
 import Observation
 import Synchronization
 
 @testable import HarnessSync
-
-final class ManualClock: Clock {
-    struct Instant: InstantProtocol {
-        var offset: Duration = .zero
-
-        func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
-        func duration(to other: Instant) -> Duration { other.offset - offset }
-        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
-    }
-
-    private struct Sleeper {
-        let deadline: Instant
-        let wake: CheckedContinuation<Void, any Error>
-    }
-
-    private struct State {
-        var now = Instant()
-        var nextID = 0
-        var sleepers: [Int: Sleeper] = [:]
-    }
-
-    private let state = Mutex(State())
-    let minimumResolution = Duration.zero
-
-    var now: Instant { state.withLock { $0.now } }
-
-    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
-        let id = state.withLock { state in
-            state.nextID += 1
-            return state.nextID
-        }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { wake in
-                let cancelled = state.withLock { state in
-                    guard !Task.isCancelled else { return true }
-                    state.sleepers[id] = Sleeper(deadline: deadline, wake: wake)
-                    return false
-                }
-                if cancelled { wake.resume(throwing: CancellationError()) }
-            }
-        } onCancel: {
-            state.withLock { $0.sleepers.removeValue(forKey: id) }?.wake
-                .resume(throwing: CancellationError())
-        }
-    }
-
-    func isSleeping(for duration: Duration) -> Bool {
-        state.withLock { state in
-            state.sleepers.values.contains { $0.deadline == state.now.advanced(by: duration) }
-        }
-    }
-
-    func untilSleeping(for duration: Duration) async {
-        while !isSleeping(for: duration) { await Task.yield() }
-    }
-
-    func advance(by duration: Duration) async {
-        await untilSleeping(for: duration)
-        let due = state.withLock { state in
-            state.now = state.now.advanced(by: duration)
-            let due = state.sleepers.filter { $0.value.deadline <= state.now }
-            for id in due.keys { state.sleepers.removeValue(forKey: id) }
-            return due.values.map(\.wake)
-        }
-        for wake in due { wake.resume() }
-    }
-}
 
 final class FakeLink: Connection {
     private let incoming: AsyncThrowingStream<Data, any Error>

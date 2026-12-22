@@ -320,7 +320,7 @@ fn learning_events() -> Vec<Event> {
 }
 
 fn connector_events() -> Vec<Event> {
-    use connectors::Event as E;
+    use connectors::{Credential as C, Event as E};
     let server = |id: &str, transport, connected| {
         E::ServerUpserted(connectors::Server {
             id: s(id),
@@ -329,7 +329,7 @@ fn connector_events() -> Vec<Event> {
             transport,
             connected,
             exposed: connected,
-            summary: s("5 herramientas"),
+            summary: String::new(),
             tools: vec![
                 connectors::Tool {
                     name: s("slack_send_message_draft"),
@@ -339,13 +339,22 @@ fn connector_events() -> Vec<Event> {
                 },
                 connectors::Tool {
                     name: s("slack_send_message"),
-                    description: s("Bloqueada en gateway"),
+                    description: String::new(),
                     enabled: false,
                     blocked: true,
                 },
             ],
-            credentials: Vec::new(),
-            missing: Vec::new(),
+            credentials: vec![C::ClientId, C::ClientSecret, C::Header(s("X-Api-Key"))],
+            missing: if connected {
+                Vec::new()
+            } else {
+                vec![
+                    C::ClientSecret,
+                    C::Token,
+                    C::Variable(s("NOTES_TOKEN")),
+                    C::Scopes,
+                ]
+            },
             authorization_url: (!connected).then(|| s("https://slack.com/oauth/v2/authorize")),
         })
     };
@@ -491,7 +500,7 @@ fn journey_events() -> Vec<Event> {
         E::JourneyUpserted(journeys::Journey {
             id: s(id),
             title: s("Kinal · Onboarding web"),
-            platform: s("Desktop web"),
+            platform: journeys::Platform::DesktopWeb,
             status,
             updated_at: 1_798_360_200_000,
             screens: vec![journeys::Screen {
@@ -515,8 +524,11 @@ fn journey_events() -> Vec<Event> {
                     author: s("Chief"),
                     body: s("Listo."),
                     at: 1_798_360_150_000,
+                    by_agent: true,
                 }],
+                by_agent: false,
             }],
+            published_by: None,
         })
     };
     [
@@ -612,6 +624,15 @@ fn commands() -> Vec<Command> {
                 server: s("linear"),
                 credentials: Default::default(),
             },
+            connectors::Command::Connect {
+                server: s("slack"),
+                credentials: connectors::Credentials {
+                    client_id: Some(s("id-1")),
+                    client_secret: Some("secret-1".into()),
+                    scopes: Some(vec![s("search:read")]),
+                    ..Default::default()
+                },
+            },
             connectors::Command::CompleteAuthorization {
                 callback_url: s("http://127.0.0.1:4870/callback?code=abc"),
             },
@@ -622,6 +643,16 @@ fn commands() -> Vec<Command> {
                 name: None,
                 target: s("https://mcp.example.test"),
                 credentials: Default::default(),
+            },
+            connectors::Command::AddServer {
+                name: Some(s("Notas")),
+                target: s("npx notes-mcp"),
+                credentials: connectors::Credentials {
+                    token: Some("token-1".into()),
+                    headers: [(s("X-Api-Key"), "key-1".into())].into(),
+                    variables: [(s("NOTES_TOKEN"), "value-1".into())].into(),
+                    ..Default::default()
+                },
             },
             connectors::Command::SetExposed {
                 server: s("slack"),
@@ -677,6 +708,13 @@ fn commands() -> Vec<Command> {
             journeys::Command::Resolve {
                 journey: s("kinal"),
                 comment: s("kn-c1"),
+            },
+            journeys::Command::Reopen {
+                journey: s("kinal"),
+                comment: s("kn-c1"),
+            },
+            journeys::Command::Remove {
+                journey: s("kinal"),
             },
         ]
         .map(Command::Journeys),

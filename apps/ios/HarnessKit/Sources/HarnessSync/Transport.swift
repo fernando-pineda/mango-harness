@@ -2,6 +2,7 @@ import Foundation
 
 public enum TransportError: Error, Equatable {
     case unauthorized
+    case refused(Int)
     case silent
 }
 
@@ -55,7 +56,12 @@ private final class Opening: NSObject, URLSessionWebSocketDelegate, Sendable {
         _ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?
     ) {
         let status = (task.response as? HTTPURLResponse)?.statusCode
-        report.finish(throwing: status == 401 ? TransportError.unauthorized : error)
+        switch status {
+        case 401?: report.finish(throwing: TransportError.unauthorized)
+        case let status? where status != 101:
+            report.finish(throwing: TransportError.refused(status))
+        default: report.finish(throwing: error)
+        }
         session.finishTasksAndInvalidate()
     }
 }
@@ -89,5 +95,21 @@ private struct WebSocketConnection: Connection {
 
     func close() {
         session.invalidateAndCancel()
+    }
+}
+
+public func within<Value: Sendable>(
+    _ limit: Duration, on clock: any Clock<Duration>,
+    _ work: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    try await withThrowingTaskGroup(of: Value.self) { group in
+        group.addTask { try await work() }
+        group.addTask {
+            try await clock.sleep(for: limit)
+            throw TransportError.silent
+        }
+        defer { group.cancelAll() }
+        guard let first = try await group.next() else { throw TransportError.silent }
+        return first
     }
 }

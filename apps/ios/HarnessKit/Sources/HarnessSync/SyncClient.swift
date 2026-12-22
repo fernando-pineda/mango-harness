@@ -37,7 +37,7 @@ public final class SyncClient {
     public private(set) var hasState = false
     public private(set) var outbox: [QueuedMessage] = []
 
-    @ObservationIgnored private let endpoint: Endpoint
+    public let endpoint: Endpoint
     @ObservationIgnored private let build: String
     @ObservationIgnored private let store: LocalStore
     @ObservationIgnored private let transport: any Transport
@@ -118,7 +118,7 @@ public final class SyncClient {
         }
         guard let connection else { return }
         do {
-            try await within(timing.probe) { try await connection.ping() }
+            try await within(timing.probe, on: clock) { try await connection.ping() }
         } catch {
             connection.close()
             retryNow()
@@ -190,7 +190,9 @@ public final class SyncClient {
     private func session() async throws -> Never {
         let request = endpoint.request("/v1/ws")
         let transport = transport
-        let connection = try await within(timing.connect) { try await transport.connect(request) }
+        let connection = try await within(timing.connect, on: clock) {
+            try await transport.connect(request)
+        }
         defer { connection.close() }
         try Task.checkCancellation()
         let (messages, outgoing) = AsyncStream<ClientMessage>.makeStream()
@@ -221,7 +223,7 @@ public final class SyncClient {
         defer { connection.close() }
         while true {
             try await clock.sleep(for: timing.heartbeat)
-            try await within(timing.pong) { try await connection.ping() }
+            try await within(timing.pong, on: clock) { try await connection.ping() }
             retry = timing.firstRetry
         }
     }
@@ -348,21 +350,5 @@ public final class SyncClient {
         guard let lastSeq else { return }
         try await store.save(
             SavedWorkspace(clientID: journal.clientID, seq: lastSeq, state: workspace.state))
-    }
-
-    private func within<Value: Sendable>(
-        _ limit: Duration, _ work: @escaping @Sendable () async throws -> Value
-    ) async throws -> Value {
-        let clock = clock
-        return try await withThrowingTaskGroup(of: Value.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await clock.sleep(for: limit)
-                throw TransportError.silent
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw TransportError.silent }
-            return first
-        }
     }
 }

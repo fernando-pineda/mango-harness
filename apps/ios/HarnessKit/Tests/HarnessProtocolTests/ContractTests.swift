@@ -125,9 +125,20 @@ struct ContractTests {
             .learning(.forget(id: "mem-1")),
             .connectors(.connect(server: "linear")),
             .connectors(
+                .connect(
+                    server: "slack",
+                    credentials: .init(
+                        clientId: "id-1", clientSecret: "secret-1", scopes: ["search:read"]))),
+            .connectors(
                 .completeAuthorization(callbackUrl: "http://127.0.0.1:4870/callback?code=abc")),
             .connectors(.disconnect(server: "linear")),
             .connectors(.addServer(name: nil, target: "https://mcp.example.test")),
+            .connectors(
+                .addServer(
+                    name: "Notas", target: "npx notes-mcp",
+                    credentials: .init(
+                        token: "token-1", headers: ["X-Api-Key": "key-1"],
+                        variables: ["NOTES_TOKEN": "value-1"]))),
             .connectors(.setExposed(server: "slack", exposed: true)),
             .connectors(
                 .setToolEnabled(server: "slack", tool: "slack_read_channel", enabled: false)),
@@ -146,6 +157,8 @@ struct ContractTests {
                     journey: "kinal", screen: "cuenta", pinX: 0.25, pinY: 0.75, body: "Más corto")),
             .journeys(.reply(journey: "kinal", comment: "kn-c1", body: "Va")),
             .journeys(.resolve(journey: "kinal", comment: "kn-c1")),
+            .journeys(.reopen(journey: "kinal", comment: "kn-c1")),
+            .journeys(.remove(journey: "kinal")),
         ]
         for command in commands {
             let sent = try Self.json(command)

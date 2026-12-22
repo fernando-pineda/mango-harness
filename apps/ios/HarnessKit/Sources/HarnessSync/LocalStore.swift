@@ -39,6 +39,12 @@ public struct SavedWorkspace: Codable, Equatable, Sendable {
     public var clientID: String
     public var seq: UInt64
     public var state: WorkspaceState
+
+    public init(clientID: String, seq: UInt64, state: WorkspaceState) {
+        self.clientID = clientID
+        self.seq = seq
+        self.state = state
+    }
 }
 
 public struct LocalStore: Sendable {

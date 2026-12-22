@@ -1,0 +1,146 @@
+import Foundation
+import HarnessProtocol
+import Testing
+
+@testable import HarnessPresentation
+
+private let noon = 1_798_372_800_000
+private let minute = 60_000
+
+private func calendar(_ offset: Int = 0) -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: offset * 3600)!
+    return calendar
+}
+
+struct MomentTests {
+    @Test(arguments: [(41, "41s"), (72, "1m 12s"), (124, "2m 04s"), (3798, "1h 03m")])
+    func elapsed(seconds: Int, text: String) {
+        #expect(Moment.elapsed(from: noon, to: noon + seconds * 1000) == text)
+    }
+
+    @Test(arguments: [
+        (0, Moment.Age.now), (1, .minutes(1)), (59, .minutes(59)), (125, .hours(2)),
+        (4320, .days(3)),
+    ])
+    func age(minutes: Int, age: Moment.Age) {
+        #expect(Moment.age(noon - minutes * minute, now: noon) == age)
+    }
+
+    @Test(arguments: [
+        (200, Moment.Left.hours(3, minutes: 20)), (12, .minutes(12)), (3000, .days(2, hours: 2)),
+        (-5, .minutes(0)),
+    ])
+    func left(minutes: Int, left: Moment.Left) {
+        #expect(Moment.remaining(until: noon + minutes * minute, now: noon) == left)
+    }
+
+    @Test(arguments: [
+        (78, 0, Moment.Day.today, "10:42"), (1440, 0, .yesterday, "12:00"),
+        (27 * 1440, 0, .earlier, "12:00"), (7 * 60, -6, .yesterday, "23:00"),
+        (174, 0, .today, "9:06"),
+    ])
+    func daysFollowTheLocalClock(minutes: Int, offset: Int, day: Moment.Day, time: String) {
+        let at = noon - minutes * minute
+        #expect(Moment.day(at, now: noon, calendar: calendar(offset)) == day)
+        #expect(Moment.time(at, calendar: calendar(offset)) == time)
+    }
+}
+
+private func workspace() throws -> WorkspaceState {
+    let agents = [
+        ("milo", "kinal-app", "google", "running", "null"),
+        ("duna", "kinal-app", "google", "running", #""milo""#),
+        ("beto", "aspire-mail", "openai", "planning", "null"),
+        ("nori", "shield", "openai", "gate", "null"),
+        ("tito", "medstone-web", "google", "done", "null"),
+    ].map { id, folder, provider, status, parent in
+        #"{"id":"\#(id)","name":"\#(id)","folder":"\#(folder)","provider":"\#(provider)","#
+            + #""status":"\#(status)","parent":\#(parent)}"#
+    }.joined(separator: ",")
+    let projects = ["kinal-web", "shield-ui"].map { #"{"id":"\#($0)"}"# }.joined(separator: ",")
+    let json = #"{"agents":{"agents":[\#(agents)]},"settings":{"projects":[\#(projects)]}}"#
+    return try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8))
+}
+
+struct AgentFilterTests {
+    @Test func countsLeaveSubagentsOut() throws {
+        let agents = try workspace().agents
+        #expect(
+            AgentFilter.Status.allCases.map { AgentFilter.count($0, in: agents) } == [4, 2, 1, 1])
+        #expect(AgentFilter.count(provider: "google", in: agents) == 2)
+    }
+
+    @Test func aSubagentsGateReachesItsTopLevelAgent() throws {
+        var agents = try workspace().agents
+        var deep = agents.agents[1]
+        (deep.id, deep.parent, deep.status) = ("rolo", "duna", .gate)
+        agents.agents.append(deep)
+        #expect(agents.subagents(of: "milo").map(\.id) == ["duna", "rolo"])
+        #expect(AgentFilter.count(.gate, in: agents) == 2)
+        var filter = AgentFilter()
+        filter.status = .gate
+        #expect(filter.apply(to: agents).map(\.id) == ["milo", "nori"])
+    }
+
+    @Test func statusProviderAndQueryCombine() throws {
+        let agents = try workspace().agents
+        var filter = AgentFilter()
+        filter.status = .active
+        #expect(filter.apply(to: agents).map(\.id) == ["milo", "beto"])
+        filter.provider = "openai"
+        #expect(filter.apply(to: agents).map(\.id) == ["beto"])
+        filter.query = " ASPIRE "
+        #expect(filter.apply(to: agents).map(\.id) == ["beto"])
+        filter.query = "shield"
+        #expect(filter.apply(to: agents).isEmpty)
+    }
+}
+
+struct ProjectTagTests {
+    @Test(arguments: [
+        ("#", ""), ("#kinal-web ", "kinal-web"), ("Revisa #Kin", "kin"), ("hola", nil),
+        ("#my_app.v2", "my_app.v2"),
+        ("#kinal-web arregla", nil), ("", nil),
+    ])
+    func findsTheTagBeingTyped(draft: String, query: String?) {
+        #expect(ProjectTag.query(in: draft) == query)
+    }
+
+    @Test(arguments: [
+        ("/srv/kinal-app", "kinal-app"), ("/other/shield-ui/", "shield-ui-2"), ("/", ""),
+    ])
+    func aNewProjectNeverTakesAnExistingId(path: String, id: String) throws {
+        #expect(ProjectTag.unusedId(for: path, in: try workspace().settings.projects) == id)
+    }
+
+    @Test func replacesTheTag() {
+        #expect(ProjectTag.choose("shield", in: "Mira #sh") == "Mira #shield ")
+        #expect(ProjectTag.choose("shield", in: "") == "#shield ")
+    }
+
+    @Test func listsTheExactFolderFirstThenItsSiblings() throws {
+        let workspace = try workspace()
+        #expect(
+            ProjectTag.suggestions(for: "kinal-web", search: "", in: workspace)
+                == ["kinal-web", "kinal-app"])
+        #expect(ProjectTag.suggestions(for: "", search: "ui", in: workspace) == ["shield-ui"])
+        #expect(ProjectTag.suggestions(for: "nada", search: "", in: workspace).isEmpty)
+    }
+}
+
+struct ProseTests {
+    @Test func separatesCodeFromText() {
+        #expect(
+            Prose.runs("Activa `audit` ya") == [
+                .init(text: "Activa ", isCode: false), .init(text: "audit", isCode: true),
+                .init(text: " ya", isCode: false),
+            ])
+    }
+
+    @Test func splitsTheAddress() {
+        #expect(Prose.address("https://app.kinal.mx/onboarding") == ("app.kinal.mx", "/onboarding"))
+        #expect(Prose.address("https://kinal.mx/") == ("kinal.mx", ""))
+        #expect(Prose.address("about:blank") == ("about:blank", ""))
+    }
+}

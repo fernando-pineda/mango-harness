@@ -3,6 +3,11 @@ public enum Journeys {
         case published, review, approved, changes
     }
 
+    public enum Platform: String, Model {
+        case desktopWeb = "desktop-web"
+        case mobile
+    }
+
     public struct Screen: Model, Identifiable {
         public var id: String
         @Default public var title: String
@@ -16,6 +21,7 @@ public enum Journeys {
         @Default public var author: String
         @Default public var body: String
         @Default public var at: Int
+        @Default public var byAgent: Bool
     }
 
     public struct Comment: Model, Identifiable {
@@ -28,12 +34,13 @@ public enum Journeys {
         @Default public var at: Int
         @Default public var resolved: Bool
         @Default public var replies: [Reply]
+        @Default public var byAgent: Bool
     }
 
     public struct Journey: Model, Identifiable {
         public var id: String
         @Default public var title: String
-        @Default public var platform: String
+        public var platform: Platform
         public var status: Status
         @Default public var updatedAt: Int
         @Default public var screens: [Screen]
@@ -50,6 +57,8 @@ public enum Journeys {
         case addComment(journey: String, screen: String, pinX: Double, pinY: Double, body: String)
         case reply(journey: String, comment: String, body: String)
         case resolve(journey: String, comment: String)
+        case reopen(journey: String, comment: String)
+        case remove(journey: String)
 
         public func encode(to encoder: any Encoder) throws {
             try wire.encode(to: encoder)
@@ -68,6 +77,9 @@ public enum Journeys {
                 TaggedCommand("reply", ["journey": journey, "comment": comment, "body": body])
             case .resolve(let journey, let comment):
                 TaggedCommand("resolve", ["journey": journey, "comment": comment])
+            case .reopen(let journey, let comment):
+                TaggedCommand("reopen", ["journey": journey, "comment": comment])
+            case .remove(let journey): TaggedCommand("remove", ["journey": journey])
             }
         }
     }

@@ -10,9 +10,52 @@ daemon: same state, same commands, no data of its own beyond a cache and the mes
 | `apps/ios/HarnessKit` | Swift package without UI imports |
 | `HarnessKit/Sources/HarnessProtocol` | One file per module of `crates/mh-protocol`: models, commands, events, reducers. `Workspace` is the observable state |
 | `HarnessKit/Sources/HarnessSync` | Socket, reconnection, message queue, cache, pairing link, Keychain |
+| `HarnessKit/Sources/HarnessPresentation` | Rules behind the screens: ages and days without words, agent filter, `#project` tags |
+| `HarnessKit/Sources/HarnessLive` | Browser stream: framing, decoder, zoom, input |
+| `apps/ios/MangoHarness` | The app, SwiftUI. One folder per area: `Chat`, `Agents`, `Browser`, `Journeys`, `Settings`, `Pairing` |
 | `apps/ios/contract` | Rust program that writes the contract JSON from the real serde types |
 
 No third-party dependencies.
+
+The project uses Xcode's synchronized folders, so a new file in `MangoHarness` needs no change in
+`project.pbxproj`. The design is Mango Design Journey #7. The font is Geist, with Geist Mono for code,
+numbers and paths: static weights of v1.10.0 in `MangoHarness/Fonts` with their license, scaled with
+Dynamic Type.
+
+| Bundle id | Target |
+|---|---|
+| `app.mango.harness.ios` | The app |
+
+## Languages
+
+- The code holds the English text and `Localizable.xcstrings` the Spanish one, with plurals for both.
+  A view takes a `LocalizedStringKey` or a `Text`, never a `String`, unless the text comes from the
+  state.
+- The language is `settings.general.language`. `RootView` puts it in the environment as the locale, so
+  a change applies at once. The phone keeps the last one for the time before the first sync.
+- Two things follow the phone's language, because iOS draws them: the permission texts
+  (`InfoPlist.xcstrings`) and the system's own controls, such as the text selection menu.
+- `HarnessPresentation` returns values, not words. The words for them are in `Design/Words.swift`.
+- `xcodebuild -exportLocalizations -localizationPath <folder> -exportLanguage es` lists every text
+  the compiler found, with the ones that have no translation.
+
+## Build
+
+```sh
+cd apps/ios
+xcodebuild -project MangoHarness.xcodeproj -scheme MangoHarness \
+  -destination 'platform=iOS Simulator,name=iPhone 17e' build
+```
+
+A debug build opens any screen on the demo state, without a daemon:
+
+```sh
+cargo run --manifest-path contract/Cargo.toml --bin demo -- /tmp/demo
+xcrun simctl launch <simulator> app.mango.harness.ios -scene agents-sheet -demo /tmp/demo -theme light -lang en
+```
+
+The scene names are the keys of Journey #7 and live in `App/DemoScene.swift`. `-daemon <url>` says
+where the images and the browser stream come from.
 
 ## Test
 
@@ -59,7 +102,8 @@ An app and a daemon of different builds talk to each other, so the wire has thes
 - Chat messages, typed or recorded, go through a queue saved on the phone. They go out in order when
   the link is up. If the reply is lost the same id goes out again, so a message runs once.
 - Every other command needs a live link. Offline it fails at once, and if the link drops before the
-  reply it ends as `unconfirmed` and is never repeated. An approval always names its gate.
+  reply it ends as `unconfirmed` and is never repeated. An approval names its gate, except for visual
+  evidence, which has none.
 - A dropped link shows as `offline` only after 3 seconds. Coming back to the foreground probes the
   link for 1.5 seconds and reconnects if it is dead.
 - The app says `set_active` after every `Welcome` and when it enters or leaves the foreground. A new
@@ -71,4 +115,56 @@ An app and a daemon of different builds talk to each other, so the wire has thes
 - The app is paired with `mangoharness://connect?url=...&code=...`: `POST /v1/pair` trades the code for
   this phone's own token, which lives in the Keychain. A 401 stops the client; the app then forgets
   the token, the cache and the queue, and has to be paired again.
+- A pairing link opened from outside the app asks first and names the host, because accepting it drops
+  the current daemon and its queue. The question is a `UIAlertController` on the topmost controller, so
+  it also shows over a cover or another alert.
 - The cache and the queue are left out of backups, so a restored phone never repeats a command id.
+
+## Network exception
+
+The daemon speaks plain http inside the tailnet, which encrypts it. iOS blocks plain http, so
+`Info.plist` opens it for two destinations and nothing else:
+
+| `NSExceptionDomains` key | For |
+|---|---|
+| `100.64.0.0/10` | The tailnet's IPv4 range, which is what the pairing link carries |
+| `ts.net` with subdomains | Links with the machine's tailnet name |
+
+`NSAllowsLocalNetworking` does not cover the tailnet. Its IPv6 addresses need no exception. With
+`public_url` set to https the exception is not used.
+
+## Live browser
+
+`BrowserStream` follows the stream protocol of the daemon's browser docs: it plays, acknowledges
+every picture, and asks for a keyframe after a decode error. VideoToolbox decodes and an
+`AVSampleBufferDisplayLayer` shows the picture, once for the page and once for the map.
+
+The screen starts filling the height around the last place where the picture changed, and follows it
+until the owner moves the page. Input leaves the phone only while the owner holds control:
+
+| Gesture | With control | Without |
+|---|---|---|
+| Tap | Click | Nothing |
+| Drag | Moves the view, then scrolls the page once the view reaches its edge | Moves the view |
+| Hold | Right click, or drag if the finger moves | Nothing |
+| Pinch | Zoom | Zoom |
+| Double tap | Two clicks | Whole page or zoom |
+
+Leaving the screen gives control back if it was taken there.
+
+## Signing in to a vendor
+
+The vendor returns to a `localhost` address, as on the desktop. While its page is open in the
+in-app Safari sheet the app listens on that port, takes the callback and sends
+`complete_authorization`. If the owner leaves the app during the sign-in iOS can stop the listener:
+when they come back the app says so and offers to start again.
+
+## Differences from Journey #7
+
+- No microphone in the journey comment box or in the box to request changes: those commands take only
+  text. The recording controls are shared (`Chat/Voice.swift`), ready for a spoken change request.
+- The connect screen explains what the app is and that it needs the owner's own daemon, because
+  strangers install the public beta.
+- Journeys are listed newest first, like the desktop, and a resolved comment can be opened again.
+- "Sitios abiertos" instead of "Sitios con sesión": the state has the open pages, not the cookies.
+- "Desconectar" in a connector and "Quitar proyecto" in a project, which the design left out.

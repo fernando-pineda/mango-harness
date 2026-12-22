@@ -1,0 +1,59 @@
+import HarnessPresentation
+import HarnessProtocol
+import SwiftUI
+
+extension Moment {
+    static func ago(_ at: Int, now: Int, isShort: Bool = false) -> Text {
+        switch age(at, now: now) {
+        case .now: Text("just now")
+        case .minutes(let count): Text(isShort ? "\(count)m ago" : "\(count) min ago")
+        case .hours(let count): Text(isShort ? "\(count)h ago" : "\(count) h ago")
+        case .days(let count): Text(isShort ? "\(count)d ago" : "\(count) d ago")
+        }
+    }
+
+    static func left(until at: Int, now: Int) -> Text {
+        switch remaining(until: at, now: now) {
+        case .days(let days, let hours): Text("\(days)d \(hours)h")
+        case .hours(let hours, let minutes):
+            Text("\(hours)h \(minutes, format: .number.precision(.integerLength(2)))m")
+        case .minutes(let minutes): Text("\(minutes)m")
+        }
+    }
+
+    static func marker(_ at: Int, now: Int, calendar: Calendar, locale: Locale) -> Text {
+        let time = time(at, calendar: calendar)
+        switch day(at, now: now, calendar: calendar) {
+        case .today: return Text("Today · \(time)")
+        case .yesterday: return Text("Yesterday · \(time)")
+        case .earlier:
+            var style = Date.FormatStyle.dateTime.day().month(.abbreviated).locale(locale)
+            style.calendar = calendar
+            style.timeZone = calendar.timeZone
+            return Text(verbatim: "\(Date(milliseconds: at).formatted(style)) · \(time)")
+        }
+    }
+}
+
+extension Agents.Status {
+    var label: LocalizedStringKey {
+        switch self {
+        case .planning: "Planning"
+        case .running: "Running"
+        case .gate: "Gate"
+        case .done: "Done"
+        case .failed: "Failed"
+        }
+    }
+}
+
+extension AgentFilter.Status {
+    var label: LocalizedStringKey {
+        switch self {
+        case .all: "All"
+        case .active: "Active"
+        case .done: "Done"
+        case .gate: "Gate"
+        }
+    }
+}

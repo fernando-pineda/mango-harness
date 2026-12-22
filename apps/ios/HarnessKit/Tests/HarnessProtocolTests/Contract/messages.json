@@ -269,6 +269,26 @@
       "command": {
         "domain": "connectors",
         "command": {
+          "type": "connect",
+          "data": {
+            "server": "slack",
+            "credentials": {
+              "client_id": "id-1",
+              "client_secret": "secret-1",
+              "scopes": [
+                "search:read"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 19,
+      "command": {
+        "domain": "connectors",
+        "command": {
           "type": "complete_authorization",
           "data": {
             "callback_url": "http://127.0.0.1:4870/callback?code=abc"
@@ -278,7 +298,7 @@
     },
     {
       "type": "command",
-      "id": 19,
+      "id": 20,
       "command": {
         "domain": "connectors",
         "command": {
@@ -291,7 +311,7 @@
     },
     {
       "type": "command",
-      "id": 20,
+      "id": 21,
       "command": {
         "domain": "connectors",
         "command": {
@@ -305,7 +325,30 @@
     },
     {
       "type": "command",
-      "id": 21,
+      "id": 22,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "add_server",
+          "data": {
+            "name": "Notas",
+            "target": "npx notes-mcp",
+            "credentials": {
+              "token": "token-1",
+              "headers": {
+                "X-Api-Key": "key-1"
+              },
+              "variables": {
+                "NOTES_TOKEN": "value-1"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 23,
       "command": {
         "domain": "connectors",
         "command": {
@@ -319,7 +362,7 @@
     },
     {
       "type": "command",
-      "id": 22,
+      "id": 24,
       "command": {
         "domain": "connectors",
         "command": {
@@ -334,7 +377,7 @@
     },
     {
       "type": "command",
-      "id": 23,
+      "id": 25,
       "command": {
         "domain": "browser",
         "command": {
@@ -347,7 +390,7 @@
     },
     {
       "type": "command",
-      "id": 24,
+      "id": 26,
       "command": {
         "domain": "browser",
         "command": {
@@ -360,7 +403,7 @@
     },
     {
       "type": "command",
-      "id": 25,
+      "id": 27,
       "command": {
         "domain": "browser",
         "command": {
@@ -374,7 +417,7 @@
     },
     {
       "type": "command",
-      "id": 26,
+      "id": 28,
       "command": {
         "domain": "browser",
         "command": {
@@ -387,7 +430,7 @@
     },
     {
       "type": "command",
-      "id": 27,
+      "id": 29,
       "command": {
         "domain": "settings",
         "command": {
@@ -403,7 +446,7 @@
     },
     {
       "type": "command",
-      "id": 28,
+      "id": 30,
       "command": {
         "domain": "settings",
         "command": {
@@ -428,7 +471,7 @@
     },
     {
       "type": "command",
-      "id": 29,
+      "id": 31,
       "command": {
         "domain": "settings",
         "command": {
@@ -444,7 +487,7 @@
     },
     {
       "type": "command",
-      "id": 30,
+      "id": 32,
       "command": {
         "domain": "settings",
         "command": {
@@ -457,7 +500,7 @@
     },
     {
       "type": "command",
-      "id": 31,
+      "id": 33,
       "command": {
         "domain": "settings",
         "command": {
@@ -474,7 +517,7 @@
     },
     {
       "type": "command",
-      "id": 32,
+      "id": 34,
       "command": {
         "domain": "settings",
         "command": {
@@ -490,7 +533,7 @@
     },
     {
       "type": "command",
-      "id": 33,
+      "id": 35,
       "command": {
         "domain": "settings",
         "command": {
@@ -504,7 +547,7 @@
     },
     {
       "type": "command",
-      "id": 34,
+      "id": 36,
       "command": {
         "domain": "settings",
         "command": {
@@ -517,7 +560,7 @@
     },
     {
       "type": "command",
-      "id": 35,
+      "id": 37,
       "command": {
         "domain": "journeys",
         "command": {
@@ -534,7 +577,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 38,
       "command": {
         "domain": "journeys",
         "command": {
@@ -549,7 +592,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 39,
       "command": {
         "domain": "journeys",
         "command": {
@@ -557,6 +600,33 @@
           "data": {
             "journey": "kinal",
             "comment": "kn-c1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 40,
+      "command": {
+        "domain": "journeys",
+        "command": {
+          "type": "reopen",
+          "data": {
+            "journey": "kinal",
+            "comment": "kn-c1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 41,
+      "command": {
+        "domain": "journeys",
+        "command": {
+          "type": "remove",
+          "data": {
+            "journey": "kinal"
           }
         }
       }
@@ -876,7 +946,7 @@
               "transport": "remote",
               "connected": true,
               "exposed": true,
-              "summary": "5 herramientas",
+              "summary": "",
               "tools": [
                 {
                   "name": "slack_send_message_draft",
@@ -886,12 +956,24 @@
                 },
                 {
                   "name": "slack_send_message",
-                  "description": "Bloqueada en gateway",
+                  "description": "",
                   "enabled": false,
                   "blocked": true
                 }
               ],
-              "authorization_url": null
+              "authorization_url": null,
+              "credentials": [
+                {
+                  "type": "client_id"
+                },
+                {
+                  "type": "client_secret"
+                },
+                {
+                  "type": "header",
+                  "name": "X-Api-Key"
+                }
+              ]
             }
           ]
         },
@@ -972,7 +1054,7 @@
             {
               "id": "kinal",
               "title": "Kinal · Onboarding web",
-              "platform": "Desktop web",
+              "platform": "desktop-web",
               "status": "approved",
               "updated_at": 1798360200000,
               "screens": [
@@ -999,16 +1081,19 @@
                     {
                       "author": "Chief",
                       "body": "Listo.",
-                      "at": 1798360150000
+                      "at": 1798360150000,
+                      "by_agent": true
                     }
-                  ]
+                  ],
+                  "by_agent": false
                 }
-              ]
+              ],
+              "published_by": null
             },
             {
               "id": "harness",
               "title": "Kinal · Onboarding web",
-              "platform": "Desktop web",
+              "platform": "desktop-web",
               "status": "published",
               "updated_at": 1798360200000,
               "screens": [
@@ -1035,11 +1120,14 @@
                     {
                       "author": "Chief",
                       "body": "Listo.",
-                      "at": 1798360150000
+                      "at": 1798360150000,
+                      "by_agent": true
                     }
-                  ]
+                  ],
+                  "by_agent": false
                 }
-              ]
+              ],
+              "published_by": null
             }
           ]
         }
