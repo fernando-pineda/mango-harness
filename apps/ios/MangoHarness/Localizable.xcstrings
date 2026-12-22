@@ -1565,12 +1565,12 @@
         }
       }
     },
-    "Copy the MCPJungle endpoint" : {
+    "Copy the Mango endpoint" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copiar endpoint MCPJungle"
+            "value" : "Copiar endpoint de Mango"
           }
         }
       }
@@ -2265,22 +2265,22 @@
         }
       }
     },
-    "MCPJungle exposes the allowed tools to every agent in the workspace." : {
+    "Mango exposes the allowed tools to every agent in the workspace." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "MCPJungle expone las herramientas permitidas a todos los agentes del workspace."
+            "value" : "Mango expone las herramientas permitidas a todos los agentes del workspace."
           }
         }
       }
     },
-    "MCPJungle · one global endpoint shared by every agent" : {
+    "Mango · one global endpoint shared by every agent" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "MCPJungle · un solo endpoint global compartido por todos los agentes"
+            "value" : "Mango · un solo endpoint global compartido por todos los agentes"
           }
         }
       }

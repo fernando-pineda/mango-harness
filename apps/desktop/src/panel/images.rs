@@ -152,7 +152,9 @@ mod tests {
     #[test]
     fn the_view_is_drawn_again_when_a_download_ends() {
         let env = Env::new(true, 1.0);
-        let mut rt = crate::app_with(AppState::demo()).headless_runtime((1440.0, 900.0), env);
+        let mut state = AppState::demo();
+        state.nav.panel_open = true;
+        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), env);
         rt.frame(0.0);
         rt.click("agent-row-tito");
         rt.frame(1.0);

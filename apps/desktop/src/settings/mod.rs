@@ -24,7 +24,7 @@ mod texts;
 
 pub use texts::NO_BROWSER;
 
-const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
+const NAV: [(SettingsSection, &str, Text, &Icon); 6] = [
     (
         SettingsSection::General,
         "general",
@@ -61,18 +61,6 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
         texts::CONNECTORS,
         &icons::NAV_CONNECTORS,
     ),
-    (
-        SettingsSection::BrowserSession,
-        "browser",
-        texts::BROWSER,
-        &icons::NAV_BROWSER,
-    ),
-    (
-        SettingsSection::Shortcuts,
-        "shortcuts",
-        texts::SHORTCUTS,
-        &icons::NAV_SHORTCUTS,
-    ),
 ];
 
 #[derive(Default)]
@@ -96,6 +84,7 @@ pub struct SettingsState {
     query: TextEdit,
     server_name: TextEdit,
     server_target: TextEdit,
+    pub(super) avatar_anim: chief::AvatarCreatorState,
 }
 
 impl SettingsState {
@@ -114,9 +103,13 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     s.settings.removing_project = None;
     s.settings.open_popover = None;
     s.settings.tools_of = None;
+    s.settings.avatar_anim.color_open = false;
     servers::close_form(s);
     s.settings.awaiting.clear();
     s.nav.settings = Some(section);
+    if section == SettingsSection::Chief {
+        chief::sync_state(s);
+    }
 }
 
 pub fn close(s: &mut AppState) {
@@ -128,9 +121,10 @@ pub fn setup(s: &mut AppState, waker: Waker) {
     s.settings.logins.wake_with(waker);
 }
 
-pub fn poll(s: &mut AppState, events: &[Event]) {
+pub fn poll(s: &mut AppState, events: &[Event], clock: f64, tx: &mut Tx) -> bool {
     servers::follow(s, events);
     servers::forward_logins(s);
+    chief::tick(s, clock, tx)
 }
 
 pub fn restore(s: &mut AppState, command: &Command) {
@@ -151,8 +145,12 @@ fn step_back(s: &mut AppState, tx: &mut Tx) {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let layer = el()
+        .key("settings-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center();
     let Some(section) = s.nav.settings else {
-        return el();
+        return layer;
     };
     let t = s.tokens();
     let title = texts::SETTINGS.get(t.lang);
@@ -181,10 +179,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(modal_rail(&t, width, title, nav.into()))
                 .child(content(s, cx, &t, section)),
         );
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center()
-        .child(modal_backdrop("settings-scrim"))
-        .child(window)
+    layer.child(modal_backdrop("settings-scrim")).child(window)
 }
 
 fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection) -> El {
@@ -200,8 +195,6 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
         SettingsSection::Rules => rules::view(s, t),
         SettingsSection::Providers => general::providers(s, cx, t),
         SettingsSection::Connectors => servers::view(s, t),
-        SettingsSection::BrowserSession => general::browser(s, t),
-        SettingsSection::Shortcuts => general::shortcuts(s, t),
     }
 }
 
@@ -268,13 +261,5 @@ pub mod scenes {
         open(s, SettingsSection::Connectors);
         s.settings.add_server = true;
         s.settings.add_credentials = true;
-    }
-
-    pub fn settings_browser_session(s: &mut AppState) {
-        open(s, SettingsSection::BrowserSession);
-    }
-
-    pub fn settings_shortcuts(s: &mut AppState) {
-        open(s, SettingsSection::Shortcuts);
     }
 }

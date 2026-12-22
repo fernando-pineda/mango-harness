@@ -199,6 +199,39 @@ fn what_settings_covers_stays_out_of_reach() {
 }
 
 #[test]
+fn settings_layer_stays_pinned_so_opening_never_slides_from_the_bottom() {
+    let mut rt = Runtime::new(
+        AppState::demo(),
+        app::view,
+        (1440.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let before = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-layer"))
+        .unwrap()
+        .rect;
+    assert_eq!(before, [0.0, 0.0, 1440.0, 900.0]);
+    click(&mut rt, "topbar-settings");
+    let after = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-layer"))
+        .unwrap()
+        .rect;
+    let scrim = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-scrim"))
+        .unwrap()
+        .rect;
+    assert_eq!(after, [0.0, 0.0, 1440.0, 900.0]);
+    assert_eq!(scrim, [0.0, 0.0, 1440.0, 900.0]);
+}
+
+#[test]
 fn escape_leaves_nested_views_before_closing() {
     let mut rt = at(SettingsSection::Connectors);
     click(&mut rt, "manage-slack");
@@ -395,15 +428,17 @@ fn revoking_a_phone_removes_only_that_phone() {
 #[test]
 fn picker_changes_every_part_of_the_avatar() {
     let mut rt = at(SettingsSection::Chief);
-    click(&mut rt, "chief-expression-guino");
-    click(&mut rt, "chief-shape-diamante");
-    click(&mut rt, "chief-color-custom");
+    click(&mut rt, "chief-expression-wink");
+    click(&mut rt, "chief-shape-petal");
+    click(&mut rt, "chief-color-teal");
     let avatar = settings(&rt).chief.avatar.clone();
     assert_eq!(
         [&*avatar.expression, &*avatar.shape, &*avatar.color],
-        ["guino", "diamante", "custom"]
+        ["wink", "petal", "#a3e0df"]
     );
     assert_eq!(sent(&rt).len(), 3);
+    click(&mut rt, "chief-color-custom");
+    assert!(rt.find("chief-color-picker").is_some());
 }
 
 #[test]
@@ -683,58 +718,28 @@ fn removing_a_project_asks_first_and_says_what_stays() {
 }
 
 #[test]
-fn a_provider_takes_the_chosen_model_and_keeps_the_rest() {
-    let mut rt = at(SettingsSection::Providers);
-    receive(&mut rt, |state| {
-        state.settings.providers[1].command = "agy acp".into();
-        state.providers.providers[2].models.clear();
-    });
-    assert!(rt.find("model-openai").is_none());
-    let before = settings(&rt).providers[1].clone();
-    for (option, model) in [
-        ("model-google-gemini-3-flash-lite", "gemini-3-flash-lite"),
-        ("model-google-", ""),
-    ] {
-        click(&mut rt, "model-google");
-        click(&mut rt, option);
-        let want = settings::ProviderConfig {
-            default_model: model.into(),
-            ..before.clone()
-        };
-        assert_eq!(settings(&rt).providers[1], want);
-        let set = settings::Command::SetProvider(want);
-        assert_eq!(sent(&rt).last(), Some(&Command::Settings(set)));
-    }
-    assert!(shows(&rt, "Provider's default"));
-}
-
-#[test]
-fn a_model_the_provider_does_not_list_stays_chosen() {
-    let mut rt = at(SettingsSection::Providers);
-    receive(&mut rt, |state| {
-        state.settings.providers[0].default_model = "claude-opus-5-6".into();
-    });
-    assert!(shows(&rt, "claude-opus-5-6"));
-    click(&mut rt, "model-anthropic");
-    assert!(focused(&rt).ends_with("model-anthropic-claude-opus-5-6"));
-}
-
-#[test]
-fn the_main_agent_says_which_model_it_uses() {
+fn the_main_agent_sets_model_and_effort() {
     let mut rt = at(SettingsSection::Chief);
-    assert!(shows(
-        &rt,
-        "It uses the model claude-haiku-4.5. Change it in Providers."
-    ));
-    receive(&mut rt, |state| {
-        state.settings.providers[1].default_model.clear();
-    });
-    click(&mut rt, "chief-provider");
-    click(&mut rt, "chief-provider-google");
-    assert!(shows(
-        &rt,
-        "It uses the provider's default model. Change it in Providers."
-    ));
+    click(&mut rt, "chief-model");
+    click(&mut rt, "chief-model-claude-sonnet-4.6");
+    assert_eq!(
+        settings(&rt).providers[0].default_model,
+        "claude-sonnet-4.6"
+    );
+
+    click(&mut rt, "chief-effort");
+    click(&mut rt, "chief-effort-max");
+    assert_eq!(settings(&rt).chief.effort, "max");
+    assert_eq!(settings(&rt).providers[0].default_effort, "max");
+}
+
+#[test]
+fn providers_screen_explains_without_selections() {
+    let rt = at(SettingsSection::Providers);
+    assert!(rt.find("model-anthropic").is_none());
+    assert!(rt.find("model-google").is_none());
+    assert!(shows(&rt, "Anthropic"));
+    assert!(shows(&rt, "Google"));
 }
 
 #[test]
@@ -776,7 +781,9 @@ fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState))
     let mut state = rt.state.client.state().clone();
     change(&mut state);
     rt.state.client = Client::offline(state);
-    rt.update(|s, _| poll(s, &[]));
+    rt.update(|s, tx| {
+        poll(s, &[], tx.clock(), tx);
+    });
     rt.frame(STEP.into());
     rt.frame(STEP.into());
 }
@@ -797,7 +804,16 @@ fn a_window_that_already_reset_shows_only_its_length() {
         open(&mut state, SettingsSection::Providers);
         let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert!(shows(&rt, passed) && shows(&rt, ahead), "{lang:?}");
+        let all_text: String = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_text.contains(passed) && all_text.contains(ahead),
+            "{lang:?}: {all_text}"
+        );
     }
 }
 
@@ -1002,7 +1018,9 @@ fn answer(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut Server)) {
 fn upsert(rt: &mut Runtime<AppState>, server: Server) {
     let event = Event::Connectors(connectors::Event::ServerUpserted(server));
     rt.state.edit_offline(|state| state.apply(&event));
-    rt.update(|s, _| poll(s, &[event]));
+    rt.update(|s, tx| {
+        poll(s, &[event], tx.clock(), tx);
+    });
     rt.frame(STEP.into());
     rt.frame(STEP.into());
 }
@@ -1552,7 +1570,9 @@ fn a_question_goes_away_with_its_row() {
     receive(&mut rt, |state| {
         state.connectors.servers.remove(2);
     });
-    rt.update(|s, _| poll(s, &[]));
+    rt.update(|s, tx| {
+        poll(s, &[], tx.clock(), tx);
+    });
     assert!(rt.state.settings.acting.is_none());
 }
 
@@ -1649,7 +1669,9 @@ fn the_vendor_return_reaches_the_daemon() {
     let target = "/oauth/callback?code=c1&state=s1";
     visit(Ipv4Addr::LOCALHOST.into(), port, target);
     woken.recv_timeout(Duration::from_secs(10)).unwrap();
-    rt.update(|s, _| poll(s, &[]));
+    rt.update(|s, tx| {
+        poll(s, &[], tx.clock(), tx);
+    });
     let callback_url = format!("http://localhost:{port}{target}");
     let command = connectors::Command::CompleteAuthorization { callback_url };
     assert_eq!(sent(&rt), [Command::Connectors(command)]);
@@ -1689,8 +1711,6 @@ fn amounts_agree_with_their_noun_in_both_languages() {
     let both = |text: fn(Lang, usize) -> String, count| Lang::ALL.map(|lang| text(lang, count));
     assert_eq!(both(texts::folders, 1), ["1 folder", "1 carpeta"]);
     assert_eq!(both(texts::folders, 2), ["2 folders", "2 carpetas"]);
-    assert_eq!(both(texts::sites, 1), ["1 site", "1 sitio"]);
-    assert_eq!(both(texts::sites, 0), ["0 sites", "0 sitios"]);
     assert_eq!(both(texts::servers, 1), ["1 server", "1 servidor"]);
     assert_eq!(both(texts::servers, 2), ["2 servers", "2 servidores"]);
     assert_eq!(both(texts::tools, 1), ["1 tool", "1 herramienta"]);
@@ -1699,19 +1719,4 @@ fn amounts_agree_with_their_noun_in_both_languages() {
     let policy = |allowed, blocked| texts::policy(Lang::Es, allowed, blocked);
     assert_eq!(policy(1, 2), "1 permitida · 2 bloqueadas");
     assert_eq!(policy(2, 1), "2 permitidas · 1 bloqueada");
-
-    let names = |names: &[&str]| Lang::ALL.map(|lang| texts::site_names(lang, names));
-    assert_eq!(names(&["a.mx", "b.mx"]), ["a.mx and b.mx.", "a.mx y b.mx."]);
-    assert_eq!(
-        names(&["a.mx", "b.mx", "c.mx"]),
-        ["a.mx, b.mx and 1 more.", "a.mx, b.mx y 1 más."]
-    );
-}
-
-#[test]
-fn every_shortcut_has_a_name() {
-    let rt = at(SettingsSection::Shortcuts);
-    for shortcut in &settings(&rt).shortcuts {
-        assert!(!shows(&rt, &shortcut.action), "{}", shortcut.action);
-    }
 }

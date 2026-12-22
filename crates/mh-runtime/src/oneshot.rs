@@ -54,6 +54,7 @@ impl OneShots {
             launch: launch.await?,
             system: "",
             model,
+            effort: "",
             servers: Vec::new(),
             resume: None,
             limit: host.options.open_timeout,

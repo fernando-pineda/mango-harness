@@ -26,7 +26,7 @@ struct ConnectorsPage: View {
         let connectors = client.workspace.connectors
         SettingsScaffold(
             title: Text("Connectors"),
-            subtitle: "MCPJungle · one global endpoint shared by every agent"
+            subtitle: "Mango · one global endpoint shared by every agent"
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 Endpoint(url: connectors.gatewayUrl).padding(.top, 14)
@@ -94,7 +94,7 @@ private struct Endpoint: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Copy the MCPJungle endpoint")
+        .accessibilityLabel("Copy the Mango endpoint")
     }
 }
 
@@ -265,7 +265,7 @@ struct ConnectorPage: View {
                 InfoRow(
                     title: Text("Exposed to every agent"),
                     note: Text(
-                        "MCPJungle exposes the allowed tools to every agent in the workspace."),
+                        "Mango exposes the allowed tools to every agent in the workspace."),
                     isLast: true
                 ) {
                     toggle("Exposed to every agent", isOn: server.exposed) {

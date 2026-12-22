@@ -23,8 +23,6 @@ pub const RULES: Text = Text::new("Rules and skill", "Reglas y skill");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
 pub const CONNECTORS: Text = Text::new("Connectors", "Conectores");
 pub const BREADCRUMB: Text = Text::new("Breadcrumb", "Ruta de navegación");
-pub const BROWSER: Text = Text::new("Browser session", "Sesión browser");
-pub const SHORTCUTS: Text = Text::new("Shortcuts", "Atajos");
 
 pub const GENERAL_ABOUT: Text = Text::new(
     "Appearance, updates and sync for Mango Harness.",
@@ -93,6 +91,10 @@ pub const AVATAR: Text = Text::new("Chief avatar picker", "Selector de avatar de
 pub const AVATAR_SHAPE: Text = Text::new("Avatar shape", "Silueta del avatar");
 pub const AVATAR_COLOR: Text = Text::new("Avatar color", "Color del avatar");
 pub const DEFAULT_PROVIDER: Text = Text::new("Default provider", "Proveedor por defecto");
+pub const DEFAULT_EFFORT: Text = Text::new("Default effort", "Esfuerzo por defecto");
+pub const DEFAULT_MODEL: Text = Text::new("Model", "Modelo");
+pub const CUSTOM_COLOR: Text = Text::new("Custom color", "Color personalizado");
+pub const HEX_COLOR: Text = Text::new("Hex color", "Color hex");
 pub const INSTRUCTIONS: Text = Text::new("Global instructions", "Instrucciones globales");
 pub const INSTRUCTIONS_ABOUT: Text = Text::new(
     "Plain text · applies to every conversation and agent.",
@@ -251,89 +253,25 @@ pub fn skill_note(lang: Lang, state: &str) -> String {
 }
 
 pub const PROVIDERS_ABOUT: Text = Text::new(
-    "Usage in the current window and model of each provider.",
-    "Consumo en la ventana actual y modelo de cada proveedor.",
+    "The AI programs installed on the daemon machine that run the Chief and deployed agents.",
+    "Los programas de IA instalados en la máquina del daemon con los que corren el Chief y los agentes.",
 );
-pub const MODELS_ABOUT: Text = Text::new(
-    "The Chief and the agents use this model. An agent that is already working keeps the one it started with.",
-    "El Chief y los agentes usan este modelo. Un agente que ya trabaja sigue con el modelo con el que empezó.",
+pub const PROVIDERS_HOW: Text = Text::new(
+    "Mango Harness detects installed providers and reads their quota automatically. Choose which provider, model and effort to use from the main chat or in Main agent.",
+    "Mango Harness detecta los proveedores instalados y lee su consumo automáticamente. El proveedor, modelo y esfuerzo se eligen desde el chat principal o en Agente principal.",
 );
+pub const AVAILABLE: Text = Text::new("Ready", "Disponible");
+pub const UNAVAILABLE: Text = Text::new("Not installed", "No instalado");
 pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
 pub const NO_USAGE: Text = Text::new("No usage data", "Sin datos de consumo");
 pub const NO_DATA: Text = Text::new("No data", "Sin datos");
 
-pub const BROWSER_ABOUT: Text = Text::new(
-    "One session for every agent.",
-    "Una sola sesión para todos los agentes.",
-);
-pub const SHARED_SESSION: Text = Text::new("Shared session", "Sesión compartida");
-pub const SHARED_SESSION_ABOUT: Text = Text::new(
-    "Cookies and logins are kept across agents.",
-    "Cookies y sesiones persistentes entre agentes.",
-);
-pub const SITES: Text = Text::new("Sites with a session", "Sitios con sesión");
-pub const CONTROL: Text = Text::new("Control", "Control");
-pub const CONTROL_ABOUT: Text = Text::new(
-    "Take control from any browser window.",
-    "Toma el control desde cualquier ventana de browser.",
-);
-pub const TAKE_CONTROL: Text = Text::new("Take control", "Take control");
-
-pub fn sites(lang: Lang, count: usize) -> String {
-    match (lang, count) {
-        (En, 1) => "1 site".into(),
-        (En, _) => format!("{count} sites"),
-        (Es, 1) => "1 sitio".into(),
-        (Es, _) => format!("{count} sitios"),
-    }
-}
-
-pub fn site_names(lang: Lang, names: &[&str]) -> String {
-    match (lang, names) {
-        (En, []) => "No agent has a site open.".into(),
-        (Es, []) => "Ningún agente tiene un sitio abierto.".into(),
-        (_, [one]) => format!("{one}."),
-        (En, [one, two]) => format!("{one} and {two}."),
-        (Es, [one, two]) => format!("{one} y {two}."),
-        (En, [one, two, rest @ ..]) => format!("{one}, {two} and {} more.", rest.len()),
-        (Es, [one, two, rest @ ..]) => format!("{one}, {two} y {} más.", rest.len()),
-    }
-}
-
-pub const SHORTCUTS_ABOUT: Text = Text::new(
-    "The gestures you use most in Mango Harness.",
-    "Los gestos que más usas en Mango Harness.",
-);
-
-pub fn shortcut(id: &str) -> Option<Text> {
-    Some(match id {
-        "project_picker" => Text::new(
-            "Open the project picker in the composer",
-            "Abrir el selector de proyecto en el composer",
-        ),
-        "send" => Text::new(
-            "Send the message or insert the active project",
-            "Enviar mensaje o insertar el proyecto activo",
-        ),
-        "close" => Text::new(
-            "Close menus, drawers, the browser or Settings",
-            "Cerrar menús, drawers, browser o Settings",
-        ),
-        "record_audio" => Text::new(
-            "Record and send a voice message",
-            "Grabar y enviar un mensaje de audio",
-        ),
-        _ => return None,
-    })
-}
-
 pub const CONNECTORS_ABOUT: Text = Text::new(
-    "MCPJungle · one global endpoint shared by every agent",
-    "MCPJungle · un solo endpoint global compartido por todos los agentes",
+    "Mango · one global endpoint shared by every agent",
+    "Mango · un solo endpoint global compartido por todos los agentes",
 );
 pub const COPY_ENDPOINT: Text = Text::new("Copy endpoint", "Copiar endpoint");
-pub const COPY_GATEWAY: Text =
-    Text::new("Copy the MCPJungle endpoint", "Copiar endpoint MCPJungle");
+pub const COPY_GATEWAY: Text = Text::new("Copy the Mango endpoint", "Copiar endpoint de Mango");
 pub const ENDPOINT_COPIED: Text = Text::new("Endpoint copied", "Endpoint copiado");
 pub const SEARCH: Text = Text::new(
     "Search servers or tools...",
@@ -371,8 +309,8 @@ pub const TOOLS: Text = Text::new("Tools", "Herramientas");
 pub const GLOBAL: Text = Text::new("Global", "Global");
 pub const EXPOSED: Text = Text::new("Exposed to every agent", "Expuesto a todos los agentes");
 pub const EXPOSED_ABOUT: Text = Text::new(
-    "MCPJungle exposes the allowed tools of this server to every agent in the workspace.",
-    "MCPJungle expone las herramientas permitidas de este servidor a todos los agentes del workspace.",
+    "Mango exposes the allowed tools of this server to every agent in the workspace.",
+    "Mango expone las herramientas permitidas de este servidor a todos los agentes del workspace.",
 );
 pub const BLOCKED: Text = Text::new("Blocked at the gateway", "Bloqueada en gateway");
 pub const NEEDS: Text = Text::new(

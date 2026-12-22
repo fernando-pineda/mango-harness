@@ -1,5 +1,5 @@
 use mh_i18n::{Lang, Text};
-use mh_protocol::agents::{Agent, AgentAvatar};
+use mh_protocol::agents::Agent;
 use mh_protocol::chat::{Audio, Command, Message, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{
@@ -600,10 +600,7 @@ fn welcome(s: &AppState, t: &Tokens) -> El {
             .build(t)
             .on_press(picker::add_project),
     };
-    let art = AgentAvatar {
-        shape: "beto".into(),
-        color: String::new(),
-    };
+    let chief = &s.client.state().settings.chief;
     col()
         .key("chat-welcome")
         .grow(1.0)
@@ -613,7 +610,7 @@ fn welcome(s: &AppState, t: &Tokens) -> El {
         .justify_center()
         .px(36.0)
         .pb(34.0)
-        .child(el().mb(20.0).child(avatar::agent(&art, 58.0)))
+        .child(el().mb(20.0).child(avatar::chief(&chief.avatar, 64.0)))
         .child(
             text(texts::WELCOME.get(t.lang))
                 .font(sans(26.0, 600.0, 31.2, -0.025))

@@ -204,6 +204,7 @@ fn state(dir: &Path, caps: &str) -> WorkspaceState {
                 enabled: matches!(id, "anthropic" | "google"),
                 command: format!("'{}' acp '{}' {caps}", program.display(), home.display()),
                 default_model: String::new(),
+                default_effort: String::new(),
             }
         })
         .to_vec();

@@ -1,99 +1,51 @@
 use mh_protocol::agents::AgentAvatar;
-use mh_protocol::settings::Avatar;
 use rune::Color;
-use rune::text::{TextSystem, icon_coverage};
+use rune::text::TextSystem;
 
-use super::{AGENTS, COLORS, EXPRESSIONS, SHAPES, agent_of, color_of, expression_of, shape_of};
+use super::{
+    AGENTS, DEFAULT_HEX, Eyes, FoldShape, SWATCHES, agent_of, hex_to_hsb, hsb_to_hex,
+    is_preset_hex, resolve_hex,
+};
 
-fn avatar(expression: &str, shape: &str, color: &str) -> Avatar {
-    Avatar {
-        expression: expression.into(),
-        shape: shape.into(),
-        color: color.into(),
-    }
+#[test]
+fn board_ui_shapes_expressions_and_swatches_are_complete() {
+    assert_eq!(FoldShape::ALL.len(), 9);
+    assert_eq!(Eyes::ALL.len(), 16);
+    assert_eq!(SWATCHES.len(), 9);
+    assert_eq!(FoldShape::from_id("bean"), FoldShape::Slender);
+    assert_eq!(FoldShape::from_id("squircle"), FoldShape::Pocket);
+    assert_eq!(FoldShape::from_id("diamante"), FoldShape::Diamond);
+    assert_eq!(FoldShape::from_id("escudo"), FoldShape::Shield);
+    assert_eq!(Eyes::from_id("feliz"), Eyes::Happy);
+    assert_eq!(Eyes::from_id("guino"), Eyes::Wink);
+    assert_eq!(Eyes::from_id("unknown"), Eyes::Neutral);
 }
 
 #[test]
-fn picker_order_matches_the_owner_spec() {
-    let expressions: Vec<_> = EXPRESSIONS.iter().map(|e| e.id).collect();
-    assert_eq!(
-        expressions,
-        [
-            "neutral",
-            "feliz",
-            "enojado",
-            "esceptico",
-            "sorprendido",
-            "curioso",
-            "dudoso",
-            "sospecha",
-            "preocupado",
-            "triste",
-            "guino",
-            "serio",
-            "calma",
-            "inclinado",
-            "confundido"
-        ]
-    );
-    let shapes: Vec<_> = SHAPES.iter().map(|s| s.id).collect();
-    assert_eq!(shapes, ["diamante", "escudo", "bean", "squircle", "pebble"]);
-    let colors: Vec<_> = COLORS.iter().map(|c| c.id).collect();
-    assert_eq!(
-        colors,
-        [
-            "azul", "menta", "lavanda", "rosa", "coral", "durazno", "celeste", "lima", "salvia",
-            "custom"
-        ]
-    );
+fn hex_and_legacy_color_resolution_work() {
+    assert_eq!(resolve_hex(""), DEFAULT_HEX);
+    assert_eq!(resolve_hex("durazno"), DEFAULT_HEX);
+    assert!(is_preset_hex("durazno"));
+    assert_eq!(resolve_hex("#3a7bd5"), "#3a7bd5");
+    assert!(!is_preset_hex("#3a7bd5"));
+    let (h, s, v) = hex_to_hsb("#3a7bd5");
+    assert_eq!(hsb_to_hex(h, s, v), "#3a7bd5");
 }
 
 #[test]
-fn unknown_parts_fall_back_to_the_default_character() {
-    let unset = Avatar::default();
-    assert_eq!(shape_of(&unset).id, "bean");
-    assert_eq!(color_of(&unset).id, "durazno");
-    assert_eq!(expression_of(&unset).id, "neutral");
-
-    let chosen = avatar("guino", "pebble", "custom");
-    assert_eq!(shape_of(&chosen).id, "pebble");
-    assert!(color_of(&chosen).rainbow);
-    assert_eq!(expression_of(&chosen).id, "guino");
-}
-
-#[test]
-fn tinted_layers_are_monochrome_and_draw() {
+fn painted_agent_art_keeps_its_own_colors() {
     let mut text = TextSystem::default();
-    let layers = SHAPES
-        .iter()
-        .flat_map(|s| [&s.side, &s.front])
-        .chain(EXPRESSIONS.iter().flat_map(|e| [&e.face, &e.chip]));
-    for icon in layers {
-        let own_colors = text.color_icon(icon, 96, Color::WHITE, false);
-        assert!(own_colors.is_none(), "{} ignores its tint", icon.name);
-        let inked = icon_coverage(icon, 96).contains(&255);
-        assert!(inked, "{} draws nothing", icon.name);
-    }
-}
-
-#[test]
-fn painted_art_keeps_its_own_colors() {
-    let mut text = TextSystem::default();
-    let art = SHAPES
-        .iter()
-        .map(|s| &s.rainbow)
-        .chain(AGENTS.iter().map(|a| &a.art));
-    for icon in art {
+    for agent in &AGENTS {
         let pixels = text
-            .color_icon(icon, 96, Color::BLACK, false)
-            .unwrap_or_else(|| panic!("{} has no colors", icon.name));
+            .color_icon(&agent.art, 96, Color::BLACK, false)
+            .unwrap_or_else(|| panic!("{} has no colors", agent.art.name));
         let painted = pixels
             .rgba()
             .as_chunks::<4>()
             .0
             .iter()
             .any(|p| p[3] == 255 && p[0].max(p[1]).max(p[2]) > 128);
-        assert!(painted, "{} draws nothing", icon.name);
+        assert!(painted, "{} draws nothing", agent.art.name);
     }
 }
 

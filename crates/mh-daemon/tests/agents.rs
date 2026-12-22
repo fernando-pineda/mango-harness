@@ -256,6 +256,7 @@ fn slow_listener(dir: &Path) -> Event {
         enabled: true,
         command: format!("/bin/sh '{}' '{}'", script.display(), dir.display()),
         default_model: String::new(),
+        default_effort: String::new(),
     }))
 }
 

@@ -22,7 +22,7 @@ const HARNESS_SCREENS: [(&str, &str); 21] = [
     ("usage-popover", "Uso de proveedores en el topbar"),
     (
         "settings-connector-tools",
-        "Settings · Herramientas de Slack en MCPJungle",
+        "Settings · Herramientas de Slack en Mango",
     ),
     ("settings-chief", "Settings · Agente principal (Chief)"),
     ("settings-projects", "Settings · Proyectos e instrucciones"),

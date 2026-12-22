@@ -496,10 +496,16 @@ impl Runtime {
     fn chief_need(&self) -> Result<Need, ProviderError> {
         let settings = self.host.settings();
         let provider = self.host.default_provider();
+        let effort = if settings.chief.effort.is_empty() {
+            self.host.default_effort(&provider)
+        } else {
+            settings.chief.effort.clone()
+        };
         let cwd =
             scratch(&self.host.ctx.data_dir, CHIEF).map_err(because(ProviderError::NotSaved))?;
         Ok(Need {
             model: self.host.default_model(&provider),
+            effort,
             provider,
             cwd,
             system: chief_system(&settings)?,

@@ -334,6 +334,7 @@ mod tests {
             folder: "shield".to_owned(),
             provider: "openai".to_owned(),
             model: None,
+            effort: None,
             task: "RLS migration policies\nmore".to_owned(),
             status: Status::Gate,
             started_at: 0,

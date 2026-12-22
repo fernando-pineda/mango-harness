@@ -34,6 +34,7 @@ public enum Settings {
         @Default public var name: String
         @Default public var avatar: Avatar
         @Default public var provider: String
+        @Default public var effort: String
         @Default public var instructions: String
         @Default public var selfLearning: SelfLearning
 
@@ -69,6 +70,7 @@ public enum Settings {
         @Default public var enabled: Bool
         @Default public var command: String
         @Default public var defaultModel: String
+        @Default public var defaultEffort: String
     }
 
     public struct BrowserSettings: Model, DefaultValue {

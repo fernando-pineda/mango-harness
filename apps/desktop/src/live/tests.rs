@@ -32,6 +32,7 @@ fn runtime(controller: Controller, full: bool) -> Runtime<AppState> {
     let mut workspace = WorkspaceState::default();
     workspace.browser.sessions = vec![session(controller)];
     let mut state = AppState::with(workspace);
+    state.nav.panel_open = true;
     state.nav.browser = full.then(|| "nico".into());
     let mut rt = Runtime::new(state, screen, SIZE, Env::new(true, 1.0));
     rt.frame(0.0);

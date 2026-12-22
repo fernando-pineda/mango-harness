@@ -89,6 +89,7 @@ pub struct PanelState {
     query: TextEdit,
     filter: filter::Filter,
     menu_open: bool,
+    effort_open: bool,
     acting: Option<options::Acting>,
     enlarged: Option<String>,
     expanded: HashSet<AgentId>,
@@ -203,31 +204,38 @@ pub mod scenes {
     use crate::app::{AppState, Drawer};
 
     pub fn filter_open(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.panel.menu_open = true;
     }
 
     pub fn filtered_active(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.panel.filter.status = StatusFilter::Active;
         s.panel.expanded = ["milo", "sora"].map(String::from).into();
     }
 
     pub fn agent_pr_drawer(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::Inspector("brisa".into()));
     }
 
     pub fn agent_visual_drawer(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::Inspector("tito".into()));
     }
 
     pub fn agent_task_drawer(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::Inspector("paco".into()));
     }
 
     pub fn agent_gate_drawer(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::Inspector("nori".into()));
     }
 
     pub fn agent_request_changes(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::RequestChanges("nori".into()));
         let gate = drawer::agent(s).and_then(Agent::gate_id);
         let note = TextEdit::new(
@@ -242,6 +250,7 @@ pub mod scenes {
     }
 
     pub fn agent_request_recording(s: &mut AppState) {
+        s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::RequestChanges("nori".into()));
         let draft = Draft {
             gate: drawer::agent(s).and_then(Agent::gate_id),

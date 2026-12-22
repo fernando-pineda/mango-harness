@@ -143,6 +143,7 @@ fn the_chief_stays_beside_its_text_in_a_wide_window() {
 #[test]
 fn the_reader_keeps_the_place_when_the_chief_changes_place() {
     let mut rt = demo(|s| {
+        s.nav.panel_open = true;
         s.edit_offline(|w| {
             let earlier = w.chat.messages.clone().into_iter().map(|m| Message {
                 id: format!("early-{}", m.id),
@@ -183,7 +184,8 @@ fn the_reader_keeps_the_place_when_the_chief_changes_place() {
 
 #[test]
 fn the_chief_is_whole_in_the_first_frame_of_the_smallest_window() {
-    let state = AppState::demo();
+    let mut state = AppState::demo();
+    state.nav.panel_open = true;
     let mut rt = crate::app_with(state).headless_runtime((980.0, 640.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let [x, y, _, height] = element(&rt, "chief-head").rect;
@@ -787,7 +789,7 @@ fn the_learning_popover_switches_tabs_and_closes() {
     rt.click("learning-close");
     assert!(!rt.state.shell.learning_open);
     rt.click("learning-indicator");
-    rt.click("agents-search");
+    rt.click("composer-input");
     assert!(!rt.state.shell.learning_open);
     rt.click("learning-indicator");
     rt.click("learning-indicator");
@@ -903,10 +905,27 @@ fn a_recording_stops_at_the_limit_and_waits_for_the_owner() {
 #[test]
 fn the_panel_toggle_and_settings_button_change_navigation() {
     let mut rt = demo(|_| {});
+    assert!(!rt.state.nav.panel_open);
+    rt.click("topbar-panel");
+    assert!(rt.state.nav.panel_open);
     rt.click("topbar-panel");
     assert!(!rt.state.nav.panel_open);
     rt.click("topbar-settings");
     assert!(rt.state.nav.settings.is_some());
+}
+
+#[test]
+fn the_composer_switches_provider_model_and_effort() {
+    let mut rt = demo(|_| {});
+    rt.click(composer::PROVIDER_TRIGGER);
+    rt.frame(FRAME);
+    assert!(shown(&rt, composer::PROVIDER_MENU));
+    rt.click("composer-provider-google");
+    rt.frame(FRAME);
+    assert_eq!(rt.state.client.state().settings.chief.provider, "google");
+    rt.click("composer-effort-low");
+    rt.frame(FRAME);
+    assert_eq!(rt.state.client.state().settings.chief.effort, "low");
 }
 #[test]
 fn a_route_chip_opens_its_agent() {
@@ -918,6 +937,7 @@ fn a_route_chip_opens_its_agent() {
                 folder: "aspire-api".into(),
                 provider: "anthropic".into(),
                 model: None,
+                effort: None,
                 task: String::new(),
                 status: Status::Done,
                 started_at: 0,

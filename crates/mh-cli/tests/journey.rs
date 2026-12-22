@@ -94,6 +94,7 @@ impl Office {
                 enabled: true,
                 command: format!("'{}' acp '{}' resume", provider.display(), fake.display()),
                 default_model: String::new(),
+                default_effort: String::new(),
             }),
             Event::ProjectUpserted(Project {
                 id: "shop".to_owned(),

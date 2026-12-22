@@ -46,6 +46,7 @@ pub fn settings() -> State {
                 color: "durazno".into(),
             },
             provider: "anthropic".into(),
+            effort: String::new(),
             instructions: CHIEF_INSTRUCTIONS.into(),
             self_learning: SelfLearning {
                 enabled: true,

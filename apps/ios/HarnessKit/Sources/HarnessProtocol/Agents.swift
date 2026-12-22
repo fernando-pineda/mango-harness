@@ -123,6 +123,7 @@ public enum Agents {
         @Default public var folder: String
         @Default public var provider: String
         public var model: String?
+        public var effort: String?
         @Default public var task: String
         public var status: Status
         @Default public var startedAt: Int

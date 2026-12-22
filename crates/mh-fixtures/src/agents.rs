@@ -130,6 +130,7 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         folder: folder.into(),
         provider: provider.into(),
         model: None,
+        effort: None,
         task: String::new(),
         status: Status::Running,
         started_at: seconds_ago(seconds),

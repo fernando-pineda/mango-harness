@@ -12,6 +12,7 @@ fn runtime(change: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
 
 fn sized(size: (f32, f32), change: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
     let mut state = AppState::demo();
+    state.nav.panel_open = true;
     change(&mut state);
     let mut rt = crate::app_with(state).headless_runtime(size, Env::new(true, 1.0));
     rt.frame(0.0);

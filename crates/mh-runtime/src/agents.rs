@@ -96,6 +96,7 @@ struct Papers {
     settled: Vec<String>,
     repo: PathBuf,
     model: String,
+    effort: String,
     worktree: Option<PathBuf>,
     base: String,
     upstream: Option<String>,
@@ -349,6 +350,15 @@ impl Runtime {
                 let task = Note::new(&sender, task);
                 self.dispatch(&project, task, provider, parent).await
             }
+            Command::SetEffort { agent, effort } => {
+                let handle = self.handle(&agent)?;
+                let effort = effort.trim().to_owned();
+                self.update(&handle.desk, |desk| {
+                    desk.papers.effort = effort.clone();
+                    desk.agent.effort = (!effort.is_empty()).then_some(effort);
+                });
+                Ok(())
+            }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
                 self.decide(&handle, &sender, gate.as_deref(), true, |subject| {
@@ -495,10 +505,12 @@ impl Runtime {
             None => None,
         };
         let model = self.host.default_model(&provider);
+        let effort = self.host.default_effort(&provider);
         let id = self.deploy(
             Papers {
                 repo: under_home(&project.path),
                 model: model.clone(),
+                effort: effort.clone(),
                 pending: vec![task.clone()],
                 ..Papers::default()
             },
@@ -508,6 +520,7 @@ impl Runtime {
                 folder: project.id.clone(),
                 provider,
                 model: (!model.is_empty()).then_some(model),
+                effort: (!effort.is_empty()).then_some(effort),
                 task: title(&task.text),
                 status: Status::Planning,
                 started_at: now_ms(),
@@ -1007,6 +1020,7 @@ impl Worker {
         Ok(Need {
             provider: agent.provider.clone(),
             model: desk.papers.model.clone(),
+            effort: desk.papers.effort.clone(),
             cwd,
             system,
         })
@@ -1107,6 +1121,9 @@ impl Worker {
         }
         if let Some(model) = self.conversation.model() {
             lock(&self.desk).agent.model = Some(model);
+        }
+        if let Some(effort) = self.conversation.effort() {
+            lock(&self.desk).agent.effort = Some(effort);
         }
         Ok(turn)
     }
@@ -1231,6 +1248,7 @@ mod tests {
             folder: "shield".to_owned(),
             provider: "openai".to_owned(),
             model: None,
+            effort: None,
             task: "RLS".to_owned(),
             status,
             started_at: 0,

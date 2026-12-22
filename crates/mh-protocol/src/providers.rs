@@ -15,6 +15,8 @@ pub struct Provider {
     pub label: String,
     pub available: bool,
     pub models: Vec<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
     pub usage: Option<Usage>,
 }
 

@@ -25,8 +25,6 @@ pub enum SettingsSection {
     Rules,
     Providers,
     Connectors,
-    BrowserSession,
-    Shortcuts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,25 +39,13 @@ pub enum JourneysView {
     Viewer(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Nav {
     pub panel_open: bool,
     pub settings: Option<SettingsSection>,
     pub drawer: Option<Drawer>,
     pub browser: Option<AgentId>,
     pub journeys: Option<JourneysView>,
-}
-
-impl Default for Nav {
-    fn default() -> Self {
-        Self {
-            panel_open: true,
-            settings: None,
-            drawer: None,
-            browser: None,
-            journeys: None,
-        }
-    }
 }
 
 type LoadConfig = fn() -> Result<Config, ConfigError>;
@@ -319,8 +305,8 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let revision = s.client.revision();
     let events = s.client.poll();
-    settings::poll(s, &events);
-    let mut changed = s.client.revision() != revision;
+    let mut changed = settings::poll(s, &events, clock, tx);
+    changed |= s.client.revision() != revision;
     changed |= follow_startup(s, clock, tx);
     changed |= follow_link(s, clock, tx);
     for failure in s.client.take_failures() {
@@ -684,7 +670,9 @@ mod tests {
 
     #[test]
     fn a_change_request_being_recorded_counts_as_use() {
-        let app = crate::app_with(AppState::demo());
+        let mut state = AppState::demo();
+        state.nav.panel_open = true;
+        let app = crate::app_with(state);
         let rt = app.headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
         let mut ui = panel::testing::Harness(rt);
         ui.0.frame(0.0);

@@ -1,9 +1,13 @@
 use std::iter;
 
-use mh_i18n::{Text, Units, ago};
-use mh_protocol::agents::{Agent, Gate, Inspector, PullRequest, Shot, Status, VisualEvidence};
+use mh_i18n::{Lang, Text, Units, ago};
+use mh_protocol::Command as Workspace;
+use mh_protocol::agents::{
+    Agent, Command as AgentCommand, Gate, Inspector, PullRequest, Shot, Status, VisualEvidence,
+};
 use rune::{
-    Color, Cx, El, ScrollSpec, Span, SpanBox, SpanStyle, Tx, col, el, icon, rich, row, text,
+    Align, Color, Cursor, Cx, El, HasPopup, ScrollSpec, Side, Span, SpanBox, SpanStyle, Tx, col,
+    el, icon, rich, row, text,
 };
 
 use super::{actions, diff, enlarged, images, list, options, request, texts, time, voice};
@@ -101,6 +105,7 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             row()
                 .gap(8.0)
                 .center_y()
+                .child(effort_trigger(t, s, agent))
                 .children(options::button(t, s, agent))
                 .child(
                     ui::close_button(
@@ -112,6 +117,101 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                     .on_press(actions::close_drawer),
                 ),
         )
+}
+
+fn effort_trigger(t: &Tokens, s: &AppState, agent: &Agent) -> El {
+    let b = t.board;
+    let current = agent
+        .effort
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .or_else(|| {
+            let chief = &s.client.state().settings.chief.effort;
+            (!chief.is_empty()).then_some(chief.as_str())
+        })
+        .unwrap_or("high");
+    let effort_title = match t.lang {
+        Lang::En => "Effort",
+        Lang::Es => "Esfuerzo",
+    };
+    let shown = ui::effort_label(t.lang, current);
+    let open = s.panel.effort_open;
+    let trigger_key = "drawer-effort";
+    let mut trigger = row()
+        .key(trigger_key)
+        .role("button")
+        .label(format!("{effort_title}: {shown}"))
+        .help(effort_title)
+        .has_popup(HasPopup::Menu)
+        .expanded(open)
+        .h(28.0)
+        .pl(8.0)
+        .pr(6.0)
+        .gap(4.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if open {
+            b.background_primary_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(b.background_primary_hover)
+        .border(1.0, b.border_button_default)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, b.border_focus_ring)
+        .child(
+            icon(ui::provider_logo(&agent.provider), 12.0)
+                .color(t.provider(&agent.provider))
+                .a11y_hidden(),
+        )
+        .child(
+            text(shown)
+                .font(ui::body_2_medium())
+                .color(b.text_secondary)
+                .a11y_hidden(),
+        )
+        .child(
+            icon(&icons::CHEVRON_DOWN_SMALL, 14.0)
+                .color(b.foreground_icon_secondary)
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut AppState| s.panel.effort_open = !s.panel.effort_open);
+    if open {
+        let reported = s
+            .client
+            .state()
+            .providers
+            .providers
+            .iter()
+            .find(|p| p.id == agent.provider)
+            .map(|p| p.efforts.as_slice())
+            .unwrap_or(&[]);
+        let levels = ui::effort_levels(reported);
+        let agent_id = agent.id.clone();
+        let panel = ui::popover(t, "drawer-effort-menu", effort_title)
+            .w(248.0)
+            .padding(10.0)
+            .child(ui::effort_bar(
+                t,
+                "drawer-effort-step",
+                &levels,
+                current,
+                move |s: &mut AppState, effort: String| {
+                    s.panel.effort_open = false;
+                    s.client.send(Workspace::Agents(AgentCommand::SetEffort {
+                        agent: agent_id.clone(),
+                        effort,
+                    }));
+                },
+            ));
+        let panel = ui::attach(panel, trigger_key, Side::Bottom, Align::End, ui::MENU_GAP);
+        let panel = ui::dismissable(panel, trigger_key, |s: &mut AppState, _| {
+            s.panel.effort_open = false;
+        });
+        trigger = trigger.portal(ui::POPOVERS, panel);
+    }
+    trigger
 }
 
 pub fn has_review(agent: &Agent) -> bool {

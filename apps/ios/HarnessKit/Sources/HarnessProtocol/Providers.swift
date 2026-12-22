@@ -10,6 +10,7 @@ public enum Providers {
         @Default public var label: String
         @Default public var available: Bool
         @Default public var models: [String]
+        @Default public var efforts: [String]
         public var usage: Usage?
     }
 

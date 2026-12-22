@@ -24,6 +24,7 @@ pub(crate) struct Setup<'a> {
     pub launch: Launch,
     pub system: &'a str,
     pub model: Wish<'a>,
+    pub effort: &'a str,
     pub servers: Vec<Server>,
     pub resume: Option<&'a str>,
     pub limit: Duration,
@@ -39,6 +40,8 @@ pub(crate) struct Session {
     pub system_delivered: bool,
     pub model: Option<String>,
     pub models: Vec<String>,
+    pub effort: Option<String>,
+    pub efforts: Vec<String>,
     pub audio: bool,
     pub quota: bool,
     pub context: Option<(u64, u64)>,
@@ -267,6 +270,7 @@ impl Session {
         if choice.only_foreign() {
             return Err(ProviderError::NoModels(setup.launch.label));
         }
+        let efforts = Efforts::of(&session);
         let mut opened = Self {
             connection,
             notices,
@@ -277,6 +281,8 @@ impl Session {
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
             model: choice.current.clone(),
             models: choice.names(),
+            effort: efforts.current.clone(),
+            efforts: efforts.offered.clone(),
             audio: capabilities["promptCapabilities"]["audio"] == true,
             quota: capabilities["quota"].is_object(),
             context: None,
@@ -284,12 +290,31 @@ impl Session {
             delete: capabilities["sessionCapabilities"]["delete"].is_object(),
         };
         opened.choose_model(&choice, setup.model).await?;
+        opened.choose_effort(&efforts, setup.effort).await?;
         while let Ok(notice) = opened.notices.try_recv() {
             if notice.method == OWN_MESSAGE {
                 opened.take(&notice, &mut |_| {});
             }
         }
         Ok(opened)
+    }
+
+    async fn choose_effort(
+        &mut self,
+        efforts: &Efforts,
+        wanted: &str,
+    ) -> Result<(), ProviderError> {
+        let Some(value) = efforts.pick(wanted) else {
+            return Ok(());
+        };
+        self.connection
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": self.id, "configId": efforts.config, "value": value }),
+            )
+            .await?;
+        self.effort = Some(value.to_owned());
+        Ok(())
     }
 
     async fn choose_model(
@@ -762,6 +787,51 @@ impl Models {
     }
 }
 
+const EFFORT_KEYS: &[&str] = &["thought_level", "thinking", "reasoning_effort", "effort"];
+
+struct Efforts {
+    config: String,
+    current: Option<String>,
+    offered: Vec<String>,
+}
+
+impl Efforts {
+    fn of(session: &Value) -> Self {
+        let options = session["configOptions"].as_array();
+        let matches = |value: Option<&str>| value.is_some_and(|v| EFFORT_KEYS.contains(&v));
+        let option = options.and_then(|list| {
+            list.iter()
+                .find(|opt| matches(opt["category"].as_str()))
+                .or_else(|| list.iter().find(|opt| matches(opt["id"].as_str())))
+        });
+        let mut offered = Vec::new();
+        if let Some(option) = option {
+            collect_values(&option["options"], &mut offered);
+        }
+        Self {
+            config: option
+                .and_then(|opt| opt["id"].as_str())
+                .unwrap_or("thought_level")
+                .to_owned(),
+            current: option
+                .and_then(|opt| opt["currentValue"].as_str())
+                .map(str::to_owned),
+            offered,
+        }
+    }
+
+    fn pick(&self, wanted: &str) -> Option<&str> {
+        let wanted = wanted.trim();
+        if wanted.is_empty() || self.current.as_deref() == Some(wanted) {
+            return None;
+        }
+        self.offered
+            .iter()
+            .find(|id| id.eq_ignore_ascii_case(wanted))
+            .map(String::as_str)
+    }
+}
+
 fn lightest(models: &[String]) -> Option<String> {
     LIGHT.iter().find_map(|word| {
         models
@@ -990,5 +1060,31 @@ mod tests {
             Some("session/load")
         );
         assert_eq!(resume_method(&json!({})), None);
+    }
+
+    #[test]
+    fn effort_is_read_and_picked_from_config_options() {
+        let session = json!({
+            "configOptions": [{
+                "id": "thought_level",
+                "category": "thought_level",
+                "currentValue": "medium",
+                "options": [
+                    { "value": "low" },
+                    { "value": "medium" },
+                    { "value": "high" },
+                    { "value": "max" },
+                ],
+            }],
+        });
+        let efforts = Efforts::of(&session);
+        assert_eq!(efforts.config, "thought_level");
+        assert_eq!(efforts.current.as_deref(), Some("medium"));
+        assert_eq!(efforts.offered, ["low", "medium", "high", "max"]);
+        assert_eq!(efforts.pick("high"), Some("high"));
+        assert_eq!(efforts.pick("HIGH"), Some("high"));
+        assert_eq!(efforts.pick("medium"), None);
+        assert_eq!(efforts.pick(""), None);
+        assert_eq!(efforts.pick("unknown"), None);
     }
 }

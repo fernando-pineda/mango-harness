@@ -109,7 +109,9 @@ impl Linked {
             outbox: Some(folder.into()),
             ..Config::new(endpoint, ClientKind::Desktop)
         };
-        let app = crate::app_with(AppState::demo());
+        let mut state = AppState::demo();
+        state.nav.panel_open = true;
+        let app = crate::app_with(state);
         let mut rt = app.headless_runtime(WINDOW, Env::new(true, 1.0));
         rt.frame(0.0);
         rt.state.ready = false;

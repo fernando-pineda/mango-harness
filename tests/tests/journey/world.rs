@@ -73,6 +73,7 @@ impl World {
                 self.path("fake").display()
             ),
             default_model: String::new(),
+            default_effort: String::new(),
         };
         let project = Project {
             id: "shield".into(),

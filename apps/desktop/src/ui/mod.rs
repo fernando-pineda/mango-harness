@@ -3,6 +3,7 @@ mod button;
 mod chip;
 mod composer;
 mod drawer;
+mod effort;
 mod field;
 pub mod gallery;
 pub mod icons;
@@ -45,6 +46,7 @@ pub use chip::{ChipColor, chip, chip_button};
 pub use composer::{composer_add, composer_card, composer_mic, composer_send, with_tokens};
 use drawer::drawer_shape;
 pub use drawer::{DRAWER_INSET, drawer, drawer_backdrop};
+pub use effort::{effort_bar, effort_label, effort_levels};
 pub use field::{
     FieldSize, area_box, field_label, input, search_field, secret_field, text_area, text_field,
 };
@@ -67,4 +69,4 @@ pub use text::*;
 use toast::toast_sample;
 pub use toast::{ToastStatus, Toasts};
 pub use tree::{Elbow, Guides, UNFOLD, tree_group, tree_guides, tree_row};
-pub use usage::{RingSize, usage_ring};
+pub use usage::{RingSize, provider_logo, usage_ring};

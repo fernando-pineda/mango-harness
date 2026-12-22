@@ -1,17 +1,13 @@
-use std::collections::BTreeSet;
-
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::providers::Provider;
-use mh_protocol::settings::{Command, General, ProviderConfig, Theme};
-use rune::{Cx, El, col, row};
+use mh_protocol::settings::{Command, General, Theme};
+use rune::{Cx, El, col, el, icon, row};
 
-use super::parts::{head, help, item, list, named_by_id, page, select, value};
+use super::parts::{head, help, item, line, list, page, value};
 use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{DotTone, kbd, segment, segmented_control, status_dot};
-
-const MODEL_W: f32 = 210.0;
+use crate::ui::{DotTone, body_regular, provider_logo, segment, segmented_control, status_dot};
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
@@ -110,30 +106,97 @@ fn choices<T: Copy + PartialEq + 'static>(
     segmented_control(t, group, label, selected, segments.into())
 }
 
+fn provider_program(id: &str) -> &'static str {
+    match id {
+        "anthropic" => "Claude Code",
+        "google" => "Antigravity CLI",
+        "openai" => "Codex CLI",
+        "fireworks" => "OpenCode CLI",
+        _ => "CLI",
+    }
+}
+
+fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
+    let status = if provider.available {
+        texts::AVAILABLE.get(t.lang)
+    } else {
+        texts::UNAVAILABLE.get(t.lang)
+    };
+    let program = provider_program(&provider.id);
+    let mut parts = vec![format!("{program} · {status}")];
+    if !provider.models.is_empty() {
+        let preview: Vec<&str> = provider.models.iter().take(3).map(String::as_str).collect();
+        let more = provider.models.len().saturating_sub(preview.len());
+        let list = if more > 0 {
+            format!("{} +{more}", preview.join(", "))
+        } else {
+            preview.join(", ")
+        };
+        parts.push(list);
+    }
+    let (usage_note, right_text) = match &provider.usage {
+        Some(usage) => {
+            let mut detail = window(t.lang, &usage.window);
+            if let Some(reset) = usage.resets_at.and_then(|at| reset_note(t.lang, at, now)) {
+                detail = format!("{detail} · {reset}");
+            }
+            (Some(detail), used(t.lang, usage.used_pct))
+        }
+        None => (None, status.to_owned()),
+    };
+    if let Some(note) = usage_note {
+        parts.push(note);
+    }
+    let badge = row()
+        .center_y()
+        .gap(6.0)
+        .child(status_dot(
+            t,
+            if provider.available {
+                DotTone::Green
+            } else {
+                DotTone::Gray
+            },
+        ))
+        .child(value(t, right_text));
+    let title = if provider.label.is_empty() {
+        provider.id.as_str()
+    } else {
+        provider.label.as_str()
+    };
+    row()
+        .min_h(58.0)
+        .py(10.0)
+        .center_y()
+        .gap(14.0)
+        .child(
+            el().size(32.0, 32.0)
+                .radius(8.0)
+                .fill(t.search_bg)
+                .center()
+                .a11y_hidden()
+                .child(icon(provider_logo(&provider.id), 16.0).color(t.provider(&provider.id))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(line(title, body_regular(), t.board.text_primary))
+                .child(help(parts.join(" · "), t)),
+        )
+        .child(badge)
+}
+
 pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let now = s.now_ms(cx);
-    let rows = s.client.state().providers.providers.iter().map(|provider| {
-        let (detail, used) = match &provider.usage {
-            Some(usage) => {
-                let mut detail = window(t.lang, &usage.window);
-                let reset = usage.resets_at.and_then(|at| reset_note(t.lang, at, now));
-                if let Some(reset) = reset {
-                    detail = format!("{detail} · {reset}");
-                }
-                (detail, used(t.lang, usage.used_pct))
-            }
-            None => (
-                texts::NO_USAGE.get(t.lang).into(),
-                texts::NO_DATA.get(t.lang).into(),
-            ),
-        };
-        let used = value(t, used);
-        let control = match model(s, cx, t, provider) {
-            Some(model) => row().center_y().gap(16.0).child(used).child(model),
-            None => used,
-        };
-        item(t, &provider.id, Some(detail), control)
-    });
+    let rows = s
+        .client
+        .state()
+        .providers
+        .providers
+        .iter()
+        .map(|provider| provider_row(t, provider, now));
     page(
         "settings-providers",
         head(
@@ -145,117 +208,6 @@ pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         col()
             .gap(12.0)
             .child(list(t, rows))
-            .child(help(texts::MODELS_ABOUT.get(t.lang), t)),
-    )
-}
-
-fn model(s: &AppState, cx: &Cx<AppState>, t: &Tokens, provider: &Provider) -> Option<El> {
-    if provider.models.is_empty() {
-        return None;
-    }
-    let mut configs = s.client.state().settings.providers.iter();
-    let config = configs.find(|config| config.id == provider.id)?;
-    let chosen = &config.default_model;
-    let mut models = provider.models.clone();
-    if !chosen.is_empty() && !models.contains(chosen) {
-        models.push(chosen.clone());
-    }
-    let own = (String::new(), texts::OWN_MODEL.get(t.lang).into());
-    let config = config.clone();
-    let select = select(
-        s,
-        cx,
-        &format!("model-{}", provider.id),
-        &texts::model_of(t.lang, &provider.id),
-        chosen,
-        std::iter::once(own).chain(named_by_id(models)),
-        move |s, model| {
-            let default_model = model.into();
-            let config = config.clone();
-            drafts::send(
-                s,
-                Command::SetProvider(ProviderConfig {
-                    default_model,
-                    ..config
-                }),
-            );
-        },
-    );
-    Some(select.build(t).w(MODEL_W))
-}
-
-pub fn browser(s: &AppState, t: &Tokens) -> El {
-    let shared = s.client.state().settings.browser.shared_profile;
-    let sites: BTreeSet<&str> = s
-        .client
-        .state()
-        .browser
-        .sessions
-        .iter()
-        .filter_map(|session| host(&session.url))
-        .collect();
-    let sites = Vec::from_iter(sites);
-    page(
-        "settings-browser",
-        head(
-            t,
-            texts::BROWSER.get(t.lang),
-            texts::BROWSER_ABOUT.get(t.lang),
-            None,
-        ),
-        list(
-            t,
-            [
-                item(
-                    t,
-                    texts::SHARED_SESSION.get(t.lang),
-                    Some(texts::SHARED_SESSION_ABOUT.get(t.lang).into()),
-                    value(
-                        t,
-                        if shared {
-                            texts::ON.get(t.lang)
-                        } else {
-                            texts::OFF.get(t.lang)
-                        },
-                    ),
-                ),
-                item(
-                    t,
-                    texts::SITES.get(t.lang),
-                    Some(texts::site_names(t.lang, &sites)),
-                    value(t, texts::sites(t.lang, sites.len())),
-                ),
-                item(
-                    t,
-                    texts::CONTROL.get(t.lang),
-                    Some(texts::CONTROL_ABOUT.get(t.lang).into()),
-                    value(t, texts::TAKE_CONTROL.get(t.lang)),
-                ),
-            ],
-        ),
-    )
-}
-
-fn host(url: &str) -> Option<&str> {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty())
-}
-
-pub fn shortcuts(s: &AppState, t: &Tokens) -> El {
-    let settings = &s.client.state().settings;
-    let rows = settings.shortcuts.iter().map(|shortcut| {
-        let keys = kbd(t, &shortcut.keys);
-        let action = texts::shortcut(&shortcut.action).map(|x| x.get(t.lang));
-        item(t, action.unwrap_or(&shortcut.action), None, keys)
-    });
-    page(
-        "settings-shortcuts",
-        head(
-            t,
-            texts::SHORTCUTS.get(t.lang),
-            texts::SHORTCUTS_ABOUT.get(t.lang),
-            None,
-        ),
-        list(t, rows),
+            .child(help(texts::PROVIDERS_HOW.get(t.lang), t)),
     )
 }

@@ -58,7 +58,10 @@ pub const PLACEHOLDER: Text = Text::new(
 );
 pub const MESSAGE: Text = Text::new("Message to Mango Harness", "Mensaje para Mango Harness");
 pub const INSERT_PROJECT: Text = Text::new("Insert # for a project", "Insertar # de proyecto");
-pub const AUTO_ROUTE: Text = Text::new("auto-route", "auto-ruta");
+pub const PROVIDER_AND_EFFORT: Text = Text::new("Provider and effort", "Proveedor y esfuerzo");
+pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
+pub const MODEL: Text = Text::new("Model", "Modelo");
+pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
 pub const SEND_MESSAGE: Text = Text::new("Send message", "Enviar mensaje");
 pub const SEND_AUDIO: Text = Text::new("Send voice message", "Enviar audio");
 pub const REPLYING_TO_CHIEF: Text =

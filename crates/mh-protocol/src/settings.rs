@@ -42,6 +42,7 @@ pub struct Chief {
     pub name: String,
     pub avatar: Avatar,
     pub provider: String,
+    pub effort: String,
     pub instructions: String,
     pub self_learning: SelfLearning,
 }
@@ -72,6 +73,7 @@ pub struct ProviderConfig {
     pub enabled: bool,
     pub command: String,
     pub default_model: String,
+    pub default_effort: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

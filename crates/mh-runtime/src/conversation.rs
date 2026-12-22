@@ -20,6 +20,7 @@ const MAX_FAILURES: usize = 40;
 pub(crate) struct Need {
     pub provider: String,
     pub model: String,
+    pub effort: String,
     pub cwd: PathBuf,
     pub system: String,
 }
@@ -388,6 +389,7 @@ impl Conversation {
                 .await?,
             system: &need.system,
             model: Wish::Model(&need.model),
+            effort: &need.effort,
             servers: self.host.servers(&pass).await,
             resume: resume.as_deref(),
             limit: self.host.options.open_timeout,
@@ -418,6 +420,12 @@ impl Conversation {
         self.live
             .as_ref()
             .and_then(|live| live.session.model.clone())
+    }
+
+    pub(crate) fn effort(&self) -> Option<String> {
+        self.live
+            .as_ref()
+            .and_then(|live| live.session.effort.clone())
     }
 
     fn compact_if_full(

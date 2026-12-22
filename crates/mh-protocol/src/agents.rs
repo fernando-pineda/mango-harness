@@ -146,6 +146,8 @@ pub struct Agent {
     pub folder: ProjectId,
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub task: String,
     pub status: Status,
     pub started_at: UnixMs,
@@ -242,6 +244,10 @@ pub enum Command {
         provider: Option<String>,
         parent: Option<AgentId>,
     },
+    SetEffort {
+        agent: AgentId,
+        effort: String,
+    },
     ApproveGate {
         agent: AgentId,
         #[serde(default)]
@@ -304,6 +310,7 @@ mod tests {
             folder: "shield".to_owned(),
             provider: "openai".to_owned(),
             model: None,
+            effort: None,
             task: "RLS".to_owned(),
             status: Status::Planning,
             started_at: 1,

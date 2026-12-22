@@ -183,6 +183,7 @@ pub fn demo() -> State {
                 color: "durazno".into(),
             },
             provider: "anthropic".into(),
+            effort: "high".into(),
             instructions: CHIEF_INSTRUCTIONS.into(),
             self_learning: SelfLearning {
                 enabled: true,
@@ -211,6 +212,7 @@ pub fn demo() -> State {
                 enabled: true,
                 command: String::new(),
                 default_model: model.into(),
+                default_effort: String::new(),
             })
             .into(),
         browser: BrowserSettings {

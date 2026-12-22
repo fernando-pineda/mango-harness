@@ -325,7 +325,9 @@ fn a_note_never_answers_a_gate_that_opened_later() {
 }
 
 fn kept_in(folder: &Path) -> Harness {
-    let mut rt = crate::app_with(AppState::demo()).headless_runtime(WINDOW, Env::new(true, 1.0));
+    let mut state = AppState::demo();
+    state.nav.panel_open = true;
+    let mut rt = crate::app_with(state).headless_runtime(WINDOW, Env::new(true, 1.0));
     rt.frame(0.0);
     rt.update(|s, tx| shell::open(s, folder, tx));
     rt.frame(1.0);

@@ -96,6 +96,7 @@ fn refusal_to_deployed(sender: &AgentId, command: &agents::Command) -> Option<&'
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
         | Command::RequestChangesAudio { .. }
+        | Command::SetEffort { .. }
         | Command::Stop { .. }
         | Command::Dismiss { .. } => return Some(DECISION),
         Command::Report { agent, .. } | Command::AttachPr { agent } => agent,

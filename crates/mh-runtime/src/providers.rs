@@ -37,6 +37,7 @@ impl Providers {
 
 struct Reading {
     models: Vec<String>,
+    efforts: Vec<String>,
     usage: Option<Usage>,
 }
 
@@ -127,8 +128,13 @@ impl Runtime {
             None
         });
         let models = session.models.clone();
+        let efforts = session.efforts.clone();
         probe.close().await;
-        Ok(Reading { models, usage })
+        Ok(Reading {
+            models,
+            efforts,
+            usage,
+        })
     }
 
     async fn check_provider(&self, id: &str) {
@@ -139,6 +145,10 @@ impl Runtime {
             label: kind(id).map_or(id, |kind| kind.label).to_owned(),
             available: command.is_ok(),
             models: shown.as_ref().map(|p| p.models.clone()).unwrap_or_default(),
+            efforts: shown
+                .as_ref()
+                .map(|p| p.efforts.clone())
+                .unwrap_or_default(),
             usage: shown.and_then(|p| p.usage),
         };
         self.show_provider(provider.clone());
@@ -148,6 +158,7 @@ impl Runtime {
         match self.read_provider(id, &command).await {
             Ok(reading) => {
                 provider.models = reading.models;
+                provider.efforts = reading.efforts;
                 provider.usage = reading.usage;
             }
             Err(error) => {

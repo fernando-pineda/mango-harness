@@ -148,6 +148,7 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         folder: s("shield"),
         provider: s("openai"),
         model: inspector.is_some().then(|| s("gpt-5-mini")),
+        effort: None,
         task: s("RLS migration policies"),
         status,
         started_at: 1_798_360_800_000,
@@ -261,6 +262,7 @@ fn provider_events() -> Vec<Event> {
             label: s(id),
             available: usage.is_some(),
             models: vec![s("claude-haiku-4.5")],
+            efforts: vec![],
             usage,
         }))
     };
@@ -423,6 +425,7 @@ fn chief() -> settings::Chief {
             color: s("durazno"),
         },
         provider: s("anthropic"),
+        effort: String::new(),
         instructions: s("Eres el Chief de Mango Harness."),
         self_learning: settings::SelfLearning {
             enabled: true,
@@ -457,6 +460,7 @@ fn provider_config(default_model: &str) -> settings::ProviderConfig {
         enabled: true,
         command: s("claude"),
         default_model: s(default_model),
+        default_effort: String::new(),
     }
 }
 

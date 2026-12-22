@@ -231,6 +231,21 @@ impl Host {
             .unwrap_or_default()
     }
 
+    pub(crate) fn default_effort(&self, provider: &str) -> String {
+        let settings = self.settings();
+        let own = settings
+            .providers
+            .into_iter()
+            .find(|config| config.id == provider)
+            .map(|config| config.default_effort)
+            .unwrap_or_default();
+        if !own.is_empty() {
+            own
+        } else {
+            settings.chief.effort
+        }
+    }
+
     pub(crate) async fn env(&self) -> &[(String, String)] {
         self.env
             .get_or_init(|| async {
@@ -475,6 +490,7 @@ mod tests {
             enabled,
             command: command.to_owned(),
             default_model: String::new(),
+            default_effort: String::new(),
         }
     }
 
