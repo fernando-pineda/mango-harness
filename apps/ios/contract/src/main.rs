@@ -175,6 +175,9 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
             color: s("teal"),
         },
         inspector,
+        profile_id: None,
+        activity: None,
+        messages: Vec::new(),
     })))
 }
 
@@ -614,6 +617,9 @@ fn commands() -> Vec<Command> {
                 project: s("shield"),
                 task: s("RLS"),
                 provider: Some(s("openai")),
+                model: None,
+                effort: None,
+                agent_profile: None,
                 parent: None,
             },
             agents::Command::ApproveGate {

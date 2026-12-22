@@ -12,8 +12,8 @@ use crate::app::AppState;
 use crate::panel;
 use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, caption_1_medium, icons, kbd, mono, sans, segment,
-    segmented_control, shadowed,
+    Button, ButtonKind, ButtonSize, ContextEntry, caption_1_medium, context_menu, icons, kbd, mono,
+    sans, segment, segmented_control, shadowed,
 };
 
 pub const BACK_KEY: &str = "journey-back";
@@ -564,6 +564,9 @@ fn board(
         Cursor::Grab
     };
 
+    let jid_board = journey.id.clone();
+    let lang_board = t.lang;
+    let is_dark_board = stage.dark;
     el().key("journey-board")
         .w(size.0)
         .h_full()
@@ -571,6 +574,52 @@ fn board(
         .fill(stage.fill)
         .cursor(cursor)
         .pointer_buttons([PointerButton::Middle])
+        .on_secondary_press(move |s: &mut AppState, press, tx| {
+            let jid = jid_board.clone();
+            let entries = vec![
+                ContextEntry::item("fit", texts::CTX_FIT.get(lang_board))
+                    .icon(&icons::FULLSCREEN)
+                    .symbol("arrow.up.left.and.arrow.down.right"),
+                ContextEntry::item("home", texts::CTX_HOME.get(lang_board))
+                    .icon(&icons::HOME)
+                    .symbol("house"),
+                ContextEntry::item("theme", texts::CTX_THEME.get(lang_board))
+                    .icon(if is_dark_board {
+                        &icons::SUN
+                    } else {
+                        &icons::MOON
+                    })
+                    .symbol("circle.lefthalf.filled"),
+                ContextEntry::Separator,
+                ContextEntry::item("delete", texts::DELETE_JOURNEY.get(lang_board))
+                    .icon(&icons::DELETE)
+                    .symbol("trash")
+                    .destructive(),
+            ];
+            context_menu::open(
+                s,
+                press,
+                entries,
+                move |s, picked, _| match picked {
+                    "fit" => actions::fit(s),
+                    "home" => actions::go_to_start(s),
+                    "theme" => {
+                        let next = !canvas_is_dark(s);
+                        s.journeys.dark = Some(next);
+                    }
+                    "delete" => {
+                        s.nav.journeys = Some(crate::app::JourneysView::List);
+                        s.client.send(mh_protocol::Command::Journeys(
+                            mh_protocol::journeys::Command::Remove {
+                                journey: jid.clone(),
+                            },
+                        ));
+                    }
+                    _ => {}
+                },
+                tx,
+            );
+        })
         .on_key(handle_board_key)
         .on_key_up(handle_key_up)
         .on_wheel(|s: &mut AppState, e: WheelEvent, _tx: &mut Tx| {
@@ -762,6 +811,9 @@ fn screen_node(
     let border_color = if selected { t.blue } else { stage.border };
     let border_w = if selected { 2.0 } else { 1.0 };
 
+    let sid_ctx = screen.id.clone();
+    let lang_scr = t.lang;
+    let is_dark_scr = stage.dark;
     let mut frame = el()
         .key(format!("journey-screen-frame-{}", screen.id))
         .size(frame_w, frame_h)
@@ -771,6 +823,52 @@ fn screen_node(
         .border_layout()
         .shadow(sy_sh * k.min(1.2), blur_sh * k.min(1.2), shade)
         .cursor(frame_cursor)
+        .on_secondary_press(move |s: &mut AppState, press, tx| {
+            let sid = sid_ctx.clone();
+            let entries = vec![
+                ContextEntry::item("preview", texts::CTX_PREVIEW.get(lang_scr))
+                    .icon(&icons::EXPAND)
+                    .symbol("eye"),
+                ContextEntry::item("comment", texts::CTX_COMMENT.get(lang_scr))
+                    .icon(&icons::CHAT)
+                    .symbol("plus.bubble"),
+                ContextEntry::item("theme", texts::CTX_THEME.get(lang_scr))
+                    .icon(if is_dark_scr {
+                        &icons::SUN
+                    } else {
+                        &icons::MOON
+                    })
+                    .symbol("circle.lefthalf.filled"),
+                ContextEntry::Separator,
+                ContextEntry::item("copy_id", texts::CTX_COPY_SCREEN.get(lang_scr))
+                    .icon(&icons::COPY)
+                    .symbol("doc.on.doc"),
+            ];
+            context_menu::open(
+                s,
+                press,
+                entries,
+                move |s, picked, tx| match picked {
+                    "preview" => s.journeys.preview = Some(sid.clone()),
+                    "comment" => {
+                        s.journeys.draft = Some(DraftComment::Pinned {
+                            screen: sid.clone(),
+                            pin_x: 0.5,
+                            pin_y: 0.5,
+                        });
+                    }
+                    "theme" => {
+                        let next = !canvas_is_dark(s);
+                        s.journeys.dark = Some(next);
+                    }
+                    "copy_id" => {
+                        tx.copy_then(sid.clone(), |_: &mut AppState, _, _| {});
+                    }
+                    _ => {}
+                },
+                tx,
+            );
+        })
         .on_drag(
             move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
                 Phase::Down => {

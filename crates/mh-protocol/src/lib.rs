@@ -16,6 +16,7 @@ pub use state::WorkspaceState;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 pub type AgentId = String;
+pub type GroupId = String;
 pub type MessageId = String;
 pub type ProjectId = String;
 pub type UnixMs = i64;

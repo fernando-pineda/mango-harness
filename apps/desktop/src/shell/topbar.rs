@@ -160,13 +160,7 @@ fn localize_window_label(lang: Lang, raw: &str, fallback_win: &str) -> String {
     } else {
         raw.trim()
     };
-    if lang == Lang::En {
-        return source.to_owned();
-    }
-    source
-        .replace("5-hour", "5 horas")
-        .replace("Weekly", "Semanal")
-        .replace("Monthly", "Mensual")
+    texts::localize_window_label(lang, source)
 }
 
 fn active(t: &Tokens, on: bool) -> Color {

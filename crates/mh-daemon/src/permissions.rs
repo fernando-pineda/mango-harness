@@ -39,6 +39,26 @@ pub async fn limit_agents(
 }
 
 fn may_open(agent: &str, method: &Method, path: &str) -> bool {
+    if agent == CHIEF {
+        return match path.split('/').collect::<Vec<_>>()[..] {
+            ["", "v1", "ws"]
+            | ["", "v1", "who"]
+            | ["", "v1", "machines"]
+            | ["", "v1", "fs", "list"] => true,
+            ["", "v1", "journeys"] | ["", "v1", "journeys", _] | ["", "v1", "journeys", _, _] => {
+                matches!(
+                    *method,
+                    Method::GET | Method::POST | Method::PUT | Method::DELETE
+                )
+            }
+            ["", "v1", "agents", _, "evidence", _] => method == Method::GET,
+            ["", "v1", "attachments"] | ["", "v1", "attachments", _] => {
+                matches!(*method, Method::GET | Method::POST)
+            }
+            ["", "v1", "browser", _, ..] => true,
+            _ => false,
+        };
+    }
     match path.split('/').collect::<Vec<_>>()[..] {
         ["", "v1", "ws"] => true,
         ["", "v1", "browser", owner, "mcp"] => {
@@ -46,6 +66,7 @@ fn may_open(agent: &str, method: &Method, path: &str) -> bool {
         }
         ["", "v1", "journeys", _] => method == Method::PUT,
         ["", "v1", "journeys", _, _] => method == Method::GET,
+        ["", "v1", "attachments", _] => method == Method::GET,
         _ => false,
     }
 }
@@ -69,6 +90,19 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
         return None;
     };
     let is_chief = sender == CHIEF;
+    if is_chief {
+        return match command {
+            Command::Chat(_) => Some(CHAT),
+            Command::Push(_) => Some(PUSH),
+            Command::Settings(_)
+            | Command::Connectors(_)
+            | Command::Providers(_)
+            | Command::Browser(_)
+            | Command::Learning(_)
+            | Command::Journeys(_)
+            | Command::Agents(_) => None,
+        };
+    }
     match command {
         Command::Settings(_) => Some(SETTINGS),
         Command::Connectors(_) => Some(CONNECTORS),
@@ -76,9 +110,9 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
         Command::Browser(_) => Some(BROWSER),
         Command::Push(_) => Some(PUSH),
         Command::Chat(_) => Some(CHAT),
-        Command::Learning(learning::Command::Forget { .. }) => (!is_chief).then_some(FORGET),
+        Command::Learning(learning::Command::Forget { .. }) => Some(FORGET),
         Command::Journeys(command) => match command {
-            journeys::Command::Remove { .. } => (!is_chief).then_some(REMOVE_JOURNEY),
+            journeys::Command::Remove { .. } => Some(REMOVE_JOURNEY),
             journeys::Command::SendComments { .. } => Some(SEND_COMMENTS),
             journeys::Command::DeleteComment { .. } => Some(DELETE_COMMENT),
             journeys::Command::AddComment { .. }
@@ -86,7 +120,6 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
             | journeys::Command::Resolve { .. }
             | journeys::Command::Reopen { .. } => None,
         },
-        Command::Agents(_) if is_chief => None,
         Command::Agents(command) => refusal_to_deployed(sender, command),
     }
 }
@@ -100,9 +133,13 @@ fn refusal_to_deployed(sender: &AgentId, command: &agents::Command) -> Option<&'
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
         | Command::RequestChangesAudio { .. }
+        | Command::SendMessage { .. }
         | Command::SetEffort { .. }
         | Command::Stop { .. }
-        | Command::Dismiss { .. } => return Some(DECISION),
+        | Command::Dismiss { .. }
+        | Command::UpsertGroup { .. }
+        | Command::RemoveGroup { .. }
+        | Command::SendGroupMessage { .. } => return Some(DECISION),
         Command::Report { agent, .. } | Command::AttachPr { agent } => agent,
         Command::OpenGate(request) => &request.agent,
         Command::AttachEvidence(request) => &request.agent,
@@ -161,6 +198,9 @@ mod tests {
             project: "kinal-web".into(),
             task: "fix the login".into(),
             provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
             parent: parent.map(Into::into),
         })
     }
@@ -328,9 +368,17 @@ mod tests {
         }
         let chief = agent(CHIEF);
         let of_nico = status(&chief, "/v1/browser/nico/mcp").await;
-        assert_eq!(of_nico, StatusCode::FORBIDDEN);
+        assert_eq!(of_nico, StatusCode::OK);
         let of_chief = status(&chief, "/v1/browser/chief/mcp").await;
         assert_eq!(of_chief, StatusCode::OK);
+        assert_eq!(
+            asked(&chief, &Method::GET, "/v1/journeys/login").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            asked(&chief, &Method::DELETE, "/v1/journeys/login").await,
+            StatusCode::OK
+        );
         for person in [Caller::Owner, Caller::Device("iphone".into())] {
             for path in own.iter().chain(&others[..5]).chain(&others[10..]) {
                 assert_eq!(status(&person, path).await, StatusCode::OK, "{path}");
@@ -346,11 +394,17 @@ mod tests {
     }
 
     #[test]
-    fn no_agent_touches_what_belongs_to_the_owner() {
-        for sender in [agent(CHIEF), agent("nico")] {
-            assert_eq!(refused(&sender, &shared()), 0);
-            assert_eq!(refused(&sender, &owner_only()), owner_only().len());
-        }
+    fn chief_has_full_harness_access_while_deployed_agents_stay_scoped() {
+        assert_eq!(refused(&agent("nico"), &shared()), 0);
+        assert_eq!(refused(&agent("nico"), &owner_only()), owner_only().len());
+        assert_eq!(refused(&agent(CHIEF), &shared()), 0);
+        // Chief can run Settings, Connectors, Providers, Browser, Journeys, Agents, Learning;
+        // only Chat and Push remain owner-only.
+        let chief_refused: Vec<_> = owner_only()
+            .into_iter()
+            .filter(|c| refusal(&agent(CHIEF), c).is_some())
+            .collect();
+        assert_eq!(chief_refused.len(), 3);
     }
 
     #[test]

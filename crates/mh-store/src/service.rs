@@ -43,6 +43,17 @@ impl Service {
                 }
                 Ok(())
             }
+            Command::UpsertAgent(agent) => {
+                ensure(is_folder_tag(&agent.id), texts::AGENT_ID)?;
+                required(&agent.name, texts::NO_NAME)?;
+                required(&agent.provider, texts::NO_PROVIDER)?;
+                required(&agent.avatar.shape, texts::NO_SHAPE)?;
+                required(&agent.avatar.color, texts::NO_COLOR)
+            }
+            Command::RemoveAgent { id } => {
+                let agents = self.ctx.hub.snapshot().settings.agents;
+                ensure(agents.iter().any(|a| &a.id == id), texts::NO_AGENT)
+            }
             Command::UpsertProject(project) => {
                 ensure(is_folder_tag(&project.id), texts::PROJECT_TAG)?;
                 required(&project.name, texts::NO_PROJECT_NAME)?;

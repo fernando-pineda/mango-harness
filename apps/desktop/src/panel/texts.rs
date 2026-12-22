@@ -259,6 +259,35 @@ pub const VOICE_NOT_SENT: Text = Text::new(
 );
 pub const RETRY: Text = Text::new("Try again", "Reintentar");
 
+pub const NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
+pub const EDIT_GROUP: Text = Text::new("Edit group", "Editar grupo");
+pub const GROUP_NAME: Text = Text::new("Group name", "Nombre del grupo");
+pub const GROUP_NAME_EXAMPLE: Text = Text::new("Release crew", "Equipo de release");
+pub const GROUP_MEMBERS: Text = Text::new("Members", "Miembros");
+pub const SAVE_GROUP: Text = Text::new("Save group", "Guardar grupo");
+pub const NEEDS_GROUP_NAME: Text =
+    Text::new("Enter a group name", "Escribe un nombre para el grupo");
+pub const NO_GROUP_MEMBERS: Text = Text::new(
+    "No deployed or saved agents available yet.",
+    "Todavía no hay agentes disponibles.",
+);
+pub const ADD_AGENT: Text = Text::new("+ Add agent", "+ Añadir agente");
+pub const OPEN_CHAT: Text = Text::new("Open chat", "Abrir chat");
+pub const OPEN_GROUP: Text = Text::new("Open group chat", "Abrir chat grupal");
+pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
+pub const ADD_TO_GROUP: Text = Text::new("New group with agent", "Crear grupo con agente");
+pub const COPY_ID: Text = Text::new("Copy ID", "Copiar ID");
+pub const MANAGE_AGENTS: Text = Text::new("Manage saved agents", "Gestionar agentes guardados");
+pub const YOU: Text = Text::new("You", "Tú");
+pub const EFFORT: Text = Text::new("Effort", "Esfuerzo");
+
+pub fn message_agent_placeholder(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Message {name}..."),
+        Es => format!("Escribe a {name}..."),
+    }
+}
+
 pub fn not_delivered(lang: Lang, reason: &str) -> String {
     match lang {
         En => format!("Not delivered: {reason}"),

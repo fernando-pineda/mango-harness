@@ -108,23 +108,13 @@ fn choices<T: Copy + PartialEq + 'static>(
     segmented_control(t, group, label, selected, segments.into())
 }
 
-fn provider_program(id: &str) -> &'static str {
-    match id {
-        "anthropic" => "Claude Code",
-        "google" => "Antigravity CLI",
-        "openai" => "Codex CLI",
-        "fireworks" => "OpenCode CLI",
-        _ => "CLI",
-    }
-}
-
 fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     let status = if provider.available {
         texts::AVAILABLE.get(t.lang)
     } else {
         texts::UNAVAILABLE.get(t.lang)
     };
-    let program = provider_program(&provider.id);
+    let program = texts::provider_program(&provider.id);
     let mut parts = vec![format!("{program} · {status}")];
     if !provider.models.is_empty() {
         let preview: Vec<&str> = provider.models.iter().take(3).map(String::as_str).collect();
@@ -143,14 +133,7 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
                     .windows
                     .iter()
                     .map(|w| {
-                        let label = if t.lang == Lang::Es {
-                            w.label
-                                .replace("5-hour", "5 horas")
-                                .replace("Weekly", "Semanal")
-                                .replace("Monthly", "Mensual")
-                        } else {
-                            w.label.clone()
-                        };
+                        let label = texts::localize_window_label(t.lang, &w.label);
                         format!("{label} {}%", w.used_pct)
                     })
                     .collect::<Vec<_>>()

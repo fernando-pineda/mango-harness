@@ -9,6 +9,9 @@ fn dispatch(provider: &str) -> Command {
         project: "#shield".to_owned(),
         task: "!say Listo.".to_owned(),
         provider: Some(provider.to_owned()),
+        model: None,
+        effort: None,
+        agent_profile: None,
         parent: None,
     }
 }

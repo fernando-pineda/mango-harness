@@ -151,6 +151,9 @@ async fn what_the_chief_asks_is_never_kept_as_the_owners_words() {
         project: "#shield".to_owned(),
         task: "one".to_owned(),
         provider: None,
+        model: None,
+        effort: None,
+        agent_profile: None,
         parent: Some("chief".to_owned()),
     };
     world.agents_as_the_chief(dispatch).await.unwrap();

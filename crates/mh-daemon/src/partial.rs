@@ -9,8 +9,11 @@ pub fn complete(mut sent: Value, stored: &State) -> serde_json::Result<Command> 
         Command::SetRules(_) => to_value(&stored.rules)?,
         Command::SetBrowser(_) => to_value(&stored.browser)?,
         Command::SetProvider(provider) => find(&stored.providers, |p| p.id == provider.id)?,
+        Command::UpsertAgent(agent) => find(&stored.agents, |a| a.id == agent.id)?,
         Command::UpsertProject(project) => find(&stored.projects, |p| p.id == project.id)?,
-        command @ (Command::RemoveProject { .. } | Command::RevokeDevice { .. }) => {
+        command @ (Command::RemoveAgent { .. }
+        | Command::RemoveProject { .. }
+        | Command::RevokeDevice { .. }) => {
             return Ok(command);
         }
     };

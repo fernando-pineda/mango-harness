@@ -28,7 +28,29 @@ pub enum Verb {
         /// The provider that runs the task
         #[arg(long)]
         provider: Option<String>,
+        /// Optional model override
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional effort override
+        #[arg(long)]
+        effort: Option<String>,
+        /// Saved reusable agent id or name from Settings > Agents
+        #[arg(long)]
+        agent: Option<String>,
     },
+    /// Send a live message or note to a working or idle agent
+    Send { agent: String, text: String },
+    /// Manage saved reusable agents in Settings
+    #[command(subcommand)]
+    Agent(AgentVerb),
+    /// Manage persistent groups of deployed agents and group chat
+    #[command(subcommand)]
+    Group(GroupVerb),
+    /// Manage project folders in Settings
+    #[command(subcommand)]
+    Project(ProjectVerb),
+    /// Inspect full harness state (agents, groups, projects, journeys, providers, connectors)
+    State,
     /// Report the progress of this agent
     Report {
         /// The state in a few words
@@ -73,8 +95,85 @@ pub enum Verb {
     Wiki { folder: String },
 }
 
+#[derive(Debug, Args)]
+pub struct SaveAgentArgs {
+    /// Agent id slug (e.g. reviewer)
+    pub id: String,
+    /// Display name (e.g. Reviewer)
+    pub name: String,
+    /// Provider id (anthropic, openai, google, fireworks)
+    #[arg(long)]
+    pub provider: String,
+    #[arg(long, default_value = "")]
+    pub model: String,
+    #[arg(long, default_value = "")]
+    pub effort: String,
+    #[arg(long, default_value = "")]
+    pub instructions: String,
+    #[arg(long, default_value = "bean")]
+    pub shape: String,
+    #[arg(long, default_value = "durazno")]
+    pub color: String,
+    #[arg(long, default_value = "neutral")]
+    pub expression: String,
+    #[arg(long)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentVerb {
+    /// List saved reusable agents
+    List,
+    /// Create or update a reusable agent
+    Save(Box<SaveAgentArgs>),
+    /// Remove a saved reusable agent
+    Remove { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GroupVerb {
+    /// List persistent agent groups
+    List,
+    /// Create or update a persistent group
+    Save {
+        name: String,
+        /// Optional existing group id to update
+        #[arg(long)]
+        id: Option<String>,
+        /// Member agent ids or names (repeat for multiple)
+        #[arg(long = "member")]
+        members: Vec<String>,
+    },
+    /// Remove a persistent group
+    Remove { id: String },
+    /// Send a message to a group (delivered to members even while working)
+    Send { group: String, text: String },
+    /// Read messages in a group chat
+    Messages { group: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectVerb {
+    /// List project folders
+    List,
+    /// Add or update a project folder
+    Save {
+        id: String,
+        name: String,
+        path: String,
+        #[arg(long, default_value = "")]
+        instructions: String,
+    },
+    /// Remove a project folder
+    Remove { id: String },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum JourneyVerb {
+    /// List all journeys
+    List,
+    /// Delete a journey
+    Remove { id: String },
     /// Create a journey, or a new version of the one with that id
     #[command(after_long_help = JOURNEY_FILE)]
     Publish {
@@ -103,6 +202,14 @@ pub enum JourneyVerb {
         /// The id of the comment (mh journey comments shows it)
         comment: String,
     },
+    /// Reopen a resolved comment
+    Reopen {
+        id: String,
+        #[arg(long)]
+        comment: String,
+    },
+    /// Send pending draft comments of a journey
+    SendComments { id: String },
 }
 
 const JOURNEY_FILE: &str = r#"The file lists the screens in order and the PNG captures of each one:

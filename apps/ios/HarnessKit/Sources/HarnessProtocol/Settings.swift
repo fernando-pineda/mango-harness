@@ -41,6 +41,17 @@ public enum Settings {
         public static let defaultValue = Chief()
     }
 
+    public struct AgentProfile: Model, Identifiable {
+        public var id: String
+        @Default public var name: String
+        @Default public var avatar: Avatar
+        @Default public var provider: String
+        @Default public var model: String
+        @Default public var effort: String
+        @Default public var instructions: String
+        public var defaultProject: String?
+    }
+
     public struct Project: Model, Identifiable {
         public var id: String
         @Default public var name: String
@@ -94,6 +105,7 @@ public enum Settings {
     public struct State: Model, DefaultValue {
         @Default public var general: General
         @Default public var chief: Chief
+        @Default public var agents: [AgentProfile]
         @Default public var projects: [Project]
         @Default public var rules: Rules
         @Default public var providers: [ProviderConfig]
@@ -131,6 +143,8 @@ public enum Settings {
     public enum Event: Decodable, Sendable {
         case general(General)
         case chief(Chief)
+        case agentUpserted(AgentProfile)
+        case agentRemoved(id: String)
         case projectUpserted(Project)
         case projectRemoved(id: String)
         case rules(Rules)
@@ -144,6 +158,8 @@ public enum Settings {
             switch tagged.type {
             case "general": self = .general(try tagged.data())
             case "chief": self = .chief(try tagged.data())
+            case "agent_upserted": self = .agentUpserted(try tagged.data())
+            case "agent_removed": self = .agentRemoved(id: try tagged.field("id"))
             case "project_upserted": self = .projectUpserted(try tagged.data())
             case "project_removed": self = .projectRemoved(id: try tagged.field("id"))
             case "rules": self = .rules(try tagged.data())
@@ -162,6 +178,8 @@ extension Settings.State {
         switch event {
         case .general(let general): self.general = general
         case .chief(let chief): self.chief = chief
+        case .agentUpserted(let agent): agents.upsert(agent)
+        case .agentRemoved(let id): agents.remove(id)
         case .projectUpserted(let project): projects.upsert(project)
         case .projectRemoved(let id): projects.remove(id)
         case .rules(let rules): self.rules = rules

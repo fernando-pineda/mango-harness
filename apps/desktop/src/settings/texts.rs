@@ -18,6 +18,7 @@ pub const RETRY: Text = Text::new("Try again", "Reintentar");
 
 pub const GENERAL: Text = Text::new("General", "General");
 pub const CHIEF: Text = Text::new("Main agent", "Agente principal");
+pub const AGENTS: Text = Text::new("Agents", "Agentes");
 pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
 pub const RULES: Text = Text::new("Rules and skill", "Reglas y skill");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
@@ -514,9 +515,82 @@ pub fn port_unusable(lang: Lang, port: u16) -> String {
     }
 }
 
+pub const AGENTS_ABOUT: Text = Text::new(
+    "Saved agents you can reuse by name in any chat.",
+    "Agentes guardados que puedes reutilizar por nombre en cualquier chat.",
+);
+pub const SAVED_AGENTS: Text = Text::new("SAVED AGENTS", "AGENTES GUARDADOS");
+pub const ADD_AGENT: Text = Text::new("+ Add agent", "+ Añadir agente");
+pub const NEW_AGENT: Text = Text::new("Add agent", "Nuevo agente");
+pub const EDIT_AGENT: Text = Text::new("Edit agent", "Editar agente");
+pub const AGENT_FORM_ABOUT: Text = Text::new(
+    "The agent keeps these instructions every time you dispatch it by name.",
+    "El agente conserva estas instrucciones cada vez que lo despachas por nombre.",
+);
+pub const NO_SAVED_AGENTS: Text = Text::new("No saved agents yet", "Aún no hay agentes guardados");
+pub const NO_SAVED_AGENTS_ABOUT: Text = Text::new(
+    "Create reusable agents with their own provider, model, avatar and instructions.",
+    "Crea agentes reutilizables con su propio proveedor, modelo, avatar e instrucciones.",
+);
+pub const AGENT_INSTRUCTIONS: Text = Text::new("Instructions", "Instrucciones");
+pub const AGENT_INSTRUCTIONS_ABOUT: Text = Text::new(
+    "Plain text · the agent follows these instructions every time it is dispatched.",
+    "Texto plano · el agente sigue estas instrucciones cada vez que se despacha.",
+);
+pub const SAVE_AGENT: Text = Text::new("Save agent", "Guardar agente");
+pub const AGENT_SAVED: Text = Text::new("Agent saved", "Agente guardado");
+pub const EFFORT: Text = Text::new("Effort", "Esfuerzo");
+pub const EDIT: Text = Text::new("Edit", "Editar");
+pub const DELETE: Text = Text::new("Delete", "Eliminar");
+pub const DUPLICATE: Text = Text::new("Duplicate", "Duplicar");
+
+pub fn agents_count(lang: Lang, count: usize) -> String {
+    match (lang, count) {
+        (En, 1) => "1 agent".into(),
+        (En, _) => format!("{count} agents"),
+        (Es, 1) => "1 agente".into(),
+        (Es, _) => format!("{count} agentes"),
+    }
+}
+
+pub const AGENT_NAME_EXAMPLE: Text = Text::new("Reviewer", "Revisor");
 pub const NEEDS_NAME: Text = Text::new("Enter a name", "Escribe un nombre");
 pub const NEEDS_SKILL_PATH: Text = Text::new("Enter the skill path", "Escribe la ruta de la skill");
 pub const NEEDS_FULL_PATH: Text = Text::new(
     "The path must start with / or ~/",
     "La ruta debe empezar con / o ~/",
 );
+
+pub const ERROR: Text = Text::new("Error", "Error");
+pub const CLIENT_DESKTOP: Text = Text::new("Desktop", "Escritorio");
+pub const CLIENT_MOBILE: Text = Text::new("Mobile", "Móvil");
+pub const CLIENT_CLI: Text = Text::new("CLI", "CLI");
+
+pub fn provider_program(id: &str) -> &'static str {
+    match id {
+        "anthropic" => "Claude Code",
+        "google" => "Antigravity CLI",
+        "openai" => "Codex CLI",
+        "fireworks" => "OpenCode CLI",
+        _ => "CLI",
+    }
+}
+
+pub fn format_os(os: &str) -> &str {
+    match os {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+pub fn localize_window_label(lang: Lang, raw: &str) -> String {
+    if lang == Es {
+        raw.replace("5-hour", "5 horas")
+            .replace("Weekly", "Semanal")
+            .replace("Monthly", "Mensual")
+    } else {
+        raw.to_owned()
+    }
+}

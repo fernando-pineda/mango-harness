@@ -312,9 +312,13 @@ pub fn attach_paths(s: &mut AppState, paths: &[PathBuf], tx: &mut Tx) {
 }
 
 pub fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) {
+    let _ = on_input_paste(s, content, tx);
+}
+
+pub fn on_input_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
     if !content.files().is_empty() {
         attach_paths(s, content.files(), tx);
-        return;
+        return true;
     }
     if let Some(image) = content.image() {
         let index = s.shell.attachments.next_id;
@@ -324,7 +328,9 @@ pub fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) {
             "image/png".into(),
             image.png().to_vec(),
         );
+        return true;
     }
+    false
 }
 
 pub fn stage_bytes(s: &mut AppState, name: String, mime: String, bytes: Vec<u8>) {

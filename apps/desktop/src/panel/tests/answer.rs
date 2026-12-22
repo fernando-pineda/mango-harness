@@ -32,7 +32,7 @@ fn the_drawer_shows_the_whole_answer_and_the_chat_does_not() {
     let mut ui = Harness::new(|_| ());
     assert_eq!(times(&ui, "El socket se cerraba"), 0);
     ui.click(&list::row_key("paco"));
-    assert!(says(&ui, "LAST ANSWER"));
+    assert!(ui.shows("agent-chat-composer"));
     for part in ["El socket se cerraba", "npm test -- socket", "No lo toqué."] {
         assert_eq!(times(&ui, part), 1, "{part}");
     }
@@ -57,7 +57,8 @@ fn a_note_that_only_repeats_the_answer_is_not_shown() {
             note: "Detenido".into(),
         });
     });
-    assert!(says(&ui, "Detenido") && says(&ui, "LAST ANSWER"));
+    assert!(says(&ui, "Detenido"));
+    assert_eq!(times(&ui, "El socket se cerraba"), 1);
 }
 
 #[test]
@@ -84,63 +85,36 @@ fn the_answer_is_read_before_what_is_decided() {
 }
 
 #[test]
-fn a_finished_agent_with_nothing_to_review_gets_a_reply() {
-    for status in [Status::Done, Status::Failed] {
+fn an_agent_chat_sends_messages_when_finished_or_working() {
+    for status in [Status::Done, Status::Failed, Status::Running] {
         let mut ui = with("paco", |paco| paco.status = status);
-        assert!(says(&ui, "Reply") && !says(&ui, "Request changes"));
-        ui.click(drawer::REQUEST_KEY);
-        assert!(ui.labels().contains("Write to Paco"));
+        assert!(ui.shows("agent-chat-composer"));
+        ui.click("agent-chat-composer");
         ui.type_text("Sí, arréglalo");
-        ui.click(request::SEND_KEY);
-        let reply = AgentCommand::RequestChanges {
+        ui.click("agent-composer-send");
+        let sent = AgentCommand::SendMessage {
             agent: "paco".into(),
-            gate: None,
-            note: "Sí, arréglalo".into(),
+            text: "Sí, arréglalo".into(),
+            attachments: Vec::new(),
         };
-        assert_eq!(ui.sent(), [Command::Agents(reply)]);
-        let toast = ui.state().toasts.last().unwrap();
-        assert_eq!(toast.text, "Message sent to Paco");
+        assert_eq!(ui.sent(), [Command::Agents(sent)]);
     }
 }
 
 #[test]
-fn a_reply_can_be_spoken() {
-    let mut ui = opened("paco");
+fn a_review_note_can_be_spoken() {
+    let mut ui = opened("brisa");
     ui.click(drawer::REQUEST_KEY);
     ui.record(1);
     ui.click(voice::SEND_KEY);
     let [Command::Agents(AgentCommand::RequestChangesAudio { agent, gate, .. })] = ui.sent() else {
         panic!("not a voice note");
     };
-    assert_eq!((agent.as_str(), gate), ("paco", &None));
+    assert_eq!((agent.as_str(), gate), ("brisa", &None));
 }
 
 #[test]
-fn a_reply_waits_while_its_agent_works_again() {
-    let mut ui = opened("paco");
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text("Sí, arréglalo");
-    let status = |ui: &mut Harness, status| {
-        ui.update(|s| s.edit_offline(|state| agent(&mut state.agents, "paco").status = status));
-    };
-    status(&mut ui, Status::Running);
-    assert!(says(
-        &ui,
-        "It is working again. Send this when it finishes."
-    ));
-    ui.press(Key::Enter);
-    assert!(ui.sent().is_empty() && ui.shows(request::NOTE_KEY));
-    ui.escape();
-    assert_eq!(ui.focused().as_deref(), Some(drawer::CLOSE_KEY));
-
-    status(&mut ui, Status::Done);
-    ui.click(drawer::REQUEST_KEY);
-    ui.press(Key::Enter);
-    assert_eq!(ui.sent().len(), 1);
-}
-
-#[test]
-fn a_note_for_a_gate_that_closed_becomes_a_reply_after_cancel() {
+fn a_gate_that_closed_refuses_sending_the_old_gate_note() {
     let mut ui = opened("nori");
     ui.click(drawer::REQUEST_KEY);
     ui.type_text("Falta DELETE");
@@ -157,22 +131,20 @@ fn a_note_for_a_gate_that_closed_becomes_a_reply_after_cancel() {
     ui.press(Key::Enter);
     assert!(ui.sent().is_empty());
     ui.click("request-cancel");
-    ui.click(drawer::REQUEST_KEY);
-    ui.press(Key::Enter);
-    let reply = AgentCommand::RequestChanges {
-        agent: "nori".into(),
-        gate: None,
-        note: "Falta DELETE".into(),
-    };
-    assert_eq!(ui.sent(), [Command::Agents(reply)]);
+    assert!(ui.shows("agent-chat-composer"));
 }
 
 #[test]
-fn an_agent_that_works_and_a_subagent_get_no_reply() {
-    let ui = with("paco", |paco| paco.status = Status::Running);
-    assert!(!ui.shows(drawer::REQUEST_KEY));
-    let ui = with("paco", |paco| paco.parent = Some("gone".into()));
-    assert!(!ui.shows(drawer::REQUEST_KEY));
+fn a_working_agent_opens_its_live_chat_with_activity() {
+    let ui = with("paco", |paco| {
+        paco.status = Status::Running;
+        paco.activity = Some(mh_protocol::chat::ChiefActivity {
+            kind: mh_protocol::chat::ActivityKind::Reading,
+            target: Some("instructions.md".into()),
+        });
+    });
+    assert!(ui.shows("agent-chat-composer"));
+    assert!(times(&ui, "Paco is reading instructions.md") >= 1);
 }
 
 #[test]
@@ -193,4 +165,27 @@ fn what_was_approved_says_so_and_is_not_offered_again() {
 fn a_new_gate_waits_although_the_evidence_was_approved() {
     let ui = with("nori", |nori| nori.approved = true);
     assert!(ui.shows("drawer-approve") && !says(&ui, "Approved"));
+}
+
+#[test]
+fn groups_live_in_the_same_list_and_open_a_group_chat() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            state.agents.agents.clear();
+        });
+    });
+    assert!(ui.shows("group-row-release-crew"));
+    ui.click("group-row-release-crew");
+    assert!(ui.shows("group-composer-input"));
+    ui.click("group-composer-input");
+    ui.type_text("Deploy listo");
+    ui.click("group-composer-send");
+    assert_eq!(
+        ui.sent(),
+        [Command::Agents(AgentCommand::SendGroupMessage {
+            group: "release-crew".into(),
+            text: "Deploy listo".into(),
+            attachments: Vec::new(),
+        })]
+    );
 }

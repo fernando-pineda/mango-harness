@@ -18,6 +18,10 @@ pub const PROVIDER_FAILED: Text = Text::new(
 pub fn refusal(refusal: &Refusal) -> Text {
     match refusal {
         Refusal::NoAgent => Text::new("that agent no longer exists", "ese agente ya no existe"),
+        Refusal::NoGroup => Text::new("that group does not exist", "ese grupo no existe"),
+        Refusal::EmptyGroupName => {
+            Text::new("the group name is empty", "falta el nombre del grupo")
+        }
         Refusal::NoFolder => Text::new(
             "that project folder does not exist",
             "esa carpeta de proyecto no existe",

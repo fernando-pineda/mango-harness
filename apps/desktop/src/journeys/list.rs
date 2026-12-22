@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 
 use mh_i18n::{Lang, Units, ago};
-use mh_protocol::journeys::{Journey, Screen};
+use mh_protocol::Command as Workspace;
+use mh_protocol::journeys::{Command as JourneysCommand, Journey, Screen};
 use rune::{
     Color, Cursor, Cx, El, LineCap, ScrollSpec, Shape, Tx, canvas, col, el, icon, row, text,
 };
@@ -10,7 +11,7 @@ use super::{actions, open_comments, shot, status_tone, texts};
 use crate::app::AppState;
 use crate::panel;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, mono, sans, skeleton_text};
+use crate::ui::{self, ContextEntry, context_menu, icons, mono, sans, skeleton_text};
 
 const FRAME: (f32, f32) = (106.0, 78.0);
 const LINK_W: f32 = 26.0;
@@ -195,7 +196,48 @@ fn card(t: &Tokens, s: &AppState, journey: &Journey, now: i64) -> El {
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 2.0, t.blue)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| actions::open(s, id.clone(), tx))
+        .on_press({
+            let open_id = id.clone();
+            move |s: &mut AppState, tx: &mut Tx| actions::open(s, open_id.clone(), tx)
+        })
+        .on_secondary_press({
+            let ctx_id = id.clone();
+            let lang = t.lang;
+            move |s: &mut AppState, press, tx| {
+                let jid = ctx_id.clone();
+                let entries = vec![
+                    ContextEntry::item("open", texts::OPEN.get(lang))
+                        .icon(&icons::ARROW_RIGHT)
+                        .symbol("arrow.right"),
+                    ContextEntry::item("copy_id", texts::COPY_JOURNEY_ID.get(lang))
+                        .icon(&icons::COPY)
+                        .symbol("doc.on.doc"),
+                    ContextEntry::Separator,
+                    ContextEntry::item("delete", texts::DELETE_JOURNEY.get(lang))
+                        .icon(&icons::DELETE)
+                        .symbol("trash")
+                        .destructive(),
+                ];
+                context_menu::open(
+                    s,
+                    press,
+                    entries,
+                    move |s, picked, tx| match picked {
+                        "open" => actions::open(s, jid.clone(), tx),
+                        "copy_id" => {
+                            tx.copy_then(jid.clone(), |_: &mut AppState, _, _| {});
+                        }
+                        "delete" => {
+                            s.client.send(Workspace::Journeys(JourneysCommand::Remove {
+                                journey: jid.clone(),
+                            }));
+                        }
+                        _ => {}
+                    },
+                    tx,
+                );
+            }
+        })
         .child(preview(t, s, journey))
         .child(
             col()

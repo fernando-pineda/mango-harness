@@ -422,6 +422,9 @@ impl World {
             project: "#shield".to_owned(),
             task: task.to_owned(),
             provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
             parent: None,
         })
         .await

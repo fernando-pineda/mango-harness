@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use crate::chat::{Attachment, ChiefActivity};
 use crate::settings::Project;
-use crate::{AgentId, ProjectId, UnixMs};
+use crate::{AgentId, GroupId, MessageId, ProjectId, UnixMs};
 
 pub fn find_project<'a>(projects: &'a [Project], folder: &str) -> Option<&'a Project> {
     let wanted = folder.trim().trim_start_matches('#').trim_end_matches('/');
@@ -139,6 +140,63 @@ pub enum Inspector {
     Task { note: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMessageSender {
+    Owner,
+    Chief,
+    Agent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub id: MessageId,
+    pub sender: AgentMessageSender,
+    pub text: String,
+    pub at: UnixMs,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GroupSender {
+    Owner,
+    Chief,
+    Agent {
+        id: AgentId,
+        name: String,
+        folder: ProjectId,
+        avatar: AgentAvatar,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMessage {
+    pub id: MessageId,
+    pub sender: GroupSender,
+    pub text: String,
+    pub at: UnixMs,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+    #[serde(default)]
+    pub members: Vec<AgentId>,
+    pub created_at: UnixMs,
+    pub updated_at: UnixMs,
+    #[serde(default)]
+    pub messages: Vec<GroupMessage>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: AgentId,
@@ -161,6 +219,12 @@ pub struct Agent {
     pub parent: Option<AgentId>,
     pub avatar: AgentAvatar,
     pub inspector: Option<Inspector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ChiefActivity>,
+    #[serde(default)]
+    pub messages: Vec<AgentMessage>,
 }
 
 impl Agent {
@@ -175,6 +239,8 @@ impl Agent {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
 }
 
 impl State {
@@ -204,11 +270,57 @@ impl State {
                     a.status = *status;
                     a.progress = *progress;
                     a.output = output.clone();
+                    if matches!(status, Status::Done | Status::Failed) {
+                        a.activity = None;
+                    }
+                }
+            }
+            Event::AgentActivity { id, activity } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == id) {
+                    a.activity = activity.clone();
+                }
+            }
+            Event::AgentMessageUpserted { agent, message } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent) {
+                    match a.messages.iter_mut().find(|m| m.id == message.id) {
+                        Some(existing) => *existing = (**message).clone(),
+                        None => a.messages.push((**message).clone()),
+                    }
+                }
+            }
+            Event::AgentTextAppended { agent, id, text } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent)
+                    && let Some(m) = a.messages.iter_mut().find(|m| &m.id == id)
+                {
+                    m.text.push_str(text);
                 }
             }
             Event::AgentRemoved { id } => self
                 .agents
                 .retain(|a| &a.id != id && a.parent.as_ref() != Some(id)),
+            Event::GroupUpserted(group) => {
+                match self.groups.iter_mut().find(|g| g.id == group.id) {
+                    Some(existing) => *existing = (**group).clone(),
+                    None => self.groups.push((**group).clone()),
+                }
+            }
+            Event::GroupRemoved { id } => self.groups.retain(|g| &g.id != id),
+            Event::GroupMessageUpserted { group, message } => {
+                if let Some(g) = self.groups.iter_mut().find(|g| &g.id == group) {
+                    g.updated_at = g.updated_at.max(message.at);
+                    match g.messages.iter_mut().find(|m| m.id == message.id) {
+                        Some(existing) => *existing = (**message).clone(),
+                        None => g.messages.push((**message).clone()),
+                    }
+                }
+            }
+            Event::GroupTextAppended { group, id, text } => {
+                if let Some(g) = self.groups.iter_mut().find(|g| &g.id == group)
+                    && let Some(m) = g.messages.iter_mut().find(|m| &m.id == id)
+                {
+                    m.text.push_str(text);
+                }
+            }
         }
     }
 }
@@ -242,11 +354,23 @@ pub enum Command {
         project: ProjectId,
         task: String,
         provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        agent_profile: Option<String>,
         parent: Option<AgentId>,
     },
     SetEffort {
         agent: AgentId,
         effort: String,
+    },
+    SendMessage {
+        agent: AgentId,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
     },
     ApproveGate {
         agent: AgentId,
@@ -282,6 +406,22 @@ pub enum Command {
         agent: AgentId,
     },
     AttachEvidence(Box<EvidenceRequest>),
+    UpsertGroup {
+        #[serde(default)]
+        id: Option<GroupId>,
+        name: String,
+        #[serde(default)]
+        members: Vec<AgentId>,
+    },
+    RemoveGroup {
+        id: GroupId,
+    },
+    SendGroupMessage {
+        group: GroupId,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -294,8 +434,34 @@ pub enum Event {
         progress: Option<u8>,
         output: String,
     },
+    AgentActivity {
+        id: AgentId,
+        activity: Option<ChiefActivity>,
+    },
+    AgentMessageUpserted {
+        agent: AgentId,
+        message: Box<AgentMessage>,
+    },
+    AgentTextAppended {
+        agent: AgentId,
+        id: MessageId,
+        text: String,
+    },
     AgentRemoved {
         id: AgentId,
+    },
+    GroupUpserted(Box<Group>),
+    GroupRemoved {
+        id: GroupId,
+    },
+    GroupMessageUpserted {
+        group: GroupId,
+        message: Box<GroupMessage>,
+    },
+    GroupTextAppended {
+        group: GroupId,
+        id: MessageId,
+        text: String,
     },
 }
 
@@ -325,6 +491,9 @@ mod tests {
                 color: "mint".to_owned(),
             },
             inspector: None,
+            profile_id: None,
+            activity: None,
+            messages: Vec::new(),
         }))
     }
 

@@ -5,6 +5,7 @@ mod diff;
 mod drawer;
 mod enlarged;
 mod filter;
+mod group_modal;
 mod images;
 mod list;
 mod options;
@@ -89,6 +90,8 @@ pub struct PanelState {
     filter: filter::Filter,
     menu_open: bool,
     effort_open: bool,
+    pub(crate) agent_composer: TextEdit,
+    pub(crate) group_modal: group_modal::GroupModal,
     acting: Option<options::Acting>,
     enlarged: Option<String>,
     expanded: HashSet<AgentId>,
@@ -105,11 +108,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
     images::release_undrawn(s);
+    let t = s.tokens();
     let layers = el()
         .key("panel-overlays")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .child(drawer::view(s, cx))
-        .children(browser::view(s, cx));
+        .children(browser::view(s, cx))
+        .children(group_modal::view(s, cx, &t));
     behind_journeys(s, layers)
 }
 

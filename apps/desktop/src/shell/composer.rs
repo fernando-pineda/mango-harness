@@ -150,6 +150,7 @@ fn composer(s: &AppState, t: &Tokens) -> El {
         .wrap_anywhere()
         .w_full()
         .on_edit(|s: &mut AppState| &mut s.shell.composer)
+        .on_input_paste(attachments::on_input_paste)
         .on_input_change(|s: &mut AppState, _: &mut Tx| picker::refresh(s))
         .on_input_selection(|s: &mut AppState, _: &mut Tx| picker::follow_caret(s))
         .on_input_key(picker::on_key)

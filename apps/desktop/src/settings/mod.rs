@@ -6,6 +6,7 @@ use crate::app::{AppState, SettingsSection};
 use crate::theme::Tokens;
 use crate::ui::{MODAL_RADIUS, icons, modal, modal_backdrop, modal_rail, rail_item};
 
+mod agents;
 mod brands;
 mod chief;
 mod credentials;
@@ -25,7 +26,12 @@ mod texts;
 
 pub use texts::NO_BROWSER;
 
-const NAV: [(SettingsSection, &str, Text, &Icon); 7] = [
+pub fn open_add_agent(s: &mut AppState) {
+    open(s, SettingsSection::Agents);
+    agents::open_new_agent(s);
+}
+
+const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
     (
         SettingsSection::General,
         "general",
@@ -37,6 +43,12 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 7] = [
         "chief",
         texts::CHIEF,
         &icons::NAV_CHIEF,
+    ),
+    (
+        SettingsSection::Agents,
+        "agents",
+        texts::AGENTS,
+        &icons::NAV_AGENTS,
     ),
     (
         SettingsSection::Projects,
@@ -92,6 +104,7 @@ pub struct SettingsState {
     server_name: TextEdit,
     server_target: TextEdit,
     pub(super) avatar_anim: chief::AvatarCreatorState,
+    pub(super) agent_editor: agents::AgentEditor,
     pub(super) machines: machines::MachinesState,
     pub(super) folder_browser: projects::FolderBrowser,
 }
@@ -106,6 +119,9 @@ impl SettingsState {
 pub fn open(s: &mut AppState, section: SettingsSection) {
     if s.nav.settings == Some(SettingsSection::Projects) {
         projects::close_form(s);
+    }
+    if s.nav.settings == Some(SettingsSection::Agents) {
+        agents::close_form(s);
     }
     drafts::commit(s);
     s.settings.acting = None;
@@ -159,6 +175,7 @@ fn step_back(s: &mut AppState, tx: &mut Tx) {
     let is_new = s.settings.adding_project;
     if is_new && s.nav.settings == Some(SettingsSection::Projects) {
         projects::cancel(s, tx);
+    } else if s.nav.settings == Some(SettingsSection::Agents) && agents::close_form(s) {
     } else if s.settings.tools_of.take().is_none() && !servers::close_form(s) {
         close(s);
     }
@@ -211,6 +228,7 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
         ),
         SettingsSection::General => general::general(s, cx, t),
         SettingsSection::Chief => chief::view(s, cx, t),
+        SettingsSection::Agents => agents::view(s, cx, t),
         SettingsSection::Projects => projects::view(s, cx, t),
         SettingsSection::Rules => rules::view(s, t),
         SettingsSection::Providers => general::providers(s, cx, t),

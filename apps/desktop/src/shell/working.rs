@@ -155,3 +155,36 @@ pub fn line(s: &AppState, t: &Tokens) -> El {
                 .a11y_hidden(),
         )
 }
+
+pub fn agent_activity_row(
+    s: &AppState,
+    t: &Tokens,
+    name: &str,
+    activity: Option<&ChiefActivity>,
+    compact: bool,
+) -> El {
+    let label = texts::working(t.lang, name, activity);
+    let animated = s.frozen_now.is_none();
+    let elapsed = s.avatar_clock;
+    let step = (elapsed / DOTS_TICK_SECS).floor() as u64;
+    let opacities = dot_opacities(step, animated);
+    let font = if compact {
+        ui::body_2_medium()
+    } else {
+        ui::body_medium()
+    };
+    row()
+        .center_y()
+        .gap(if compact { 7.0 } else { 10.0 })
+        .shrink()
+        .min_w(0.0)
+        .child(wave_dots(t, opacities))
+        .child(
+            text(label)
+                .font(font)
+                .color(shimmer_color(t, elapsed, animated))
+                .shrink()
+                .truncate()
+                .a11y_hidden(),
+        )
+}

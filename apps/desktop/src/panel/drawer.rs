@@ -1,21 +1,24 @@
 use std::iter;
 
-use mh_i18n::{Lang, Text, Units, ago};
+use mh_i18n::{Text, Units, ago};
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, Command as AgentCommand, Gate, Inspector, PullRequest, Shot, Status, VisualEvidence,
+    Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Gate, Inspector, PullRequest,
+    Shot, Status, VisualEvidence,
 };
 use rune::{
-    Align, Color, Cursor, Cx, El, HasPopup, ScrollSpec, Side, Span, SpanBox, SpanStyle, Tx, col,
-    el, icon, rich, row, text,
+    Align, Color, Cursor, Cx, El, HasPopup, ScrollSpec, Side, Span, SpanBox, SpanStyle, TextEdit,
+    Tx, auto_grow, col, el, icon, rich, row, text,
 };
 
 use super::{actions, diff, enlarged, images, list, options, request, texts, time, voice};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
+use crate::shell::{attachments, mentions, working};
 use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, CloseSize, DotTone, body_medium, icons, mono, sans,
+    self, Button, ButtonKind, ButtonSize, CloseSize, ContextEntry, DotTone, body_medium,
+    body_regular, context_menu, icons, mono, sans,
 };
 
 pub const CLOSE_KEY: &str = "drawer-close";
@@ -93,7 +96,7 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             row()
                 .gap(10.0)
                 .center_y()
-                .child(avatar::agent(&agent.avatar, 32.0))
+                .child(avatar::deployed(agent, &s.client.state().settings, 32.0))
                 .child(
                     text(agent.name.clone())
                         .font(body_medium())
@@ -130,10 +133,7 @@ fn effort_trigger(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             (!chief.is_empty()).then_some(chief.as_str())
         })
         .unwrap_or("high");
-    let effort_title = match t.lang {
-        Lang::En => "Effort",
-        Lang::Es => "Esfuerzo",
-    };
+    let effort_title = texts::EFFORT.get(t.lang);
     let shown = ui::effort_label(t.lang, current);
     let open = s.panel.effort_open;
     let trigger_key = "drawer-effort";
@@ -215,8 +215,8 @@ pub fn has_review(agent: &Agent) -> bool {
 }
 
 pub fn takes_messages(agent: &Agent) -> bool {
-    let works = matches!(agent.status, Status::Planning | Status::Running);
-    has_review(agent) || !works && agent.parent.is_none()
+    let _ = agent;
+    true
 }
 
 fn answer(t: &Tokens, agent: &Agent) -> Option<El> {
@@ -766,65 +766,259 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
     )
 }
 
-fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, now: i64) -> (El, El) {
-    let is_repeated = agent.answer.starts_with(note.trim_end_matches("..."));
-    let value = |content: String| {
-        text(content)
-            .font(mono(10.5, 400.0, 16.0, -0.02))
-            .color(t.text_2)
+fn send_agent_chat(s: &mut AppState, agent_id: String, tx: &mut Tx) {
+    let content = s.panel.agent_composer.text.trim().to_string();
+    if s.shell.attachments.has_uploading() {
+        s.notify(crate::shell::texts::ATTACHMENTS_UPLOADING.get(s.lang()), tx);
+        return;
+    }
+    let attached = s.shell.attachments.ready();
+    if content.is_empty() && attached.is_empty() {
+        return;
+    }
+    s.client.send(Workspace::Agents(AgentCommand::SendMessage {
+        agent: agent_id,
+        text: content,
+        attachments: attached,
+    }));
+    s.panel.agent_composer = TextEdit::default();
+    s.shell.attachments.clear_staged();
+    tx.focus("agent-chat-composer", false);
+    tx.scroll_to_bottom("drawer-body");
+}
+
+fn note_repeats_answer(note: &str, answer: &str) -> bool {
+    let note = note.trim();
+    let answer = answer.trim();
+    if note.is_empty() || answer.is_empty() {
+        return false;
+    }
+    let clean = note.trim_end_matches("...").trim_end_matches('…').trim();
+    !clean.is_empty() && answer.starts_with(clean)
+}
+
+fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, _now: i64) -> (El, El) {
+    let b = t.board;
+    let state = s.client.state();
+    let is_working = matches!(agent.status, Status::Planning | Status::Running);
+
+    let fallback_messages: Vec<AgentMessage> = if agent.messages.is_empty() {
+        let mut msgs = Vec::new();
+        if !agent.task.trim().is_empty() {
+            msgs.push(AgentMessage {
+                id: "task-0".into(),
+                sender: AgentMessageSender::Chief,
+                text: agent.task.clone(),
+                at: agent.started_at,
+                attachments: Vec::new(),
+                error: None,
+            });
+        }
+        let has_answer = !agent.answer.trim().is_empty();
+        if has_answer {
+            msgs.push(AgentMessage {
+                id: "task-1".into(),
+                sender: AgentMessageSender::Agent,
+                text: agent.answer.clone(),
+                at: agent.finished_at.unwrap_or(agent.started_at),
+                attachments: Vec::new(),
+                error: None,
+            });
+        }
+        let trimmed_note = note.trim();
+        if !trimmed_note.is_empty() && !note_repeats_answer(trimmed_note, &agent.answer) {
+            msgs.push(AgentMessage {
+                id: "task-note".into(),
+                sender: AgentMessageSender::Agent,
+                text: String::new(),
+                at: agent.finished_at.unwrap_or(agent.started_at),
+                attachments: Vec::new(),
+                error: Some(trimmed_note.to_owned()),
+            });
+        }
+        msgs
+    } else {
+        agent.messages.clone()
     };
-    let status = row()
-        .gap(6.0)
-        .center_y()
-        .child(ui::status_dot(t, list::status_tone(agent.status)))
-        .child(
-            text(list::status_line(s, agent))
-                .font(sans(11.5, 400.0, 16.7, 0.0))
-                .color(t.text_2),
+
+    let lang = t.lang;
+    let mut stream = col().w_full().gap(14.0).pb(8.0);
+    for msg in &fallback_messages {
+        let copy_val = msg
+            .error
+            .as_deref()
+            .filter(|_| msg.text.is_empty())
+            .unwrap_or(&msg.text)
+            .to_owned();
+        let row_el = match msg.sender {
+            AgentMessageSender::Owner => col()
+                .w_full()
+                .items_end()
+                .gap(6.0)
+                .children(
+                    (!msg.attachments.is_empty())
+                        .then(|| attachments::chat_media(s, t, &msg.attachments, true)),
+                )
+                .child(
+                    row()
+                        .max_w(500.0)
+                        .pt(10.0)
+                        .px(14.0)
+                        .pb(11.0)
+                        .corners([16.0, 16.0, 5.0, 16.0])
+                        .fill(t.bubble)
+                        .child(mentions::render_owner_text(s, t, &msg.text)),
+                ),
+            AgentMessageSender::Chief => col()
+                .w_full()
+                .items_start()
+                .gap(4.0)
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(avatar::chief(&state.settings.chief.avatar, 18.0))
+                        .child(
+                            text(state.settings.chief.name.clone())
+                                .font(sans(11.5, 600.0, 18.0, -0.004))
+                                .color(t.text_2),
+                        ),
+                )
+                .children(
+                    (!msg.attachments.is_empty())
+                        .then(|| attachments::chat_media(s, t, &msg.attachments, false)),
+                )
+                .child(mentions::render_prose(s, t, &msg.text, false, 560.0)),
+            AgentMessageSender::Agent => col()
+                .w_full()
+                .items_start()
+                .gap(4.0)
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(avatar::deployed(agent, &state.settings, 18.0))
+                        .child(
+                            text(agent.name.clone())
+                                .font(sans(11.5, 600.0, 18.0, -0.004))
+                                .color(t.text_2),
+                        ),
+                )
+                .children(
+                    (!msg.attachments.is_empty())
+                        .then(|| attachments::chat_media(s, t, &msg.attachments, false)),
+                )
+                .children(
+                    (!msg.text.is_empty())
+                        .then(|| mentions::render_prose(s, t, &msg.text, is_working, 560.0)),
+                )
+                .children(msg.error.as_ref().map(|err| {
+                    text(err.clone())
+                        .font(sans(11.5, 400.0, 17.0, 0.0))
+                        .color(t.red)
+                        .wrap()
+                })),
+        };
+        stream = stream.child(
+            row_el.on_secondary_press(move |s: &mut AppState, press, tx| {
+                let copied = copy_val.clone();
+                let entries = vec![
+                    ContextEntry::item("copy", crate::shell::texts::COPY.get(lang))
+                        .icon(&icons::COPY)
+                        .symbol("doc.on.doc"),
+                ];
+                context_menu::open(
+                    s,
+                    press,
+                    entries,
+                    move |s, picked, tx| {
+                        if picked == "copy" && !copied.is_empty() {
+                            tx.copy_then(copied.clone(), |_: &mut AppState, _, _| {});
+                            s.notify(crate::shell::texts::COPIED.get(s.lang()), tx);
+                        }
+                    },
+                    tx,
+                );
+            }),
         );
-    let facts = [
-        (texts::STATUS, status),
-        (texts::TIME, value(time::elapsed(agent, now))),
-        (texts::PROVIDER, value(agent.provider.clone())),
-        (texts::FOLDER, value(agent.folder.clone())),
-    ];
-    let count = facts.len();
-    let facts = facts.into_iter().enumerate().map(|(i, (term, detail))| {
-        let bottom = if i + 1 == count { 1.0 } else { 0.0 };
-        row()
-            .h(42.0 + 1.0 + bottom)
-            .gap(20.0)
-            .center_y()
-            .justify_between()
-            .border_sides([1.0, 0.0, bottom, 0.0], t.line_soft)
-            .child(
-                text(term.get(t.lang))
-                    .font(sans(11.5, 400.0, 16.7, 0.0))
-                    .color(t.muted),
-            )
-            .child(detail)
-    });
-    let body = col()
-        .child(
-            row()
-                .h(15.0)
-                .gap(7.0)
-                .center_y()
-                .child(ui::status_dot(t, list::status_tone(agent.status)))
-                .child(eyebrow(t, &agent.folder)),
-        )
-        .child(title(t, &agent.task))
-        .children((!is_repeated).then(|| summary(t, note)))
-        .children(answer(t, agent))
-        .child(col().mt(18.0).children(facts));
-    let reply = takes_messages(agent).then(|| request_button(t, agent));
-    (
-        body,
-        foot(
-            t,
-            None,
-            review_note(s, agent, texts::TASK_NOTE.get(t.lang).into()),
-            iter::once(close_button(t)).chain(reply),
-        ),
+    }
+
+    let ph = texts::message_agent_placeholder(t.lang, &agent.name);
+    let aid_submit = agent.id.clone();
+    let aid_send = agent.id.clone();
+    let prompt = ui::input(
+        t,
+        &s.panel.agent_composer,
+        body_regular(),
+        crate::shell::texts::MESSAGE.get(t.lang),
+        "",
     )
+    .key("agent-chat-composer")
+    .placeholder(ph, b.text_tertiary)
+    .caret_color(b.accent_500)
+    .wrap_anywhere()
+    .w_full()
+    .on_edit(|s: &mut AppState| &mut s.panel.agent_composer)
+    .on_input_paste(attachments::on_input_paste)
+    .on_submit(move |s: &mut AppState, tx: &mut Tx| send_agent_chat(s, aid_submit.clone(), tx));
+
+    let composer_box = col()
+        .w_full()
+        .px(24.0)
+        .pt(8.0)
+        .pb(14.0)
+        .fill(t.drawer)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
+        .children(is_working.then(|| {
+            el().pb(8.0).pl(4.0).child(working::agent_activity_row(
+                s,
+                t,
+                &agent.name,
+                agent.activity.as_ref(),
+                false,
+            ))
+        }))
+        .child(
+            ui::composer_card(t).child(
+                col()
+                    .pt(2.0)
+                    .gap(10.0)
+                    .children(attachments::composer_strip(s, t))
+                    .child(row().w_full().px(4.0).child(auto_grow(prompt, 1, 6)))
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .justify_between()
+                            .child(
+                                ui::composer_add(
+                                    t,
+                                    "agent-composer-add",
+                                    crate::shell::texts::ATTACH_FILES.get(t.lang),
+                                )
+                                .on_press(attachments::pick_files),
+                            )
+                            .child(
+                                ui::composer_send(
+                                    t,
+                                    "agent-composer-send",
+                                    crate::shell::texts::SEND_MESSAGE.get(t.lang),
+                                    false,
+                                )
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        send_agent_chat(s, aid_send.clone(), tx)
+                                    },
+                                ),
+                            ),
+                    ),
+            ),
+        );
+
+    let body = col()
+        .w_full()
+        .on_drop_files(attachments::attach_paths)
+        .on_paste_content(attachments::on_paste)
+        .child(stream);
+    (body, composer_box)
 }

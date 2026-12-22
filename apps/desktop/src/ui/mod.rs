@@ -2,6 +2,7 @@ mod breadcrumb;
 mod button;
 mod chip;
 mod composer;
+pub mod context_menu;
 mod drawer;
 mod effort;
 mod field;
@@ -44,6 +45,7 @@ pub use button::{
 };
 pub use chip::{ChipColor, chip, chip_button};
 pub use composer::{composer_add, composer_card, composer_mic, composer_send, with_tokens};
+pub use context_menu::{ContextEntry, ContextMenuState};
 use drawer::drawer_shape;
 pub use drawer::{DRAWER_INSET, drawer, drawer_backdrop};
 pub use effort::{effort_label, effort_levels, effort_slider};

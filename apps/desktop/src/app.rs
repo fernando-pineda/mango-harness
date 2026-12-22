@@ -5,7 +5,7 @@ use mh_client::{Client, Config, ConfigError, Failure};
 use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::Theme;
-use mh_protocol::{AgentId, UnixMs};
+use mh_protocol::{AgentId, GroupId, UnixMs};
 use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
 
 use crate::keep_awake::Controller;
@@ -23,11 +23,19 @@ pub enum SettingsSection {
     #[default]
     General,
     Chief,
+    Agents,
     Projects,
     Rules,
     Providers,
     Connectors,
     Machines,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ActiveChat {
+    #[default]
+    Chief,
+    Group(GroupId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +57,7 @@ pub struct Nav {
     pub drawer: Option<Drawer>,
     pub browser: Option<AgentId>,
     pub journeys: Option<JourneysView>,
+    pub active_chat: ActiveChat,
 }
 
 type LoadConfig = fn() -> Result<Config, ConfigError>;
@@ -69,6 +78,7 @@ pub struct AppState {
     pub frozen_now: Option<UnixMs>,
     pub avatar_clock: f64,
     pub toasts: ui::Toasts,
+    pub context_menu: Option<ui::ContextMenuState>,
     pub gallery: ui::gallery::Gallery,
     system_dark: Cell<bool>,
     pub nav: Nav,
@@ -122,6 +132,7 @@ impl AppState {
             frozen_now: Some(mh_fixtures::NOW_MS),
             avatar_clock: 0.0,
             toasts: ui::Toasts::default(),
+            context_menu: None,
             gallery: ui::gallery::Gallery::default(),
             system_dark: Cell::new(true),
             nav: Nav::default(),
@@ -398,6 +409,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .overlay_target(ui::POPOVERS)
                 .paint_order(1),
         )
+        .children(ui::context_menu::overlay(s, cx, &t))
         .child(
             el().pin(Some(0.0), Some(theme::TOPBAR_H + 16.0), Some(0.0), None)
                 .justify_center()

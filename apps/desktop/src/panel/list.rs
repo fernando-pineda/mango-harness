@@ -1,5 +1,6 @@
-use mh_i18n::Text;
-use mh_protocol::agents::{Agent, State, Status};
+use mh_i18n::{Text, Units, ago};
+use mh_protocol::Command as Workspace;
+use mh_protocol::agents::{Agent, Command as AgentCommand, Group, GroupSender, State, Status};
 use rune::{
     Align, Color, Cursor, Cx, El, HasPopup, Icon, ScrollSpec, Side, Tx, col, el, icon, row, spacer,
     text,
@@ -8,13 +9,15 @@ use rune::{
 use super::filter::{PROVIDERS, StatusFilter, provider_count};
 use super::tree::Branch;
 use super::{actions, browser, drawer, texts, time, tree, voice};
-use crate::app::AppState;
+use crate::app::{ActiveChat, AppState};
 use crate::avatar;
+use crate::settings;
+use crate::shell::{group_chat, working};
 use crate::theme::{ROW_H, Tokens};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, DotTone, Elbow, Guides, LinkButton, LinkKind, MenuItem,
-    caption_1_regular, icons, mono, sans, skeleton_circle, skeleton_text, tree_group, tree_guides,
-    tree_row,
+    self, Button, ButtonKind, ButtonSize, ContextEntry, DotTone, Elbow, Guides, LinkButton,
+    LinkKind, MenuItem, caption_1_regular, context_menu, icons, mono, sans, skeleton_circle,
+    skeleton_text, tree_group, tree_guides, tree_row,
 };
 
 pub const FILTER_KEY: &str = "agents-filter";
@@ -51,7 +54,7 @@ fn expanded(s: &AppState, agent: &Agent) -> bool {
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.tokens();
     let agents = &s.client.state().agents;
-    let idle = agents.agents.is_empty();
+    let idle = agents.agents.is_empty() && agents.groups.is_empty();
     let pane = col()
         .key("agents-pane")
         .role("complementary")
@@ -69,12 +72,22 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if idle {
         let waiting = s.startup_notice.is_none().then(|| placeholders(&t));
         return pane.children(if s.ready {
-            Some(no_agents(&t))
+            Some(no_agents(&t, s.client.state().settings.agents.is_empty()))
         } else {
             waiting
         });
     }
     let shown = s.panel.filter.apply(&s.panel.query.text, agents);
+    let q = s.panel.query.text.trim().to_lowercase();
+    let shown_groups: Vec<&Group> = agents
+        .groups
+        .iter()
+        .filter(|g| {
+            q.is_empty()
+                || g.name.to_lowercase().contains(&q)
+                || g.members.iter().any(|m| m.to_lowercase().contains(&q))
+        })
+        .collect();
     let pane = pane.child(
         el().pt(8.0).px(2.0).child(
             ui::search_field(
@@ -88,7 +101,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .grow(1.0),
         ),
     );
-    if shown.is_empty() {
+    if shown.is_empty() && shown_groups.is_empty() {
         return pane.child(no_matches(&t));
     }
     let now = time::ticking_now(s, cx, &agents.agents);
@@ -98,6 +111,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         if expanded(s, agent) {
             rows.push(subagents(&t, s, agent, now));
         }
+    }
+    for group in shown_groups {
+        rows.push(group_row(&t, s, group, now));
     }
     pane.child(
         col()
@@ -134,10 +150,16 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
     } else {
         button
     };
+    let new_group_btn = Button::new("agents-new-group", texts::NEW_GROUP.get(t.lang))
+        .kind(ButtonKind::Ghost)
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::PLUS)
+        .build(t)
+        .on_press(|s: &mut AppState| s.panel.group_modal.open_new(None));
     row()
         .h(26.0)
         .px(2.0)
-        .gap(12.0)
+        .gap(8.0)
         .center_y()
         .justify_between()
         .child(
@@ -146,7 +168,7 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
                 .font(sans(13.5, 600.0, 26.0, -0.006))
                 .color(t.text),
         )
-        .child(button)
+        .child(row().center_y().gap(6.0).child(new_group_btn).child(button))
 }
 
 fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
@@ -280,9 +302,157 @@ pub fn separator(t: &Tokens, size: f32, opacity: f32) -> El {
         .a11y_hidden()
 }
 
+fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
+    let state = s.client.state();
+    let selected = matches!(&s.nav.active_chat, ActiveChat::Group(id) if id == &group.id);
+    let member_names: Vec<String> = group
+        .members
+        .iter()
+        .map(|mid| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| &a.id == mid)
+                .map(|a| a.name.clone())
+                .or_else(|| {
+                    state
+                        .settings
+                        .agents
+                        .iter()
+                        .find(|p| &p.id == mid)
+                        .map(|p| p.name.clone())
+                })
+                .unwrap_or_else(|| mid.clone())
+        })
+        .collect();
+    let names_line = member_names.join(" · ");
+    let count_str = texts::agents(t.lang, group.members.len());
+    let snippet = match group.messages.last() {
+        Some(last) => {
+            let who = match &last.sender {
+                GroupSender::Owner => texts::YOU.get(t.lang),
+                GroupSender::Chief => state.settings.chief.name.as_str(),
+                GroupSender::Agent { name, .. } => name.as_str(),
+            };
+            let first = last.text.lines().next().unwrap_or("").trim();
+            format!("{count_str} · {who}: {first}")
+        }
+        None => count_str,
+    };
+    let when = ago(t.lang, Units::Short, group.updated_at, now);
+    let open_id = group.id.clone();
+    let ctx_group = group.clone();
+    let lang = t.lang;
+
+    row()
+        .key(format!("group-row-{}", group.id))
+        .role("button")
+        .label(format!("{}, {}", group.name, names_line))
+        .a11y_selected(selected)
+        .w_full()
+        .h(ROW_H)
+        .px(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .fill(if selected {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, -2.0, t.board.border_focus_ring)
+        .child(group_chat::stacked_avatars(s, group, 28.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    row()
+                        .h(18.0)
+                        .gap(7.0)
+                        .center_y()
+                        .child(
+                            text(group.name.clone())
+                                .font(sans(13.0, 600.0, 18.0, -0.006))
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(spacer())
+                        .child(
+                            text(when)
+                                .font(mono(10.5, 400.0, 16.0, -0.03))
+                                .color(t.muted),
+                        ),
+                )
+                .child(
+                    text(names_line)
+                        .font(sans(11.75, 400.0, 16.0, 0.001))
+                        .color(t.text_2)
+                        .truncate(),
+                )
+                .child(
+                    text(snippet)
+                        .font(sans(10.75, 400.0, 15.0, 0.002))
+                        .color(t.text_3)
+                        .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut AppState| {
+            s.nav.drawer = None;
+            s.nav.active_chat = ActiveChat::Group(open_id.clone());
+        })
+        .on_secondary_press(move |s: &mut AppState, press, tx| {
+            let grp = ctx_group.clone();
+            let entries = vec![
+                ContextEntry::item("open", texts::OPEN_GROUP.get(lang))
+                    .icon(&icons::CHAT)
+                    .symbol("bubble.left.and.bubble.right"),
+                ContextEntry::item("edit", texts::EDIT_GROUP.get(lang))
+                    .icon(&icons::EDIT)
+                    .symbol("pencil"),
+                ContextEntry::Separator,
+                ContextEntry::item("delete", texts::DELETE_GROUP.get(lang))
+                    .icon(&icons::DELETE)
+                    .symbol("trash")
+                    .destructive(),
+            ];
+            context_menu::open(
+                s,
+                press,
+                entries,
+                move |s, picked, _| match picked {
+                    "open" => {
+                        s.nav.drawer = None;
+                        s.nav.active_chat = ActiveChat::Group(grp.id.clone());
+                    }
+                    "edit" => s.panel.group_modal.open_edit(&grp),
+                    "delete" => {
+                        if matches!(&s.nav.active_chat, ActiveChat::Group(id) if id == &grp.id) {
+                            s.nav.active_chat = ActiveChat::Chief;
+                        }
+                        s.client.send(Workspace::Agents(AgentCommand::RemoveGroup {
+                            id: grp.id.clone(),
+                        }));
+                    }
+                    _ => {}
+                },
+                tx,
+            );
+        })
+}
+
 fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let selected = drawer::agent(s).is_some_and(|a| a.id == agent.id);
     let id = agent.id.clone();
+    let ctx_id = agent.id.clone();
+    let is_working = matches!(agent.status, Status::Planning | Status::Running);
+    let lang = t.lang;
     row()
         .key(row_key(&agent.id))
         .role("button")
@@ -305,6 +475,65 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .press_on_return()
         .focus_ring(2.0, -2.0, t.board.border_focus_ring)
         .on_press(move |s: &mut AppState, tx: &mut Tx| actions::open_agent(s, id.clone(), tx))
+        .on_secondary_press(move |s: &mut AppState, press, tx| {
+            let aid = ctx_id.clone();
+            let mut entries = vec![
+                ContextEntry::item("open", texts::OPEN_CHAT.get(lang))
+                    .icon(&icons::CHAT)
+                    .symbol("bubble.left"),
+                ContextEntry::item("group", texts::ADD_TO_GROUP.get(lang))
+                    .icon(&icons::NAV_AGENTS)
+                    .symbol("person.2"),
+                ContextEntry::item("settings", texts::MANAGE_AGENTS.get(lang))
+                    .icon(&icons::SETTINGS)
+                    .symbol("gear"),
+                ContextEntry::item("copy_id", texts::COPY_ID.get(lang))
+                    .icon(&icons::COPY)
+                    .symbol("doc.on.doc"),
+                ContextEntry::Separator,
+            ];
+            if is_working {
+                entries.push(
+                    ContextEntry::item("stop", texts::STOP.get(lang))
+                        .icon(&icons::CLOSE)
+                        .symbol("stop.circle")
+                        .destructive(),
+                );
+            }
+            entries.push(
+                ContextEntry::item("dismiss", texts::REMOVE.get(lang))
+                    .icon(&icons::DELETE)
+                    .symbol("trash")
+                    .destructive(),
+            );
+            context_menu::open(
+                s,
+                press,
+                entries,
+                move |s, picked, tx| match picked {
+                    "open" => actions::open_agent(s, aid.clone(), tx),
+                    "group" => s.panel.group_modal.open_new(Some(aid.clone())),
+                    "settings" => settings::open(s, crate::app::SettingsSection::Agents),
+                    "copy_id" => {
+                        tx.copy_then(aid.clone(), |_: &mut AppState, _, _| {});
+                    }
+                    "stop" => {
+                        s.client
+                            .send(Workspace::Agents(AgentCommand::Stop { agent: aid.clone() }));
+                    }
+                    "dismiss" => {
+                        if drawer::agent(s).is_some_and(|a| a.id == aid) {
+                            s.nav.drawer = None;
+                        }
+                        s.client.send(Workspace::Agents(AgentCommand::Dismiss {
+                            agent: aid.clone(),
+                        }));
+                    }
+                    _ => {}
+                },
+                tx,
+            );
+        })
 }
 
 fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppState>) -> El {
@@ -326,30 +555,40 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
                 .font(mono(10.5, 400.0, 16.0, -0.03))
                 .color(t.muted),
         );
-    let meta = row()
-        .h(15.0)
-        .gap(6.0)
-        .center_y()
-        .child(ui::status_dot(t, status_tone(agent.status)))
-        .child(
-            text(status_line(s, agent))
-                .font(sans(10.75, 400.0, 15.0, 0.002))
-                .color(t.text_3)
-                .truncate(),
-        )
-        .child(separator(t, 10.75, 0.7))
-        .child(
-            text(agent.provider.clone())
-                .font(mono(10.0, 400.0, 15.0, -0.02))
-                .color(t.muted),
-        );
+    let meta = if matches!(agent.status, Status::Planning | Status::Running) {
+        row().h(16.0).center_y().child(working::agent_activity_row(
+            s,
+            t,
+            &agent.name,
+            agent.activity.as_ref(),
+            true,
+        ))
+    } else {
+        row()
+            .h(15.0)
+            .gap(6.0)
+            .center_y()
+            .child(ui::status_dot(t, status_tone(agent.status)))
+            .child(
+                text(status_line(s, agent))
+                    .font(sans(10.75, 400.0, 15.0, 0.002))
+                    .color(t.text_3)
+                    .truncate(),
+            )
+            .child(separator(t, 10.75, 0.7))
+            .child(
+                text(agent.provider.clone())
+                    .font(mono(10.0, 400.0, 15.0, -0.02))
+                    .color(t.muted),
+            )
+    };
     pressable_row(t, s, agent)
         .w_full()
         .h(ROW_H)
         .px(10.0)
         .gap(12.0)
         .center_y()
-        .child(avatar::agent(&agent.avatar, AVATAR))
+        .child(avatar::deployed(agent, &s.client.state().settings, AVATAR))
         .child(
             col()
                 .grow(1.0)
@@ -630,7 +869,7 @@ static EMPTY_FACE: Icon = Icon::svg(
     r#"<svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M15.8 23.2Q18.1 25.6 20.4 23.2M23.6 23.2Q25.9 25.6 28.2 23.2" stroke-width="1.9"/><path d="M19.6 28.4Q22 29.8 24.4 28.4" stroke-width="1.7" opacity=".7"/></svg>"#,
 );
 
-fn no_agents(t: &Tokens) -> El {
+fn no_agents(t: &Tokens, no_saved_agents: bool) -> El {
     let art = [
         (&EMPTY_EDGE, t.empty_edge),
         (&EMPTY_PAPER, t.empty_paper),
@@ -659,4 +898,13 @@ fn no_agents(t: &Tokens) -> El {
                 .max_w(248.0)
                 .wrap(),
         )
+        .children(no_saved_agents.then(|| {
+            el().mt(16.0).child(
+                Button::new("agents-empty-add", texts::ADD_AGENT.get(t.lang))
+                    .kind(ButtonKind::Secondary)
+                    .size(ButtonSize::Small)
+                    .build(t)
+                    .on_press(|s: &mut AppState| settings::open_add_agent(s)),
+            )
+        }))
 }

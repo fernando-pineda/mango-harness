@@ -62,6 +62,14 @@ pub(crate) fn agent_system(project: &Project) -> String {
     project.instructions.trim().to_owned()
 }
 
+pub(crate) fn agent_system_with_profile(
+    project: Option<&Project>,
+    profile_instructions: &str,
+) -> String {
+    let project_text = project.map(agent_system).unwrap_or_default();
+    join(&[profile_instructions, &project_text])
+}
+
 fn skill_text(path: &str) -> Result<String, ProviderError> {
     if path.trim().is_empty() {
         return Ok(SKILL.to_owned());

@@ -2,14 +2,16 @@ pub mod attachments;
 mod chat;
 mod composer;
 mod draft;
+pub mod group_chat;
 mod learning;
 mod look;
+pub mod mentions;
 mod picker;
 pub mod recording;
 pub mod texts;
 mod time;
 mod topbar;
-mod working;
+pub mod working;
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +30,7 @@ pub use look::Look;
 
 pub struct ShellState {
     composer: TextEdit,
+    pub group_composer: TextEdit,
     pub attachments: attachments::AttachmentsState,
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
@@ -55,6 +58,7 @@ impl Default for ShellState {
     fn default() -> Self {
         Self {
             composer: TextEdit::default(),
+            group_composer: TextEdit::default(),
             attachments: attachments::AttachmentsState::default(),
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
@@ -127,6 +131,9 @@ pub fn topbar(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let now = s.now_ms(cx);
+    if let crate::app::ActiveChat::Group(group_id) = &s.nav.active_chat {
+        return group_chat::view(s, cx, group_id, now);
+    }
     col()
         .w_full()
         .h_full()

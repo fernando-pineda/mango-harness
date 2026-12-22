@@ -95,6 +95,9 @@
             "project": "shield",
             "task": "RLS",
             "provider": "openai",
+            "model": null,
+            "effort": null,
+            "agent_profile": null,
             "parent": null
           }
         }
@@ -779,7 +782,8 @@
                 "shape": "shield",
                 "color": "teal"
               },
-              "inspector": null
+              "inspector": null,
+              "messages": []
             },
             {
               "id": "brisa",
@@ -847,7 +851,8 @@
                     ]
                   }
                 ]
-              }
+              },
+              "messages": []
             },
             {
               "id": "tito",
@@ -939,7 +944,8 @@
                 "files_changed": 2,
                 "checks_passed": 14,
                 "checks_total": 14
-              }
+              },
+              "messages": []
             },
             {
               "id": "kira",
@@ -980,9 +986,11 @@
                 "files_changed": 2,
                 "checks_passed": 14,
                 "checks_total": 14
-              }
+              },
+              "messages": []
             }
-          ]
+          ],
+          "groups": []
         },
         "providers": {
           "providers": [
@@ -1112,6 +1120,7 @@
               "model": "gemini-3-flash"
             }
           },
+          "agents": [],
           "projects": [
             {
               "id": "shield",

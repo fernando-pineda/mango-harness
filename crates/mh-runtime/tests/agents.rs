@@ -104,6 +104,9 @@ async fn live_agents_never_share_a_name_and_the_chief_message_shows_the_route() 
                 project: "shield".to_owned(),
                 task: task.to_owned(),
                 provider: Some("google".to_owned()),
+                model: None,
+                effort: None,
+                agent_profile: None,
                 parent: Some("chief".to_owned()),
             })
             .await
@@ -140,6 +143,9 @@ async fn a_bad_dispatch_is_refused_and_leaves_no_agent() {
                 project: project.to_owned(),
                 task: task.to_owned(),
                 provider: provider.map(str::to_owned),
+                model: None,
+                effort: None,
+                agent_profile: None,
                 parent: None,
             })
             .await;
@@ -302,7 +308,7 @@ async fn answered(world: &World, answer: &str) -> Agent {
 }
 
 #[tokio::test]
-async fn an_agent_that_ended_takes_a_note_in_its_session_and_only_a_result_is_approved() {
+async fn an_agent_takes_live_notes_while_working_and_only_a_result_is_approved() {
     let world = World::new("resume").await;
     let id = world.dispatch("!say ¿Bajo el precio?\n!wait").await.id;
     world
@@ -310,8 +316,11 @@ async fn an_agent_that_ended_takes_a_note_in_its_session_and_only_a_result_is_ap
             (!world.prompts().is_empty()).then_some(())
         })
         .await;
-    let early = world.agents(write(&id, "Sí.")).await.unwrap_err();
-    assert_eq!(early.to_string(), "that agent has nothing to review");
+    world.agents(write(&id, "Nota en vivo.")).await.unwrap();
+    world
+        .agents_as_the_chief(write(&id, "Nota del Chief en vivo."))
+        .await
+        .unwrap();
     world
         .agents(Command::Stop { agent: id.clone() })
         .await
@@ -319,8 +328,6 @@ async fn an_agent_that_ended_takes_a_note_in_its_session_and_only_a_result_is_ap
     world.agent(&id, Status::Failed).await;
 
     for (note, answer) in [("Sí.", "got: Sí."), ("Y el IVA.", "got: Y el IVA.")] {
-        let silent = world.agents_as_the_chief(write(&id, note)).await;
-        assert!(silent.unwrap_err().to_string().contains("has not written"));
         assert!(world.agents(approve(&id)).await.is_err());
         world.agents(write(&id, note)).await.unwrap();
         answered(&world, answer).await;

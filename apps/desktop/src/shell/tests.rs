@@ -1101,6 +1101,9 @@ fn a_route_chip_opens_its_agent() {
                     color: String::new(),
                 },
                 inspector: None,
+                profile_id: None,
+                activity: None,
+                messages: Vec::new(),
             }];
         });
     });

@@ -7,10 +7,10 @@ use mh_protocol::agents::{
 };
 use mh_protocol::journeys;
 use mh_protocol::learning::Store;
-use mh_protocol::settings::Project;
+use mh_protocol::settings::{self, AgentProfile, Avatar, Project};
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
-use crate::args::{EvidenceArgs, GateArgs, JourneyVerb, Verb};
+use crate::args::{AgentVerb, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, ProjectVerb, Verb};
 use crate::journey::comments;
 
 #[derive(Debug, PartialEq)]
@@ -36,7 +36,14 @@ pub fn plan(
 ) -> anyhow::Result<Plan> {
     let owner_only = matches!(
         verb,
-        Verb::Approve { .. } | Verb::Changes { .. } | Verb::Stop { .. } | Verb::Dismiss { .. }
+        Verb::Approve { .. }
+            | Verb::Changes { .. }
+            | Verb::Send { .. }
+            | Verb::Stop { .. }
+            | Verb::Dismiss { .. }
+            | Verb::Agent(_)
+            | Verb::Group(_)
+            | Verb::Project(_)
     );
     if owner_only && me.is_some_and(|me| me != "chief") {
         bail!("only the owner decides this; end your turn and wait for their decision");
@@ -56,15 +63,37 @@ pub fn plan(
             folder,
             task,
             provider,
+            model,
+            effort,
+            agent,
         } => Plan::Dispatch {
             task: task.clone(),
             command: AnyCommand::Agents(Command::Dispatch {
                 project: project(state, &folder)?.id.clone(),
                 task,
                 provider,
+                model,
+                effort,
+                agent_profile: agent,
                 parent: me.map(str::to_owned),
             }),
         },
+        Verb::Send { agent, text } => {
+            let found = named(state, &agent)?;
+            let done = format!("Message sent to {}.", found.name);
+            send(
+                Command::SendMessage {
+                    agent: found.id.clone(),
+                    text,
+                    attachments: Vec::new(),
+                },
+                done,
+            )
+        }
+        Verb::Agent(verb) => agent_profile(verb, state)?,
+        Verb::Group(verb) => group_plan(verb, state)?,
+        Verb::Project(verb) => project_plan(verb, state)?,
+        Verb::State => Plan::Print(full_state(state, now)),
         Verb::Report { text, progress } => {
             if text.is_none() && progress.is_none() {
                 bail!("add the text or --progress");
@@ -114,8 +143,245 @@ pub fn plan(
     })
 }
 
+fn agent_profile(verb: AgentVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
+    match verb {
+        AgentVerb::List => {
+            let list = &state.settings.agents;
+            if list.is_empty() {
+                return Ok(Plan::Print(
+                    "No saved reusable agents yet. Create one with `mh agent save` or Settings > Agents.".into(),
+                ));
+            }
+            let out = list
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{}  {}  {}  {}  {}",
+                        a.id, a.name, a.provider, a.model, a.effort
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+        AgentVerb::Save(args) => {
+            let crate::args::SaveAgentArgs {
+                id,
+                name,
+                provider,
+                model,
+                effort,
+                instructions,
+                shape,
+                color,
+                expression,
+                project,
+            } = *args;
+            Ok(Plan::Send {
+                command: AnyCommand::Settings(settings::Command::UpsertAgent(AgentProfile {
+                    id,
+                    name: name.clone(),
+                    avatar: Avatar {
+                        expression,
+                        shape,
+                        color,
+                    },
+                    provider,
+                    model,
+                    effort,
+                    instructions,
+                    default_project: project,
+                })),
+                done: format!("Saved agent {name}."),
+            })
+        }
+        AgentVerb::Remove { id } => Ok(Plan::Send {
+            command: AnyCommand::Settings(settings::Command::RemoveAgent { id }),
+            done: "Saved agent removed.".into(),
+        }),
+    }
+}
+
+fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
+    match verb {
+        GroupVerb::List => {
+            let groups = &state.agents.groups;
+            if groups.is_empty() {
+                return Ok(Plan::Print("No groups yet.".into()));
+            }
+            let out = groups
+                .iter()
+                .map(|g| {
+                    format!(
+                        "{}  {}  [{}]  {} messages",
+                        g.id,
+                        g.name,
+                        g.members.join(", "),
+                        g.messages.len()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+        GroupVerb::Save { name, id, members } => {
+            let resolved: Vec<String> = members
+                .into_iter()
+                .map(|m| named(state, &m).map(|a| a.id.clone()).unwrap_or(m))
+                .collect();
+            Ok(send(
+                Command::UpsertGroup {
+                    id,
+                    name: name.clone(),
+                    members: resolved,
+                },
+                format!("Group {name} saved."),
+            ))
+        }
+        GroupVerb::Remove { id } => Ok(send(Command::RemoveGroup { id }, "Group removed.")),
+        GroupVerb::Send { group, text } => {
+            let found = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no group {group}"))?;
+            Ok(send(
+                Command::SendGroupMessage {
+                    group: found.id.clone(),
+                    text,
+                    attachments: Vec::new(),
+                },
+                format!("Message sent to group {}.", found.name),
+            ))
+        }
+        GroupVerb::Messages { group } => {
+            let found = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no group {group}"))?;
+            if found.messages.is_empty() {
+                return Ok(Plan::Print(format!(
+                    "Group {} has no messages yet.",
+                    found.name
+                )));
+            }
+            let out = found
+                .messages
+                .iter()
+                .map(|m| {
+                    let who = match &m.sender {
+                        mh_protocol::agents::GroupSender::Owner => "Owner",
+                        mh_protocol::agents::GroupSender::Chief => "Chief",
+                        mh_protocol::agents::GroupSender::Agent { name, .. } => name.as_str(),
+                    };
+                    format!("{who}: {}", m.text)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+    }
+}
+
+fn project_plan(verb: ProjectVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
+    match verb {
+        ProjectVerb::List => Ok(Plan::Print(projects(state))),
+        ProjectVerb::Save {
+            id,
+            name,
+            path,
+            instructions,
+        } => Ok(Plan::Send {
+            command: AnyCommand::Settings(settings::Command::UpsertProject(Project {
+                id,
+                name: name.clone(),
+                path,
+                instructions,
+            })),
+            done: format!("Project {name} saved."),
+        }),
+        ProjectVerb::Remove { id } => Ok(Plan::Send {
+            command: AnyCommand::Settings(settings::Command::RemoveProject { id }),
+            done: "Project removed.".into(),
+        }),
+    }
+}
+
+fn full_state(state: &WorkspaceState, now: i64) -> String {
+    let mut sections = Vec::new();
+    sections.push(format!(
+        "Projects ({}):\n{}",
+        state.settings.projects.len(),
+        projects(state)
+    ));
+    let saved = if state.settings.agents.is_empty() {
+        "none".to_owned()
+    } else {
+        state
+            .settings
+            .agents
+            .iter()
+            .map(|a| format!("{} ({}, {})", a.name, a.id, a.provider))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    sections.push(format!(
+        "Saved agents ({}): {saved}",
+        state.settings.agents.len()
+    ));
+    sections.push(format!("Deployed agents:\n{}", status(state, now)));
+    let groups = if state.agents.groups.is_empty() {
+        "none".to_owned()
+    } else {
+        state
+            .agents
+            .groups
+            .iter()
+            .map(|g| format!("{} ({}, {} members)", g.name, g.id, g.members.len()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    sections.push(format!("Groups ({}): {groups}", state.agents.groups.len()));
+    let journeys = if state.journeys.journeys.is_empty() {
+        "none".to_owned()
+    } else {
+        state
+            .journeys
+            .journeys
+            .iter()
+            .map(|j| format!("{} ({})", j.id, j.title))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    sections.push(format!(
+        "Journeys ({}): {journeys}",
+        state.journeys.journeys.len()
+    ));
+    sections.join("\n\n")
+}
+
 fn journey(verb: JourneyVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
     let (command, done) = match verb {
+        JourneyVerb::List => {
+            if state.journeys.journeys.is_empty() {
+                return Ok(Plan::Print("There are no journeys.".into()));
+            }
+            let out = state
+                .journeys
+                .journeys
+                .iter()
+                .map(|j| format!("{}  {}  ({} screens)", j.id, j.title, j.screens.len()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok(Plan::Print(out));
+        }
+        JourneyVerb::Remove { id } => (
+            journeys::Command::Remove { journey: id },
+            "Journey removed.",
+        ),
         JourneyVerb::Publish { id, file } => return Ok(Plan::Publish { id, file }),
         JourneyVerb::Comments { id, all } => {
             return comments(&state.journeys, &id, all).map(Plan::Print);
@@ -134,6 +400,17 @@ fn journey(verb: JourneyVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 comment,
             },
             "Comment resolved.",
+        ),
+        JourneyVerb::Reopen { id, comment } => (
+            journeys::Command::Reopen {
+                journey: id,
+                comment,
+            },
+            "Comment reopened.",
+        ),
+        JourneyVerb::SendComments { id } => (
+            journeys::Command::SendComments { journey: id },
+            "Journey comments sent.",
         ),
     };
     Ok(Plan::Send {
@@ -356,6 +633,9 @@ mod tests {
                 files: Vec::new(),
                 requested_at: 0,
             })),
+            profile_id: None,
+            activity: None,
+            messages: Vec::new(),
         });
         state.learning.entries.push(Entry {
             id: "e".to_owned(),
@@ -401,6 +681,9 @@ mod tests {
                 project: "shield".to_owned(),
                 task: "arregla RLS".to_owned(),
                 provider: Some("google".to_owned()),
+                model: None,
+                effort: None,
+                agent_profile: None,
                 parent: Some("chief".to_owned()),
             }
         );

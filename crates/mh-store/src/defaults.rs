@@ -54,6 +54,7 @@ pub fn settings() -> State {
                 model: "gemini-3-flash".into(),
             },
         },
+        agents: Vec::new(),
         projects: Vec::new(),
         rules: Rules {
             text: WORK_RULES.into(),

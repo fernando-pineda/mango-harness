@@ -49,6 +49,20 @@ pub struct Chief {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    pub avatar: Avatar,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project: Option<ProjectId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -103,6 +117,8 @@ pub struct Device {
 pub struct State {
     pub general: General,
     pub chief: Chief,
+    #[serde(default)]
+    pub agents: Vec<AgentProfile>,
     pub projects: Vec<Project>,
     pub rules: Rules,
     pub providers: Vec<ProviderConfig>,
@@ -116,6 +132,8 @@ pub struct State {
 pub enum Command {
     SetGeneral(General),
     SetChief(Chief),
+    UpsertAgent(AgentProfile),
+    RemoveAgent { id: String },
     UpsertProject(Project),
     RemoveProject { id: ProjectId },
     SetRules(Rules),
@@ -129,6 +147,8 @@ impl Command {
         match self.clone() {
             Self::SetGeneral(general) => Event::General(general),
             Self::SetChief(chief) => Event::Chief(chief),
+            Self::UpsertAgent(agent) => Event::AgentUpserted(Box::new(agent)),
+            Self::RemoveAgent { id } => Event::AgentRemoved { id },
             Self::UpsertProject(project) => Event::ProjectUpserted(project),
             Self::RemoveProject { id } => Event::ProjectRemoved { id },
             Self::SetRules(rules) => Event::Rules(rules),
@@ -144,6 +164,8 @@ impl Command {
 pub enum Event {
     General(General),
     Chief(Chief),
+    AgentUpserted(Box<AgentProfile>),
+    AgentRemoved { id: String },
     ProjectUpserted(Project),
     ProjectRemoved { id: ProjectId },
     Rules(Rules),
@@ -158,6 +180,11 @@ impl State {
         match event {
             Event::General(g) => self.general = g.clone(),
             Event::Chief(c) => self.chief = c.clone(),
+            Event::AgentUpserted(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
+                Some(x) => *x = (**a).clone(),
+                None => self.agents.push((**a).clone()),
+            },
+            Event::AgentRemoved { id } => self.agents.retain(|a| &a.id != id),
             Event::ProjectUpserted(p) => match self.projects.iter_mut().find(|x| x.id == p.id) {
                 Some(x) => *x = p.clone(),
                 None => self.projects.push(p.clone()),

@@ -319,6 +319,40 @@ pub fn category(category: Category) -> Text {
     }
 }
 
+pub const BACK_TO_CHIEF: Text = Text::new("Back to Chief", "Volver al Chief");
+pub const EMPTY_GROUP_CHAT: Text = Text::new(
+    "Start the group conversation. Every member can reply here.",
+    "Inicia la conversación grupal. Todos los miembros pueden responder aquí.",
+);
+pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
+pub const CHIEF_DEFAULT_NAME: Text = Text::new("Chief", "Chief");
+
+pub fn message_group_placeholder(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Message {name}..."),
+        Es => format!("Escribe a {name}..."),
+    }
+}
+
+pub fn group_members_count(lang: Lang, count: usize) -> String {
+    match (lang, count) {
+        (En, 1) => "1 agent".into(),
+        (En, _) => format!("{count} agents"),
+        (Es, 1) => "1 agente".into(),
+        (Es, _) => format!("{count} agentes"),
+    }
+}
+
+pub fn localize_window_label(lang: Lang, source: &str) -> String {
+    if lang == En {
+        return source.to_owned();
+    }
+    source
+        .replace("5-hour", "5 horas")
+        .replace("Weekly", "Semanal")
+        .replace("Monthly", "Mensual")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

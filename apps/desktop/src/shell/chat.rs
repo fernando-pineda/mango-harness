@@ -8,13 +8,13 @@ use rune::{
 };
 
 use super::composer::{self, COMPOSER};
-use super::{attachments, picker, texts, time};
+use super::{attachments, mentions, picker, texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, ChipColor, LinkButton, LinkKind, MenuItem, icons, mono,
-    sans,
+    self, Button, ButtonKind, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem,
+    context_menu, icons, mono, sans,
 };
 
 pub const COLUMN_W: f32 = 724.0;
@@ -205,11 +205,66 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
         }
     };
     let shown = s.shell.message_active(&message.id);
+    let ctx_msg = message.clone();
+    let ctx_text = content.clone();
+    let ctx_lang = t.lang;
     let mut item = list_item(t, format!("msg-{id}"), label)
         .on_focus_within_change(move |s: &mut AppState, inside, _| {
             s.shell.focus_message(&focused, inside);
         })
-        .on_hover_change(move |s: &mut AppState, inside, _| s.shell.hover_message(&id, inside));
+        .on_hover_change(move |s: &mut AppState, inside, _| s.shell.hover_message(&id, inside))
+        .on_secondary_press(move |s: &mut AppState, press, tx| {
+            let mut entries = vec![
+                ContextEntry::item("copy", texts::COPY.get(ctx_lang))
+                    .icon(&icons::COPY)
+                    .symbol("doc.on.doc"),
+                ContextEntry::item("reply", texts::REPLY.get(ctx_lang))
+                    .icon(&icons::REPLY)
+                    .symbol("arrowshape.turn.up.left"),
+            ];
+            if ctx_msg.role == Role::Owner && ctx_msg.audio.is_none() {
+                entries.push(
+                    ContextEntry::item("edit", texts::EDIT.get(ctx_lang))
+                        .icon(&icons::EDIT)
+                        .symbol("pencil"),
+                );
+            }
+            if ctx_msg.role == Role::Chief {
+                entries.push(
+                    ContextEntry::item("regen", texts::REGENERATE.get(ctx_lang))
+                        .icon(&icons::RELOAD)
+                        .symbol("arrow.clockwise"),
+                );
+            }
+            let copy_val = ctx_text.clone();
+            let msg_clone = ctx_msg.clone();
+            context_menu::open(
+                s,
+                press,
+                entries,
+                move |s, picked, tx| match picked {
+                    "copy" => copy_text(s, copy_val.clone(), tx),
+                    "reply" => {
+                        s.shell.reply_to = Some(msg_clone.id.clone());
+                        tx.focus(COMPOSER, false);
+                    }
+                    "edit" => {
+                        if !has_unsaved_edit(s) {
+                            s.shell.editing =
+                                Some(Editing::new(msg_clone.id.clone(), msg_clone.text.clone()));
+                        }
+                        tx.focus_when_shown("msg-edit-input", false);
+                    }
+                    "regen" if composer::can_send(s, tx) => {
+                        s.client.send(Workspace::Chat(Command::Regenerate {
+                            id: msg_clone.id.clone(),
+                        }));
+                    }
+                    _ => {}
+                },
+                tx,
+            );
+        });
     if let Some(editing) = s.shell.editing.as_ref().filter(|e| e.id == message.id) {
         return item.items_end().child(editor(t, editing));
     }
@@ -228,7 +283,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             let media = (!message.attachments.is_empty())
                 .then(|| attachments::chat_media(s, t, &message.attachments, false).mb(6.0));
             let body = (!message.text.is_empty() || writing || message.attachments.is_empty())
-                .then(|| ui::markdown(t, &message.text, writing).max_w(632.0));
+                .then(|| mentions::render_prose(s, t, &message.text, writing, 632.0));
             item = item
                 .items_start()
                 .child(chief_head(s, t, beside))
@@ -269,11 +324,11 @@ fn owner_content(s: &AppState, t: &Tokens, message: &Message) -> El {
         .then(|| attachments::chat_media(s, t, &message.attachments, true));
     let bubble =
         (message.audio.is_some() || !message.text.is_empty() || message.attachments.is_empty())
-            .then(|| owner_bubble(t, message));
+            .then(|| owner_bubble(s, t, message));
     col().items_end().gap(6.0).children(media).children(bubble)
 }
 
-fn owner_bubble(t: &Tokens, message: &Message) -> El {
+fn owner_bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
     let bubble = row()
         .max_w(CONTENT_W * 0.82)
         .pt(11.0)
@@ -282,15 +337,7 @@ fn owner_bubble(t: &Tokens, message: &Message) -> El {
         .corners([16.0, 16.0, 5.0, 16.0])
         .fill(t.bubble);
     let Some(audio) = &message.audio else {
-        return bubble.child(
-            text(message.text.clone())
-                .font(sans(13.5, 400.0, 21.06, 0.001))
-                .color(t.text)
-                .wrap()
-                .wrap_anywhere()
-                .shrink()
-                .selectable(true),
-        );
+        return bubble.child(mentions::render_owner_text(s, t, &message.text));
     };
     let mut wave = row().h(18.0).center_y().gap(2.0).a11y_hidden();
     for height in VOICE_WAVE {

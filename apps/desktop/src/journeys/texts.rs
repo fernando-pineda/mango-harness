@@ -217,6 +217,15 @@ pub fn write_reply(lang: Lang, author: &str) -> String {
     }
 }
 
+pub const COPY_JOURNEY_ID: Text = Text::new("Copy journey ID", "Copiar ID del journey");
+pub const DELETE_JOURNEY: Text = Text::new("Delete journey", "Eliminar journey");
+pub const CTX_FIT: Text = Text::new("Fit all screens", "Ajustar todas las pantallas");
+pub const CTX_HOME: Text = Text::new("Reset view", "Restablecer vista");
+pub const CTX_THEME: Text = Text::new("Toggle dark / light", "Cambiar oscuro / claro");
+pub const CTX_PREVIEW: Text = Text::new("Open preview", "Abrir vista previa");
+pub const CTX_COMMENT: Text = Text::new("Add comment", "Agregar comentario");
+pub const CTX_COPY_SCREEN: Text = Text::new("Copy screen ID", "Copiar ID de pantalla");
+
 #[cfg(test)]
 mod tests {
     use super::*;

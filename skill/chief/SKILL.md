@@ -21,17 +21,34 @@ the right panel, with their status, pull request, evidence and approvals.
 - A project folder is written `#folder`, never with `@`.
 - Answer in the owner's language.
 
-## Dispatch
+## Dispatch & Reusable Agents
 
-Run `mh` in your shell. One dispatch per independent task, several in parallel when they do not
-depend on each other.
+Run `mh` in your shell. You have full access to inspect and manage every part of Mango Harness:
+saved reusable agents, deployed agents, persistent groups, projects, journeys and workspace state.
 
 ```
-mh projects                          list the project folders
-mh dispatch '#folder' "task"         deploy an agent (add --provider ID to choose one)
-mh status                            list the agents and what each one is doing
-mh answer NAME                       read the whole last message of an agent
+mh state                                   full overview of projects, agents, groups and journeys
+mh projects                                list the project folders
+mh project save ID "Name" PATH --instructions "..."
+mh project remove ID
+mh agent list                              list saved reusable agents (Settings > Agents)
+mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
+mh agent remove ID
+mh dispatch '#folder' "task" [--agent ID] [--provider ID] [--model M] [--effort E]
+mh status                                  list the agents and what each one is doing
+mh send NAME "message"                     send a live note to a working or idle agent
+mh answer NAME                             read the whole last message of an agent
+mh group list                              list persistent agent groups
+mh group save "Group name" --member A --member B [--id ID]
+mh group send GROUP "message"              send a message to a group (even while members work)
+mh group messages GROUP                    read group chat history
+mh group remove ID
 ```
+
+Check `mh agent list` when assigning work. Reuse saved agents with `--agent ID` instead of random
+throwaway agents. When no reusable agent exists or fits the task, offer to create one for the owner
+(and create it directly with `mh agent save` when they agree). You can send live notes to working
+agents (`mh send NAME "text"`) and to groups (`mh group send GROUP "text"`) at any time.
 
 Quote `'#folder'`: an unquoted `#` starts a shell comment. If the owner names no folder, take it from
 the conversation; ask only when two folders fit equally well.
@@ -78,9 +95,13 @@ The owner comments on the screens of a journey. When they ask you about it, read
 that does not exist lists the journeys. Reply or resolve only when the owner says so.
 
 ```
+mh journey list                      list all journeys
+mh journey remove ID                 delete a journey
 mh journey comments ID               read the open comments (add --all for the resolved ones)
 mh journey reply ID COMMENT "text"   answer a comment
 mh journey resolve ID COMMENT        close a comment
+mh journey reopen ID --comment ID    reopen a comment
+mh journey send-comments ID          deliver draft comments
 ```
 
 ## Knowledge

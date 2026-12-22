@@ -1,8 +1,10 @@
 use mh_protocol::UnixMs;
 use mh_protocol::agents::{
-    Agent, AgentAvatar, DiffLine, FileDiff, Gate, GateFact, Inspector, LineKind, PullRequest, Shot,
-    State, Status, VisualEvidence,
+    Agent, AgentAvatar, AgentMessage, AgentMessageSender, DiffLine, FileDiff, Gate, GateFact,
+    Group, GroupMessage, GroupSender, Inspector, LineKind, PullRequest, Shot, State, Status,
+    VisualEvidence,
 };
+use mh_protocol::chat::{ActivityKind, ChiefActivity};
 
 use crate::NOW_MS;
 
@@ -48,6 +50,28 @@ pub fn demo() -> State {
                 task: "Android release build".into(),
                 progress: Some(78),
                 output: "78%".into(),
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Running,
+                    target: Some("gradle assembleRelease".into()),
+                }),
+                messages: vec![
+                    AgentMessage {
+                        id: "milo-1".into(),
+                        sender: AgentMessageSender::Chief,
+                        text: "Build the signed Android release bundle and check APK signatures.".into(),
+                        at: seconds_ago(198),
+                        attachments: Vec::new(),
+                        error: None,
+                    },
+                    AgentMessage {
+                        id: "milo-2".into(),
+                        sender: AgentMessageSender::Agent,
+                        text: "Compiling release bundle in worktree. Duna is verifying Gradle outputs and Rolo checked the APK signature.".into(),
+                        at: seconds_ago(90),
+                        attachments: Vec::new(),
+                        error: None,
+                    },
+                ],
                 inspector: note(
                     "Milo está compilando el bundle de release de Android en su worktree. El avance y la salida quedan fuera de la conversación.",
                 ),
@@ -67,6 +91,10 @@ pub fn demo() -> State {
                 task: "Query index optimization".into(),
                 progress: Some(62),
                 output: "62%".into(),
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Reading,
+                    target: Some("migrations/0014_indexes.sql".into()),
+                }),
                 inspector: note(
                     "Sora está comparando planes de ejecución para elegir el índice compuesto de la consulta principal.",
                 ),
@@ -114,10 +142,104 @@ pub fn demo() -> State {
                 task: "Simplify onboarding flow".into(),
                 progress: Some(34),
                 output: "34%".into(),
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Editing,
+                    target: Some("Onboarding.tsx".into()),
+                }),
                 inspector: note(
                     "Nico está simplificando el onboarding de Kinal web en su worktree.",
                 ),
                 ..agent("nico", "Nico", "#c4dd85", "kinal-web", "fireworks", 62)
+            },
+        ],
+        groups: vec![
+            Group {
+                id: "release-crew".into(),
+                name: "Release crew".into(),
+                members: vec!["tito".into(), "brisa".into(), "nori".into()],
+                created_at: seconds_ago(3600),
+                updated_at: seconds_ago(120),
+                messages: vec![
+                    GroupMessage {
+                        id: "rc-1".into(),
+                        sender: GroupSender::Owner,
+                        text: "Check the checkout fix, the webhook PR and the RLS migration before I merge.".into(),
+                        at: seconds_ago(240),
+                        attachments: Vec::new(),
+                        error: None,
+                    },
+                    GroupMessage {
+                        id: "rc-2".into(),
+                        sender: GroupSender::Agent {
+                            id: "tito".into(),
+                            name: "Tito".into(),
+                            folder: "medstone-web".into(),
+                            avatar: AgentAvatar {
+                                shape: "tito".into(),
+                                color: "#8ecda3".into(),
+                            },
+                        },
+                        text: "Checkout fix looks good at 390 px. The CTA stays inside the viewport and all 14 tests pass.".into(),
+                        at: seconds_ago(180),
+                        attachments: Vec::new(),
+                        error: None,
+                    },
+                    GroupMessage {
+                        id: "rc-3".into(),
+                        sender: GroupSender::Agent {
+                            id: "brisa".into(),
+                            name: "Brisa".into(),
+                            folder: "aspire-api".into(),
+                            avatar: AgentAvatar {
+                                shape: "brisa".into(),
+                                color: "#f2a18f".into(),
+                            },
+                        },
+                        text: "Webhook PR #219 is idempotent now. Duplicate events return early and no order is fulfilled twice.".into(),
+                        at: seconds_ago(150),
+                        attachments: Vec::new(),
+                        error: None,
+                    },
+                    GroupMessage {
+                        id: "rc-4".into(),
+                        sender: GroupSender::Agent {
+                            id: "nori".into(),
+                            name: "Nori".into(),
+                            folder: "shield".into(),
+                            avatar: AgentAvatar {
+                                shape: "nori".into(),
+                                color: "#78c4bc".into(),
+                            },
+                        },
+                        text: "RLS migration is ready. It adds DELETE policies for admins and blocks cross-workspace reads.".into(),
+                        at: seconds_ago(120),
+                        attachments: Vec::new(),
+                        error: None,
+                    },
+                ],
+            },
+            Group {
+                id: "mobile-squad".into(),
+                name: "Mobile squad".into(),
+                members: vec!["milo".into(), "sora".into(), "nico".into()],
+                created_at: seconds_ago(7200),
+                updated_at: seconds_ago(1080),
+                messages: vec![GroupMessage {
+                    id: "ms-1".into(),
+                    sender: GroupSender::Agent {
+                        id: "milo".into(),
+                        name: "Milo".into(),
+                        folder: "kinal-app".into(),
+                        avatar: AgentAvatar {
+                            shape: "milo".into(),
+                            color: "#86c6e8".into(),
+                        },
+                    },
+                    text: "APK signature verified".into(),
+                    at: seconds_ago(1080),
+                    attachments: Vec::new(),
+                    error: None,
+                }],
             },
         ],
     }
@@ -145,6 +267,9 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
             color: color.into(),
         },
         inspector: None,
+        profile_id: None,
+        activity: None,
+        messages: Vec::new(),
     }
 }
 

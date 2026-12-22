@@ -77,8 +77,14 @@ fn orbit_chip_brows_stay_scaled_and_separated() {
         if fills.len() == 4 {
             let left_brow = fills[1];
             let right_brow = fills[3];
-            let left_max_x = left_brow.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
-            let right_min_x = right_brow.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let left_max_x = left_brow
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::NEG_INFINITY, f32::max);
+            let right_min_x = right_brow
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::INFINITY, f32::min);
             assert!(
                 left_max_x < right_min_x,
                 "{eyes:?} chip brows overlapped: left_max_x={left_max_x}, right_min_x={right_min_x}"

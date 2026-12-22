@@ -117,6 +117,76 @@ public enum Agents {
         }
     }
 
+    public enum MessageSender: String, Model {
+        case owner, chief, agent
+    }
+
+    public struct Message: Model, Identifiable {
+        public var id: String
+        public var sender: MessageSender
+        @Default public var text: String
+        @Default public var at: Int
+        @Default public var attachments: [Chat.Attachment]
+        public var error: String?
+    }
+
+    public enum GroupSender: Model {
+        case owner
+        case chief
+        case agent(id: String, name: String, folder: String, avatar: Avatar)
+
+        private enum Key: CodingKey {
+            case kind, id, name, folder, avatar
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            switch try container.decode(String.self, forKey: .kind) {
+            case "owner": self = .owner
+            case "chief": self = .chief
+            case "agent":
+                self = .agent(
+                    id: try container.decode(String.self, forKey: .id),
+                    name: try container.decode(String.self, forKey: .name),
+                    folder: try container.decode(String.self, forKey: .folder),
+                    avatar: try container.decode(Avatar.self, forKey: .avatar))
+            case let kind: throw UnknownVariant(name: kind)
+            }
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: Key.self)
+            switch self {
+            case .owner: try container.encode("owner", forKey: .kind)
+            case .chief: try container.encode("chief", forKey: .kind)
+            case .agent(let id, let name, let folder, let avatar):
+                try container.encode("agent", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(name, forKey: .name)
+                try container.encode(folder, forKey: .folder)
+                try container.encode(avatar, forKey: .avatar)
+            }
+        }
+    }
+
+    public struct GroupMessage: Model, Identifiable {
+        public var id: String
+        public var sender: GroupSender
+        @Default public var text: String
+        @Default public var at: Int
+        @Default public var attachments: [Chat.Attachment]
+        public var error: String?
+    }
+
+    public struct Group: Model, Identifiable {
+        public var id: String
+        @Default public var name: String
+        @Default public var members: [String]
+        @Default public var createdAt: Int
+        @Default public var updatedAt: Int
+        @Default public var messages: [GroupMessage]
+    }
+
     public struct Agent: Model, Identifiable {
         public var id: String
         @Default public var name: String
@@ -135,6 +205,9 @@ public enum Agents {
         public var parent: String?
         @Default public var avatar: Avatar
         public var inspector: Inspector?
+        public var profileId: String?
+        public var activity: Chat.ChiefActivity?
+        @Default public var messages: [Message]
 
         public var gateID: String? {
             guard case .gate(let gate) = inspector else { return nil }
@@ -156,6 +229,7 @@ public enum Agents {
 
     public struct State: Model, DefaultValue {
         @Default public var agents: [Agent]
+        @Default public var groups: [Group]
 
         public static let defaultValue = State()
 
@@ -201,17 +275,58 @@ public enum Agents {
         @Default public var output: String
     }
 
+    public struct AgentActivityUpdate: Decodable, Sendable {
+        public var id: String
+        public var activity: Chat.ChiefActivity?
+    }
+
+    public struct AgentMessageUpdate: Decodable, Sendable {
+        public var agent: String
+        public var message: Message
+    }
+
+    public struct AgentTextDelta: Decodable, Sendable {
+        public var agent: String
+        public var id: String
+        public var text: String
+    }
+
+    public struct GroupMessageUpdate: Decodable, Sendable {
+        public var group: String
+        public var message: GroupMessage
+    }
+
+    public struct GroupTextDelta: Decodable, Sendable {
+        public var group: String
+        public var id: String
+        public var text: String
+    }
+
     public enum Event: Decodable, Sendable {
         case agentUpserted(Agent)
         case agentProgress(Progress)
+        case agentActivity(AgentActivityUpdate)
+        case agentMessageUpserted(AgentMessageUpdate)
+        case agentTextAppended(AgentTextDelta)
         case agentRemoved(id: String)
+        case groupUpserted(Group)
+        case groupRemoved(id: String)
+        case groupMessageUpserted(GroupMessageUpdate)
+        case groupTextAppended(GroupTextDelta)
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
             switch tagged.type {
             case "agent_upserted": self = .agentUpserted(try tagged.data())
             case "agent_progress": self = .agentProgress(try tagged.data())
+            case "agent_activity": self = .agentActivity(try tagged.data())
+            case "agent_message_upserted": self = .agentMessageUpserted(try tagged.data())
+            case "agent_text_appended": self = .agentTextAppended(try tagged.data())
             case "agent_removed": self = .agentRemoved(id: try tagged.field("id"))
+            case "group_upserted": self = .groupUpserted(try tagged.data())
+            case "group_removed": self = .groupRemoved(id: try tagged.field("id"))
+            case "group_message_upserted": self = .groupMessageUpserted(try tagged.data())
+            case "group_text_appended": self = .groupTextAppended(try tagged.data())
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -227,8 +342,30 @@ extension Agents.State {
                 $0.status = live.status
                 $0.progress = live.progress
                 $0.output = live.output
+                if live.status == .done || live.status == .failed {
+                    $0.activity = nil
+                }
+            }
+        case .agentActivity(let update):
+            agents.update(update.id) { $0.activity = update.activity }
+        case .agentMessageUpserted(let update):
+            agents.update(update.agent) { $0.messages.upsert(update.message) }
+        case .agentTextAppended(let delta):
+            agents.update(delta.agent) {
+                $0.messages.update(delta.id) { $0.text += delta.text }
             }
         case .agentRemoved(let id): agents.removeAll { $0.id == id || $0.parent == id }
+        case .groupUpserted(let group): groups.upsert(group)
+        case .groupRemoved(let id): groups.remove(id)
+        case .groupMessageUpserted(let update):
+            groups.update(update.group) {
+                $0.updatedAt = max($0.updatedAt, update.message.at)
+                $0.messages.upsert(update.message)
+            }
+        case .groupTextAppended(let delta):
+            groups.update(delta.group) {
+                $0.messages.update(delta.id) { $0.text += delta.text }
+            }
         }
     }
 }

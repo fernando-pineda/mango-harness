@@ -18,6 +18,9 @@ fn empty_task() -> Command {
         project: "#shield".to_owned(),
         task: " ".to_owned(),
         provider: None,
+        model: None,
+        effort: None,
+        agent_profile: None,
         parent: None,
     }
 }

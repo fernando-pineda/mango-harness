@@ -85,7 +85,11 @@ async fn an_agent_is_refused_what_only_the_owner_does() {
         let mut wire = Wire::agent(name, token, daemon.addr()).await;
         wire.snapshot().await;
         wire.command(1, Command::Settings(settings.clone())).await;
-        assert_eq!(refusal(&mut wire, 1).await, "agents cannot change settings");
+        if name == "chief" {
+            assert_ne!(refusal(&mut wire, 1).await, "agents cannot change settings");
+        } else {
+            assert_eq!(refusal(&mut wire, 1).await, "agents cannot change settings");
+        }
         wire.send(&ClientMsg::RequestPairing { id: 2 }).await;
         assert_eq!(refusal(&mut wire, 2).await, "agents cannot pair a phone");
         wire.command(3, report("lara")).await;

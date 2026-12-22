@@ -59,6 +59,27 @@ pub fn agent(avatar: &AgentAvatar, size: f32) -> El {
     icon(&agent_of(avatar).art, size).a11y_hidden()
 }
 
+pub fn deployed(
+    agent: &mh_protocol::agents::Agent,
+    settings: &mh_protocol::settings::State,
+    size: f32,
+) -> El {
+    if let Some(pid) = &agent.profile_id
+        && let Some(profile) = settings.agents.iter().find(|p| &p.id == pid)
+    {
+        return chief(&profile.avatar, size);
+    }
+    if FoldShape::ALL.iter().any(|s| s.id() == agent.avatar.shape) {
+        let av = Avatar {
+            expression: "neutral".into(),
+            shape: agent.avatar.shape.clone(),
+            color: agent.avatar.color.clone(),
+        };
+        return chief(&av, size);
+    }
+    self::agent(&agent.avatar, size)
+}
+
 pub fn rainbow_fill(target: El) -> El {
     target.conic_gradient(
         [0.5, 0.5],

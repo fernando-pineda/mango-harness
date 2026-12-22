@@ -43,6 +43,11 @@ pub const NO_FOLDER: Text = Text::new(
     "no hay una carpeta en esa ruta en la computadora donde corre el daemon",
 );
 pub const NO_PROJECT: Text = Text::new("that project does not exist", "no existe ese proyecto");
+pub const AGENT_ID: Text = Text::new(
+    "an agent id only takes plain letters, digits, hyphens and underscores",
+    "el id del agente solo admite letras sin acento, números, guiones y guiones bajos",
+);
+pub const NO_AGENT: Text = Text::new("that agent does not exist", "no existe ese agente");
 pub const NO_DEVICE: Text = Text::new("that device does not exist", "no existe ese dispositivo");
 pub const NO_SKILL_PATH: Text = Text::new(
     "the path of the skill is missing",

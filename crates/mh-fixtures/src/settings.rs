@@ -1,6 +1,6 @@
 use mh_protocol::settings::{
-    Avatar, BrowserSettings, Chief, Device, General, Project, ProviderConfig, Rules, SelfLearning,
-    Shortcut, State, Theme,
+    AgentProfile, Avatar, BrowserSettings, Chief, Device, General, Project, ProviderConfig, Rules,
+    SelfLearning, Shortcut, State, Theme,
 };
 
 use crate::NOW_MS;
@@ -191,6 +191,64 @@ pub fn demo() -> State {
                 model: "gemini-3-flash".into(),
             },
         },
+        agents: vec![
+            AgentProfile {
+                id: "reviewer".into(),
+                name: "Reviewer".into(),
+                avatar: Avatar {
+                    expression: "thinking".into(),
+                    shape: "shield".into(),
+                    color: "menta".into(),
+                },
+                provider: "anthropic".into(),
+                model: "claude-opus-4.6".into(),
+                effort: "high".into(),
+                instructions: "Review pull requests for regressions, missing tests and risky migrations. Leave a concise verdict with file and line references.".into(),
+                default_project: None,
+            },
+            AgentProfile {
+                id: "test-runner".into(),
+                name: "Test runner".into(),
+                avatar: Avatar {
+                    expression: "happy".into(),
+                    shape: "star".into(),
+                    color: "cielo".into(),
+                },
+                provider: "openai".into(),
+                model: "gpt-5".into(),
+                effort: "medium".into(),
+                instructions: "Run the project checks, reproduce failures and fix tests before opening a pull request.".into(),
+                default_project: None,
+            },
+            AgentProfile {
+                id: "ui-designer".into(),
+                name: "UI designer".into(),
+                avatar: Avatar {
+                    expression: "wink".into(),
+                    shape: "cloud".into(),
+                    color: "rosa".into(),
+                },
+                provider: "google".into(),
+                model: "gemini-3-flash".into(),
+                effort: "high".into(),
+                instructions: "Design desktop and mobile screens with BoardUI tokens, Geist type and clear empty states.".into(),
+                default_project: None,
+            },
+            AgentProfile {
+                id: "docs-writer".into(),
+                name: "Docs writer".into(),
+                avatar: Avatar {
+                    expression: "smile".into(),
+                    shape: "pillow".into(),
+                    color: "durazno".into(),
+                },
+                provider: "fireworks".into(),
+                model: "deepseek-v4-flash".into(),
+                effort: "low".into(),
+                instructions: "Write concise README and changelog entries in English and Spanish.".into(),
+                default_project: None,
+            },
+        ],
         projects: PROJECTS
             .map(|(id, name, path, instructions)| Project {
                 id: id.into(),

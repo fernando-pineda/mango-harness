@@ -10,15 +10,17 @@ use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, AgentAvatar, Command, Event, Gate, Inspector, PullRequest, Shot, ShotFile,
-    Status, VisualEvidence,
+    AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, Command, Event, Gate,
+    Group, GroupMessage, GroupSender, Inspector, PullRequest, Shot, ShotFile, Status,
+    VisualEvidence,
 };
-use mh_protocol::settings::Project;
+use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
+use mh_protocol::settings::{AgentProfile, Project};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 use crate::chief::Voice;
-use crate::context::{Speaker, agent_system, collapse, first_words, truncate};
+use crate::context::{Speaker, agent_system_with_profile, collapse, first_words, truncate};
 use crate::conversation::{Conversation, Input, Need, Turn};
 use crate::error::{ProviderError, Refusal, failed};
 use crate::session::{End, Step, SubagentState};
@@ -51,7 +53,11 @@ struct Note {
     speaker: Speaker,
     text: String,
     #[serde(default)]
+    attachments: Vec<Attachment>,
+    #[serde(default)]
     gate: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
     #[serde(skip)]
     taken: bool,
 }
@@ -83,7 +89,9 @@ impl Note {
             id: unique("n"),
             speaker: sender.into(),
             text,
+            attachments: Vec::new(),
             gate: None,
+            group: None,
             taken: false,
         }
     }
@@ -97,6 +105,7 @@ struct Papers {
     repo: PathBuf,
     model: String,
     effort: String,
+    instructions: String,
     worktree: Option<PathBuf>,
     base: String,
     upstream: Option<String>,
@@ -288,6 +297,53 @@ impl Runtime {
             .ok_or(Refusal::NoAgent)
     }
 
+    fn find_group(&self, wanted: &str) -> Result<Group, Refusal> {
+        let groups = self.host.ctx.hub.snapshot().agents.groups;
+        groups
+            .iter()
+            .find(|group| group.id == wanted)
+            .or_else(|| {
+                groups
+                    .iter()
+                    .find(|group| group.name.to_lowercase() == wanted.to_lowercase())
+            })
+            .cloned()
+            .ok_or(Refusal::NoGroup)
+    }
+
+    fn resolve_profile(
+        &self,
+        profiles: &[AgentProfile],
+        wanted: Option<&str>,
+        project_id: &str,
+    ) -> Option<AgentProfile> {
+        if let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
+            return profiles
+                .iter()
+                .find(|p| p.id.eq_ignore_ascii_case(wanted))
+                .or_else(|| {
+                    profiles
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(wanted))
+                })
+                .cloned();
+        }
+        if profiles.is_empty() {
+            return None;
+        }
+        let busy: HashSet<String> = self
+            .known_agents()
+            .into_iter()
+            .filter(|a| matches!(a.status, Status::Planning | Status::Running | Status::Gate))
+            .filter_map(|a| a.profile_id)
+            .collect();
+        profiles
+            .iter()
+            .find(|p| !busy.contains(&p.id) && p.default_project.as_deref() == Some(project_id))
+            .or_else(|| profiles.iter().find(|p| !busy.contains(&p.id)))
+            .cloned()
+    }
+
     fn update(&self, desk: &Mutex<Desk>, change: impl FnOnce(&mut Desk)) {
         let mut desk = lock(desk);
         change(&mut desk);
@@ -345,10 +401,22 @@ impl Runtime {
                 project,
                 task,
                 provider,
+                model,
+                effort,
+                agent_profile,
                 parent,
             } => {
                 let task = Note::new(&sender, task);
-                self.dispatch(&project, task, provider, parent).await
+                self.dispatch(
+                    &project,
+                    task,
+                    provider,
+                    model,
+                    effort,
+                    agent_profile,
+                    parent,
+                )
+                .await
             }
             Command::SetEffort { agent, effort } => {
                 let handle = self.handle(&agent)?;
@@ -358,6 +426,17 @@ impl Runtime {
                     desk.agent.effort = (!effort.is_empty()).then_some(effort);
                 });
                 Ok(())
+            }
+            Command::SendMessage {
+                agent,
+                text,
+                attachments,
+            } => {
+                if text.trim().is_empty() && attachments.is_empty() {
+                    return Err(Refusal::EmptyNote);
+                }
+                let handle = self.handle(&agent)?;
+                self.deliver_live_note(&handle, &sender, text, attachments, None)
             }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
@@ -371,6 +450,9 @@ impl Runtime {
                     return Err(Refusal::EmptyNote);
                 }
                 let handle = self.handle(&agent)?;
+                if gate.is_none() && lock(&handle.desk).papers.gate.is_none() {
+                    return self.deliver_live_note(&handle, &sender, note, Vec::new(), None);
+                }
                 self.decide(&handle, &sender, gate.as_deref(), false, |_| Ok(note))
             }
             Command::RequestChangesAudio {
@@ -382,8 +464,17 @@ impl Runtime {
                 let voice = Voice::new(mime, data_b64)?;
                 let handle = self.handle(&agent)?;
                 let epoch = *handle.stop.borrow();
-                self.reviewed(&lock(&handle.desk), &sender, gate.as_deref())?;
+                let live_note = gate.is_none() && lock(&handle.desk).papers.gate.is_none();
+                if !live_note {
+                    self.reviewed(&lock(&handle.desk), &sender, gate.as_deref())?;
+                }
                 let note = self.listen(voice).await?;
+                if live_note {
+                    if *handle.stop.borrow() != epoch {
+                        return Err(Refusal::AgentStopped);
+                    }
+                    return self.deliver_live_note(&handle, &sender, note, Vec::new(), None);
+                }
                 self.decide(&handle, &sender, gate.as_deref(), false, |_| {
                     let stopped = *handle.stop.borrow() != epoch;
                     (!stopped).then_some(note).ok_or(Refusal::AgentStopped)
@@ -480,14 +571,123 @@ impl Runtime {
                 });
                 Ok(())
             }
+            Command::UpsertGroup { id, name, members } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return Err(Refusal::EmptyGroupName);
+                }
+                let now = now_ms();
+                let existing = id.as_deref().and_then(|gid| self.find_group(gid).ok());
+                let group = match existing {
+                    Some(mut g) => {
+                        g.name = name;
+                        g.members = members;
+                        g.updated_at = now;
+                        g
+                    }
+                    None => {
+                        let gid = id
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| unique(&names::slug(&name, 24)));
+                        Group {
+                            id: gid,
+                            name,
+                            members,
+                            created_at: now,
+                            updated_at: now,
+                            messages: Vec::new(),
+                        }
+                    }
+                };
+                self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                Ok(())
+            }
+            Command::RemoveGroup { id } => {
+                let group = self.find_group(&id)?;
+                self.emit_agent(Event::GroupRemoved { id: group.id });
+                Ok(())
+            }
+            Command::SendGroupMessage {
+                group,
+                text,
+                attachments,
+            } => {
+                if text.trim().is_empty() && attachments.is_empty() {
+                    return Err(Refusal::EmptyMessage);
+                }
+                let group = self.find_group(&group)?;
+                let msg = GroupMessage {
+                    id: unique("gm"),
+                    sender: match &sender {
+                        Sender::Owner => GroupSender::Owner,
+                        Sender::Agent(id) if id == CHIEF => GroupSender::Chief,
+                        Sender::Agent(id) => match self.find_agent(id) {
+                            Ok(a) => GroupSender::Agent {
+                                id: a.id,
+                                name: a.name,
+                                folder: a.folder,
+                                avatar: a.avatar,
+                            },
+                            Err(_) => GroupSender::Chief,
+                        },
+                    },
+                    text: text.clone(),
+                    at: now_ms(),
+                    attachments: attachments.clone(),
+                    error: None,
+                };
+                self.emit_agent(Event::GroupMessageUpserted {
+                    group: group.id.clone(),
+                    message: Box::new(msg),
+                });
+                let live_agents = self.known_agents();
+                let member_agents: Vec<Agent> = group
+                    .members
+                    .iter()
+                    .filter_map(|member| {
+                        live_agents
+                            .iter()
+                            .find(|a| a.id == *member || a.name.eq_ignore_ascii_case(member))
+                            .cloned()
+                    })
+                    .collect();
+                let lowered = text.to_lowercase();
+                let mentioned: Vec<Agent> = member_agents
+                    .iter()
+                    .filter(|a| lowered.contains(&a.name.to_lowercase()))
+                    .cloned()
+                    .collect();
+                let targets = if mentioned.is_empty() {
+                    member_agents
+                } else {
+                    mentioned
+                };
+                let prompt_text = format!("[Group: {}]\n{}", group.name, text);
+                for target in targets {
+                    if let Ok(handle) = self.handle(&target.id) {
+                        let _ = self.deliver_live_note(
+                            &handle,
+                            &sender,
+                            prompt_text.clone(),
+                            attachments.clone(),
+                            Some(group.id.clone()),
+                        );
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch(
         self: &Arc<Self>,
         folder: &str,
         task: Note,
         provider: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        agent_profile: Option<String>,
         parent: Option<AgentId>,
     ) -> Result<(), Refusal> {
         let settings = self.host.settings();
@@ -495,8 +695,15 @@ impl Runtime {
         if task.text.trim().is_empty() {
             return Err(Refusal::EmptyTask);
         }
+        let profile = self.resolve_profile(&settings.agents, agent_profile.as_deref(), &project.id);
         let provider = provider
             .filter(|id| !id.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .as_ref()
+                    .map(|p| p.provider.clone())
+                    .filter(|id| !id.trim().is_empty())
+            })
             .unwrap_or_else(|| self.host.default_provider());
         self.host.command(&provider).await?;
         let by_chief = parent.as_deref() == Some(CHIEF);
@@ -504,16 +711,69 @@ impl Runtime {
             Some(parent) => Some(self.find_agent(&parent)?.id),
             None => None,
         };
-        let model = self.host.default_model(&provider);
-        let effort = self.host.default_effort(&provider);
+        let model = model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .as_ref()
+                    .map(|p| p.model.clone())
+                    .filter(|m| !m.trim().is_empty())
+            })
+            .unwrap_or_else(|| self.host.default_model(&provider));
+        let effort = effort
+            .filter(|e| !e.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .as_ref()
+                    .map(|p| p.effort.clone())
+                    .filter(|e| !e.trim().is_empty())
+            })
+            .unwrap_or_else(|| self.host.default_effort(&provider));
+        let profile_instructions = profile
+            .as_ref()
+            .map(|p| p.instructions.clone())
+            .unwrap_or_default();
+        let profile_id = profile.as_ref().map(|p| p.id.clone());
+        let profile_face = profile.as_ref().map(|p| {
+            (
+                p.name.clone(),
+                AgentAvatar {
+                    shape: if p.avatar.shape.is_empty() {
+                        "bean".into()
+                    } else {
+                        p.avatar.shape.clone()
+                    },
+                    color: if p.avatar.color.is_empty() {
+                        "durazno".into()
+                    } else {
+                        p.avatar.color.clone()
+                    },
+                },
+            )
+        });
+        let initial_sender = if by_chief {
+            AgentMessageSender::Chief
+        } else {
+            AgentMessageSender::Owner
+        };
+        let initial_msg = AgentMessage {
+            id: task.id.clone(),
+            sender: initial_sender,
+            text: task.text.clone(),
+            at: now_ms(),
+            attachments: task.attachments.clone(),
+            error: None,
+        };
         let id = self.deploy(
             Papers {
                 repo: under_home(&project.path),
                 model: model.clone(),
                 effort: effort.clone(),
+                instructions: profile_instructions,
                 pending: vec![task.clone()],
                 ..Papers::default()
             },
+            profile_face,
             |name, avatar| Agent {
                 id: unique(&names::slug(&name, 24)),
                 name,
@@ -532,6 +792,9 @@ impl Runtime {
                 parent,
                 avatar,
                 inspector: None,
+                profile_id,
+                activity: None,
+                messages: vec![initial_msg],
             },
         )?;
         if by_chief {
@@ -543,11 +806,12 @@ impl Runtime {
     fn deploy(
         self: &Arc<Self>,
         papers: Papers,
+        fixed_face: Option<(String, AgentAvatar)>,
         make: impl FnOnce(String, AgentAvatar) -> Agent,
     ) -> Result<AgentId, Refusal> {
         let mut live = lock(&self.agents.live);
         let naming = lock(&self.agents.naming);
-        let (name, avatar) = self.new_face();
+        let (name, avatar) = fixed_face.unwrap_or_else(|| self.new_face());
         let mut desk = self.desk(make(name, avatar), papers);
         let id = desk.agent.id.clone();
         let conversation = Conversation::open(self.host.clone(), &id).map_err(failed)?;
@@ -649,6 +913,46 @@ impl Runtime {
         Ok(subject)
     }
 
+    fn deliver_live_note(
+        &self,
+        handle: &Handle,
+        sender: &Sender,
+        text: String,
+        attachments: Vec<Attachment>,
+        group: Option<String>,
+    ) -> Result<(), Refusal> {
+        let mut desk = lock(&handle.desk);
+        if desk.dismissed {
+            return Err(Refusal::NoAgent);
+        }
+        let note = Note {
+            attachments: attachments.clone(),
+            group,
+            ..Note::new(sender, text.clone())
+        };
+        let msg = AgentMessage {
+            id: note.id.clone(),
+            sender: match sender {
+                Sender::Owner => AgentMessageSender::Owner,
+                Sender::Agent(_) => AgentMessageSender::Chief,
+            },
+            text,
+            at: now_ms(),
+            attachments,
+            error: None,
+        };
+        let agent_id = desk.agent.id.clone();
+        desk.agent.messages.push(msg.clone());
+        let res = self.hand_over(handle, &mut desk, note, false);
+        if res.is_ok() {
+            self.emit_agent(Event::AgentMessageUpserted {
+                agent: agent_id,
+                message: Box::new(msg),
+            });
+        }
+        res
+    }
+
     fn decide(
         &self,
         handle: &Handle,
@@ -659,7 +963,28 @@ impl Runtime {
     ) -> Result<(), Refusal> {
         let mut desk = lock(&handle.desk);
         let note = note(self.reviewed(&desk, sender, seen)?)?;
-        self.hand_over(handle, &mut desk, Note::new(sender, note), approves)
+        let built = Note::new(sender, note.clone());
+        let msg = AgentMessage {
+            id: built.id.clone(),
+            sender: match sender {
+                Sender::Owner => AgentMessageSender::Owner,
+                Sender::Agent(_) => AgentMessageSender::Chief,
+            },
+            text: note,
+            at: now_ms(),
+            attachments: Vec::new(),
+            error: None,
+        };
+        let agent_id = desk.agent.id.clone();
+        desk.agent.messages.push(msg.clone());
+        let res = self.hand_over(handle, &mut desk, built, approves);
+        if res.is_ok() {
+            self.emit_agent(Event::AgentMessageUpserted {
+                agent: agent_id,
+                message: Box::new(msg),
+            });
+        }
+        res
     }
 
     pub fn tell(self: &Arc<Self>, agent: &str, id: &str, text: &str) -> Result<Told, Refusal> {
@@ -943,7 +1268,7 @@ impl Worker {
                 id: note.id.clone(),
                 speaker: note.speaker,
                 text: note.text.clone(),
-                attachments: Vec::new(),
+                attachments: note.attachments.clone(),
             })));
         }
         if self.conversation.at_work() {
@@ -1007,12 +1332,11 @@ impl Worker {
         let settings = self.runtime.host.settings();
         let desk = lock(&self.desk);
         let agent = &desk.agent;
-        let system = settings
+        let project = settings
             .projects
             .iter()
-            .find(|project: &&Project| project.id == agent.folder)
-            .map(agent_system)
-            .unwrap_or_default();
+            .find(|project: &&Project| project.id == agent.folder);
+        let system = agent_system_with_profile(project, &desk.papers.instructions);
         let cwd = desk
             .papers
             .worktree
@@ -1028,9 +1352,17 @@ impl Worker {
     }
 
     async fn turn(&mut self, asked: Option<Input>) {
-        let heard = match &asked {
-            Some(Input::Say { id, .. }) => Some(id.clone()),
-            Some(Input::Continue) | None => None,
+        let (heard, reply_group) = match &asked {
+            Some(Input::Say { id, .. }) => {
+                let grp = lock(&self.desk)
+                    .papers
+                    .pending
+                    .iter()
+                    .find(|n| &n.id == id)
+                    .and_then(|n| n.group.clone());
+                (Some(id.clone()), grp)
+            }
+            Some(Input::Continue) | None => (None, None),
         };
         let result = match asked {
             None => self.run(None).await,
@@ -1051,14 +1383,75 @@ impl Worker {
         }
         let mut desk = lock(&self.desk);
         desk.papers.settle(|note| Some(&note.id) == heard.as_ref());
+        let agent_id = desk.agent.id.clone();
+        desk.agent.activity = None;
+        self.runtime.emit_agent(Event::AgentActivity {
+            id: agent_id.clone(),
+            activity: None,
+        });
         if self.stop.has_changed().unwrap_or(true) {
             return;
         }
         match result {
             Ok(_) if open => self.runtime.show(&mut desk),
-            Ok(turn) => self.runtime.settle(&mut desk, Status::Done, &turn.text),
+            Ok(turn) => {
+                let trimmed = turn.text.trim().to_owned();
+                if !trimmed.is_empty() {
+                    let already_logged = desk.agent.messages.last().is_some_and(|m| {
+                        m.sender == AgentMessageSender::Agent && m.text.trim() == trimmed
+                    });
+                    if !already_logged {
+                        let msg = AgentMessage {
+                            id: unique("am"),
+                            sender: AgentMessageSender::Agent,
+                            text: trimmed.clone(),
+                            at: now_ms(),
+                            attachments: Vec::new(),
+                            error: None,
+                        };
+                        desk.agent.messages.push(msg.clone());
+                        self.runtime.emit_agent(Event::AgentMessageUpserted {
+                            agent: agent_id.clone(),
+                            message: Box::new(msg),
+                        });
+                    }
+                    if let Some(group_id) = reply_group {
+                        let gmsg = GroupMessage {
+                            id: unique("gm"),
+                            sender: GroupSender::Agent {
+                                id: desk.agent.id.clone(),
+                                name: desk.agent.name.clone(),
+                                folder: desk.agent.folder.clone(),
+                                avatar: desk.agent.avatar.clone(),
+                            },
+                            text: trimmed,
+                            at: now_ms(),
+                            attachments: Vec::new(),
+                            error: None,
+                        };
+                        self.runtime.emit_agent(Event::GroupMessageUpserted {
+                            group: group_id,
+                            message: Box::new(gmsg),
+                        });
+                    }
+                }
+                self.runtime.settle(&mut desk, Status::Done, &turn.text);
+            }
             Err(error) => {
                 let note = error.say(self.runtime.host.ctx.hub.lang());
+                let msg = AgentMessage {
+                    id: unique("am"),
+                    sender: AgentMessageSender::Agent,
+                    text: String::new(),
+                    at: now_ms(),
+                    attachments: Vec::new(),
+                    error: Some(note.clone()),
+                };
+                desk.agent.messages.push(msg.clone());
+                self.runtime.emit_agent(Event::AgentMessageUpserted {
+                    agent: agent_id,
+                    message: Box::new(msg),
+                });
                 self.runtime.settle(&mut desk, Status::Failed, &note);
             }
         }
@@ -1073,12 +1466,28 @@ impl Worker {
             .map_or(self.conversation.provider(), |(need, _)| &need.provider);
         let provider = provider.to_owned();
         let stop = self.stop.clone();
-        let (undecided, decision) = {
-            let papers = &lock(&self.desk).papers;
-            (papers.undecided().cloned(), papers.decision())
+        let (undecided, decision, agent_id) = {
+            let locked = lock(&self.desk);
+            (
+                locked.papers.undecided().cloned(),
+                locked.papers.decision(),
+                locked.agent.id.clone(),
+            )
         };
         let undecided = undecided.filter(|_| asked.is_some());
         let notice = undecided.as_ref().map(Asked::notice);
+        let mut last_activity: Option<ChiefActivity> = None;
+        let mut streaming_msg_id: Option<String> = None;
+        let mut set_activity = |activity: ChiefActivity| {
+            if last_activity.as_ref() != Some(&activity) {
+                last_activity = Some(activity.clone());
+                lock(&desk).agent.activity = Some(activity.clone());
+                runtime.emit_agent(Event::AgentActivity {
+                    id: agent_id.clone(),
+                    activity: Some(activity),
+                });
+            }
+        };
         let mut on = |step: Step<'_>| match step {
             Step::Acted => {
                 if let Some(gate) = &decision {
@@ -1086,8 +1495,50 @@ impl Worker {
                 }
             }
             _ if stop.has_changed().unwrap_or(true) => {}
-            Step::Tool { kind, .. } if starts_work(kind) => {
-                runtime.advance(&desk, Status::Running, None);
+            Step::Thinking => set_activity(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            }),
+            Step::Text { text, .. } if !text.is_empty() => {
+                set_activity(ChiefActivity {
+                    kind: ActivityKind::Replying,
+                    target: None,
+                });
+                if let Some(mid) = &streaming_msg_id {
+                    let mut locked = lock(&desk);
+                    if let Some(m) = locked.agent.messages.iter_mut().find(|m| &m.id == mid) {
+                        m.text.push_str(text);
+                    }
+                    runtime.emit_agent(Event::AgentTextAppended {
+                        agent: agent_id.clone(),
+                        id: mid.clone(),
+                        text: text.to_owned(),
+                    });
+                } else {
+                    let mid = unique("am");
+                    let msg = AgentMessage {
+                        id: mid.clone(),
+                        sender: AgentMessageSender::Agent,
+                        text: text.to_owned(),
+                        at: now_ms(),
+                        attachments: Vec::new(),
+                        error: None,
+                    };
+                    lock(&desk).agent.messages.push(msg.clone());
+                    runtime.emit_agent(Event::AgentMessageUpserted {
+                        agent: agent_id.clone(),
+                        message: Box::new(msg),
+                    });
+                    streaming_msg_id = Some(mid);
+                }
+            }
+            Step::Tool { kind, activity } => {
+                if starts_work(kind) {
+                    runtime.advance(&desk, Status::Running, None);
+                }
+                if let Some(activity) = activity {
+                    set_activity(activity);
+                }
             }
             Step::Plan {
                 done,
@@ -1182,6 +1633,9 @@ impl Runtime {
                 parent: Some(desk.agent.id.clone()),
                 avatar,
                 inspector: None,
+                profile_id: None,
+                activity: None,
+                messages: Vec::new(),
                 ..desk.agent.clone()
             };
             self.emit_agent(Event::AgentUpserted(Box::new(child.clone())));
@@ -1261,6 +1715,9 @@ mod tests {
             parent: None,
             avatar: names::avatar("Nori", &HashSet::new(), 0),
             inspector: None,
+            profile_id: None,
+            activity: None,
+            messages: Vec::new(),
         }
     }
 

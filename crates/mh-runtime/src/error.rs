@@ -82,6 +82,8 @@ pub(crate) fn because(kept: ProviderError) -> impl FnOnce(std::io::Error) -> Pro
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     NoAgent,
+    NoGroup,
+    EmptyGroupName,
     NoFolder,
     FolderWithAt,
     NoMessage,

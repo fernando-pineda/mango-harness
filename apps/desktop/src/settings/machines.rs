@@ -138,19 +138,14 @@ fn local_hostname() -> String {
 }
 
 fn format_os(os: &str) -> &str {
-    match os {
-        "linux" => "Linux",
-        "macos" => "macOS",
-        "windows" => "Windows",
-        other => other,
-    }
+    texts::format_os(os)
 }
 
-fn client_kind_label(kind: &ClientKind) -> &'static str {
+fn client_kind_label(lang: mh_i18n::Lang, kind: &ClientKind) -> &'static str {
     match kind {
-        ClientKind::Desktop => "Desktop",
-        ClientKind::Mobile => "Mobile",
-        ClientKind::Cli => "CLI",
+        ClientKind::Desktop => texts::CLIENT_DESKTOP.get(lang),
+        ClientKind::Mobile => texts::CLIENT_MOBILE.get(lang),
+        ClientKind::Cli => texts::CLIENT_CLI.get(lang),
     }
 }
 
@@ -267,8 +262,8 @@ fn clients_section(s: &AppState, t: &Tokens) -> El {
                 .and_then(|id| devices.iter().find(|d| d.id == id))
                 .map(|d| d.name.as_str());
             let label = device_name
-                .map(|name| format!("{} · {name}", client_kind_label(&client.kind)))
-                .unwrap_or_else(|| client_kind_label(&client.kind).to_owned());
+                .map(|name| format!("{} · {name}", client_kind_label(t.lang, &client.kind)))
+                .unwrap_or_else(|| client_kind_label(t.lang, &client.kind).to_owned());
             let short_id = if client.client_id.len() > 16 {
                 format!("{}...", &client.client_id[..16])
             } else {
@@ -347,7 +342,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         .child(clients_section(s, t))
         .child(devices_section(s, cx, t));
     if let Some(error) = &s.settings.machines.error {
-        body = body.child(item(t, "Error", Some(error.clone()), el().a11y_hidden()));
+        body = body.child(item(
+            t,
+            texts::ERROR.get(t.lang),
+            Some(error.clone()),
+            el().a11y_hidden(),
+        ));
     }
     page(
         "settings-machines",
