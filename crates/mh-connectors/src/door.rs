@@ -15,8 +15,9 @@ use tokio::time::sleep;
 use url::{Host, Url, form_urlencoded};
 
 use crate::Inner;
-use crate::relay::{REGISTRATION_ENDPOINT, Route, TOKEN_ENDPOINT};
-use crate::{seal, texts};
+use crate::relay::{REGISTRATION_ENDPOINT, Route};
+use crate::session::{self, Current, Form, Refusal, Session};
+use crate::texts;
 
 pub const CALLBACK_PATH: &str = "/oauth/callback";
 pub const RELAY_PATH: &str = "/upstream";
@@ -32,7 +33,6 @@ const CONNECTION_HEADERS: [header::HeaderName; 6] = [
     header::UPGRADE,
 ];
 
-const GRANTS: [&str; 2] = ["authorization_code", "refresh_token"];
 const LOGIN_FIELDS: [&str; 5] = [
     "client_id",
     "code",
@@ -40,7 +40,12 @@ const LOGIN_FIELDS: [&str; 5] = [
     "redirect_uri",
     "resource",
 ];
-const ISSUED: [&str; 4] = ["access_token", "refresh_token", "id_token", "client_secret"];
+
+const INVALID_PARAMS: i32 = -32602;
+const SERVER_ERROR: i32 = -32000;
+const LOGIN_ENDED: &str = "its login ended and the owner has to connect it again";
+const NOT_RENEWED: &str = "its login could not be renewed now, try again later";
+const CALL_REFUSED: &str = "the server refused this call";
 
 type Failure = (StatusCode, String);
 
@@ -78,8 +83,8 @@ impl Message {
         })
     }
 
-    fn refused(&self, reason: &str) -> Response {
-        let error = json!({ "code": -32602, "message": reason });
+    fn refused(&self, code: i32, reason: &str) -> Response {
+        let error = json!({ "code": code, "message": reason });
         Json(json!({ "jsonrpc": "2.0", "id": self.id, "error": error })).into_response()
     }
 }
@@ -87,6 +92,12 @@ impl Message {
 fn exact<'a>(object: &'a Map<String, Value>, name: &str) -> Option<Option<&'a Value>> {
     let variant = |key: &String| key != name && key.to_uppercase() == name.to_uppercase();
     (!object.keys().any(variant)).then(|| object.get(name))
+}
+
+#[derive(Deserialize)]
+struct Client {
+    client_id: String,
+    client_secret: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +172,7 @@ async fn forward(inner: &Inner, request: Request) -> Result<Response, Failure> {
     if let Some(name) = &message.tool {
         let (server, tool) = name.split_once("__").unwrap_or(("", name));
         if let Some(reason) = inner.refusal(server, tool) {
-            return Ok(message.refused(&reason));
+            return Ok(message.refused(INVALID_PARAMS, &reason));
         }
     }
     let upstream = inner
@@ -189,32 +200,70 @@ async fn relay(
     let mut headers = end_to_end(parts.headers);
     let caller = headers.remove(header::AUTHORIZATION);
     let caller = caller.as_ref().and_then(|value| value.to_str().ok());
-    let caller = caller.and_then(|value| value.split_once(' '));
-    if route.login.is_some() {
-        let Some(token) = caller.and_then(|(kind, token)| opened(&route.key, kind, token)) else {
-            let challenge = [(header::WWW_AUTHENTICATE, "Bearer")];
-            return Ok((StatusCode::UNAUTHORIZED, challenge).into_response());
-        };
-        headers.insert(header::AUTHORIZATION, token);
-    } else if caller.is_none_or(|(_, key)| key != route.key) {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+    let key = caller.and_then(|value| value.split_once(' ')).map(|c| c.1);
+    if key != Some(&route.key) {
+        let challenge = [(header::WWW_AUTHENTICATE, "Bearer")];
+        return Ok(match route.login {
+            Some(_) => (StatusCode::UNAUTHORIZED, challenge).into_response(),
+            None => StatusCode::FORBIDDEN.into_response(),
+        });
     }
     let body = read(body).await?;
     let message = Message::parse(&body)?;
     if let Some(tool) = &message.tool
         && let Some(reason) = inner.refusal(&server, tool)
     {
-        return Ok(message.refused(&reason));
+        return Ok(message.refused(INVALID_PARAMS, &reason));
     }
     for (name, value) in &route.headers {
         headers.insert(name, value.clone());
     }
-    let upstream = inner
-        .vendors
-        .request(parts.method, route.url)
-        .headers(headers)
-        .body(body);
-    upstream.send().await.map(streamed).map_err(bad_gateway)
+    let ask = async |bearer: Option<HeaderValue>| {
+        let mut headers = headers.clone();
+        if let Some(bearer) = bearer {
+            headers.insert(header::AUTHORIZATION, bearer);
+        }
+        let upstream = inner
+            .vendors
+            .request(parts.method.clone(), route.url.clone())
+            .headers(headers)
+            .body(body.clone());
+        upstream.send().await.map_err(bad_gateway)
+    };
+    let answer = |problem| message.refused(SERVER_ERROR, &format!("{server}: {problem}"));
+    let ended = |refusal| {
+        let (server, key) = (server.clone(), route.key.clone());
+        let owned = inner.clone();
+        inner.in_background(async move { owned.login_ended(&server, &key, refusal).await });
+        answer(LOGIN_ENDED)
+    };
+
+    let mut refused = None;
+    for _ in 0..2 {
+        let bearer = match &route.login {
+            None => None,
+            Some(_) => match session::current(&inner, &server, &route, refused.as_ref()).await {
+                Current::Valid(bearer) => Some(bearer),
+                Current::Ended(refusal) => return Ok(ended(refusal)),
+                Current::Unavailable => return Ok(answer(NOT_RENEWED)),
+            },
+        };
+        let response = ask(bearer.clone()).await?;
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return Ok(streamed(response));
+        }
+        if bearer.is_none() {
+            break;
+        }
+        refused = bearer;
+    }
+    if route.login.is_none() && message.method == "initialize" {
+        return Ok(ended(Refusal::Login));
+    }
+    if route.login.is_none() && message.tool.is_some() && !route.headers.is_empty() {
+        return Ok(ended(Refusal::Typed));
+    }
+    Ok(answer(CALL_REFUSED))
 }
 
 async fn token(
@@ -222,7 +271,29 @@ async fn token(
     Path(server): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
-    ask_vendor(&inner, &server, TOKEN_ENDPOINT, request, opened_form).await
+    let (route, body) = from_mcpjungle(&inner, &server, request).await?;
+    let mut slot = route.renewals.slot.lock().await;
+    let form = login_form(&body).filter(|_| slot.session.is_none());
+    let form = form.ok_or_else(|| (StatusCode::BAD_REQUEST, "unknown request".to_owned()))?;
+    let issued_secret = slot.issued_secret.clone();
+    let answer =
+        session::ask_for_token(&inner.vendors, &route, &form, issued_secret.as_deref()).await;
+    let (status, reply) = answer.map_err(|reason| (StatusCode::BAD_GATEWAY, reason))?;
+    if !status.is_success() {
+        return Ok(declined(status, &reply));
+    }
+    let Some(session) = Session::start(&form, issued_secret, &reply) else {
+        let status = match session::refusal(status, &reply) {
+            Some(_) => StatusCode::BAD_REQUEST,
+            None => StatusCode::BAD_GATEWAY,
+        };
+        return Ok(declined(status, &reply));
+    };
+    let saved = inner.save_login(&server, &route, &session);
+    saved.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    slot.session = Some(session);
+    let relay_key = json!({ "access_token": route.key, "token_type": "Bearer" });
+    Ok(Json(relay_key).into_response())
 }
 
 async fn register(
@@ -230,76 +301,48 @@ async fn register(
     Path(server): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
-    let unchanged = |_: &Route, body| Some(body);
-    ask_vendor(&inner, &server, REGISTRATION_ENDPOINT, request, unchanged).await
+    let (route, body) = from_mcpjungle(&inner, &server, request).await?;
+    let login = route.login.as_ref().ok_or_else(not_relayed)?;
+    let endpoint = login.endpoint(REGISTRATION_ENDPOINT);
+    let endpoint = endpoint.ok_or_else(not_relayed)?;
+    let answer = session::ask(&inner.vendors, endpoint, "application/json", body).await;
+    let (status, reply) = answer.map_err(bad_gateway)?;
+    if !status.is_success() {
+        return Ok(declined(status, &reply));
+    }
+    let client: Option<Client> = serde_json::from_slice(&reply).ok();
+    let client = client.ok_or_else(|| (StatusCode::BAD_GATEWAY, "unknown answer".to_owned()))?;
+    let secret = client.client_secret.filter(|secret| !secret.is_empty());
+    route.renewals.slot.lock().await.issued_secret = secret;
+    Ok((status, Json(json!({ "client_id": client.client_id }))).into_response())
 }
 
-async fn ask_vendor(
+fn declined(status: StatusCode, reply: &[u8]) -> Response {
+    let is_final = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+    match session::error_code(reply).filter(|_| is_final) {
+        Some(error) => (status, Json(json!({ "error": error }))).into_response(),
+        None => status.into_response(),
+    }
+}
+
+async fn from_mcpjungle(
     inner: &Inner,
     server: &str,
-    endpoint: &str,
     request: Request,
-    opened: impl FnOnce(&Route, Bytes) -> Option<Bytes>,
-) -> Result<Response, Failure> {
+) -> Result<(Route, Bytes), Failure> {
     if !local_origin(request.headers()) {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Err((StatusCode::FORBIDDEN, String::new()));
     }
     let route = inner.routed(server).ok_or_else(not_relayed)?;
-    let login = route.login.as_ref().ok_or_else(not_relayed)?;
-    let endpoint = login.endpoint(endpoint).ok_or_else(not_relayed)?;
-    let (parts, body) = request.into_parts();
-    let body = opened(&route, read(body).await?);
-    let body = body.ok_or_else(|| (StatusCode::BAD_REQUEST, "unknown request".to_owned()))?;
-    let mut headers = end_to_end(parts.headers);
-    headers.remove(header::ACCEPT_ENCODING);
-    let upstream = inner.vendors.post(endpoint).headers(headers).body(body);
-    let response = upstream.send().await.map_err(bad_gateway)?;
-    let (status, headers) = (response.status(), end_to_end(response.headers().clone()));
-    let mut body = response.bytes().await.map_err(bad_gateway)?;
-    if status.is_success() {
-        let sealed = sealed_reply(&route.key, &body);
-        body = sealed.ok_or_else(|| (StatusCode::BAD_GATEWAY, "unknown answer".to_owned()))?;
-    }
-    Ok((status, headers, body).into_response())
+    Ok((route, read(request.into_body()).await?))
 }
 
-fn opened(key: &str, kind: &str, token: &str) -> Option<HeaderValue> {
-    let token = format!("{kind} {}", seal::open(key, token)?);
-    let mut token = HeaderValue::try_from(token).ok()?;
-    token.set_sensitive(true);
-    Some(token)
-}
-
-fn opened_form(route: &Route, form: Bytes) -> Option<Bytes> {
-    let mut opened = form_urlencoded::Serializer::new(String::new());
-    let mut granted = false;
-    for (name, value) in form_urlencoded::parse(&form) {
-        let value = match &*name {
-            "refresh_token" | "client_secret" => seal::open(&route.key, &value)?.into(),
-            "grant_type" if GRANTS.contains(&&*value) => {
-                granted = true;
-                value
-            }
-            name if LOGIN_FIELDS.contains(&name) => value,
-            _ => return None,
-        };
-        opened.append_pair(&name, &value);
-    }
-    let own = route.client_secret.as_ref();
-    opened.extend_pairs(own.map(|secret| ("client_secret", secret.expose())));
-    granted.then(|| opened.finish().into())
-}
-
-fn sealed_reply(key: &str, reply: &[u8]) -> Option<Bytes> {
-    let mut reply: Map<String, Value> = serde_json::from_slice(reply).ok()?;
-    for name in ISSUED {
-        if let Some(Value::String(secret)) = reply.get_mut(name)
-            && !secret.is_empty()
-        {
-            *secret = seal::close(key, secret)?;
-        }
-    }
-    serde_json::to_vec(&reply).ok().map(Bytes::from)
+fn login_form(body: &[u8]) -> Option<Form> {
+    let form: Form = form_urlencoded::parse(body).into_owned().collect();
+    let grant = ("grant_type".to_owned(), "authorization_code".to_owned());
+    let expected =
+        |field: &(String, String)| *field == grant || LOGIN_FIELDS.contains(&field.0.as_str());
+    (form.contains(&grant) && form.iter().all(expected)).then_some(form)
 }
 
 async fn resource_metadata(
@@ -371,8 +414,9 @@ async fn callback(
     Query(callback): Query<Callback>,
 ) -> (StatusCode, String) {
     let lang = inner.ctx.hub.lang();
-    let completed = tokio::spawn(async move {
-        inner
+    let owned = inner.clone();
+    let completed = inner.in_background(async move {
+        owned
             .complete_authorization(callback.code, callback.state)
             .await
     });

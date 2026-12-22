@@ -1,19 +1,43 @@
+use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
+use futures_util::stream::once;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 
-const ACCESS: &str = "Bearer access-marker";
-const EXPIRED: &str = "2000-01-01T00:00:00Z";
 const ISSUED: &str = "issued-marker";
+
+pub const OAUTH: Options = Options {
+    registers_clients: true,
+    discoverable: true,
+    lists_openly: false,
+    renews: false,
+    client_secret: None,
+    wants: None,
+};
+pub const OWN_CLIENT: Options = Options {
+    registers_clients: false,
+    renews: true,
+    client_secret: Some("client-marker"),
+    ..OAUTH
+};
+
+pub const fn wanting(name: &'static str, value: &'static str) -> Options {
+    Options {
+        wants: Some((name, value)),
+        discoverable: false,
+        ..OAUTH
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
@@ -30,17 +54,64 @@ struct Vendor {
     base: String,
     options: Options,
     down: Arc<AtomicBool>,
+    logins: Arc<Mutex<Logins>>,
     calls: Arc<Mutex<Vec<String>>>,
     exchange_started: Arc<Notify>,
     exchange_allowed: Arc<Notify>,
 }
 
+#[derive(Default)]
+pub struct Logins {
+    issued: u32,
+    expired: u32,
+    revoked: bool,
+    pub renewals: u32,
+    pub renews_slowly: bool,
+    pub answers_renewals_with: Option<(u16, &'static str)>,
+    pub refuses_calls: bool,
+    pub refused_calls: u32,
+    pub lists_no_more: bool,
+    pub refuses_together: Option<Arc<Barrier>>,
+    pub fails_after_refusing: bool,
+    pub cuts_renewals: bool,
+    pub limits_pages: bool,
+    pub refuses_registrations: Option<u16>,
+}
+
 pub struct Remote {
     pub url: String,
     pub down: Arc<AtomicBool>,
+    logins: Arc<Mutex<Logins>>,
     pub calls: Arc<Mutex<Vec<String>>>,
     pub exchange_started: Arc<Notify>,
     pub exchange_allowed: Arc<Notify>,
+}
+
+impl Remote {
+    pub fn logins(&self) -> MutexGuard<'_, Logins> {
+        self.logins.lock().unwrap()
+    }
+
+    pub fn expire(&self) {
+        let mut logins = self.logins();
+        logins.expired = logins.issued;
+    }
+
+    pub fn issue(&self) -> String {
+        let mut logins = self.logins();
+        logins.issued += 1;
+        format!("access-marker-{}", logins.issued)
+    }
+
+    pub fn revoke(&self) {
+        self.logins().revoked = true;
+    }
+
+    pub fn accept_logins(&self) {
+        let mut logins = self.logins();
+        logins.revoked = false;
+        logins.answers_renewals_with = None;
+    }
 }
 
 pub async fn start(options: Options) -> Remote {
@@ -51,6 +122,7 @@ pub async fn start(options: Options) -> Remote {
         base: format!("http://{}", listener.local_addr().unwrap()),
         options,
         down: Arc::default(),
+        logins: Arc::default(),
         calls: Arc::default(),
         exchange_started: Arc::default(),
         exchange_allowed: Arc::default(),
@@ -58,6 +130,7 @@ pub async fn start(options: Options) -> Remote {
     let remote = Remote {
         url: format!("{}/mcp", vendor.base),
         down: vendor.down.clone(),
+        logins: vendor.logins.clone(),
         calls: vendor.calls.clone(),
         exchange_started: vendor.exchange_started.clone(),
         exchange_allowed: vendor.exchange_allowed.clone(),
@@ -93,9 +166,13 @@ fn compressed(headers: &HeaderMap) -> Option<Response> {
     accepted.then(|| gzip.into_response())
 }
 
-async fn resource(State(vendor): State<Vendor>) -> Json<Value> {
+async fn resource(State(vendor): State<Vendor>) -> Response {
+    if vendor.logins.lock().unwrap().limits_pages {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let base = &vendor.base;
-    Json(json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }))
+    let resource = json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] });
+    Json(resource).into_response()
 }
 
 async fn metadata(State(vendor): State<Vendor>) -> Json<Value> {
@@ -113,9 +190,13 @@ async fn metadata(State(vendor): State<Vendor>) -> Json<Value> {
     Json(metadata)
 }
 
-async fn register(headers: HeaderMap) -> Response {
+async fn register(State(vendor): State<Vendor>, headers: HeaderMap) -> Response {
     if let Some(response) = compressed(&headers) {
         return response;
+    }
+    if let Some(status) = vendor.logins.lock().unwrap().refuses_registrations {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, Json(json!({ "error": "slow_down" }))).into_response();
     }
     let client = json!({ "client_id": "registered", "client_secret": ISSUED });
     (StatusCode::CREATED, Json(client)).into_response()
@@ -130,32 +211,73 @@ async fn token(State(vendor): State<Vendor>, headers: HeaderMap, body: String) -
     }
     let has = |field: &str| body.split('&').any(|given| given == field);
     let secret = vendor.options.client_secret.unwrap_or(ISSUED);
-    let renewed = has("refresh_token=refresh-marker");
-    let own = body
-        .to_lowercase()
-        .contains("grant_type=client_credentials");
     let signed = has(&format!("client_secret={secret}")) && body.matches("secret=").count() == 1;
     if !signed {
         return Json(json!({ "ok": false, "error": "bad_client_secret" })).into_response();
     }
-    if !(renewed || own || body.contains("code=granted")) {
-        return StatusCode::BAD_REQUEST.into_response();
+    if has("code=broken") {
+        return Json(json!({ "ok": false, "error": "internal_error" })).into_response();
     }
-    if vendor.options.renews && !renewed {
-        return Json(json!({
-            "access_token": "expired-access-marker",
-            "refresh_token": "refresh-marker",
-            "token_type": "bearer",
-            "expires_at": EXPIRED
-        }))
-        .into_response();
-    }
-    if body.contains("code=granted-slowly") {
+    let renews = has("grant_type=refresh_token");
+    let slow = body.contains("code=granted-slowly")
+        || (renews && vendor.logins.lock().unwrap().renews_slowly);
+    if slow {
         vendor.exchange_started.notify_one();
         vendor.exchange_allowed.notified().await;
     }
-    Json(json!({ "access_token": "access-marker", "token_type": "Bearer", "expires_in": 3600 }))
-        .into_response()
+    let mut logins = vendor.logins.lock().unwrap();
+    if renews && logins.cuts_renewals {
+        let cut = once(async { Err::<Bytes, _>(io::Error::other("cut")) });
+        return Body::from_stream(cut).into_response();
+    }
+    let last = format!("refresh_token=refresh-marker-{}", logins.issued);
+    let own = body
+        .to_lowercase()
+        .contains("grant_type=client_credentials");
+    if let Some((status, code)) = logins.answers_renewals_with.filter(|_| renews) {
+        let status = StatusCode::from_u16(status).unwrap();
+        let refused = json!({ "error": code, "error_description": body });
+        return (status, Json(refused)).into_response();
+    }
+    if !(body.contains("code=granted") || own || (has(&last) && !logins.revoked)) {
+        let refused = json!({ "error": "invalid_grant", "error_description": body });
+        return (StatusCode::BAD_REQUEST, Json(refused)).into_response();
+    }
+    logins.issued += 1;
+    let issued = logins.issued;
+    let mut reply = json!({
+        "access_token": format!("access-marker-{issued}"),
+        "token_type": "Bearer",
+        "expires_in": 3600
+    });
+    if vendor.options.renews {
+        reply["refresh_token"] = json!(format!("refresh-marker-{issued}"));
+        if renews {
+            logins.renewals += 1;
+        } else {
+            reply["expires_in"] = json!(0);
+            logins.expired = issued;
+        }
+    }
+    Json(reply).into_response()
+}
+
+impl Vendor {
+    fn accepts(&self, method: &str, headers: &HeaderMap) -> bool {
+        let mut logins = self.logins.lock().unwrap();
+        if method == "tools/call" && logins.refuses_calls {
+            logins.refused_calls += 1;
+            return false;
+        }
+        let given = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        let accepted = match self.options.wants {
+            Some((name, value)) => given(name) == Some(value),
+            None => given("authorization")
+                .and_then(|bearer| bearer.strip_prefix("Bearer access-marker-")?.parse().ok())
+                .is_some_and(|token: u32| token > logins.expired && token <= logins.issued),
+        };
+        accepted && !logins.revoked
+    }
 }
 
 async fn mcp(
@@ -167,9 +289,18 @@ async fn mcp(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let method = request["method"].as_str().unwrap();
-    let listing = vendor.options.lists_openly && method != "tools/call";
-    let (name, value) = vendor.options.wants.unwrap_or(("authorization", ACCESS));
-    if !listing && headers.get(name).is_none_or(|given| given != value) {
+    let listing = vendor.options.lists_openly
+        && method != "tools/call"
+        && !vendor.logins.lock().unwrap().lists_no_more;
+    if !listing && !vendor.accepts(method, &headers) {
+        let (together, fails) = {
+            let logins = vendor.logins.lock().unwrap();
+            (logins.refuses_together.clone(), logins.fails_after_refusing)
+        };
+        if let Some(others) = together {
+            others.wait().await;
+        }
+        vendor.down.fetch_or(fails, Ordering::Relaxed);
         let metadata = format!("{}/.well-known/oauth-protected-resource", vendor.base);
         let challenge = format!(r#"Bearer resource_metadata="{metadata}""#);
         return (

@@ -27,13 +27,20 @@ impl Error {
         matches!(self, Self::Api { status, .. } if *status == expected)
     }
 
-    pub fn needs_client(&self) -> bool {
+    fn says(&self, texts: [&str; 2]) -> bool {
         let Self::Api { message, .. } = self else {
             return false;
         };
-        ["dynamic client registration", "dynamically register"]
-            .iter()
-            .any(|failure| message.contains(failure))
+        texts.iter().any(|text| message.contains(text))
+    }
+
+    pub fn is_vendor_in_trouble(&self) -> bool {
+        self.says(["with status 5", "with status 429"])
+    }
+
+    pub fn needs_client(&self) -> bool {
+        !self.is_vendor_in_trouble()
+            && self.says(["dynamic client registration", "dynamically register"])
     }
 
     pub fn is_unauthorized(&self) -> bool {

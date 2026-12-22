@@ -267,7 +267,7 @@ async fn a_change_that_cannot_be_saved_is_undone() {
     harness.add_messenger().await;
     harness.set_tool("read_channel", false).await.unwrap();
     let agent = harness.agent().await;
-    let unwritable = harness.file("connectors.tmp");
+    let unwritable = harness.file("connectors.json.tmp");
     let expose = |exposed| Command::SetExposed {
         server: "messenger".into(),
         exposed,

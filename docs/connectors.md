@@ -31,9 +31,9 @@ Files live in `<data dir>/connectors/` (mode 0700):
 | File | Content |
 |---|---|
 | `connectors.json` | Servers with their full URL or command, exposure, tool toggles and relay keys. This is the source of truth |
-| `credentials/` | What the owner typed, one file per server (mode 0600). See [Where credentials live](#where-credentials-live) |
+| `credentials/` | What the owner typed and the login of each server (mode 0600). See [Where credentials live](#where-credentials-live) |
 | `gateway-token` | MCPJungle admin token |
-| `mcpjungle.db`, `mcpjungle.log`, `mcpjungle.pid` | MCPJungle state. The logins in it are sealed |
+| `mcpjungle.db`, `mcpjungle.log`, `mcpjungle.pid` | MCPJungle state. It has the relay keys and no secret of a vendor |
 
 The folder appears on first use, readable only by its owner.
 
@@ -160,25 +160,42 @@ The vendor redirects to `http://localhost:8080/oauth/callback`.
 
 The `redirect_uri` and `state` stay readable in `authorization_url`. A login that is denied,
 rejected by the vendor or older than 10 minutes clears `authorization_url`, and completing it returns
-an error. A login ends when `MANGO_HARNESS_GATEWAY_ADDR` changes. When the vendor ends it, the row
-still shows as connected and its tools fail until the owner disconnects and connects it.
+an error. A login ends when `MANGO_HARNESS_GATEWAY_ADDR` changes.
+
+The daemon is the only one that renews a login. MCPJungle would try only when its own clock says so,
+and vendors that change the refresh token on each use would end the login of whoever comes second.
+The daemon renews when the token expires or a call gets a 401. It renews once at a time per server,
+calls that arrive meanwhile wait for the result, and the call that got the 401 is repeated once.
+
+| The vendor | The server | The agent gets |
+|---|---|---|
+| Refuses the refresh token, or answers 401 and there is nothing to renew with | Stops being connected. The row has a new `authorization_url`, or the refused token or header in `missing` | `its login ended and the owner has to connect it again` |
+| Refuses the owner's OAuth client on a renewal | Stops being connected, with the client in `missing` | The same |
+| Is down, slow, or answers 429 or 5xx to a renewal | Stays connected | `its login could not be renewed now, try again later` |
+| Answers 401 again after a renewal, or to one call of a server that connected without credentials | Stays connected | `the server refused this call` |
+
+The tool toggles stay for when the server comes back. The new login page expires after 10 minutes like
+any other, and the row is then disconnected until the owner connects it. If the daemon cannot get that
+page, it tries again on the next start. It only notices on a call, so a login that ended while nobody
+used it still shows as connected. Stopping the daemon waits up to 8 s
+for a renewal in progress.
 
 ## Where credentials live
 
 MCPJungle writes what it gets to `mcpjungle.db` in plain text, so it never gets a secret:
 
 - **Remote servers** are registered with the daemon's own address, `/upstream/<server id>`, and a random
-  key that only works there. The daemon adds the token and the headers to each request, and the client
-  secret when MCPJungle asks for a login or renews one.
-- **Logins** pass through the daemon too, from the registration of a client to every renewal. It seals
-  what the vendor issues, tokens and client secrets (AES-256-GCM, with a key in `connectors.json`),
-  before MCPJungle stores it, and opens it on the way out.
+  key that only works there. The daemon adds the token and the headers to each request.
+- **Logins** pass through the daemon too, from the registration of a client to every renewal. It keeps
+  what the vendor issues, tokens and client secret, in `<server id>.login`. At the end of a login
+  MCPJungle gets the same relay key, without a refresh token or an expiry, so it never renews.
 - **Commands** are started through `sh`, which reads the variables from the server's file. They end up in
   the environment of that server's own process and nowhere else.
 
-The daemon writes each change to a server's file once, with a rename. On every start it deletes the
-files of servers that are not in `connectors.json`. A damaged file counts as empty, so the row asks for
-its credentials again. A server that redirects to another origin fails to connect, because the
+The daemon writes each change to a server's file once, with a rename, and a new refresh token is on
+disk before it is used. `Disconnect` deletes the login of any server. On every start the daemon deletes
+the files of servers that are not in `connectors.json` and the logins of servers that are not connected.
+A damaged file counts as empty, so the row asks for its credentials or its login again. A server that redirects to another origin fails to connect, because the
 credentials would go with the request; add it with its final URL.
 
 Secrets do not go into events, logs, errors, the commands table or the desktop's outbox. The client id

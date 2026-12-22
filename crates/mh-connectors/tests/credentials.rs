@@ -8,53 +8,16 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mh_connectors::Options;
-use mh_core::{Domain, Hub};
+use mh_core::Hub;
 use mh_protocol::connectors::{Credential, Credentials, State};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use support::{Harness, options, vendor};
-use url::Url;
-
-const OAUTH: vendor::Options = vendor::Options {
-    registers_clients: true,
-    discoverable: true,
-    lists_openly: false,
-    renews: false,
-    client_secret: None,
-    wants: None,
-};
-const OWN_CLIENT: vendor::Options = vendor::Options {
-    registers_clients: false,
-    renews: true,
-    client_secret: Some("client-marker"),
-    ..OAUTH
-};
-
-const fn wanting(name: &'static str, value: &'static str) -> vendor::Options {
-    vendor::Options {
-        wants: Some((name, value)),
-        discoverable: false,
-        ..OAUTH
-    }
-}
-
-fn token(value: &str) -> Credentials {
-    Credentials {
-        token: Some(value.into()),
-        ..Credentials::default()
-    }
-}
-
-fn own_client() -> Credentials {
-    Credentials {
-        client_id: Some("owned".into()),
-        client_secret: Some("client-marker".into()),
-        ..Credentials::default()
-    }
-}
+use support::vendor::{self, OAUTH, OWN_CLIENT, wanting};
+use support::{Harness, options, own_client, token};
 
 struct Everything {
-    _vendors: Vec<vendor::Remote>,
+    client: vendor::Remote,
+    _others: [vendor::Remote; 3],
 }
 
 impl Everything {
@@ -94,7 +57,8 @@ impl Everything {
         let command = harness.messenger();
         harness.add("Command", &command, sent).await.unwrap();
         Self {
-            _vendors: vec![login, client, with_token, with_header],
+            client,
+            _others: [login, with_token, with_header],
         }
     }
 }
@@ -192,11 +156,21 @@ async fn secrets_stay_in_the_store_of_the_daemon() {
     let log = Log::capture();
     let harness = Harness::start().await;
     let mut events = harness.hub.subscribe();
-    let _everything = Everything::connect(&harness).await;
+    let everything = Everything::connect(&harness).await;
     let agent = harness.agent().await;
     for tool in Everything::TOOLS {
         agent.call(tool).await.unwrap();
     }
+    let client = &everything.client;
+    client.expire();
+    client.logins().answers_renewals_with = Some((503, "refresh-marker"));
+    let error = agent.call("client__list_issues").await.unwrap_err();
+    assert!(!has_marker(error.as_bytes()), "{error}");
+    client.accept_logins();
+    let own = own_client();
+    harness.add("Refused", &client.url, own).await.unwrap();
+    harness.finish_login("refused", "denied").await.unwrap_err();
+    harness.disconnect("refused").await.unwrap();
 
     let store = harness.file("credentials");
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -204,11 +178,16 @@ async fn secrets_stay_in_the_store_of_the_daemon() {
     let (stored, others): (Vec<_>, Vec<_>) = files(harness.dir.path())
         .into_iter()
         .partition(|path| path.starts_with(&store));
-    assert_eq!(stored.len(), 4);
+    assert_eq!(stored.len(), 6);
     for path in stored {
         assert_eq!(mode(&path), 0o600);
         assert!(has_marker(&fs::read(&path).unwrap()), "{path:?}");
     }
+    let saved = |name: &str| fs::read_to_string(store.join(name)).unwrap();
+    let (login, client) = (saved("login.login"), saved("client.login"));
+    assert!(login.contains("access-marker") && login.contains("issued-marker"));
+    assert!(client.contains("access-marker") && client.contains("refresh-marker"));
+    assert!(!client.contains("client-marker"));
     for name in ["mcpjungle.db", "mcpjungle.log", "connectors.json"] {
         assert!(others.contains(&harness.file(name)), "{name}");
     }
@@ -266,17 +245,6 @@ async fn stored_credentials_come_back_after_a_restart() {
     assert!(agent.call("command__read_channel").await.is_ok());
 }
 
-async fn restart_on_the_same_port(harness: Harness) -> Harness {
-    let address = harness.ready().await.gateway_url;
-    let listen = Url::parse(&address).unwrap().socket_addrs(|| None).unwrap()[0];
-    harness.service.stop().await;
-    let options = Options {
-        listen,
-        ..options()
-    };
-    Harness::start_in(harness.dir, options).await
-}
-
 #[tokio::test]
 async fn a_login_survives_a_restart() {
     let harness = Harness::start().await;
@@ -287,7 +255,7 @@ async fn a_login_survives_a_restart() {
         .unwrap();
     harness.finish_login("vendor", "granted").await.unwrap();
 
-    let harness = restart_on_the_same_port(harness).await;
+    let harness = harness.restart_on_the_same_port().await;
     let agent = harness.agent().await;
     assert!(harness.server("vendor").connected);
     assert!(agent.call("vendor__list_issues").await.is_ok());
@@ -495,7 +463,7 @@ async fn a_damaged_credentials_file_is_replaced_by_new_ones() {
     assert!(harness.server("notes").connected);
 
     harness.write("credentials/notes.json", "{");
-    let harness = restart_on_the_same_port(harness).await;
+    let harness = harness.restart_on_the_same_port().await;
     let asks = |s: &State| s.servers.iter().any(|s| s.missing == [Credential::Token]);
     harness.until(asks).await;
     harness.connect("notes", token("good")).await.unwrap();
@@ -516,7 +484,7 @@ async fn credentials_never_follow_a_redirect_to_another_origin() {
 }
 
 #[tokio::test]
-async fn the_token_endpoint_only_finishes_and_renews_logins() {
+async fn the_token_endpoint_only_finishes_a_login_once() {
     let harness = Harness::start().await;
     let remote = vendor::start(OWN_CLIENT).await;
     let relay = harness.ready().await.gateway_url;
@@ -537,6 +505,8 @@ async fn the_token_endpoint_only_finishes_and_renews_logins() {
         "Grant_Type=client_credentials&client_id=owned",
         "grant_type=authorization_code&Grant_Type=client_credentials",
         "client_id=owned&code=granted",
+        "grant_type=refresh_token&client_id=owned&refresh_token=refresh-marker-0",
+        "grant_type=authorization_code&client_id=owned&code=granted&client_secret=x",
     ] {
         let status = ask("http://localhost", form).await.unwrap().status();
         assert_eq!(status, StatusCode::BAD_REQUEST, "{form}");
@@ -548,6 +518,8 @@ async fn the_token_endpoint_only_finishes_and_renews_logins() {
     assert_eq!(local.status(), StatusCode::OK);
     let reply = local.text().await.unwrap();
     assert!(!has_marker(reply.as_bytes()), "{reply}");
+    let again = ask("http://localhost", login).await.unwrap().status();
+    assert_eq!(again, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -555,10 +527,17 @@ async fn removing_a_server_deletes_its_credentials() {
     let harness = Harness::start().await;
     let _everything = Everything::connect(&harness).await;
     let left = || fs::read_dir(harness.file("credentials")).unwrap().count();
-    assert_eq!(left(), 4);
-    for (index, id) in ["client", "token", "header", "command"].iter().enumerate() {
+    assert_eq!(left(), 6);
+    let expected = [
+        ("login", 5),
+        ("client", 3),
+        ("token", 2),
+        ("header", 1),
+        ("command", 0),
+    ];
+    for (id, expected) in expected {
         harness.disconnect(id).await.unwrap();
-        assert_eq!(left(), 3 - index, "{id}");
+        assert_eq!(left(), expected, "{id}");
     }
 }
 
