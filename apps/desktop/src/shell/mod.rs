@@ -16,7 +16,7 @@ use std::path::Path;
 
 use mh_protocol::learning::Store;
 use mh_protocol::{Command, MessageId};
-use rune::{Cx, El, TextEdit, Tx, col};
+use rune::{Color, Cx, El, KeyEvent, TextEdit, Tx, col};
 
 use crate::app::AppState;
 
@@ -28,6 +28,7 @@ pub struct ShellState {
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
     picker: Option<picker::Picker>,
+    picker_search: TextEdit,
     dismissed_query: Option<usize>,
     recording: Option<recording::Recording>,
     returned_audio: Vec<recording::Recording>,
@@ -49,6 +50,7 @@ impl Default for ShellState {
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
             picker: None,
+            picker_search: TextEdit::default(),
             dismissed_query: None,
             recording: None,
             returned_audio: Vec::new(),
@@ -77,10 +79,16 @@ impl ShellState {
         }
     }
 
-    fn close_more(&mut self) {
-        self.more = None;
-        self.active_message = None;
+    fn close_more(&mut self, keep_actions: bool) {
+        self.active_message = self.more.take().filter(|_| keep_actions);
     }
+}
+
+fn keep_focus(surface: El) -> El {
+    surface
+        .focusable(true)
+        .focus_ring(0.0, 0.0, Color::TRANSPARENT)
+        .key_layer(|_: &mut AppState, _: &KeyEvent, _: &mut Tx| false)
 }
 
 pub fn topbar(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -138,7 +146,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         tx.focus_when_shown(composer::COMPOSER, false);
     }
     look::keep(s);
-    chat::forget_orphan_edit(s);
+    chat::forget_removed_message(s);
     draft::poll(s, tx) | recording::poll(s, tx)
 }
 

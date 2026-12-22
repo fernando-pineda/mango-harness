@@ -1,6 +1,6 @@
 use mh_i18n::{Lang, resets_in, time_until, used, window};
 use mh_protocol::UnixMs;
-use rune::{Color, El, Tx, el, row, text};
+use rune::{Align, Color, El, Side, Tx, el, row, text};
 
 use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
@@ -9,6 +9,7 @@ use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::{self, RingSize, icons, sans};
 
 const HALOS: &str = "usage-halos";
+const POPOVER: &str = "usage-popover";
 
 pub fn topbar(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
@@ -31,13 +32,19 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 .focusable(true)
                 .focus_ring(2.0, 0.0, t.board.border_focus_ring)
                 .child(ui::usage_ring(&t, id, used, RingSize::Md))
-                .on_press(move |s: &mut AppState| {
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.shell.usage = match s.shell.usage {
                         Some(_) => None,
-                        None => Some(provider.clone()),
+                        None => {
+                            tx.focus_when_shown(POPOVER, tx.by_keys());
+                            Some(provider.clone())
+                        }
                     };
                 }),
         );
+    }
+    if let Some(opener) = &s.shell.usage {
+        halos = halos.portal(ui::POPOVERS, popover(s, &t, opener, now));
     }
     let actions = row()
         .center_y()
@@ -90,7 +97,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
             .checked(s.nav.panel_open)
             .on_press(|s: &mut AppState| s.nav.panel_open = !s.nav.panel_open),
         );
-    let mut bar = row()
+    row()
         .key("topbar")
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(TOPBAR_H)
@@ -114,11 +121,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 .h(1.0)
                 .fill(t.line)
                 .a11y_hidden(),
-        );
-    if let Some(opener) = &s.shell.usage {
-        bar = bar.child(popover(s, &t, opener, now));
-    }
-    bar
+        )
 }
 
 fn usage(
@@ -203,14 +206,9 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                 .font(ui::body_regular())
                 .color(b.text_tertiary),
         );
-    let mut surface =
-        ui::popover_surface(t, "usage-popover", texts::PROVIDER_USAGE.get(t.lang), 16.0)
-            .w(332.0)
-            .px(16.0)
-            .pt(14.0)
-            .pb(16.0)
-            .gap(12.0)
-            .child(head);
+    let mut surface = ui::popover(t, POPOVER, texts::PROVIDER_USAGE.get(t.lang))
+        .w(332.0)
+        .child(head);
     for (provider, usage) in usage(s) {
         surface = surface.child(
             row()
@@ -253,7 +251,8 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                 ),
         );
     }
+    let surface = ui::attach(surface, HALOS, Side::Bottom, Align::End, ui::POPOVER_GAP);
+    let surface = super::keep_focus(surface);
     ui::dismissable(surface, HALOS, |s: &mut AppState, _| s.shell.usage = None)
         .focus_return(format!("usage-{opener}"))
-        .pin(None, Some(TOPBAR_H + 7.0), Some(16.0), None)
 }

@@ -77,9 +77,9 @@ fn send(s: &mut AppState, tx: &mut Tx) {
 
 pub fn area(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
-    let mut wrap = col().child(composer(s, &t));
+    let mut composer = composer(s, &t);
     if let Some(open) = &s.shell.picker {
-        wrap = wrap.child(picker::view(s, &t, open));
+        composer = composer.portal(ui::POPOVERS, picker::view(s, &t, open));
     }
     let mut area = col().w_full();
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
@@ -87,13 +87,9 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
         area = area.child(connection_notice(&t));
     }
     if learning::visible(s) {
-        area = area.child(learning::indicator(s, &t));
+        area = area.child(learning::indicator(s, &t, now));
     }
-    area = area.child(wrap);
-    if s.shell.learning_open {
-        area = area.child(learning::popover(s, &t, now));
-    }
-    area
+    area.child(composer)
 }
 
 fn connection_notice(t: &Tokens) -> El {
@@ -133,12 +129,14 @@ fn composer(s: &AppState, t: &Tokens) -> El {
         .key(COMPOSER)
         .placeholder(placeholder, b.text_tertiary)
         .caret_color(b.accent_500)
+        .active_descendant(picker::lit_row(s))
         .wrap_anywhere()
         .w_full()
         .on_edit(|s: &mut AppState| &mut s.shell.composer)
         .on_input_change(|s: &mut AppState, _: &mut Tx| picker::refresh(s))
         .on_input_selection(|s: &mut AppState, _: &mut Tx| picker::follow_caret(s))
         .on_input_key(picker::on_key)
+        .on_focus_change(picker::follow_focus)
         .on_submit(send);
     let prompt = ui::with_tokens(t, prompt, &s.shell.composer);
     card.child(

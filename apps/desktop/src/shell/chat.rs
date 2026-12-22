@@ -13,7 +13,8 @@ use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, ChipColor, LinkButton, LinkKind, icons, mono, sans,
+    self, Button, ButtonKind, ButtonSize, ChipColor, LinkButton, LinkKind, MenuItem, icons, mono,
+    sans,
 };
 
 pub const COLUMN_W: f32 = 724.0;
@@ -47,11 +48,16 @@ fn has_unsaved_edit(s: &AppState) -> bool {
     })
 }
 
-pub fn forget_orphan_edit(s: &mut AppState) {
+pub fn forget_removed_message(s: &mut AppState) {
     let messages = &s.client.state().chat.messages;
-    let is_orphan = |editing: &Editing| messages.iter().all(|m| m.id != editing.id);
-    if s.ready && s.shell.editing.as_ref().is_some_and(is_orphan) {
+    let is_removed = |id: &MessageId| messages.iter().all(|m| m.id != *id);
+    let loses_edit = s.shell.editing.as_ref().is_some_and(|e| is_removed(&e.id));
+    let loses_menu = s.shell.more.as_ref().is_some_and(is_removed);
+    if s.ready && loses_edit {
         s.shell.editing = None;
+    }
+    if loses_menu {
+        s.shell.close_more(false);
     }
 }
 
@@ -371,10 +377,10 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
     .expanded(s.shell.more.as_ref() == Some(id))
     .on_press(move |s: &mut AppState, tx: &mut Tx| {
         if s.shell.more.is_some() {
-            s.shell.close_more();
+            s.shell.close_more(true);
         } else {
             s.shell.more = Some(more.clone());
-            tx.focus_when_shown("msg-more-quote", false);
+            tx.focus_when_shown("msg-more-quote", tx.by_keys());
         }
     });
     if s.shell.more.as_ref() == Some(id) {
@@ -386,43 +392,30 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
 fn more_menu(t: &Tokens, trigger: &str, content: String) -> El {
     let quote = content.clone();
     let item = |key: &str, label: Text| {
-        let label = label.get(t.lang);
-        ui::menu_item(t, key, label, false).h(28.0).child(
-            text(label)
-                .font(sans(11.5, 400.0, 16.0, 0.0))
-                .color(t.text_2)
-                .group_color(t.text)
-                .a11y_hidden(),
-        )
+        MenuItem::new(key, label.get(t.lang))
+            .build(t)
+            .role("menuitem")
     };
-    let menu = ui::popover_surface(t, "msg-more", texts::MORE.get(t.lang), 10.0)
-        .role("menu")
-        .focus_group()
-        .padding(5.0)
-        .gap(1.0)
-        .child(
-            item("msg-more-quote", texts::COPY_QUOTE)
-                .role("menuitem")
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    tx.copy(quoted(&quote));
-                    s.shell.close_more();
-                    s.notify(texts::COPIED.get(s.lang()), tx);
-                }),
-        )
-        .child(
-            item("msg-more-reuse", texts::REUSE)
-                .role("menuitem")
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    s.shell.close_more();
-                    composer::add_below(&mut s.shell.composer, &content);
-                    tx.focus(COMPOSER, false);
-                }),
-        );
-    ui::dismissable(menu, trigger, |s: &mut AppState, _| s.shell.close_more()).anchored(
-        trigger.to_string(),
-        Side::Bottom,
-        Align::Start,
-        4.0,
+    let menu = ui::menu(t, "msg-more", texts::MORE.get(t.lang))
+        .child(item("msg-more-quote", texts::COPY_QUOTE).on_press(
+            move |s: &mut AppState, tx: &mut Tx| {
+                tx.copy(quoted(&quote));
+                s.shell.close_more(true);
+                s.notify(texts::COPIED.get(s.lang()), tx);
+            },
+        ))
+        .child(item("msg-more-reuse", texts::REUSE).on_press(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.shell.close_more(false);
+                composer::add_below(&mut s.shell.composer, &content);
+                tx.focus(COMPOSER, false);
+            },
+        ));
+    let menu = ui::attach(menu, trigger, Side::Bottom, Align::Start, ui::MENU_GAP);
+    ui::dismissable(
+        super::keep_focus(menu).tab_index(-1),
+        trigger,
+        |s: &mut AppState, tx| s.shell.close_more(tx.by_keys()),
     )
 }
 
