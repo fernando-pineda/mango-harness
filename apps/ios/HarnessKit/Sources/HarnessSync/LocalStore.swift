@@ -50,6 +50,7 @@ public struct SavedWorkspace: Codable, Equatable, Sendable {
 public struct LocalStore: Sendable {
     private let journalFile: URL
     private let workspaceFile: URL
+    private let requestsFile: URL
 
     public init(directory: URL) throws {
         var directory = directory
@@ -59,6 +60,7 @@ public struct LocalStore: Sendable {
         try directory.setResourceValues(values)
         journalFile = directory.appending(path: "journal.json")
         workspaceFile = directory.appending(path: "workspace.json")
+        requestsFile = directory.appending(path: "requests.json")
     }
 
     public func loadJournal() throws -> Journal {
@@ -72,6 +74,14 @@ public struct LocalStore: Sendable {
         try write(journal, to: journalFile)
     }
 
+    func loadRequests() throws -> [String: ChangeRequest] {
+        try load(requestsFile) ?? [:]
+    }
+
+    func save(_ requests: [String: ChangeRequest]) throws {
+        try write(requests, to: requestsFile)
+    }
+
     public func loadWorkspace() -> SavedWorkspace? {
         try? load(workspaceFile)
     }
@@ -82,7 +92,7 @@ public struct LocalStore: Sendable {
     }
 
     public func clear() throws {
-        for file in [journalFile, workspaceFile]
+        for file in [journalFile, workspaceFile, requestsFile]
         where FileManager.default.fileExists(atPath: file.path) {
             try FileManager.default.removeItem(at: file)
         }

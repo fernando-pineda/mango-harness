@@ -29,7 +29,6 @@ final class AppModel {
     var agentFilter = AgentFilter()
     var isFilterOpen = false
     var expandedAgents: Set<String> = []
-    var changeRequest: ChangeRequest?
     var pushToken: String?
     let chat = ChatModel()
 
@@ -122,16 +121,28 @@ final class AppModel {
             try await client.perform(command)
             if let done { notify(done) }
             return true
-        } catch CommandError.rejected(let reason) {
-            show(reason)
-        } catch CommandError.offline {
-            notify("Offline. It was not sent.")
-        } catch CommandError.unconfirmed {
-            notify("The connection dropped. Check the state before you repeat it.")
         } catch {
-            notify("Could not save on this phone.")
+            show(words(for: error))
+            return false
         }
-        return false
+    }
+
+    func requestChanges(from agent: Agents.Agent) async {
+        guard let client else { return }
+        do {
+            guard try await client.requestChanges(from: agent.id) else { return }
+            notify("Changes sent to \(agent.name)")
+            leave(agent: agent.id)
+        } catch {
+            let isExplained =
+                sheet == .agents && agentPath.last == agent.id
+                && client.requests[agent.id]?.problem != nil
+            if !isExplained { show(words(for: error)) }
+        }
+    }
+
+    func save(_ change: () throws -> Void) {
+        do { try change() } catch { show(words(for: error)) }
     }
 
     func say(_ content: QueuedMessage.Content, replyTo: String? = nil) {
@@ -143,6 +154,16 @@ final class AppModel {
     }
 
     func notify(_ text: LocalizedStringResource) { show(words(text)) }
+
+    func words(for error: any Error) -> String {
+        switch error as? CommandError {
+        case .rejected(let reason): reason
+        case .offline: words("Offline. It was not sent.")
+        case .unconfirmed:
+            words("The connection dropped. Check the state before you repeat it.")
+        case nil: words("Could not save on this phone.")
+        }
+    }
 
     func words(_ text: LocalizedStringResource) -> String {
         var text = text

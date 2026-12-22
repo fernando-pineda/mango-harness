@@ -52,6 +52,18 @@ final class FakeLink: Connection {
         )
     }
 
+    func agent(_ seq: Int, _ id: String) {
+        say(
+            #"{"type":"event","seq":\#(seq),"event":{"domain":"agents","event":{"type":"agent_upserted","data":{"id":"\#(id)","status":"gate"}}}}"#
+        )
+    }
+
+    func removeAgent(_ seq: Int, _ id: String) {
+        say(
+            #"{"type":"event","seq":\#(seq),"event":{"domain":"agents","event":{"type":"agent_removed","data":{"id":"\#(id)"}}}}"#
+        )
+    }
+
     func reply(_ id: Int, error: String? = nil) {
         let error = error.map { "\"\($0)\"" } ?? "null"
         say(#"{"type":"reply","id":\#(id),"error":\#(error)}"#)
@@ -77,6 +89,7 @@ struct Sent: Decodable, Equatable {
                 var text: String?
                 var dataB64: String?
                 var gate: String?
+                var note: String?
             }
             let type: String
             var data: Fields?

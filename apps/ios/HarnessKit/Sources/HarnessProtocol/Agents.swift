@@ -133,6 +133,11 @@ public enum Agents {
         @Default public var avatar: Avatar
         @Default public var browserActive: Bool
         public var inspector: Inspector?
+
+        public var gateID: String? {
+            guard case .gate(let gate) = inspector else { return nil }
+            return gate.id
+        }
     }
 
     public struct State: Model, DefaultValue {
@@ -151,6 +156,7 @@ public enum Agents {
     public enum Command: Encodable, Sendable {
         case approveGate(agent: String, gate: String?)
         case requestChanges(agent: String, gate: String?, note: String)
+        case requestChangesAudio(agent: String, gate: String?, mime: String, dataB64: String)
         case stop(agent: String)
         case dismiss(agent: String)
 
@@ -164,6 +170,10 @@ public enum Agents {
                 TaggedCommand("approve_gate", ["agent": agent, "gate": gate])
             case .requestChanges(let agent, let gate, let note):
                 TaggedCommand("request_changes", ["agent": agent, "gate": gate, "note": note])
+            case .requestChangesAudio(let agent, let gate, let mime, let dataB64):
+                TaggedCommand(
+                    "request_changes_audio",
+                    ["agent": agent, "gate": gate, "mime": mime, "dataB64": dataB64])
             case .stop(let agent): TaggedCommand("stop", ["agent": agent])
             case .dismiss(let agent): TaggedCommand("dismiss", ["agent": agent])
             }

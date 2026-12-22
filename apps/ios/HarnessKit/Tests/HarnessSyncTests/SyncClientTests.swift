@@ -117,6 +117,119 @@ final class SyncClientTests {
         client.stop()
     }
 
+    private let recording = QueuedMessage.Content.audio(
+        mime: "audio/mp4", data: Data([1, 2, 3]), durationMs: 4200)
+
+    private func reviewing() async throws -> (SyncClient, FakeLink) {
+        let (client, link) = try await online()
+        link.agent(2, "nori")
+        await until { !client.workspace.agents.agents.isEmpty }
+        try client.requests.open("nori", gate: "g-1")
+        try client.requests.write(recording, for: "nori")
+        return (client, link)
+    }
+
+    private func relaunched() throws -> ChangeRequest? {
+        let client = try launch()
+        defer { client.stop() }
+        return client.requests["nori"]
+    }
+
+    @Test func keepsARecordedChangeRequestUntilTheDaemonConfirms() async throws {
+        let (client, link) = try await reviewing()
+        let first = Task { try await client.requestChanges(from: "nori") }
+        let sent = try #require(await link.command())
+        #expect(sent.command?.command.type == "request_changes_audio")
+        #expect(sent.command?.command.data?.gate == "g-1")
+        #expect(sent.command?.command.data?.dataB64 == "AQID")
+        #expect(client.requests["nori"]?.isSending == true)
+        #expect(try await !client.requestChanges(from: "nori"))
+        try client.requests.close("nori")
+        link.reply(try #require(sent.id), error: "no se entendió")
+        await #expect(throws: CommandError.rejected("no se entendió")) { try await first.value }
+        let kept = try #require(client.requests["nori"])
+        #expect(kept.content == recording && kept.problem == .rejected("no se entendió"))
+        #expect(kept.isOpen && !kept.isSending)
+
+        let second = Task { try await client.requestChanges(from: "nori") }
+        link.reply(try #require(await link.command()?.id))
+        #expect(try await second.value)
+        #expect(client.requests["nori"] == nil)
+        client.stop()
+        #expect(try relaunched() == nil)
+    }
+
+    @Test func aChangeRequestSurvivesALostLinkAndAClosedApp() async throws {
+        let (client, link) = try await reviewing()
+        let lost = Task { try await client.requestChanges(from: "nori") }
+        _ = await link.command()
+        link.drop()
+        await #expect(throws: CommandError.unconfirmed) { try await lost.value }
+        #expect(client.requests["nori"]?.problem == .unconfirmed)
+        await #expect(throws: CommandError.offline) {
+            try await client.requestChanges(from: "nori")
+        }
+        let (next, _) = await reconnect(client)
+        next.welcome()
+        await until { client.link == .online }
+        let closed = Task { try await client.requestChanges(from: "nori") }
+        _ = await next.command()
+        try client.requests.close("nori")
+        client.stop()
+        await #expect(throws: CommandError.unconfirmed) { try await closed.value }
+        let kept = try #require(try relaunched())
+        #expect(kept.content == recording && kept.problem == .unconfirmed)
+        #expect(kept.isOpen && !kept.isSending)
+    }
+
+    @Test func aChangeRequestNeverOutlivesItsAgentOrTheSession() async throws {
+        let (client, link) = try await reviewing()
+        link.removeAgent(3, "nori")
+        await until { client.workspace.agents.agents.isEmpty }
+        await until { client.requests["nori"] == nil }
+        link.agent(4, "nori")
+        await until { !client.workspace.agents.agents.isEmpty }
+        try client.requests.open("nori", gate: "g-2")
+        try client.requests.write(recording, for: "nori")
+        let pending = Task { try await client.requestChanges(from: "nori") }
+        _ = await link.command()
+        client.stop()
+        try LocalStore(directory: directory).clear()
+        await #expect(throws: CommandError.unconfirmed) { try await pending.value }
+        #expect(try relaunched() == nil)
+    }
+
+    @Test func aSnapshotWithoutTheAgentDeletesItsChangeRequest() async throws {
+        let (client, link) = try await reviewing()
+        link.drop()
+        let (next, _) = await reconnect(client)
+        next.welcome()
+        next.snapshot(9)
+        await until { client.requests["nori"] == nil }
+        client.stop()
+        #expect(try relaunched() == nil)
+    }
+
+    @Test func aClosedChangeRequestKeepsWhatWasWrittenForTheNextGate() async throws {
+        let (client, link) = try await online()
+        let requests = client.requests
+        try requests.open("nori", gate: "g-1")
+        #expect(try await !client.requestChanges(from: "nori"))
+        try requests.close("nori")
+        #expect(requests["nori"] == nil)
+        try requests.open("nori", gate: "g-1")
+        try requests.write(.text(" falta DELETE "), for: "nori")
+        try requests.close("nori")
+        try requests.open("nori", gate: "g-2")
+        let answer = Task { try await client.requestChanges(from: "nori") }
+        let sent = try #require(await link.command())
+        #expect(sent.command?.command.data?.gate == "g-2")
+        #expect(sent.command?.command.data?.note == "falta DELETE")
+        link.reply(try #require(sent.id))
+        #expect(try await answer.value)
+        client.stop()
+    }
+
     @Test func keepsTheQueueAndNeverReusesAnIDAfterRelaunch() async throws {
         let first = try launch()
         try first.say(.text("luego"))

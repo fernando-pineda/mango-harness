@@ -1755,12 +1755,42 @@
         }
       }
     },
+    "Discard recording" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartar grabación"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar"
+          }
+        }
+      }
+    },
     "Disconnect %@" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Desconectar %@"
+          }
+        }
+      }
+    },
+    "Disconnect %@?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desconectar %@?"
           }
         }
       }
@@ -2031,6 +2061,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Idioma de la interfaz."
+          }
+        }
+      }
+    },
+    "It leaves the list and its saved details are deleted." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se quita de la lista y se borran sus datos guardados."
+          }
+        }
+      }
+    },
+    "Its saved session is deleted. It stays in the list, with the details you entered." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se borra su sesión guardada. Sigue en la lista, con los datos que escribiste."
+          }
+        }
+      }
+    },
+    "Its saved session is deleted. It stays in the list." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se borra su sesión guardada. Sigue en la lista."
           }
         }
       }
@@ -2641,6 +2701,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir browser en vivo de %@"
+          }
+        }
+      }
+    },
+    "Options for %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opciones de %@"
           }
         }
       }
@@ -3575,6 +3645,16 @@
         }
       }
     },
+    "The gate changed. Cancel and review it before you answer." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El gate cambió. Cancela y revísalo antes de responder."
+          }
+        }
+      }
+    },
     "The only context the Chief gets under the hood; the daemon only relays and stores sessions." : {
       "localizations" : {
         "es" : {
@@ -3831,6 +3911,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Waiting for confirmation" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando confirmación"
           }
         }
       }

@@ -119,6 +119,9 @@ struct ContractTests {
             .agents(.approveGate(agent: "nori", gate: "g-1")),
             .agents(
                 .requestChanges(agent: "nori", gate: "g-1", note: "Falta DELETE solo para admin")),
+            .agents(
+                .requestChangesAudio(
+                    agent: "nori", gate: "g-1", mime: "audio/mp4", dataB64: "AAECAw==")),
             .agents(.stop(agent: "nori")),
             .agents(.dismiss(agent: "nori")),
             .providers(.refreshUsage),

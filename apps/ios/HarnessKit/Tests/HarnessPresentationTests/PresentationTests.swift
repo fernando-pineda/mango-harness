@@ -29,9 +29,9 @@ struct MomentTests {
 
     @Test(arguments: [
         (200, Moment.Left.hours(3, minutes: 20)), (12, .minutes(12)), (3000, .days(2, hours: 2)),
-        (-5, .minutes(0)),
+        (1, .minutes(1)), (0, nil), (-5, nil),
     ])
-    func left(minutes: Int, left: Moment.Left) {
+    func left(minutes: Int, left: Moment.Left?) {
         #expect(Moment.remaining(until: noon + minutes * minute, now: noon) == left)
     }
 

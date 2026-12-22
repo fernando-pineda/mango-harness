@@ -12,8 +12,9 @@ extension Moment {
         }
     }
 
-    static func left(until at: Int, now: Int) -> Text {
+    static func left(until at: Int, now: Int) -> Text? {
         switch remaining(until: at, now: now) {
+        case nil: nil
         case .days(let days, let hours): Text("\(days)d \(hours)h")
         case .hours(let hours, let minutes):
             Text("\(hours)h \(minutes, format: .number.precision(.integerLength(2)))m")

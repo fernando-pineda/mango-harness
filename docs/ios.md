@@ -108,6 +108,12 @@ An app and a daemon of different builds talk to each other, so the wire has thes
 - Every other command needs a live link. Offline it fails at once, and if the link drops before the
   reply it ends as `unconfirmed` and is never repeated. An approval names its gate, except for visual
   evidence, which has none.
+- A change request, typed or spoken, is saved on the phone per agent until the daemon confirms it, and
+  is never sent again by itself. If it fails, the box opens again with the reason, and the note or the
+  recording can be sent again or discarded. It carries the gate the owner was looking at: with another
+  gate open it cannot be sent until the owner reviews that one. It is deleted with its agent and when
+  the phone leaves the daemon. The answer to a recording comes after the transcript, up to 2 minutes
+  later, and the rest of the app works meanwhile.
 - A dropped link shows as `offline` only after 3 seconds. Coming back to the foreground probes the
   link for 1.5 seconds and reconnects if it is dead.
 - The app says `set_active` after every `Welcome` and when it enters or leaves the foreground. A new
@@ -183,10 +189,12 @@ The rules are in `CredentialForm` (`HarnessPresentation`), the sheets in `Settin
 
 ## Differences from Journey #7
 
-- No microphone in the journey comment box or in the box to request changes: those commands take only
-  text. The recording controls are shared (`Chat/Voice.swift`), ready for a spoken change request.
+- No microphone in the journey comment box: that command takes only text.
+- The box to request changes has a microphone while nothing is written, with the recording controls of
+  the chat (`Chat/Voice.swift`).
 - The connect screen explains what the app is and that it needs the owner's own daemon, because
   strangers install the public beta.
 - Journeys are listed newest first, like the desktop, and a resolved comment can be opened again.
 - "Sitios abiertos" instead of "Sitios con sesión": the state has the open pages, not the cookies.
-- "Desconectar" in a connector and "Quitar proyecto" in a project, which the design left out.
+- "Desconectar" in a connector and "Quitar proyecto" in a project, which the design left out. Both ask
+  first. A server the owner added has "Desconectar" in its row too while it is not connected.

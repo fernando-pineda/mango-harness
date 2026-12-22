@@ -2,7 +2,7 @@ import Foundation
 import HarnessProtocol
 import Observation
 
-public enum CommandError: Error, Equatable {
+public enum CommandError: Error, Codable, Equatable {
     case offline
     case unconfirmed
     case rejected(String)
@@ -33,6 +33,7 @@ public final class SyncClient {
     }
 
     public let workspace = Workspace()
+    public let requests: ChangeRequests
     public private(set) var link = Link.connecting
     public private(set) var hasState = false
     public private(set) var outbox: [QueuedMessage] = []
@@ -73,6 +74,7 @@ public final class SyncClient {
         self.timing = timing
         retry = timing.firstRetry
         journal = try store.loadJournal()
+        requests = try ChangeRequests(store: store)
         outbox = journal.outbox
         if let saved = store.loadWorkspace(), saved.clientID == journal.clientID {
             workspace.replace(with: saved.state)
@@ -95,6 +97,7 @@ public final class SyncClient {
         loop?.cancel()
         loop = nil
         connection?.close()
+        requests.release()
         disconnected()
         if link == .online { link = .connecting }
     }
@@ -132,6 +135,18 @@ public final class SyncClient {
             replies[id] = reply
             outgoing.yield(.command(id: id, command))
         }
+    }
+
+    public func requestChanges(from agent: String) async throws -> Bool {
+        do {
+            guard let command = try requests.begin(agent) else { return false }
+            try await perform(command)
+        } catch {
+            try requests.fail(agent, with: error as? CommandError)
+            throw error
+        }
+        try requests.finish(agent)
+        return true
     }
 
     public func say(_ content: QueuedMessage.Content, replyTo: String? = nil) throws {
@@ -247,11 +262,15 @@ public final class SyncClient {
             workspace.replace(with: state)
             hasState = true
             saveSoon()
+            try requests.keep(only: state.agents.agents)
         case .event(let seq, let event):
             guard let lastSeq, seq > lastSeq else { return }
             self.lastSeq = seq
             workspace.apply(event)
             saveSoon()
+            if case .agents(.agentRemoved) = event {
+                try requests.keep(only: workspace.agents.agents)
+            }
         case .unknownEvent:
             throw Ending.outdatedState
         case .reply(let id, let error):

@@ -71,11 +71,11 @@
             case "agent-gate": show(agent: "nori")
             case "agent-request-changes":
                 show(agent: "nori")
-                changeRequest = ChangeRequest(
-                    agent: "nori", gate: "gate-rls-audit",
-                    note:
+                try! client.requests.open("nori", gate: "gate-rls-audit")
+                try! client.requests.write(
+                    .text(
                         "Falta política explícita de DELETE solo para admin y validar que service_role siga leyendo audit_exports."
-                )
+                    ), for: "nori")
             case "browser-live", "browser-control": (sheet, browser) = (.agents, "nico")
             case "journeys-list": pages = [.journeys]
             case "journey-viewer": pages = [.journeys, .journey("kinal-onboarding")]

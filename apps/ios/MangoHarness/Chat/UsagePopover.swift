@@ -66,7 +66,9 @@ extension Providers.Provider {
         }
         let window =
             usage.window == "month" ? Text("Monthly window") : Text("\(usage.window) window")
-        guard let reset = usage.resetsAt else { return window }
-        return Text("\(window) · resets in \(Moment.left(until: reset, now: now))")
+        guard let reset = usage.resetsAt, let left = Moment.left(until: reset, now: now) else {
+            return window
+        }
+        return Text("\(window) · resets in \(left)")
     }
 }

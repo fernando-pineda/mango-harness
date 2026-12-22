@@ -134,6 +134,22 @@
       "command": {
         "domain": "agents",
         "command": {
+          "type": "request_changes_audio",
+          "data": {
+            "agent": "nori",
+            "gate": "g-1",
+            "mime": "audio/mp4",
+            "data_b64": "AAECAw=="
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 10,
+      "command": {
+        "domain": "agents",
+        "command": {
           "type": "stop",
           "data": {
             "agent": "nori"
@@ -143,7 +159,7 @@
     },
     {
       "type": "command",
-      "id": 10,
+      "id": 11,
       "command": {
         "domain": "agents",
         "command": {
@@ -156,7 +172,7 @@
     },
     {
       "type": "command",
-      "id": 11,
+      "id": 12,
       "command": {
         "domain": "agents",
         "command": {
@@ -171,7 +187,7 @@
     },
     {
       "type": "command",
-      "id": 12,
+      "id": 13,
       "command": {
         "domain": "agents",
         "command": {
@@ -190,7 +206,7 @@
     },
     {
       "type": "command",
-      "id": 13,
+      "id": 14,
       "command": {
         "domain": "agents",
         "command": {
@@ -203,7 +219,7 @@
     },
     {
       "type": "command",
-      "id": 14,
+      "id": 15,
       "command": {
         "domain": "agents",
         "command": {
@@ -229,7 +245,7 @@
     },
     {
       "type": "command",
-      "id": 15,
+      "id": 16,
       "command": {
         "domain": "providers",
         "command": {
@@ -239,7 +255,7 @@
     },
     {
       "type": "command",
-      "id": 16,
+      "id": 17,
       "command": {
         "domain": "learning",
         "command": {
@@ -252,7 +268,7 @@
     },
     {
       "type": "command",
-      "id": 17,
+      "id": 18,
       "command": {
         "domain": "connectors",
         "command": {
@@ -265,7 +281,7 @@
     },
     {
       "type": "command",
-      "id": 18,
+      "id": 19,
       "command": {
         "domain": "connectors",
         "command": {
@@ -285,7 +301,7 @@
     },
     {
       "type": "command",
-      "id": 19,
+      "id": 20,
       "command": {
         "domain": "connectors",
         "command": {
@@ -298,7 +314,7 @@
     },
     {
       "type": "command",
-      "id": 20,
+      "id": 21,
       "command": {
         "domain": "connectors",
         "command": {
@@ -311,7 +327,7 @@
     },
     {
       "type": "command",
-      "id": 21,
+      "id": 22,
       "command": {
         "domain": "connectors",
         "command": {
@@ -325,7 +341,7 @@
     },
     {
       "type": "command",
-      "id": 22,
+      "id": 23,
       "command": {
         "domain": "connectors",
         "command": {
@@ -348,7 +364,7 @@
     },
     {
       "type": "command",
-      "id": 23,
+      "id": 24,
       "command": {
         "domain": "connectors",
         "command": {
@@ -362,7 +378,7 @@
     },
     {
       "type": "command",
-      "id": 24,
+      "id": 25,
       "command": {
         "domain": "connectors",
         "command": {
@@ -377,7 +393,7 @@
     },
     {
       "type": "command",
-      "id": 25,
+      "id": 26,
       "command": {
         "domain": "browser",
         "command": {
@@ -390,7 +406,7 @@
     },
     {
       "type": "command",
-      "id": 26,
+      "id": 27,
       "command": {
         "domain": "browser",
         "command": {
@@ -403,7 +419,7 @@
     },
     {
       "type": "command",
-      "id": 27,
+      "id": 28,
       "command": {
         "domain": "browser",
         "command": {
@@ -417,7 +433,7 @@
     },
     {
       "type": "command",
-      "id": 28,
+      "id": 29,
       "command": {
         "domain": "browser",
         "command": {
@@ -430,7 +446,7 @@
     },
     {
       "type": "command",
-      "id": 29,
+      "id": 30,
       "command": {
         "domain": "settings",
         "command": {
@@ -446,7 +462,7 @@
     },
     {
       "type": "command",
-      "id": 30,
+      "id": 31,
       "command": {
         "domain": "settings",
         "command": {
@@ -471,7 +487,7 @@
     },
     {
       "type": "command",
-      "id": 31,
+      "id": 32,
       "command": {
         "domain": "settings",
         "command": {
@@ -487,7 +503,7 @@
     },
     {
       "type": "command",
-      "id": 32,
+      "id": 33,
       "command": {
         "domain": "settings",
         "command": {
@@ -500,7 +516,7 @@
     },
     {
       "type": "command",
-      "id": 33,
+      "id": 34,
       "command": {
         "domain": "settings",
         "command": {
@@ -517,7 +533,7 @@
     },
     {
       "type": "command",
-      "id": 34,
+      "id": 35,
       "command": {
         "domain": "settings",
         "command": {
@@ -533,7 +549,7 @@
     },
     {
       "type": "command",
-      "id": 35,
+      "id": 36,
       "command": {
         "domain": "settings",
         "command": {
@@ -547,7 +563,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 37,
       "command": {
         "domain": "settings",
         "command": {
@@ -560,7 +576,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 38,
       "command": {
         "domain": "journeys",
         "command": {
@@ -577,7 +593,7 @@
     },
     {
       "type": "command",
-      "id": 38,
+      "id": 39,
       "command": {
         "domain": "journeys",
         "command": {
@@ -592,7 +608,7 @@
     },
     {
       "type": "command",
-      "id": 39,
+      "id": 40,
       "command": {
         "domain": "journeys",
         "command": {
@@ -606,7 +622,7 @@
     },
     {
       "type": "command",
-      "id": 40,
+      "id": 41,
       "command": {
         "domain": "journeys",
         "command": {
@@ -620,7 +636,7 @@
     },
     {
       "type": "command",
-      "id": 41,
+      "id": 42,
       "command": {
         "domain": "journeys",
         "command": {
@@ -633,7 +649,7 @@
     },
     {
       "type": "command",
-      "id": 42,
+      "id": 43,
       "command": {
         "domain": "push",
         "command": {
@@ -648,7 +664,7 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 44,
       "command": {
         "domain": "push",
         "command": {
@@ -971,6 +987,7 @@
               "id": "slack",
               "name": "Slack",
               "endpoint": "mcp.slack.com/mcp",
+              "added": true,
               "transport": "remote",
               "connected": true,
               "exposed": true,
