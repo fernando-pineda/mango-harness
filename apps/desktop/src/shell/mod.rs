@@ -4,7 +4,7 @@ mod draft;
 mod learning;
 mod look;
 mod picker;
-mod recording;
+pub mod recording;
 pub mod texts;
 mod time;
 mod topbar;
@@ -19,8 +19,9 @@ use mh_protocol::{Command, MessageId};
 use rune::{Cx, El, TextEdit, Tx, col};
 
 use crate::app::AppState;
+use crate::panel;
 
-pub use draft::keep as keep_draft;
+pub use draft::{read, remove, write};
 pub use look::Look;
 
 pub struct ShellState {
@@ -110,6 +111,17 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
     look::open(s, folder);
     draft::open(s, folder, tx);
+    panel::open_voices(s, folder, tx);
+}
+
+pub fn keep_draft(s: &mut AppState, tx: &mut Tx) {
+    draft::keep(s, tx);
+    panel::keep_voices(s, tx);
+}
+
+pub fn is_recording(s: &AppState) -> bool {
+    let recording = s.shell.recording.as_ref();
+    recording.is_some_and(recording::Recording::is_live)
 }
 
 pub fn restore(s: &mut AppState, command: Command) {

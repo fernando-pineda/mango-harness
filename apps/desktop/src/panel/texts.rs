@@ -186,6 +186,36 @@ pub const STALE_GATE: Text = Text::new(
     "El gate cambió. Cancela y revísalo antes de responder.",
 );
 
+pub const TRANSCRIBING: Text = Text::new(
+    "Transcribing your voice message",
+    "Transcribiendo tu nota de voz",
+);
+pub const ANSWER_AFTER_TRANSCRIPT: Text = Text::new(
+    "It can take up to 2 minutes",
+    "Puede tardar hasta 2 minutos",
+);
+pub const VOICE_NOT_SENT: Text = Text::new(
+    "Your voice message was not delivered",
+    "Tu nota de voz no se entregó",
+);
+pub const RETRY: Text = Text::new("Try again", "Reintentar");
+
+pub fn not_delivered(lang: Lang, reason: &str) -> String {
+    match lang {
+        En => format!("Not delivered: {reason}"),
+        Es => format!("No se entregó: {reason}"),
+    }
+}
+
+pub const DELETE: Text = Text::new("Delete", "Borrar");
+
+pub fn voice_sent(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Voice message sent to {agent}"),
+        Es => format!("Nota de voz enviada a {agent}"),
+    }
+}
+
 pub fn request_from(lang: Lang, agent: &str) -> String {
     match lang {
         En => format!("Request changes from {agent}"),

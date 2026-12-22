@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -5,9 +6,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mh_i18n::Text;
 use mh_protocol::Command as Workspace;
 use mh_protocol::chat::Command;
-use rune::{AudioInputConfig, AudioInputError, AudioInputStream, El, Tx, el, row, text};
+use rune::{AudioInputConfig, AudioInputError, AudioInputStream, Color, El, Tx, el, row, text};
 
 use super::composer::{self, COMPOSER};
 use super::texts;
@@ -16,8 +18,10 @@ use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{Button, ButtonKind, ButtonSize, body_2_medium, body_2_regular, icons};
 
+pub const MIME: &str = "audio/wav";
 const SAMPLE_RATE: u32 = 16_000;
 const MAX_SECS: u64 = 300;
+const LATE_SECS: f64 = 10.0;
 const WAV_HEADER: usize = 44;
 const BARS: usize = 100;
 const BAR_SAMPLES: usize = SAMPLE_RATE as usize * 2 / 15;
@@ -30,7 +34,7 @@ const PATTERN: [f32; 48] = [
 
 type Samples = Arc<Mutex<Vec<f32>>>;
 
-type Opened = Result<AudioInputStream, AudioInputError>;
+pub type Opened = Result<AudioInputStream, AudioInputError>;
 
 enum Source {
     Scene,
@@ -42,6 +46,8 @@ enum Source {
 pub struct Recording {
     samples: Samples,
     source: Source,
+    ends_at: f64,
+    encoded: OnceCell<Arc<str>>,
 }
 
 fn config(samples: &Samples) -> AudioInputConfig {
@@ -57,14 +63,41 @@ fn config(samples: &Samples) -> AudioInputConfig {
 }
 
 impl Recording {
+    fn new(samples: Samples, source: Source) -> Self {
+        Self {
+            samples,
+            source,
+            ends_at: f64::INFINITY,
+            encoded: OnceCell::new(),
+        }
+    }
+
+    pub fn open(tx: &Tx, open: impl FnOnce(AudioInputConfig, Sender<Opened>)) -> Self {
+        let samples = Samples::default();
+        let (opened, opening) = channel();
+        open(config(&samples), opened);
+        let mut recording = Self::new(samples, Source::Opening(opening));
+        recording.ends_at = tx.clock() + MAX_SECS as f64 + LATE_SECS;
+        recording
+    }
+
     pub fn still(seconds: usize) -> Self {
         let samples = (0..seconds * SAMPLE_RATE as usize)
             .map(|i| PATTERN[i / BAR_SAMPLES % PATTERN.len()] / 24.0)
             .collect();
-        Self {
-            samples: Arc::new(Mutex::new(samples)),
-            source: Source::Scene,
-        }
+        Self::new(Arc::new(Mutex::new(samples)), Source::Scene)
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self.source, Source::Opening(_) | Source::Live(_))
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        matches!(self.source, Source::Stopped)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.captured().is_empty()
     }
 
     fn captured(&self) -> MutexGuard<'_, Vec<f32>> {
@@ -73,6 +106,15 @@ impl Recording {
 
     fn seconds(&self) -> u64 {
         self.captured().len() as u64 / u64::from(SAMPLE_RATE)
+    }
+
+    fn duration_ms(&self) -> u32 {
+        (self.captured().len() as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32
+    }
+
+    pub fn encoded(&self) -> Arc<str> {
+        let encode = || STANDARD.encode(wav(&self.captured(), SAMPLE_RATE)).into();
+        self.encoded.get_or_init(encode).clone()
     }
 
     fn levels(&self) -> Vec<f32> {
@@ -87,17 +129,44 @@ impl Recording {
             .collect()
     }
 
-    fn stop(&mut self) {
-        if let Source::Live(stream) = std::mem::replace(&mut self.source, Source::Stopped) {
-            stream.stop();
+    pub fn follow(&mut self, tx: &mut Tx) -> Option<Text> {
+        let is_late = tx.clock() >= self.ends_at;
+        let notice = match &self.source {
+            Source::Scene | Source::Stopped => return None,
+            Source::Opening(_) if is_late => Some(texts::NO_MICROPHONE),
+            Source::Opening(opening) => match opening.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                Ok(Ok(stream)) => {
+                    self.source = Source::Live(stream);
+                    None
+                }
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => Some(texts::NO_MICROPHONE),
+            },
+            Source::Live(stream) if !stream.is_running() => Some(texts::MICROPHONE_LOST),
+            Source::Live(_) if is_late && self.is_empty() => Some(texts::NO_AUDIO),
+            Source::Live(_) if is_late || self.seconds() >= MAX_SECS => Some(texts::RECORDING_FULL),
+            Source::Live(_) => None,
+        };
+        if notice.is_some() {
+            self.stop();
+        } else {
+            tx.wake_after(FRAME);
         }
+        notice
     }
 
-    fn finish(mut self) -> (Vec<f32>, u32) {
+    pub fn stop(&mut self) {
+        if let Source::Live(stream) = std::mem::replace(&mut self.source, Source::Stopped) {
+            let samples = std::mem::take(&mut *self.captured());
+            self.samples = Arc::new(Mutex::new(samples));
+            thread::spawn(move || stream.stop());
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
         self.stop();
-        let samples = std::mem::take(&mut *self.captured());
-        let duration = samples.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
-        (samples, duration as u32)
     }
 }
 
@@ -132,16 +201,16 @@ pub fn returned(data_b64: &str) -> Option<Recording> {
         .iter()
         .map(|pair| f32::from(i16::from_le_bytes(*pair)) / f32::from(i16::MAX))
         .collect();
-    Some(Recording {
-        samples: Arc::new(Mutex::new(samples)),
-        source: Source::Stopped,
-    })
+    let samples = Arc::new(Mutex::new(samples));
+    Some(Recording::new(samples, Source::Stopped))
+}
+
+pub fn microphone(config: AudioInputConfig, opened: Sender<Opened>) {
+    thread::spawn(move || opened.send(AudioInputStream::open(config)).ok());
 }
 
 pub fn start(s: &mut AppState, tx: &mut Tx) {
-    start_with(s, tx, |config, opened| {
-        thread::spawn(move || opened.send(AudioInputStream::open(config)).ok());
-    });
+    start_with(s, tx, microphone);
 }
 
 pub fn start_with(
@@ -149,14 +218,8 @@ pub fn start_with(
     tx: &mut Tx,
     open: impl FnOnce(AudioInputConfig, Sender<Opened>),
 ) {
-    let samples = Samples::default();
-    let (opened, opening) = channel();
-    open(config(&samples), opened);
     s.shell.picker = None;
-    s.shell.recording = Some(Recording {
-        samples,
-        source: Source::Opening(opening),
-    });
+    s.shell.recording = Some(Recording::open(tx, open));
     tx.focus_when_shown("rec-send", false);
     tx.wake_after(FRAME);
 }
@@ -168,37 +231,21 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         }
         return s.shell.recording.is_some();
     };
-    let notice = match &recording.source {
-        Source::Scene | Source::Stopped => return false,
-        Source::Opening(opening) => match opening.try_recv() {
-            Err(TryRecvError::Empty) => None,
-            Ok(Ok(stream)) => {
-                recording.source = Source::Live(stream);
-                None
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => Some(texts::NO_MICROPHONE),
-        },
-        Source::Live(stream) if !stream.is_running() => Some(texts::MICROPHONE_LOST),
-        Source::Live(_) if recording.seconds() >= MAX_SECS => Some(texts::RECORDING_FULL),
-        Source::Live(_) => None,
-    };
-    let Some(notice) = notice else {
-        tx.wake_after(FRAME);
-        return true;
-    };
-    recording.stop();
-    if recording.captured().is_empty() {
-        s.shell.recording = None;
-        tx.focus_when_shown(COMPOSER, false);
+    if !recording.is_live() {
+        return false;
     }
-    s.notify(notice.get(s.lang()), tx);
+    if let Some(notice) = recording.follow(tx) {
+        if recording.is_empty() {
+            s.shell.recording = None;
+            tx.focus_when_shown(COMPOSER, false);
+        }
+        s.notify(notice.get(s.lang()), tx);
+    }
     true
 }
 
 fn cancel(s: &mut AppState, tx: &mut Tx) {
-    if let Some(recording) = s.shell.recording.take() {
-        recording.finish();
-    }
+    s.shell.recording = None;
     tx.focus_when_shown(COMPOSER, false);
 }
 
@@ -206,18 +253,18 @@ fn send(s: &mut AppState, tx: &mut Tx) {
     if !composer::can_send(s, tx) {
         return;
     }
-    let Some(recording) = s.shell.recording.take() else {
+    let Some(mut recording) = s.shell.recording.take() else {
         return;
     };
-    let (samples, duration_ms) = recording.finish();
-    if samples.is_empty() {
+    recording.stop();
+    if recording.is_empty() {
         s.notify(texts::NO_AUDIO.get(s.lang()), tx);
     } else {
         let reply_to = composer::take_reply(s);
         s.client.send(Workspace::Chat(Command::SendAudio {
-            mime: "audio/wav".into(),
-            data_b64: STANDARD.encode(wav(&samples, SAMPLE_RATE)),
-            duration_ms,
+            mime: MIME.into(),
+            data_b64: recording.encoded().to_string(),
+            duration_ms: recording.duration_ms(),
             reply_to,
         }));
         tx.scroll_to_bottom("chat-scroll");
@@ -225,13 +272,21 @@ fn send(s: &mut AppState, tx: &mut Tx) {
     tx.focus_when_shown(COMPOSER, false);
 }
 
-pub fn strip(t: &Tokens, recording: &Recording) -> El {
-    let levels = recording.levels();
-    let title = match recording.source {
-        Source::Stopped => texts::VOICE,
-        _ => texts::RECORDING,
+pub fn title(recording: &Recording) -> Text {
+    if recording.is_stopped() {
+        texts::VOICE
+    } else {
+        texts::RECORDING
     }
-    .get(t.lang);
+}
+
+pub fn strip(t: &Tokens, recording: &Recording) -> El {
+    track(t, "rec", recording, title(recording), t.red)
+}
+
+pub fn track(t: &Tokens, key: &str, recording: &Recording, title: Text, ink: Color) -> El {
+    let levels = recording.levels();
+    let title = title.get(t.lang);
     let mut wave = row()
         .max_w(448.0)
         .grow(1.0)
@@ -244,13 +299,13 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
         .a11y_hidden();
     for index in 0..BARS {
         let (height, color) = match levels.get(index) {
-            Some(level) => ((level * 24.0).clamp(2.0, 24.0), t.red.alpha(0.82)),
+            Some(level) => ((level * 24.0).clamp(2.0, 24.0), ink.alpha(0.82)),
             None => (PATTERN[index % PATTERN.len()], t.muted.alpha(0.38)),
         };
         wave = wave.child(el().size(2.0, height).radius(1.0).fill(color));
     }
     row()
-        .key("rec-strip")
+        .key(format!("{key}-strip"))
         .role("status")
         .label(title)
         .w_full()
@@ -261,13 +316,13 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
         .child(
             el().size(7.0, 7.0)
                 .radius(3.5)
-                .fill(t.red)
-                .outline(3.0, 0.0, t.red.alpha(0.14))
+                .fill(ink)
+                .outline(3.0, 0.0, ink.alpha(0.14))
                 .a11y_hidden(),
         )
         .child(
             text(elapsed(recording.seconds()))
-                .key("rec-time")
+                .key(format!("{key}-time"))
                 .font(body_2_medium().mono())
                 .color(t.board.text_primary),
         )
@@ -280,40 +335,66 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
 }
 
 pub fn footer(t: &Tokens) -> El {
+    let cancelling = Button::new("rec-cancel", texts::CANCEL.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Small)
+        .build(t)
+        .on_press(cancel);
+    let sending = Button::new("rec-send", texts::SEND_AUDIO.get(t.lang))
+        .size(ButtonSize::Small)
+        .leading_icon(&icons::SEND)
+        .build(t)
+        .on_press(send);
+    let hint = texts::SENT_AS_AUDIO.get(t.lang);
+    controls(hint, t.board.text_secondary, [cancelling, sending])
+}
+
+pub fn controls(hint: &str, ink: Color, actions: [El; 2]) -> El {
     row()
         .w_full()
-        .h(36.0)
+        .min_h(36.0)
         .pl(6.0)
+        .gap(12.0)
         .center_y()
         .justify_between()
-        .child(
-            text(texts::SENT_AS_AUDIO.get(t.lang))
-                .font(body_2_regular())
-                .color(t.board.text_secondary),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(
-                    Button::new("rec-cancel", texts::CANCEL.get(t.lang))
-                        .kind(ButtonKind::Secondary)
-                        .size(ButtonSize::Small)
-                        .build(t)
-                        .on_press(cancel),
-                )
-                .child(
-                    Button::new("rec-send", texts::SEND_AUDIO.get(t.lang))
-                        .size(ButtonSize::Small)
-                        .leading_icon(&icons::SEND)
-                        .build(t)
-                        .on_press(send),
-                ),
-        )
+        .child(text(hint).font(body_2_regular()).color(ink).shrink().wrap())
+        .child(row().gap(6.0).children(actions))
 }
 
 #[cfg(test)]
 mod tests {
+    use mh_i18n::Lang;
+    use rune::{Env, Runtime};
+
     use super::*;
+
+    #[test]
+    fn a_microphone_that_gives_nothing_ends_after_its_time() {
+        let mut waiting = None;
+        let silent = |config, opened: Sender<Opened>| {
+            let (stream, _) = AudioInputStream::open_synthetic(config).unwrap();
+            opened.send(Ok(stream)).unwrap();
+        };
+        let mut rt = Runtime::new((), |(), _| el(), (10.0, 10.0), Env::new(true, 1.0));
+        let mut recordings = Vec::new();
+        rt.update(|(), tx| {
+            recordings.push(Recording::open(tx, |_, opened| waiting = Some(opened)));
+            recordings.push(Recording::open(tx, silent));
+        });
+        for (seconds, notices) in [
+            (0.0, [None, None]),
+            (300.0, [None, None]),
+            (10.0, [Some(texts::NO_MICROPHONE), Some(texts::NO_AUDIO)]),
+        ] {
+            rt.frame(seconds);
+            rt.update(|(), tx| {
+                let told = recordings.iter_mut().map(|it| it.follow(tx));
+                let told: Vec<_> = told.map(|it| it.map(|text| text.get(Lang::En))).collect();
+                assert_eq!(told, notices.map(|it| it.map(|text| text.get(Lang::En))));
+            });
+        }
+        assert!(!recordings.iter().any(Recording::is_live));
+    }
 
     #[test]
     fn wav_has_a_valid_header_and_clamped_samples() {

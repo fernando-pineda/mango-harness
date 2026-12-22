@@ -1,6 +1,7 @@
 use mh_protocol::{Command, Event};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{AudioInputFeeder, AudioInputStream, Env, Key, KeyEvent, Mods, Runtime};
 
+use super::voice;
 use crate::app::{self, AppState};
 
 pub const WINDOW: (f32, f32) = (1440.0, 900.0);
@@ -57,6 +58,22 @@ impl Harness {
 
     pub fn type_text(&mut self, text: &str) {
         self.press(Key::Text(text.into()));
+    }
+
+    pub fn record(&mut self, seconds: usize) -> AudioInputFeeder {
+        let mut feeder = None;
+        self.0.update(|s, tx| {
+            voice::start_with(s, "nori".into(), tx, |config, opened| {
+                let (stream, feed) = AudioInputStream::open_synthetic(config).unwrap();
+                feeder = Some(feed);
+                opened.send(Ok(stream)).unwrap();
+            });
+        });
+        self.0.frame(0.0);
+        let feeder = feeder.unwrap();
+        feeder.push_sine(440.0, 0.5, seconds * 16_000);
+        self.0.frame(0.0);
+        feeder
     }
 
     pub fn escape(&mut self) {

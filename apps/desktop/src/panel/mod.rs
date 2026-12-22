@@ -10,6 +10,7 @@ mod request;
 mod texts;
 mod time;
 mod tree;
+mod voice;
 
 #[cfg(test)]
 pub mod testing;
@@ -19,34 +20,57 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use mh_client::{Failure, Problem};
 use mh_i18n::Lang;
 use mh_protocol::agents::Command as AgentCommand;
 use mh_protocol::{AgentId, Command};
-use rune::{Cx, El, TextEdit, el};
+use rune::{Cx, El, TextEdit, Tx, el};
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
+use crate::shell::recording::{self, Recording};
 
 pub use demo::thumbnail;
-pub use images::{aspect, image, poll};
+pub use images::{aspect, image};
+pub use voice::{is_live as is_recording, keep_all as keep_voices, open as open_voices};
 
 #[derive(Default)]
 struct Draft {
     gate: Option<String>,
     note: TextEdit,
+    voice: Option<Recording>,
     sent: Option<Command>,
+    refused: Option<Problem>,
 }
 
 impl Draft {
+    fn has_note(&self) -> bool {
+        !self.note.text.trim().is_empty()
+    }
+
     fn is_blank(&self) -> bool {
-        self.note.text.trim().is_empty()
+        self.voice.is_none() && !self.has_note()
+    }
+
+    fn drop_voice(&mut self) {
+        self.voice = None;
+        self.refused = None;
     }
 
     fn request(&self, agent: &str) -> Command {
-        Command::Agents(AgentCommand::RequestChanges {
-            agent: agent.into(),
-            gate: self.gate.clone(),
-            note: self.note.text.trim().into(),
+        let (agent, gate) = (agent.into(), self.gate.clone());
+        Command::Agents(match &self.voice {
+            Some(voice) => AgentCommand::RequestChangesAudio {
+                agent,
+                gate,
+                mime: recording::MIME.into(),
+                data_b64: voice.encoded().to_string(),
+            },
+            None => AgentCommand::RequestChanges {
+                agent,
+                gate,
+                note: self.note.text.trim().into(),
+            },
         })
     }
 }
@@ -64,6 +88,7 @@ pub struct PanelState {
     menu_open: bool,
     expanded: HashSet<AgentId>,
     drafts: HashMap<AgentId, Draft>,
+    voices: voice::VoiceFile,
     controlling: Option<AgentId>,
     images: RefCell<HashMap<(String, u32), images::Held>>,
 }
@@ -90,14 +115,22 @@ pub fn behind_journeys(s: &AppState, surface: El) -> El {
     }
 }
 
-pub fn restore(s: &mut AppState, rejected: &Command) {
-    let Command::Agents(AgentCommand::RequestChanges { agent, gate, note }) = rejected else {
+pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
+    voice::poll(s, tx) | images::poll(s)
+}
+
+pub fn restore(s: &mut AppState, failure: &Failure) {
+    let rejected = &failure.command;
+    let mut drafts = s.panel.drafts.values_mut();
+    let Some(draft) = drafts.find(|draft| draft.sent.as_ref() == Some(rejected)) else {
         return;
     };
-    let Some(draft) = s.panel.drafts.get_mut(agent) else {
-        return;
-    };
-    if draft.sent.take_if(|sent| sent == rejected).is_some() && draft.is_blank() {
+    draft.sent = None;
+    if draft.voice.is_some() {
+        draft.refused = Some(failure.problem.clone());
+    } else if let Command::Agents(AgentCommand::RequestChanges { gate, note, .. }) = rejected
+        && draft.is_blank()
+    {
         draft.gate.clone_from(gate);
         draft.note = TextEdit::new(note);
     }
@@ -106,8 +139,14 @@ pub fn restore(s: &mut AppState, rejected: &Command) {
 pub fn forget_confirmed(s: &mut AppState) {
     let is_answered = |sent: &mut Command| s.client.unanswered().all(|waiting| waiting != sent);
     s.panel.drafts.retain(|agent, draft| {
-        let confirmed = draft.sent.take_if(is_answered);
-        confirmed.is_none_or(|sent| sent != draft.request(agent))
+        let Some(confirmed) = draft.sent.take_if(is_answered) else {
+            return true;
+        };
+        if draft.voice.is_some() {
+            draft.drop_voice();
+            return draft.has_note();
+        }
+        confirmed != draft.request(agent)
     });
 }
 
@@ -116,7 +155,7 @@ pub fn requests(s: &AppState) -> BTreeMap<AgentId, Request> {
     let exists = |id: &AgentId| !s.ready || agents.iter().any(|agent| agent.id == *id);
     let written = s.panel.drafts.iter();
     written
-        .filter(|(id, draft)| !draft.is_blank() && exists(id))
+        .filter(|(id, draft)| draft.has_note() && exists(id))
         .map(|(id, draft)| {
             let request = Request {
                 gate: draft.gate.clone(),
@@ -132,7 +171,7 @@ pub fn open_requests(s: &mut AppState, saved: &BTreeMap<AgentId, Request>) {
         let mut draft = Draft {
             gate: gate.clone(),
             note: TextEdit::new(text),
-            sent: None,
+            ..Draft::default()
         };
         let request = draft.request(agent);
         if s.client.unanswered().any(|waiting| *waiting == request) {
@@ -155,7 +194,7 @@ pub mod scenes {
     use rune::TextEdit;
 
     use super::filter::StatusFilter;
-    use super::{Draft, drawer};
+    use super::{Draft, Recording, drawer};
     use crate::app::{AppState, Drawer};
 
     pub fn filter_open(s: &mut AppState) {
@@ -188,7 +227,17 @@ pub mod scenes {
         let draft = Draft {
             gate,
             note,
-            sent: None,
+            ..Draft::default()
+        };
+        s.panel.drafts.insert("nori".into(), draft);
+    }
+
+    pub fn agent_request_recording(s: &mut AppState) {
+        s.nav.drawer = Some(Drawer::RequestChanges("nori".into()));
+        let draft = Draft {
+            gate: drawer::agent(s).and_then(Agent::gate_id),
+            voice: Some(Recording::still(4)),
+            ..Draft::default()
         };
         s.panel.drafts.insert("nori".into(), draft);
     }

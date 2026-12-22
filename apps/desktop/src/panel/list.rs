@@ -7,7 +7,7 @@ use rune::{
 
 use super::filter::{PROVIDERS, StatusFilter, provider_count};
 use super::tree::Branch;
-use super::{actions, browser, drawer, texts, time, tree};
+use super::{actions, browser, drawer, texts, time, tree, voice};
 use crate::app::AppState;
 use crate::avatar;
 use crate::theme::{ROW_H, Tokens};
@@ -245,9 +245,11 @@ pub fn status_name(status: Status) -> &'static str {
     }
 }
 
-pub fn status_line(agent: &Agent) -> String {
+pub fn status_line(s: &AppState, agent: &Agent) -> String {
     let status = status_name(agent.status);
-    if agent.output.is_empty() {
+    if let Some(voice) = voice::status(s, &agent.id) {
+        format!("{status} · {}", voice.get(s.lang()))
+    } else if agent.output.is_empty() {
         status.into()
     } else {
         format!("{status} · {}", agent.output)
@@ -288,7 +290,7 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             "{}, {}, {}",
             agent.name,
             agent.folder,
-            status_line(agent)
+            status_line(s, agent)
         ))
         .a11y_selected(selected)
         .radius(12.0)
@@ -330,7 +332,7 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
         .center_y()
         .child(ui::status_dot(t, status_tone(agent.status)))
         .child(
-            text(status_line(agent))
+            text(status_line(s, agent))
                 .font(sans(10.75, 400.0, 15.0, 0.002))
                 .color(t.text_3)
                 .truncate(),
@@ -470,6 +472,10 @@ fn guides(t: &Tokens, branch: &Branch) -> El {
 
 fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
     let agent = branch.agent;
+    let told = match voice::status(s, &agent.id) {
+        Some(_) => status_line(s, agent),
+        None => status_name(agent.status).into(),
+    };
     pressable_row(t, s, agent)
         .items_start()
         .gap(8.0)
@@ -511,9 +517,10 @@ fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
                         .center_y()
                         .child(ui::status_dot(t, status_tone(agent.status)))
                         .child(
-                            text(status_name(agent.status))
+                            text(told)
                                 .font(sans(10.0, 400.0, 13.0, 0.0))
-                                .color(t.text_3),
+                                .color(t.text_3)
+                                .truncate(),
                         )
                         .child(separator(t, 10.0, 0.65))
                         .child(
