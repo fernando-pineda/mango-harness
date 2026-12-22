@@ -13,6 +13,8 @@ daemon: same state, same commands, no data of its own beyond a cache and the mes
 | `HarnessKit/Sources/HarnessPresentation` | Rules behind the screens: ages and days without words, agent filter, `#project` tags |
 | `HarnessKit/Sources/HarnessLive` | Browser stream: framing, decoder, zoom, input |
 | `apps/ios/MangoHarness` | The app, SwiftUI. One folder per area: `Chat`, `Agents`, `Browser`, `Journeys`, `Settings`, `Pairing` |
+| `apps/ios/Notifications` | Extension that shows who sent a notification. See `docs/push.md` |
+| `apps/ios/Shared` | Avatars, compiled into the app and the extension |
 | `apps/ios/contract` | Rust program that writes the contract JSON from the real serde types |
 | `apps/ios/release` | Archives, checks, signs and packages a build. See `docs/testflight.md` |
 
@@ -26,6 +28,7 @@ Dynamic Type.
 | Bundle id | Target |
 |---|---|
 | `app.mango.harness.ios` | The app |
+| `app.mango.harness.ios.Notifications` | The notification extension |
 
 ## Languages
 

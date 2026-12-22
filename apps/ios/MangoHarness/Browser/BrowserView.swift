@@ -256,7 +256,7 @@ private struct BrowserFoot: View {
     var body: some View {
         HStack(spacing: 11) {
             if let agent {
-                AgentAvatar(avatar: agent.avatar, size: 38)
+                AgentAvatar(shape: agent.avatar.shape, size: 38)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 7) {
                         Text(agent.name).type(16, .bold).foregroundStyle(Theme.text)

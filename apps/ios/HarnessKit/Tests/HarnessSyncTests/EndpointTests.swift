@@ -35,7 +35,7 @@ struct EndpointTests {
         ) { seen.yield($0) }
         defer { listener.cancel() }
         let endpoint = try await link(to: daemon).redeem(as: "iPhone de Fer")
-        #expect(endpoint == Endpoint(url: daemon, token: "t-1"))
+        #expect(endpoint == Endpoint(url: daemon, token: "t-1", deviceID: "d-1"))
         let request = await requests.first { _ in true }
         #expect(request?.hasPrefix("POST /v1/pair HTTP/1.1") == true)
     }

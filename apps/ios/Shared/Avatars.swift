@@ -120,11 +120,11 @@ struct ChiefAvatar: View {
 struct AgentAvatar: View {
     static let fallback = "tito"
 
-    let avatar: Agents.Avatar
+    let shape: String
     let size: CGFloat
 
     var body: some View {
-        Image(UIImage(named: "agent-\(avatar.shape)") ?? UIImage(named: "agent-\(Self.fallback)")!)
+        Image(UIImage(named: "agent-\(shape)") ?? UIImage(named: "agent-\(Self.fallback)")!)
             .resizable()
             .frame(width: size, height: size)
             .accessibilityHidden(true)

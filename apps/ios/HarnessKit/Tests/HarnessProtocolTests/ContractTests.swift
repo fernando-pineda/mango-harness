@@ -159,6 +159,8 @@ struct ContractTests {
             .journeys(.resolve(journey: "kinal", comment: "kn-c1")),
             .journeys(.reopen(journey: "kinal", comment: "kn-c1")),
             .journeys(.remove(journey: "kinal")),
+            .push(.register(device: "d-1", token: "aa11", environment: .production)),
+            .push(.unregister(device: "d-1")),
         ]
         for command in commands {
             let sent = try Self.json(command)

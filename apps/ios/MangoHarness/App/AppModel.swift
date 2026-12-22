@@ -30,6 +30,7 @@ final class AppModel {
     var isFilterOpen = false
     var expandedAgents: Set<String> = []
     var changeRequest: ChangeRequest?
+    var pushToken: String?
     let chat = ChatModel()
 
     private static let languages = ["en", "es"]
@@ -71,7 +72,10 @@ final class AppModel {
     func pair(_ link: PairingLink, as name: String) async -> LocalizedStringResource? {
         do {
             let endpoint = try await link.redeem(as: name)
-            client?.stop()
+            if let client {
+                await stopNotifying(from: client)
+                client.stop()
+            }
             try LocalStore(directory: storage).clear()
             try vault.save(endpoint)
             try open(endpoint).start()
