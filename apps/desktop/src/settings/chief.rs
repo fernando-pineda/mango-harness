@@ -5,7 +5,8 @@ use rune::{Color, Cursor, Cx, El, Shadow, col, el, row};
 
 use super::drafts::{self, Field};
 use super::parts::{
-    area, field, group, head, help, input, line, page, primary, select, toggle, two_columns,
+    area, field, group, head, help, input, line, named_by_id, page, primary, select, toggle,
+    two_columns,
 };
 use super::texts;
 use crate::app::AppState;
@@ -224,7 +225,7 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         "chief-provider",
         texts::DEFAULT_PROVIDER.get(t.lang),
         &chief.provider,
-        provider_ids(s),
+        named_by_id(provider_ids(s)),
         |s, id| update(s, |chief| chief.provider = id.into()),
     )
     .build(t);
@@ -247,11 +248,18 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
             190.0,
             12.0,
         ))
+        .child(help(texts::uses_model(t.lang, chosen_model(s, chief)), t))
         .child(
             field(t, texts::INSTRUCTIONS.get(t.lang), instructions)
                 .child(help(texts::INSTRUCTIONS_ABOUT.get(t.lang), t)),
         )
         .child(learning(s, cx, t, chief))
+}
+
+fn chosen_model<'a>(s: &'a AppState, chief: &Chief) -> &'a str {
+    let mut providers = s.client.state().settings.providers.iter();
+    let provider = providers.find(|p| p.id == chief.provider);
+    provider.map_or("", |p| &p.default_model)
 }
 
 fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
@@ -264,10 +272,7 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         "learning-provider",
         texts::LEARNING_PROVIDER.get(t.lang),
         &learning.provider,
-        provider_ids(s)
-            .into_iter()
-            .filter(|id| !models_of(s, id).is_empty())
-            .collect(),
+        named_by_id(provider_ids(s)).filter(|(id, _)| !models_of(s, id).is_empty()),
         |s, id| {
             let models = models_of(s, id);
             update(s, |chief| {
@@ -287,7 +292,7 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         "learning-model",
         texts::LEARNING_MODEL.get(t.lang),
         &learning.model,
-        models_of(s, &learning.provider),
+        named_by_id(models_of(s, &learning.provider)),
         |s, id| update(s, |chief| chief.self_learning.model = id.into()),
     )
     .disabled(off)

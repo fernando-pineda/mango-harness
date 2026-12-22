@@ -145,7 +145,7 @@ pub fn project(id: &str) -> settings::Project {
     settings::Project {
         id: id.into(),
         name: id.to_uppercase(),
-        path: format!("~/code/{id}"),
+        path: "~/".into(),
         instructions: String::new(),
     }
 }

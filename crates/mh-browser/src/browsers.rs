@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mh_core::{Ctx, Hub};
+use mh_core::{Ctx, Hub, under_home};
 use mh_protocol::AgentId;
 use mh_protocol::browser::{Controller, Event, Navigation};
 use serde_json::{Value, json};
@@ -541,13 +541,6 @@ fn is_visible_in(folder: &Path, file: &Path) -> bool {
         let mut names = inside.iter().map(|name| name.as_encoded_bytes());
         names.all(|name| !name.starts_with(b"."))
     })
-}
-
-fn under_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => path.into(),
-    }
 }
 
 async fn target_info(host: &Host, target: &str) -> Option<Value> {

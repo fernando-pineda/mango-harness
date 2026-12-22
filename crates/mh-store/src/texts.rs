@@ -38,6 +38,10 @@ pub const PROJECT_PATH: Text = Text::new(
     "the project folder must be absolute or start with ~/",
     "la ruta del proyecto debe ser absoluta o empezar con ~/",
 );
+pub const NO_FOLDER: Text = Text::new(
+    "there is no folder at that path on the computer where the daemon runs",
+    "no hay una carpeta en esa ruta en la computadora donde corre el daemon",
+);
 pub const NO_PROJECT: Text = Text::new("that project does not exist", "no existe ese proyecto");
 pub const NO_DEVICE: Text = Text::new("that device does not exist", "no existe ese dispositivo");
 pub const NO_SKILL_PATH: Text = Text::new(

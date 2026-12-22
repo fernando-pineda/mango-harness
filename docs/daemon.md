@@ -141,7 +141,8 @@ A command that replaces a whole settings struct (`set_general`, `set_chief`, `se
 `set_provider`, `set_browser`, `upsert_project`) can leave fields out, and the daemon keeps their
 stored values. So an older phone never resets a field it does not know, and a new field needs no
 protocol bump. Objects merge field by field, arrays are replaced and an explicit `null` counts as
-sent. An `upsert_project` with a new id takes defaults.
+sent. An `upsert_project` with a new id takes defaults. Its folder must exist on the daemon's computer,
+unless it is the one the project already had.
 
 The daemon pings every 10 seconds and drops a client after 30 seconds without a single byte, so a
 long upload counts as activity. A message can have up to 64 MiB.

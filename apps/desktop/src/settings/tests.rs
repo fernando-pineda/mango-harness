@@ -141,13 +141,19 @@ fn journeys_under_settings_come_back_with_their_button() {
 
 #[test]
 fn every_control_stays_inside_a_small_window() {
-    let sections = NAV.map(|(section, ..)| (section, None));
-    let tools = (SettingsSection::Connectors, Some("slack".to_string()));
-    for (section, tools_of) in sections.into_iter().chain([tools]) {
+    let sections = NAV.map(|(section, ..)| (section, None, false));
+    let tools = (
+        SettingsSection::Connectors,
+        Some("slack".to_string()),
+        false,
+    );
+    let adding = (SettingsSection::Projects, None, true);
+    for (section, tools_of, adding_project) in sections.into_iter().chain([tools, adding]) {
         for lang in Lang::ALL {
             let mut state = AppState::demo_in(lang);
             open(&mut state, section);
             state.settings.tools_of = tools_of.clone();
+            state.settings.adding_project = adding_project;
             let mut rt = Runtime::new(state, app::view, (980.0, 640.0), Env::new(true, 1.0));
             rt.frame(0.0);
             let shown = rt.elements();
@@ -455,7 +461,7 @@ fn leaving_from_the_topbar_saves_the_typed_name() {
 #[test]
 fn project_edits_are_saved_and_a_bad_path_is_refused() {
     let mut rt = at(SettingsSection::Projects);
-    click(&mut rt, "project-shield");
+    click(&mut rt, "project-row-shield");
     replace(&mut rt, Field::ProjectInstructions, "Nuevas reglas");
     replace(&mut rt, Field::ProjectPath, "shield");
     click(&mut rt, "project-save");
@@ -471,17 +477,264 @@ fn project_edits_are_saved_and_a_bad_path_is_refused() {
     assert_eq!(settings.projects.len(), 10);
 }
 
+fn fill_project(rt: &mut Runtime<AppState>, path: &str) {
+    click(rt, "project-add");
+    press(rt, Key::Text("Tienda".into()));
+    replace(rt, Field::ProjectPath, path);
+}
+
 #[test]
-fn a_new_project_takes_the_name_of_its_folder() {
+fn a_project_exists_only_with_a_name_and_a_folder() {
     let mut rt = at(SettingsSection::Projects);
     click(&mut rt, "project-add");
-    assert!(rt.find("project-new-project-11").is_some());
-    replace(&mut rt, Field::ProjectPath, "~/code/tienda/");
+    assert!(focused(&rt).contains("project-form"));
+    click(&mut rt, "project-create");
+    assert!(shows(&rt, "Enter a name"));
+    click(&mut rt, "project-name");
+    press(&mut rt, Key::Text("Tienda".into()));
+    press(&mut rt, Key::Enter);
+    assert!(shows(&rt, "The path must start with / or ~/"));
+    assert!(sent(&rt).is_empty() && rt.find("project-form").is_some());
+
+    replace(&mut rt, Field::ProjectPath, " ~/code/tienda/ ");
+    click(&mut rt, "project-create");
+    let project = settings::Project {
+        id: "tienda".into(),
+        name: "Tienda".into(),
+        path: "~/code/tienda/".into(),
+        instructions: texts::PROJECT_TEMPLATE.get(Lang::En).into(),
+    };
+    assert_eq!(settings(&rt).projects[10], project);
+    let add = settings::Command::UpsertProject(project);
+    assert_eq!(sent(&rt), [Command::Settings(add)]);
+    assert!(rt.find("project-editor-tienda").is_some());
+}
+
+#[test]
+fn leaving_a_new_project_leaves_nothing_behind() {
+    let ways = [
+        "Escape",
+        "project-cancel",
+        "project-row-shield",
+        "settings-nav-general",
+        "settings-close",
+    ];
+    for way in ways {
+        let mut rt = at(SettingsSection::Projects);
+        fill_project(&mut rt, "~/code/tienda");
+        if way == "Escape" {
+            press(&mut rt, Key::Escape);
+            rt.frame(STEP.into());
+            assert!(focused(&rt).ends_with("project-add"));
+        } else {
+            click(&mut rt, way);
+        }
+        assert!(rt.find("project-form").is_none(), "{way}");
+        assert!(rt.state.settings.drafts.is_empty(), "{way}");
+        rt.update(|s, _| open(s, SettingsSection::Projects));
+        rt.frame(STEP.into());
+        click(&mut rt, "project-add");
+        assert_eq!(edit(&rt.state, Field::ProjectName).text, "", "{way}");
+        assert_eq!(edit(&rt.state, Field::ProjectPath).text, "", "{way}");
+        assert!(sent(&rt).is_empty(), "{way}");
+        assert_eq!(settings(&rt).projects.len(), 10);
+    }
+}
+
+#[test]
+fn the_first_screen_still_says_how_to_start_after_leaving_a_new_project() {
+    let mut state = AppState::demo();
+    state.client = Client::offline(mh_fixtures::first_start());
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    click(&mut rt, "welcome-add-project");
+    fill_project(&mut rt, "~/code/tienda");
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.settings, None);
+    assert!(rt.find("welcome-add-project").is_some());
+    assert!(settings(&rt).projects.is_empty() && sent(&rt).is_empty());
+}
+
+#[test]
+fn a_new_project_takes_a_free_tag_from_its_folder() {
+    for (path, tag) in [
+        ("~/code/tienda", "tienda"),
+        ("/srv/shield", "shield-2"),
+        ("~/code/diseño", "project"),
+    ] {
+        let mut rt = at(SettingsSection::Projects);
+        fill_project(&mut rt, path);
+        click(&mut rt, "project-create");
+        assert_eq!(settings(&rt).projects[10].id, tag);
+        assert_eq!(settings(&rt).projects[10].path, path);
+    }
+}
+
+fn upsert_project(project: settings::Project) -> Command {
+    Command::Settings(settings::Command::UpsertProject(project))
+}
+
+fn create_project(rt: &mut Runtime<AppState>) -> Command {
+    fill_project(rt, "~/code/tienda");
+    click(rt, "project-create");
+    sent(rt).last().unwrap().clone()
+}
+
+fn refuse_project(rt: &mut Runtime<AppState>, refused: Command) {
+    receive(rt, |state| {
+        state.settings.projects.retain(|p| p.id != "tienda");
+    });
+    reject(rt, refused);
+    rt.frame(STEP.into());
+}
+
+fn project_fields(rt: &Runtime<AppState>) -> [String; 2] {
+    [Field::ProjectName, Field::ProjectPath].map(|field| edit(&rt.state, field).text.clone())
+}
+
+#[test]
+fn a_refused_project_comes_back_as_it_was_typed() {
+    let mut rt = at(SettingsSection::Projects);
+    let refused = create_project(&mut rt);
+    click(&mut rt, "project-instructions");
+    refuse_project(&mut rt, refused);
+    assert_eq!(project_fields(&rt), ["Tienda", "~/code/tienda"]);
+    assert!(focused(&rt).contains("project-form"));
+
+    click(&mut rt, "project-cancel");
+    assert!(rt.find("project-editor-kinal-web").is_some());
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn a_refused_project_waits_for_the_owner_in_projects() {
+    let mut rt = at(SettingsSection::Projects);
+    let refused = create_project(&mut rt);
+    click(&mut rt, "settings-nav-general");
+    refuse_project(&mut rt, refused);
+    click(&mut rt, "settings-nav-rules");
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.settings, None);
+    rt.update(|s, _| open(s, SettingsSection::Projects));
+    rt.frame(STEP.into());
+    assert!(rt.find("project-form").is_some());
+    assert_eq!(project_fields(&rt), ["Tienda", "~/code/tienda"]);
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn a_refusal_never_fills_the_form_of_another_project() {
+    let mut rt = at(SettingsSection::Projects);
+    let refused = create_project(&mut rt);
+    click(&mut rt, "project-add");
+    refuse_project(&mut rt, refused);
+    assert_eq!(project_fields(&rt), ["", ""]);
+
+    let mut moved = settings(&rt).projects[3].clone();
+    moved.path = "~/gone".into();
+    reject(&mut rt, upsert_project(moved));
+    assert_eq!(project_fields(&rt), ["", ""]);
+}
+
+#[test]
+fn a_refused_edit_is_sent_again_only_by_hand() {
+    let mut rt = at(SettingsSection::Projects);
+    click(&mut rt, "project-row-shield");
+    let mut moved = settings(&rt).projects[3].clone();
+    moved.path = "~/gone".into();
+    reject(&mut rt, upsert_project(moved.clone()));
+    assert_eq!(project_fields(&rt), ["Shield", "~/gone"]);
+    click(&mut rt, "settings-nav-general");
+    click(&mut rt, "settings-nav-projects");
+    assert_eq!(project_fields(&rt), ["Shield", "~/gone"]);
+    assert!(sent(&rt).is_empty());
     click(&mut rt, "project-save");
-    let settings = settings(&rt).clone();
-    assert_eq!(settings.projects.len(), 11);
-    assert_eq!(settings.projects[10].id, "tienda");
-    assert!(rt.find("project-tienda").is_some());
+    assert_eq!(sent(&rt), [upsert_project(moved)]);
+}
+
+#[test]
+fn removing_a_project_asks_first_and_says_what_stays() {
+    let mut rt = at(SettingsSection::Projects);
+    let first = settings(&rt).projects[0].clone();
+    click(&mut rt, "project-row-shield");
+    replace(&mut rt, Field::ProjectInstructions, "Solo para Shield");
+    let folder = "Its instructions are deleted here. The folder on disk is not touched.";
+    let agents = "Its agents stay in the panel and can finish, without these instructions.";
+    for outcome in [format!("{folder} {agents}"), folder.into()] {
+        click(&mut rt, "project-remove");
+        assert!(shows(&rt, "Remove Shield?") && shows(&rt, &outcome));
+        assert!(focused(&rt).ends_with("project-remove-cancel"));
+        press(&mut rt, Key::Escape);
+        assert!(!shows(&rt, "Remove Shield?") && sent(&rt).is_empty());
+        assert!(rt.find("project-editor-shield").is_some());
+        receive(&mut rt, |state| {
+            state.agents.agents.retain(|agent| agent.folder != "shield");
+        });
+    }
+    click(&mut rt, "project-remove");
+    click(&mut rt, "project-remove-confirm");
+    click(&mut rt, "settings-nav-general");
+    let remove = settings::Command::RemoveProject {
+        id: "shield".into(),
+    };
+    assert_eq!(sent(&rt), [Command::Settings(remove)]);
+    assert_eq!(settings(&rt).projects[0], first);
+}
+
+#[test]
+fn a_provider_takes_the_chosen_model_and_keeps_the_rest() {
+    let mut rt = at(SettingsSection::Providers);
+    receive(&mut rt, |state| {
+        state.settings.providers[1].command = "agy acp".into();
+        state.providers.providers[2].models.clear();
+    });
+    assert!(rt.find("model-openai").is_none());
+    let before = settings(&rt).providers[1].clone();
+    for (option, model) in [
+        ("model-google-gemini-3-flash-lite", "gemini-3-flash-lite"),
+        ("model-google-", ""),
+    ] {
+        click(&mut rt, "model-google");
+        click(&mut rt, option);
+        let want = settings::ProviderConfig {
+            default_model: model.into(),
+            ..before.clone()
+        };
+        assert_eq!(settings(&rt).providers[1], want);
+        let set = settings::Command::SetProvider(want);
+        assert_eq!(sent(&rt).last(), Some(&Command::Settings(set)));
+    }
+    assert!(shows(&rt, "Provider's default"));
+}
+
+#[test]
+fn a_model_the_provider_does_not_list_stays_chosen() {
+    let mut rt = at(SettingsSection::Providers);
+    receive(&mut rt, |state| {
+        state.settings.providers[0].default_model = "claude-opus-5-6".into();
+    });
+    assert!(shows(&rt, "claude-opus-5-6"));
+    click(&mut rt, "model-anthropic");
+    assert!(focused(&rt).ends_with("model-anthropic-claude-opus-5-6"));
+}
+
+#[test]
+fn the_main_agent_says_which_model_it_uses() {
+    let mut rt = at(SettingsSection::Chief);
+    assert!(shows(
+        &rt,
+        "It uses the model claude-haiku-4.5. Change it in Providers."
+    ));
+    receive(&mut rt, |state| {
+        state.settings.providers[1].default_model.clear();
+    });
+    click(&mut rt, "chief-provider");
+    click(&mut rt, "chief-provider-google");
+    assert!(shows(
+        &rt,
+        "It uses the provider's default model. Change it in Providers."
+    ));
 }
 
 #[test]
@@ -692,21 +945,10 @@ fn a_rejected_change_gives_the_typed_text_back() {
 }
 
 #[test]
-fn a_folder_the_daemon_would_refuse_does_not_rename_the_project() {
-    let mut rt = at(SettingsSection::Projects);
-    click(&mut rt, "project-add");
-    replace(&mut rt, Field::ProjectPath, "~/code/diseño");
-    click(&mut rt, "project-save");
-    let project = &settings(&rt).projects[10];
-    assert_eq!(project.id, "new-project-11");
-    assert_eq!(project.path, "~/code/diseño");
-}
-
-#[test]
 fn edits_to_a_project_removed_elsewhere_do_not_reach_another_one() {
     let mut rt = at(SettingsSection::Projects);
     let first = settings(&rt).projects[0].clone();
-    click(&mut rt, "project-shield");
+    click(&mut rt, "project-row-shield");
     replace(&mut rt, Field::ProjectInstructions, "Solo para Shield");
     receive(&mut rt, |state| {
         state.settings.projects.retain(|p| p.id != "shield");

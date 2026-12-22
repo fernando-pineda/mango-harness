@@ -84,8 +84,10 @@ pub struct SettingsState {
     code_asked_at: UnixMs,
     drafts: drafts::Drafts,
     logins: login::Logins,
-    open_popover: Option<&'static str>,
+    open_popover: Option<String>,
     project: Option<ProjectId>,
+    adding_project: bool,
+    removing_project: Option<ProjectId>,
     tools_of: Option<String>,
     add_server: bool,
     add_credentials: bool,
@@ -97,14 +99,19 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
-    fn toggle_popover(&mut self, key: &'static str) {
-        self.open_popover = (self.open_popover != Some(key)).then_some(key);
+    fn toggle_popover(&mut self, key: &str) {
+        let is_open = self.open_popover.as_deref() == Some(key);
+        self.open_popover = (!is_open).then(|| key.to_owned());
     }
 }
 
 pub fn open(s: &mut AppState, section: SettingsSection) {
+    if s.nav.settings == Some(SettingsSection::Projects) {
+        projects::close_form(s);
+    }
     drafts::commit(s);
     s.settings.acting = None;
+    s.settings.removing_project = None;
     s.settings.open_popover = None;
     s.settings.tools_of = None;
     servers::close_form(s);
@@ -134,8 +141,11 @@ pub fn restore(s: &mut AppState, command: &Command) {
     }
 }
 
-fn step_back(s: &mut AppState) {
-    if s.settings.tools_of.take().is_none() && !servers::close_form(s) {
+fn step_back(s: &mut AppState, tx: &mut Tx) {
+    let is_new = s.settings.adding_project;
+    if is_new && s.nav.settings == Some(SettingsSection::Projects) {
+        projects::cancel(s, tx);
+    } else if s.settings.tools_of.take().is_none() && !servers::close_form(s) {
         close(s);
     }
 }
@@ -161,7 +171,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .size((width * 0.9).min(1080.0), (height * 0.84).min(700.0))
         .modal_tx(true, |s: &mut AppState, _| close(s))
         .modal_scope(crate::app::BELOW_TOPBAR)
-        .on_escape(|s: &mut AppState, _: &mut Tx| step_back(s))
+        .on_escape(step_back)
         .focus_return("topbar-settings")
         .child(
             row()

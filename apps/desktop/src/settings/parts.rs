@@ -1,3 +1,4 @@
+use mh_i18n::Text;
 use rune::{Color, Cx, El, TextStyle, Tx, col, el, row, text};
 
 use super::drafts::{self, Field};
@@ -5,9 +6,9 @@ use super::{close, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    Button, ButtonSize, CloseSize, Select, body_2_medium, body_2_regular, body_regular,
-    close_button, field_label, modal_header, modal_page, modal_title, mono, switch, text_area,
-    text_field,
+    Button, ButtonKind, ButtonSize, CloseSize, Select, body_2_medium, body_2_regular, body_medium,
+    body_regular, close_button, field_label, modal_header, modal_page, modal_title, mono, popover,
+    switch, text_area, text_field,
 };
 
 pub fn line(value: impl Into<String>, style: TextStyle, color: Color) -> El {
@@ -113,28 +114,63 @@ pub fn code() -> TextStyle {
 pub fn select(
     s: &AppState,
     cx: &Cx<AppState>,
-    key: &'static str,
+    key: &str,
     name: &str,
     current: &str,
-    options: Vec<String>,
+    options: impl IntoIterator<Item = (String, String)>,
     choose: impl Fn(&mut AppState, &str) + 'static,
 ) -> Select<AppState> {
+    let toggled = key.to_owned();
     let select = Select::new(
         key,
         name,
         current,
-        options.into_iter().map(|o| (o.clone(), o)),
-        move |s: &mut AppState, _: &mut Tx| s.settings.toggle_popover(key),
+        options,
+        move |s: &mut AppState, _: &mut Tx| s.settings.toggle_popover(&toggled),
         move |s: &mut AppState, id: &str, _: &mut Tx| {
             s.settings.open_popover = None;
             choose(s, id);
         },
     );
-    if s.settings.open_popover != Some(key) {
+    if s.settings.open_popover.as_deref() != Some(key) {
         return select;
     }
     let trigger = cx.layout(key).map_or(0.0, |[_, _, width, _]| width);
     select.open(true).menu_width(trigger)
+}
+
+pub fn named_by_id(ids: Vec<String>) -> impl Iterator<Item = (String, String)> {
+    ids.into_iter().map(|id| (id.clone(), id))
+}
+
+pub fn secondary(t: &Tokens, key: &str, label: &str) -> El {
+    Button::new(key, label)
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Small)
+        .build(t)
+}
+
+pub fn confirmation(
+    t: &Tokens,
+    key: &str,
+    title: String,
+    outcome: String,
+    cancel: El,
+    confirm: (&str, Text),
+    act: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let (confirm_key, label) = confirm;
+    let confirm = Button::new(confirm_key, label.get(t.lang))
+        .kind(ButtonKind::Danger)
+        .size(ButtonSize::Small)
+        .build(t)
+        .on_press(act);
+    popover(t, key, title.clone())
+        .role("alertdialog")
+        .w(320.0)
+        .child(line(title, body_medium(), t.board.text_primary).wrap())
+        .child(help(outcome, t))
+        .child(row().gap(8.0).justify_end().child(cancel).child(confirm))
 }
 
 pub fn group(title: El, control: El) -> El {

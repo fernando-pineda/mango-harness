@@ -9,6 +9,13 @@ use mh_protocol::envelope::ClientKind;
 use mh_protocol::{AgentId, Event, UnixMs, WorkspaceState};
 use tokio::sync::broadcast;
 
+pub fn under_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    }
+}
+
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, thiserror::Error)]

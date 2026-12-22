@@ -5,10 +5,8 @@ use mh_protocol::Command;
 use mh_protocol::settings::{self, Project};
 use rune::{TextEdit, Tx};
 
-use super::texts;
+use super::{projects, texts};
 use crate::app::AppState;
-
-pub const NEW_PROJECT: &str = "new-project-";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
@@ -22,7 +20,15 @@ pub enum Field {
 }
 
 impl Field {
+    fn typed(self, text: &str) -> &str {
+        match self {
+            Self::ProjectPath => text.trim(),
+            _ => text,
+        }
+    }
+
     fn problem(self, text: &str) -> Option<Text> {
+        let text = self.typed(text);
         let blank = text.trim().is_empty();
         match self {
             Self::ChiefName | Self::ProjectName if blank => Some(texts::NEEDS_NAME),
@@ -48,6 +54,7 @@ pub type Drafts = BTreeMap<Field, Draft>;
 pub struct Draft {
     pub edit: TextEdit,
     base: String,
+    refused: Option<String>,
 }
 
 impl Draft {
@@ -55,11 +62,16 @@ impl Draft {
         Self {
             edit: TextEdit::new(base.clone()),
             base,
+            refused: None,
         }
     }
 
     fn changed(&self) -> bool {
         self.edit.text != self.base
+    }
+
+    fn was_refused(&self) -> bool {
+        self.refused.as_ref() == Some(&self.edit.text)
     }
 
     fn holds(&self, stored: &str) -> bool {
@@ -104,9 +116,23 @@ pub fn shown(s: &AppState, field: Field, fallback: &str) -> String {
 pub fn project(s: &AppState) -> Option<Project> {
     let projects = &s.client.state().settings.projects;
     match &s.settings.project {
+        _ if s.settings.adding_project => None,
         Some(id) => projects.iter().find(|p| p.id == *id).cloned(),
         None => projects.first().cloned(),
     }
+}
+
+pub fn typed(s: &AppState, field: Field) -> String {
+    field.typed(&edit(s, field).text).into()
+}
+
+pub fn problem(s: &AppState, fields: &[Field]) -> Option<Text> {
+    let mut fields = fields.iter();
+    fields.find_map(|field| field.problem(&edit(s, *field).text))
+}
+
+pub fn discard(s: &mut AppState, fields: &[Field]) {
+    s.settings.drafts.retain(|field, _| !fields.contains(field));
 }
 
 pub fn try_commit(s: &mut AppState, fields: &[Field], tx: &mut Tx) -> bool {
@@ -118,7 +144,7 @@ pub fn try_commit(s: &mut AppState, fields: &[Field], tx: &mut Tx) -> bool {
         s.notify(problem.get(s.lang()), tx);
         return false;
     }
-    commit(s);
+    commit_except(s, |_| false);
     true
 }
 
@@ -133,14 +159,22 @@ pub fn send(s: &mut AppState, command: settings::Command) {
 }
 
 pub fn commit(s: &mut AppState) {
+    commit_except(s, Draft::was_refused);
+}
+
+fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
+    let is_adding = s.settings.adding_project;
     let (kept, ready): (Drafts, Drafts) = std::mem::take(&mut s.settings.drafts)
         .into_iter()
         .filter(|(_, d)| d.changed())
-        .partition(|(field, d)| field.problem(&d.edit.text).is_some());
+        .partition(|(field, d)| {
+            let is_new = is_adding && PROJECT.contains(field);
+            is_new || waits(d) || field.problem(&d.edit.text).is_some()
+        });
     s.settings.drafts = kept;
     let merge = |field: Field, value: &mut String| {
         if let Some(draft) = ready.get(&field) {
-            value.clone_from(&draft.edit.text);
+            field.typed(&draft.edit.text).clone_into(value);
         }
     };
     let current = s.client.state().settings.clone();
@@ -165,13 +199,14 @@ pub fn commit(s: &mut AppState) {
         merge(Field::ProjectPath, &mut after.path);
         merge(Field::ProjectInstructions, &mut after.instructions);
         if after != before {
-            save_project(s, &current.projects, before, after);
+            send(s, settings::Command::UpsertProject(after));
         }
     }
 }
 
 pub fn restore(s: &mut AppState, rejected: &settings::Command) {
     use settings::Command::{SetChief, SetRules, UpsertProject};
+    s.settings.drafts.retain(|_, draft| draft.changed());
     let texts = match rejected.clone() {
         SetChief(chief) => vec![
             (Field::ChiefName, chief.name),
@@ -181,43 +216,31 @@ pub fn restore(s: &mut AppState, rejected: &settings::Command) {
             (Field::RulesText, rules.text),
             (Field::SkillPath, rules.skill_path),
         ],
-        UpsertProject(rejected) if project(s).is_some_and(|p| p.id == rejected.id) => vec![
-            (Field::ProjectName, rejected.name),
-            (Field::ProjectPath, rejected.path),
-            (Field::ProjectInstructions, rejected.instructions),
-        ],
+        UpsertProject(rejected)
+            if projects::reopen_form(s, &rejected)
+                || project(s).is_some_and(|p| p.id == rejected.id) =>
+        {
+            vec![
+                (Field::ProjectName, rejected.name),
+                (Field::ProjectPath, rejected.path),
+                (Field::ProjectInstructions, rejected.instructions),
+            ]
+        }
         _ => Vec::new(),
     };
     for (field, text) in texts {
         let base = stored(s, field);
         if text != base {
-            let edit = TextEdit::new(text);
-            let draft = Draft { edit, base };
+            let edit = TextEdit::new(text.clone());
+            let refused = Some(text);
+            let draft = Draft {
+                edit,
+                base,
+                refused,
+            };
             s.settings.drafts.entry(field).or_insert(draft);
         }
     }
-}
-
-fn save_project(s: &mut AppState, projects: &[Project], before: Project, mut after: Project) {
-    let folder = after.path.trim_end_matches('/').rsplit('/').next();
-    let folder = folder
-        .filter(|_| before.id.starts_with(NEW_PROJECT))
-        .filter(|f| is_folder_tag(f) && !projects.iter().any(|p| p.id == *f))
-        .map(str::to_owned);
-    let Some(folder) = folder else {
-        return send(s, settings::Command::UpsertProject(after));
-    };
-    s.settings.project = Some(folder.clone());
-    after.id = folder;
-    send(s, settings::Command::UpsertProject(after));
-    send(s, settings::Command::RemoveProject { id: before.id });
-}
-
-fn is_folder_tag(folder: &str) -> bool {
-    folder.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && folder
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn stored(s: &AppState, field: Field) -> String {
@@ -230,6 +253,9 @@ fn stored(s: &AppState, field: Field) -> String {
         Field::SkillPath => settings.rules.skill_path.clone(),
         Field::ProjectName => project().name,
         Field::ProjectPath => project().path,
+        Field::ProjectInstructions if s.settings.adding_project => {
+            texts::PROJECT_TEMPLATE.get(s.lang()).into()
+        }
         Field::ProjectInstructions => project().instructions,
     }
 }
