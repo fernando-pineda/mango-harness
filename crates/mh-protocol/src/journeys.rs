@@ -11,6 +11,13 @@ pub enum JourneyStatus {
     Changes,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Platform {
+    DesktopWeb,
+    Mobile,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Screen {
     pub id: String,
@@ -26,6 +33,8 @@ pub struct Reply {
     pub author: String,
     pub body: String,
     pub at: UnixMs,
+    #[serde(default)]
+    pub by_agent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,13 +48,15 @@ pub struct Comment {
     pub at: UnixMs,
     pub resolved: bool,
     pub replies: Vec<Reply>,
+    #[serde(default)]
+    pub by_agent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Journey {
     pub id: String,
     pub title: String,
-    pub platform: String,
+    pub platform: Platform,
     pub status: JourneyStatus,
     pub updated_at: UnixMs,
     pub screens: Vec<Screen>,
@@ -75,6 +86,13 @@ pub enum Command {
     Resolve {
         journey: String,
         comment: String,
+    },
+    Reopen {
+        journey: String,
+        comment: String,
+    },
+    Remove {
+        journey: String,
     },
 }
 

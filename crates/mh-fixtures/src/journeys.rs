@@ -1,5 +1,5 @@
 use mh_protocol::UnixMs;
-use mh_protocol::journeys::{Comment, Journey, JourneyStatus, Reply, Screen, State};
+use mh_protocol::journeys::{Comment, Journey, JourneyStatus, Platform, Reply, Screen, State};
 
 use crate::NOW_MS;
 
@@ -39,7 +39,7 @@ pub fn demo() -> State {
             Journey {
                 id: "mango-harness".into(),
                 title: "Mango Harness · Desktop (1440×900)".into(),
-                platform: "Desktop web".into(),
+                platform: Platform::DesktopWeb,
                 status: JourneyStatus::Published,
                 updated_at: minutes_ago(120),
                 screens: HARNESS_SCREENS
@@ -51,7 +51,7 @@ pub fn demo() -> State {
             Journey {
                 id: "kinal-onboarding".into(),
                 title: "Kinal · Onboarding web".into(),
-                platform: "Desktop web".into(),
+                platform: Platform::DesktopWeb,
                 status: JourneyStatus::Review,
                 updated_at: minutes_ago(12),
                 screens: vec![
@@ -65,6 +65,7 @@ pub fn demo() -> State {
                         author: "Chief".into(),
                         body: "Listo. Lo cambio a correo o Google y dejo el nombre del espacio para después.".into(),
                         at: minutes_ago(9),
+                        by_agent: true,
                     }],
                     ..comment(
                         "kn-c1",
@@ -78,7 +79,7 @@ pub fn demo() -> State {
             Journey {
                 id: "medstone-checkout".into(),
                 title: "Medstone · Checkout móvil 390px".into(),
-                platform: "Mobile".into(),
+                platform: Platform::Mobile,
                 status: JourneyStatus::Approved,
                 updated_at: minutes_ago(38),
                 screens: vec![
@@ -93,7 +94,7 @@ pub fn demo() -> State {
             Journey {
                 id: "shield-rls".into(),
                 title: "Shield · Auditoría RLS".into(),
-                platform: "Desktop web".into(),
+                platform: Platform::DesktopWeb,
                 status: JourneyStatus::Changes,
                 updated_at: minutes_ago(60),
                 screens: vec![
@@ -144,6 +145,7 @@ fn comment(id: &str, screen: &str, pin: [f32; 2], minutes: i64, body: &str) -> C
         at: minutes_ago(minutes),
         resolved: false,
         replies: Vec::new(),
+        by_agent: false,
     }
 }
 

@@ -1,0 +1,510 @@
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use mh_core::{BoxFuture, Ctx, Domain, DomainError, Hub, Sender, now_ms};
+use mh_protocol::WorkspaceState;
+use mh_protocol::journeys::{Command, Comment, Event, Journey, JourneyStatus, Reply, Screen};
+use tokio::task::spawn_blocking;
+
+use crate::captures::{self, Delivery, Shelf};
+use crate::error::{Error, Result};
+use crate::manifest::Manifest;
+use crate::routes;
+
+pub const MAX_TEXT_CHARS: usize = 10_000;
+const CHIEF: &str = "chief";
+
+pub struct Service {
+    desk: Arc<Desk>,
+}
+
+pub struct Desk {
+    hub: Arc<dyn Hub>,
+    pub shelf: Shelf,
+    turn: Mutex<()>,
+}
+
+impl Service {
+    pub fn new(ctx: Ctx) -> Self {
+        let shelf = Shelf::new(&ctx.data_dir);
+        if let Err(error) = shelf.sweep(&ctx.hub.snapshot().journeys.journeys) {
+            tracing::warn!(%error, "cannot remove unused journey captures");
+        }
+        Self {
+            desk: Arc::new(Desk {
+                hub: ctx.hub,
+                shelf,
+                turn: Mutex::new(()),
+            }),
+        }
+    }
+}
+
+impl Domain for Service {
+    type Command = Command;
+
+    fn handle(&self, command: Command) -> BoxFuture<'_, Result<(), DomainError>> {
+        self.handle_from(Sender::Owner, command)
+    }
+
+    fn handle_from(
+        &self,
+        sender: Sender,
+        command: Command,
+    ) -> BoxFuture<'_, Result<(), DomainError>> {
+        let desk = self.desk.clone();
+        Box::pin(async move {
+            spawn_blocking(move || desk.run(sender, command))
+                .await
+                .expect("a journey command does not panic")?;
+            Ok(())
+        })
+    }
+
+    fn routes(&self) -> axum::Router {
+        routes::router(self.desk.clone())
+    }
+}
+
+impl Desk {
+    fn run(&self, sender: Sender, command: Command) -> Result<()> {
+        match command {
+            Command::AddComment {
+                journey,
+                screen,
+                pin_x,
+                pin_y,
+                body,
+            } => {
+                let (author, by_agent) = self.author(sender)?;
+                let body = written(&body)?;
+                if ![pin_x, pin_y].iter().all(|at| (0.0..=1.0).contains(at)) {
+                    return Err(Error::PinOutside);
+                }
+                let id = format!("c-{:016x}", getrandom::u64()?);
+                self.edit(&journey, |journey| {
+                    if journey.screens.iter().all(|s| s.id != screen) {
+                        return Err(Error::NoScreen);
+                    }
+                    journey.comments.push(Comment {
+                        id,
+                        screen,
+                        pin_x,
+                        pin_y,
+                        author,
+                        body,
+                        at: now_ms(),
+                        resolved: false,
+                        replies: Vec::new(),
+                        by_agent,
+                    });
+                    Ok(())
+                })
+            }
+            Command::Reply {
+                journey,
+                comment,
+                body,
+            } => {
+                let (author, by_agent) = self.author(sender)?;
+                let body = written(&body)?;
+                self.edit(&journey, |journey| {
+                    find(journey, &comment)?.replies.push(Reply {
+                        author,
+                        body,
+                        at: now_ms(),
+                        by_agent,
+                    });
+                    Ok(())
+                })
+            }
+            Command::Resolve { journey, comment } => self.settle(&journey, &comment, true),
+            Command::Reopen { journey, comment } => self.settle(&journey, &comment, false),
+            Command::Remove { journey } => self.remove(journey),
+        }
+    }
+
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().expect("no code panics during its turn")
+    }
+
+    fn journey(&self, id: &str) -> Option<Journey> {
+        let journeys = self.hub.snapshot().journeys.journeys;
+        journeys.into_iter().find(|journey| journey.id == id)
+    }
+
+    fn author(&self, sender: Sender) -> Result<(String, bool)> {
+        match sender {
+            Sender::Owner => Ok((String::new(), false)),
+            Sender::Agent(id) => agent_name(&self.hub.snapshot(), &id)
+                .map(|name| (name, true))
+                .ok_or(Error::NoAgent),
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        self.hub.emit(mh_protocol::Event::Journeys(event));
+    }
+
+    fn edit(&self, id: &str, change: impl FnOnce(&mut Journey) -> Result<()>) -> Result<()> {
+        let _turn = self.turn();
+        let mut journey = self.journey(id).ok_or(Error::NoJourney)?;
+        change(&mut journey)?;
+        journey.updated_at = now_ms();
+        self.emit(Event::JourneyUpserted(journey));
+        Ok(())
+    }
+
+    fn settle(&self, journey: &str, comment: &str, resolved: bool) -> Result<()> {
+        self.edit(journey, |journey| {
+            find(journey, comment)?.resolved = resolved;
+            Ok(())
+        })
+    }
+
+    fn remove(&self, id: String) -> Result<()> {
+        let _turn = self.turn();
+        self.journey(&id).ok_or(Error::NoJourney)?;
+        self.emit(Event::JourneyRemoved { id: id.clone() });
+        self.tidy(&id, &Vec::from_iter(&self.journey(&id)));
+        Ok(())
+    }
+
+    pub fn publish(
+        &self,
+        id: &str,
+        mut manifest: Manifest,
+        delivery: Delivery,
+    ) -> Result<(Journey, bool)> {
+        let shots = manifest.shots()?;
+        if let Some(unknown) = delivery.labels().find(|label| !manifest.names(label)) {
+            return Err(Error::UnknownCapture(unknown.into()));
+        }
+        let url = |label: Option<String>| match label {
+            Some(label) => match delivery.name(&label) {
+                Some(name) => Ok(Some(captures::url(id, name))),
+                None => Err(Error::MissingCapture(label)),
+            },
+            None => Ok(None),
+        };
+        let screens = shots
+            .into_iter()
+            .map(|shot| {
+                Ok(Screen {
+                    id: shot.id,
+                    title: shot.title,
+                    subtitle: shot.subtitle,
+                    dark: url(shot.dark)?,
+                    light: url(shot.light)?,
+                    next_label: shot.next_label,
+                })
+            })
+            .collect::<Result<_>>()?;
+
+        let _turn = self.turn();
+        let replaced = self.journey(id);
+        let created = replaced.is_none();
+        let journey = Journey {
+            id: id.into(),
+            platform: manifest.platform,
+            title: manifest.title,
+            status: manifest.status.unwrap_or(JourneyStatus::Published),
+            updated_at: now_ms(),
+            screens,
+            comments: replaced
+                .as_ref()
+                .map_or_else(Vec::new, |journey| journey.comments.clone()),
+        };
+        let placed = self.shelf.place(id, &delivery);
+        if placed.is_ok() {
+            self.emit(Event::JourneyUpserted(journey.clone()));
+        }
+        let stored = self.journey(id);
+        self.tidy(id, &Vec::from_iter(replaced.iter().chain(&stored)));
+        placed?;
+        if stored.as_ref() != Some(&journey) {
+            return Err(Error::Unsaved);
+        }
+        Ok((journey, created))
+    }
+
+    fn tidy(&self, id: &str, versions: &[&Journey]) {
+        if let Err(error) = self.shelf.tidy(id, versions) {
+            tracing::warn!(id, %error, "cannot remove unused journey captures");
+        }
+    }
+}
+
+fn agent_name(state: &WorkspaceState, id: &str) -> Option<String> {
+    if id == CHIEF {
+        return Some(state.settings.chief.name.clone());
+    }
+    let mut agents = state.agents.agents.iter();
+    agents
+        .find(|agent| agent.id == id)
+        .map(|agent| agent.name.clone())
+}
+
+fn written(text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(Error::EmptyText);
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(Error::LongText);
+    }
+    Ok(text.into())
+}
+
+fn find<'a>(journey: &'a mut Journey, comment: &str) -> Result<&'a mut Comment> {
+    let mut comments = journey.comments.iter_mut();
+    comments.find(|c| c.id == comment).ok_or(Error::NoComment)
+}
+
+#[cfg(test)]
+mod tests {
+    use mh_protocol::{agents, settings};
+    use mh_store::Store;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::png::samples::png;
+
+    struct Room {
+        dir: TempDir,
+        store: Arc<Store>,
+        service: Service,
+    }
+
+    impl Room {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::in_memory().unwrap());
+            let service = Service::new(Ctx {
+                data_dir: dir.path().into(),
+                hub: store.clone(),
+            });
+            Self {
+                dir,
+                store,
+                service,
+            }
+        }
+
+        fn published() -> Self {
+            let room = Self::new();
+            room.publish(&["chat", "voz"], b"one").unwrap();
+            room
+        }
+
+        fn publish(&self, screens: &[&str], pixels: &[u8]) -> Result<(Journey, bool)> {
+            let nodes: Vec<_> = screens
+                .iter()
+                .map(|id| json!({ "id": id, "title": id, "screen": "all" }))
+                .collect();
+            let manifest = json!({
+                "title": "Kinal",
+                "platform": "mobile",
+                "nodes": nodes,
+                "screens": { "all": { "dark": "/tmp/all.png" } },
+            });
+            let manifest = Manifest::parse(manifest.to_string().as_bytes()).unwrap();
+            let mut delivery = self.service.desk.shelf.open_delivery().unwrap();
+            delivery
+                .add("/tmp/all.png".into(), &png(8, 8, &[pixels]))
+                .unwrap();
+            self.service.desk.publish("kinal", manifest, delivery)
+        }
+
+        fn run(&self, sender: Sender, command: Command) -> Result<(), String> {
+            let ran = self.service.desk.run(sender, command);
+            ran.map_err(|error| DomainError::from(error).to_string())
+        }
+
+        fn journey(&self) -> Journey {
+            self.service.desk.journey("kinal").unwrap()
+        }
+
+        fn commented(&self) -> String {
+            self.run(Sender::Owner, comment("chat", 0.5, "Sobra un paso"))
+                .unwrap();
+            self.journey().comments.last().unwrap().id.clone()
+        }
+
+        fn restarted(&self) {
+            Service::new(Ctx {
+                data_dir: self.dir.path().into(),
+                hub: self.store.clone(),
+            });
+        }
+
+        fn files(&self) -> usize {
+            let home = self.dir.path().join("journeys/kinal");
+            std::fs::read_dir(home).map_or(0, Iterator::count)
+        }
+    }
+
+    fn comment(screen: &str, pin: f32, body: &str) -> Command {
+        Command::AddComment {
+            journey: "kinal".into(),
+            screen: screen.into(),
+            pin_x: pin,
+            pin_y: pin,
+            body: body.into(),
+        }
+    }
+
+    fn reply(comment: &str) -> Command {
+        Command::Reply {
+            journey: "kinal".into(),
+            comment: comment.into(),
+            body: " De acuerdo ".into(),
+        }
+    }
+
+    fn agent(id: &str) -> Sender {
+        Sender::Agent(id.into())
+    }
+
+    #[test]
+    fn the_author_is_whoever_sends_the_command() {
+        let room = Room::published();
+        room.store
+            .emit(mh_protocol::Event::Settings(settings::Event::Chief(
+                settings::Chief {
+                    name: "Mango".into(),
+                    ..settings::Chief::default()
+                },
+            )));
+        let tito = mh_fixtures::demo().agents.agents.remove(0);
+        room.store
+            .emit(mh_protocol::Event::Agents(agents::Event::AgentUpserted(
+                Box::new(tito),
+            )));
+        let id = room.commented();
+        for sender in [Sender::Owner, agent(CHIEF), agent("tito")] {
+            room.run(sender, reply(&id)).unwrap();
+        }
+        room.run(agent("tito"), comment_on_chat("Hola")).unwrap();
+        let comments = room.journey().comments;
+        let signed: Vec<_> = comments
+            .iter()
+            .map(|c| (c.author.as_str(), c.by_agent))
+            .collect();
+        assert_eq!(signed, [("", false), ("Tito", true)]);
+        let signed: Vec<_> = comments[0]
+            .replies
+            .iter()
+            .map(|r| (r.author.as_str(), r.by_agent))
+            .collect();
+        assert_eq!(signed, [("", false), ("Mango", true), ("Tito", true)]);
+        assert_eq!(comments[0].replies[0].body, "De acuerdo");
+        assert_eq!(
+            room.run(agent("nadie"), reply(&id)),
+            Err(Error::NoAgent.to_string())
+        );
+    }
+
+    fn comment_on_chat(body: &str) -> Command {
+        comment("chat", 0.5, body)
+    }
+
+    #[test]
+    fn a_comment_can_be_resolved_and_reopened() {
+        let room = Room::published();
+        let comment = room.commented();
+        let journey = String::from("kinal");
+        let settle = |resolved: bool| {
+            let (journey, comment) = (journey.clone(), comment.clone());
+            let command = if resolved {
+                Command::Resolve { journey, comment }
+            } else {
+                Command::Reopen { journey, comment }
+            };
+            room.run(Sender::Owner, command).unwrap();
+            room.journey().comments[0].resolved
+        };
+        assert!(settle(true));
+        assert!(!settle(false));
+    }
+
+    #[test]
+    fn refused_commands_explain_why_and_change_nothing() {
+        let room = Room::published();
+        let before = room.journey();
+        let gone = Command::Remove {
+            journey: "otro".into(),
+        };
+        let long = "a".repeat(MAX_TEXT_CHARS + 1);
+        for (command, reason) in [
+            (gone, Error::NoJourney),
+            (reply("c-0"), Error::NoComment),
+            (comment("pago", 0.5, "Hola"), Error::NoScreen),
+            (comment_on_chat(" \n"), Error::EmptyText),
+            (comment_on_chat(&long), Error::LongText),
+            (comment("chat", 1.1, "Hola"), Error::PinOutside),
+            (comment("chat", f32::NAN, "Hola"), Error::PinOutside),
+        ] {
+            assert_eq!(room.run(Sender::Owner, command), Err(reason.to_string()));
+        }
+        assert_eq!(room.journey(), before);
+    }
+
+    #[test]
+    fn a_new_version_keeps_the_comments_and_the_captures_it_replaced() {
+        let room = Room::published();
+        let first = room.journey();
+        let id = room.commented();
+        let (second, created) = room.publish(&["chat"], b"two").unwrap();
+        assert!(!created);
+        assert_eq!(second, room.journey());
+        assert_eq!(second.comments[0].id, id);
+        assert_ne!(second.screens[0].dark, first.screens[0].dark);
+        assert_eq!(room.files(), 2);
+        room.publish(&["chat"], b"three").unwrap();
+        assert_eq!(room.files(), 2);
+        room.restarted();
+        assert_eq!(room.files(), 1);
+    }
+
+    #[test]
+    fn a_refused_version_leaves_the_stored_one_whole() {
+        let room = Room::published();
+        let before = room.journey();
+        assert!(matches!(
+            room.publish(&["chat", "chat"], b"two"),
+            Err(Error::RepeatedScreen(_))
+        ));
+        let blocked = room.dir.path().join("journeys/kinal");
+        let kept = room.dir.path().join("kept");
+        std::fs::rename(&blocked, &kept).unwrap();
+        std::fs::write(&blocked, "").unwrap();
+        assert!(matches!(
+            room.publish(&["chat"], b"two"),
+            Err(Error::Disk(_))
+        ));
+        assert_eq!(room.journey(), before);
+    }
+
+    #[test]
+    fn a_removed_journey_takes_its_captures_with_it() {
+        let room = Room::published();
+        assert_eq!(room.files(), 1);
+        let remove = Command::Remove {
+            journey: "kinal".into(),
+        };
+        room.run(Sender::Owner, remove).unwrap();
+        assert!(room.store.snapshot().journeys.journeys.is_empty());
+        assert!(!room.dir.path().join("journeys/kinal").exists());
+    }
+
+    #[test]
+    fn starting_keeps_the_captures_in_use() {
+        let room = Room::published();
+        let stray = room.dir.path().join("journeys/kinal/stray.png");
+        std::fs::write(&stray, "").unwrap();
+        room.restarted();
+        assert_eq!(room.files(), 1);
+        assert!(!stray.exists());
+    }
+}

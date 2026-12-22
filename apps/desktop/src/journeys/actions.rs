@@ -79,10 +79,17 @@ pub fn send_reply(s: &mut AppState, journey: String, comment: String, tx: &mut T
     );
 }
 
-pub fn resolve(s: &mut AppState, journey: String, comment: String) {
-    if s.journeys.replying.as_ref() == Some(&comment) {
+pub fn settle(s: &mut AppState, journey: String, comment: String, resolved: bool) {
+    if resolved && s.journeys.replying.as_ref() == Some(&comment) {
         s.journeys.replying = None;
     }
     s.journeys.focused = Some(comment.clone());
-    send(s, JourneyCommand::Resolve { journey, comment });
+    send(
+        s,
+        if resolved {
+            JourneyCommand::Resolve { journey, comment }
+        } else {
+            JourneyCommand::Reopen { journey, comment }
+        },
+    );
 }
