@@ -3,15 +3,22 @@ use mh_protocol::browser::{Command as BrowserCommand, Controller, Navigation};
 use mh_protocol::{AgentId, Command};
 use rune::Tx;
 
-use super::{Draft, browser, drawer, list, request, texts, voice};
+use super::options::{self, Acting};
+use super::{Draft, browser, drawer, enlarged, list, request, texts, voice};
 use crate::app::{AppState, Drawer};
 use crate::shell::texts as words;
 use crate::ui::UNFOLD;
 
-fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
-    if s.disconnected() {
+fn warn_offline(s: &mut AppState, tx: &mut Tx) -> bool {
+    let offline = s.disconnected();
+    if offline {
         s.notify(texts::OFFLINE.get(s.lang()), tx);
-    } else {
+    }
+    offline
+}
+
+fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
+    if !warn_offline(s, tx) {
         s.notify(done, tx);
     }
 }
@@ -56,6 +63,50 @@ pub fn approve(s: &mut AppState, agent: AgentId, gate: Option<String>, done: Str
         .send(Command::Agents(AgentCommand::ApproveGate { agent, gate }));
     close_drawer(s, tx);
     announce(s, done, tx);
+}
+
+pub fn open_options(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.panel.acting = Some(Acting {
+        agent,
+        removes: false,
+    });
+    tx.focus_when_shown(options::ACTION_KEY, tx.by_keys());
+}
+
+pub fn close_options(s: &mut AppState, _: &mut Tx) {
+    s.panel.acting = None;
+}
+
+pub fn stop(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.panel.acting = None;
+    s.client.send(Command::Agents(AgentCommand::Stop { agent }));
+    warn_offline(s, tx);
+}
+
+pub fn ask_to_remove(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.panel.acting = Some(Acting {
+        agent,
+        removes: true,
+    });
+    tx.focus_when_shown(options::CANCEL_KEY, tx.by_keys());
+}
+
+pub fn remove(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
+    s.panel.acting = None;
+    s.client
+        .send(Command::Agents(AgentCommand::Dismiss { agent }));
+    close_drawer(s, tx);
+    announce(s, texts::removing(s.lang(), name), tx);
+}
+
+pub fn enlarge(s: &mut AppState, image: String, tx: &mut Tx) {
+    voice::stop_all(s);
+    s.panel.enlarged = Some(image);
+    tx.focus_when_shown(enlarged::CLOSE_KEY, tx.by_keys());
+}
+
+pub fn close_enlarged(s: &mut AppState, _: &mut Tx) {
+    s.panel.enlarged = None;
 }
 
 pub fn open_pr(s: &mut AppState, url: &str, number: u32, tx: &mut Tx) {

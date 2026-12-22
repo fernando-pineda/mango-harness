@@ -8,6 +8,8 @@ use crate::ui::{self, sans};
 
 const DENSITY: f32 = 2.0;
 const SMALLEST_PX: f32 = 256.0;
+const WHOLE: u32 = 0;
+const PENDING: [u32; 2] = [720, 450];
 
 pub struct Held {
     image: Image,
@@ -29,9 +31,13 @@ fn load(s: &AppState, path: &str, longest_side: f32) -> Image {
         .log2()
         .ceil()
         .exp2();
+    hold(s, path, pixels as u32)
+}
+
+fn hold(s: &AppState, path: &str, pixels: u32) -> Image {
     let mut images = s.panel.images.borrow_mut();
     let held = images
-        .entry((path.to_string(), pixels as u32))
+        .entry((path.to_string(), pixels))
         .or_insert_with(|| Held {
             image: open(s, path, pixels),
             drawn: true,
@@ -49,19 +55,24 @@ pub fn poll(s: &AppState) -> bool {
         .any(|held| !held.settled && held.image.is_ready())
 }
 
-fn open(s: &AppState, path: &str, pixels: f32) -> Image {
+fn open(s: &AppState, path: &str, pixels: u32) -> Image {
     if let Some(bytes) = demo::capture(path) {
         let image = s.images.load(bytes);
         image.wait().ok();
         return image;
     }
-    let fetch = s.client.fetcher(path);
-    s.images
-        .fetch_keyed_scaled(id(path), pixels, 1.0, move |max_bytes| {
-            fetch(max_bytes)
-                .map(Into::into)
-                .map_err(|error| ImageError(error.to_string()))
-        })
+    let download = s.client.fetcher(path);
+    let fetch = move |max_bytes| {
+        download(max_bytes)
+            .map(Into::into)
+            .map_err(|error| ImageError(error.to_string()))
+    };
+    if pixels == WHOLE {
+        s.images.fetch_keyed(id(path), fetch)
+    } else {
+        s.images
+            .fetch_keyed_scaled(id(path), pixels as f32, 1.0, fetch)
+    }
 }
 
 pub fn release_undrawn(s: &AppState) {
@@ -77,7 +88,16 @@ pub fn aspect(s: &AppState, path: &str, width: f32, height: f32) -> Option<f32> 
 }
 
 pub fn image(s: &AppState, path: &str, width: f32, height: f32) -> El {
-    let image = load(s, path, width.max(height));
+    drawn(s, &load(s, path, width.max(height)), width, height)
+}
+
+pub fn whole(s: &AppState, path: &str) -> El {
+    let image = hold(s, path, WHOLE);
+    let [width, height] = image.size().unwrap_or(PENDING);
+    drawn(s, &image, width as f32, height as f32)
+}
+
+fn drawn(s: &AppState, image: &Image, width: f32, height: f32) -> El {
     let frame = el().size(width, height);
     if image.error().is_some() {
         return frame.center().child(

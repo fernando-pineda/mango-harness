@@ -3,9 +3,11 @@ mod browser;
 mod demo;
 mod diff;
 mod drawer;
+mod enlarged;
 mod filter;
 mod images;
 mod list;
+mod options;
 mod request;
 mod texts;
 mod time;
@@ -31,6 +33,7 @@ use crate::app::AppState;
 use crate::shell::recording::{self, Recording};
 
 pub use demo::thumbnail;
+pub use enlarged::opener as enlargeable;
 pub use images::{aspect, image};
 pub use voice::{is_live as is_recording, keep_all as keep_voices, open as open_voices};
 
@@ -86,6 +89,8 @@ pub struct PanelState {
     query: TextEdit,
     filter: filter::Filter,
     menu_open: bool,
+    acting: Option<options::Acting>,
+    enlarged: Option<String>,
     expanded: HashSet<AgentId>,
     drafts: HashMap<AgentId, Draft>,
     voices: voice::VoiceFile,

@@ -62,8 +62,10 @@ itself with `pin` relative to the window.
 - A recorded change request follows the rule of the note, in its own file `request-voices.json`, mode
   0600, so that typing does not write megabytes. It gets there when the recording ends, and it goes away
   when the daemon confirms it, the owner deletes it, or its gate or its agent no longer exists. A refused
-  one stays with its reason. Leaving the composer, covering it with Settings or Journeys, or closing the
-  window stops the microphone and keeps what was said.
+  one stays with its reason. Leaving the composer, covering it with Settings, Journeys or an enlarged
+  image, or closing the window stops the microphone and keeps what was said.
+- `panel::enlargeable` makes a capture open over the window with one image pixel per point. Evidence and
+  Journeys use it. It loads the capture without the scaling of `panel::image`.
 - A recording in progress, in the chat or in a change request, counts as using the app also behind other
   windows, so a silent update waits for it. It ends after 5 minutes, with or without sound.
 - `s.client.queued()` has the messages the daemon has not answered. The chat draws them last and faded,

@@ -170,11 +170,19 @@ fn keep(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+pub fn stop_all(s: &mut AppState) {
+    for draft in s.panel.drafts.values_mut() {
+        if let Some(voice) = &mut draft.voice {
+            voice.stop();
+            if voice.is_empty() {
+                draft.drop_voice();
+            }
+        }
+    }
+}
+
 pub fn keep_all(s: &mut AppState, tx: &mut Tx) {
-    let drafts = s.panel.drafts.values_mut();
-    drafts
-        .filter_map(|draft| draft.voice.as_mut())
-        .for_each(Recording::stop);
+    stop_all(s);
     keep(s, tx);
 }
 

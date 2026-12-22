@@ -46,13 +46,17 @@ pub fn agents(lang: Lang, n: usize) -> String {
     count(lang, n, ["agent", "agents"], ["agente", "agentes"])
 }
 
-pub fn toggle_subagents(lang: Lang, open: bool, n: usize, agent: &str) -> String {
-    let subagents = count(
+fn subagents(lang: Lang, n: usize) -> String {
+    count(
         lang,
         n,
         ["subagent", "subagents"],
         ["subagente", "subagentes"],
-    );
+    )
+}
+
+pub fn toggle_subagents(lang: Lang, open: bool, n: usize, agent: &str) -> String {
+    let subagents = subagents(lang, n);
     match (lang, open) {
         (En, true) => format!("Hide {agent}'s {subagents}"),
         (En, false) => format!("Show {agent}'s {subagents}"),
@@ -176,6 +180,49 @@ pub fn pr_not_opened(lang: Lang, number: u32, reason: &str) -> String {
     match lang {
         En => format!("PR #{number} could not be opened: {reason}"),
         Es => format!("No se pudo abrir el PR #{number}: {reason}"),
+    }
+}
+
+pub fn options_of(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Options for {agent}"),
+        Es => format!("Opciones de {agent}"),
+    }
+}
+
+pub const STOP: Text = Text::new("Stop", "Detener");
+pub const REMOVE: Text = Text::new("Remove", "Quitar");
+pub const REMOVE_ABOUT: Text = Text::new(
+    "Its worktree is deleted. Its branch stays, and so does a worktree with uncommitted changes.",
+    "Se borra su worktree. Su rama se conserva, y también un worktree con cambios sin commit.",
+);
+
+pub fn also_removes(lang: Lang, n: usize) -> String {
+    let subagents = subagents(lang, n);
+    match lang {
+        En => format!("This also removes {subagents}."),
+        Es => format!("Esto también quita {subagents}."),
+    }
+}
+
+pub fn removes(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Remove {agent}?"),
+        Es => format!("¿Quitar a {agent}?"),
+    }
+}
+
+pub fn removing(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Removing {agent}. Its branch stays."),
+        Es => format!("Quitando a {agent}. Su rama se conserva."),
+    }
+}
+
+pub fn enlarge(lang: Lang, image: &str) -> String {
+    match lang {
+        En => format!("Enlarge {image}"),
+        Es => format!("Ampliar {image}"),
     }
 }
 
