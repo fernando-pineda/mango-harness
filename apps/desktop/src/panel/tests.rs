@@ -494,22 +494,6 @@ fn the_browser_covers_the_whole_window() {
 }
 
 #[test]
-fn no_screen_names_the_protocol_behind_the_providers() {
-    for scene in [
-        scenes::filter_open,
-        scenes::filtered_active,
-        scenes::agent_pr_drawer,
-        scenes::agent_visual_drawer,
-        scenes::agent_gate_drawer,
-        scenes::agent_request_changes,
-        scenes::browser_fullscreen,
-    ] {
-        let labels = Harness::new(scene).labels().to_lowercase();
-        assert!(!labels.contains("acp"));
-    }
-}
-
-#[test]
 fn a_new_language_applies_at_once() {
     let mut ui = Harness::new(scenes::filter_open);
     assert!(ui.labels().contains("Clear filters"));

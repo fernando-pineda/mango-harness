@@ -1142,6 +1142,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mh-checks"
+version = "0.1.0"
+dependencies = [
+ "mh-connectors",
+ "mh-fixtures",
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "mh-cli"
 version = "0.1.0"
 dependencies = [

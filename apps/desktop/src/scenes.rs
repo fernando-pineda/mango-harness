@@ -56,16 +56,44 @@ pub const SCENES: &[Scene] = scenes! {
 #[cfg(test)]
 mod tests {
     use mh_i18n::Lang;
+    use rune::{Env, Runtime};
 
     use super::*;
+    use crate::app;
+
+    fn shown_in(lang: Lang, apply: fn(&mut AppState)) -> AppState {
+        let mut state = AppState::demo();
+        state.edit_offline(|state| state.settings.general.language = lang.code().into());
+        apply(&mut state);
+        state
+    }
 
     #[test]
     fn every_scene_keeps_the_language() {
         for (name, apply) in SCENES {
-            let mut state = AppState::demo();
-            state.edit_offline(|state| state.settings.general.language = "es".into());
-            apply(&mut state);
-            assert_eq!(state.lang(), Lang::Es, "{name}");
+            assert_eq!(shown_in(Lang::Es, *apply).lang(), Lang::Es, "{name}");
+        }
+    }
+
+    #[test]
+    fn no_screen_names_the_protocol_behind_the_providers() {
+        let dark = SCENES.iter().filter(|(name, _)| !name.ends_with("-light"));
+        for (scene, apply) in dark {
+            for lang in Lang::ALL {
+                let state = shown_in(lang, *apply);
+                let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+                rt.frame(0.0);
+                let read_aloud = rt.accessibility_json().to_string().to_lowercase();
+                assert!(!read_aloud.contains("acp"), "{scene}");
+                for element in rt.elements() {
+                    for shown in [element.text, element.label, element.help]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert!(!shown.to_lowercase().contains("acp"), "{scene}: {shown}");
+                    }
+                }
+            }
         }
     }
 
