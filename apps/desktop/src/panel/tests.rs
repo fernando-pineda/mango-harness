@@ -616,6 +616,16 @@ fn only_the_owner_in_control_navigates() {
 }
 
 #[test]
+fn only_a_secure_page_shows_the_padlock() {
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    assert!(ui.shows("browser-secure"));
+    let mut session = ui.state().client.state().browser.sessions[0].clone();
+    session.url = "http://127.0.0.1:5173/".into();
+    ui.receive(&Event::Browser(BrowserEvent::SessionUpserted(session)));
+    assert!(!ui.shows("browser-secure"));
+}
+
+#[test]
 fn a_closed_session_cannot_be_controlled() {
     let mut ui = Harness::new(scenes::browser_fullscreen);
     ui.receive(&Event::Browser(BrowserEvent::SessionClosed {
