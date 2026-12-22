@@ -9,7 +9,7 @@ use super::{actions, browser, drawer, time, tree};
 use crate::app::AppState;
 use crate::avatar;
 use crate::theme::{ROW_H, Tokens};
-use crate::ui::{self, icons, mono, sans};
+use crate::ui::{self, ButtonSize, LinkButton, LinkKind, icons, mono, sans};
 
 pub const FILTER_KEY: &str = "agents-filter";
 const PANEL_SHARE: f32 = 0.36;
@@ -126,7 +126,7 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
                 .a11y_hidden(),
         )
         .child(
-            icon(&icons::CHEVRON_DOWN, 10.0)
+            icon(&icons::CHEVRON_DOWN, 16.0)
                 .color(t.muted)
                 .icon_rotation(if open { std::f32::consts::PI } else { 0.0 })
                 .a11y_hidden(),
@@ -195,15 +195,12 @@ fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
         .justify_between()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
         .border_layout()
-        .child(if filter.is_set() {
-            ui::text_button(t, "filter-clear", "Limpiar filtros", 11.0)
-                .on_press(actions::clear_filters)
-        } else {
-            text("Limpiar filtros")
-                .font(sans(11.0, 400.0, 16.0, 0.0))
-                .color(t.muted)
-                .opacity(0.5)
-        })
+        .child(clear_button(
+            t,
+            "filter-clear",
+            "Limpiar filtros",
+            filter.is_set(),
+        ))
         .child(
             text(format!("{} agentes", tree::roots(agents).count()))
                 .font(mono(10.0, 400.0, 14.5, 0.0))
@@ -275,7 +272,7 @@ fn menu_item(
         )
         .child(spacer());
     if active {
-        item.child(icon(&icons::CHECK, 13.0).color(t.blue).a11y_hidden())
+        item.child(icon(&icons::CHECK, 14.0).color(t.blue).a11y_hidden())
     } else {
         item
     }
@@ -457,7 +454,7 @@ fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
         .focus_ring(2.0, 2.0, t.blue)
         .on_press(move |s: &mut AppState| actions::toggle_subagents(s, &id))
         .child(
-            icon(&icons::CHEVRON_RIGHT, 8.0)
+            icon(&icons::CHEVRON_RIGHT, 14.0)
                 .color(ink)
                 .group_color(t.text)
                 .icon_rotation(if open {
@@ -575,12 +572,17 @@ fn foot(t: &Tokens, s: &AppState) -> Option<El> {
                 .font(sans(11.0, 400.0, 16.0, 0.0))
                 .color(t.muted),
             )
-            .child(clear_button(t, "Limpiar filtro")),
+            .child(clear_button(t, "agents-clear", "Limpiar filtro", true)),
     )
 }
 
-fn clear_button(t: &Tokens, label: &str) -> El {
-    ui::text_button(t, "agents-clear", label, 11.0).on_press(actions::clear_filters)
+fn clear_button(t: &Tokens, key: &str, label: &str, enabled: bool) -> El {
+    LinkButton::new(key, label)
+        .kind(LinkKind::Secondary)
+        .size(ButtonSize::Xs)
+        .disabled(!enabled)
+        .build(t)
+        .on_press(actions::clear_filters)
 }
 
 fn no_matches(t: &Tokens) -> El {
@@ -599,7 +601,7 @@ fn no_matches(t: &Tokens) -> El {
                 .font(sans(12.0, 400.0, 18.6, 0.0))
                 .color(t.muted),
         )
-        .child(clear_button(t, "Limpiar filtros"))
+        .child(clear_button(t, "agents-clear", "Limpiar filtros", true))
 }
 
 static EMPTY_EDGE: Icon = Icon::svg(

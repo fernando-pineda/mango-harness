@@ -138,7 +138,7 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(
-                    ui::icon_button(t, "request-mic", "Enviar audio", &icons::MIC, 15.0, 28.0)
+                    ui::icon_button(t, "request-mic", "Enviar audio", &icons::MIC, 16.0, 28.0)
                         .radius(14.0)
                         .disabled(true),
                 )
@@ -160,7 +160,7 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
                         .opacity(if stale { 0.5 } else { 1.0 })
                         .disabled(stale)
                         .child(
-                            icon(&icons::SEND, 15.0)
+                            icon(&icons::SEND, 16.0)
                                 .color(t.blue_btn_text)
                                 .a11y_hidden(),
                         )

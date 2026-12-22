@@ -8,7 +8,7 @@ use super::{actions, count, diff, images, list, request, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::{TOPBAR_H, Tokens};
-use crate::ui::{self, Button, ButtonKind, icons, mono, sans};
+use crate::ui::{self, Button, ButtonKind, ButtonSize, icons, mono, sans};
 
 pub const CLOSE_KEY: &str = "drawer-close";
 pub const REQUEST_KEY: &str = "drawer-request-changes";
@@ -116,7 +116,7 @@ fn head(t: &Tokens, agent: &Agent) -> El {
                 .child(list::folder(t, &agent.folder, 10.0)),
         )
         .child(
-            ui::icon_button(t, CLOSE_KEY, "Cerrar inspector", &icons::CLOSE, 15.0, 30.0)
+            ui::icon_button(t, CLOSE_KEY, "Cerrar inspector", &icons::CLOSE, 18.0, 30.0)
                 .on_press(actions::close_drawer),
         )
 }
@@ -140,33 +140,30 @@ fn foot(t: &Tokens, note: String, actions: impl IntoIterator<Item = El>) -> El {
         .child(row().gap(8.0).children(actions))
 }
 
-fn button(t: &Tokens, key: &str, label: &str, kind: ButtonKind) -> El {
-    foot_button(key, label, kind).build(t).h(34.0)
-}
-
 fn foot_button(key: &str, label: &str, kind: ButtonKind) -> Button {
-    Button::new(key, label).kind(kind).padding(14.0)
+    Button::new(key, label).kind(kind).size(ButtonSize::Small)
 }
 
 fn close_button(t: &Tokens) -> El {
-    button(t, "drawer-dismiss", "Cerrar", ButtonKind::Outline).on_press(actions::close_drawer)
+    foot_button("drawer-dismiss", "Cerrar", ButtonKind::Secondary)
+        .build(t)
+        .on_press(actions::close_drawer)
 }
 
 fn request_button(t: &Tokens, agent: &Agent, label: &str) -> El {
     let (id, gate) = (agent.id.clone(), agent.gate_id());
-    button(t, REQUEST_KEY, label, ButtonKind::Outline).on_press(
-        move |s: &mut AppState, tx: &mut Tx| {
+    foot_button(REQUEST_KEY, label, ButtonKind::Secondary)
+        .build(t)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
             actions::request_changes(s, id.clone(), gate.clone(), tx);
-        },
-    )
+        })
 }
 
 fn approve_button(t: &Tokens, agent: &Agent, label: &str, done: String) -> El {
     let (id, gate) = (agent.id.clone(), agent.gate_id());
-    foot_button("drawer-approve", label, ButtonKind::Success)
-        .icon(&icons::CHECK_SMALL, 12.0)
+    foot_button("drawer-approve", label, ButtonKind::Primary)
+        .leading_icon(&icons::CHECK)
         .build(t)
-        .h(34.0)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             actions::approve(s, id.clone(), gate.clone(), done.clone(), tx);
         })
@@ -221,7 +218,7 @@ fn checks(t: &Tokens, tone: Color, label: String, detail: String, top: f32, heig
             row()
                 .gap(7.0)
                 .center_y()
-                .child(icon(&icons::CHECK_CIRCLE, 15.0).color(tone).a11y_hidden())
+                .child(icon(&icons::CHECK_CIRCLE, 16.0).color(tone).a11y_hidden())
                 .child(
                     text(label)
                         .font(sans(12.0, 600.0, 17.4, -0.005))
@@ -281,7 +278,7 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
                 .gap(5.0)
                 .center_y()
                 .shrink()
-                .child(icon(&icons::BRANCH, 13.0).color(t.muted).a11y_hidden())
+                .child(icon(&icons::BRANCH, 14.0).color(t.muted).a11y_hidden())
                 .child(
                     text(pr.branch.clone())
                         .font(mono(10.5, 400.0, 18.0, -0.025))
@@ -326,13 +323,8 @@ fn pr_inspector(t: &Tokens, s: &AppState, pr: &PullRequest, now: i64) -> (El, El
         ));
     let (url, number) = (pr.url.clone(), pr.number);
     let open = foot_button("drawer-open-pr", "Open PR", ButtonKind::Primary)
+        .trailing_icon(&icons::EXTERNAL)
         .build(t)
-        .h(34.0)
-        .child(
-            icon(&icons::EXTERNAL, 13.0)
-                .color(t.blue_btn_text)
-                .a11y_hidden(),
-        )
         .on_press(move |s: &mut AppState, tx: &mut Tx| actions::open_pr(s, &url, number, tx));
     let updated = time::ago(pr.updated_at, now, time::SHORT);
     (
@@ -545,7 +537,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
             row()
                 .gap(5.0)
                 .center_y()
-                .child(icon(&icons::CLOCK, 12.0).color(t.muted).a11y_hidden())
+                .child(icon(&icons::CLOCK, 14.0).color(t.muted).a11y_hidden())
                 .child(label("elapsed".into()))
                 .child(
                     text(time::elapsed(agent, now))
@@ -574,7 +566,7 @@ fn gate_inspector(t: &Tokens, s: &AppState, agent: &Agent, gate: &Gate, now: i64
             .child(if fact.warn {
                 ui::dot(t.amber, 5.0)
             } else {
-                icon(&icons::CHECK_SMALL, 12.0).color(t.muted).a11y_hidden()
+                icon(&icons::CHECK, 14.0).color(t.muted).a11y_hidden()
             })
             .child(
                 text(fact.text.clone())
