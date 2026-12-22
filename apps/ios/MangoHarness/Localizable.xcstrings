@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@" : {
+      "shouldTranslate" : false
+    },
     "%@ (%lld)" : {
       "shouldTranslate" : false
     },
@@ -750,6 +753,16 @@
         }
       }
     },
+    "+ Add credential" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ Agregar credencial"
+          }
+        }
+      }
+    },
     "+ Add server" : {
       "localizations" : {
         "es" : {
@@ -1198,6 +1211,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Limpiar filtro"
+          }
+        }
+      }
+    },
+    "Client ID" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ID de cliente"
+          }
+        }
+      }
+    },
+    "Client ID and secret" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ID y secreto de cliente"
+          }
+        }
+      }
+    },
+    "Client secret" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Secreto de cliente"
           }
         }
       }
@@ -1782,6 +1825,16 @@
         }
       }
     },
+    "Environment variable" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Variable de entorno"
+          }
+        }
+      }
+    },
     "Escape" : {
       "localizations" : {
         "es" : {
@@ -1932,6 +1985,16 @@
         }
       }
     },
+    "Header" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Encabezado"
+          }
+        }
+      }
+    },
     "Hide the subagents of %@" : {
       "localizations" : {
         "es" : {
@@ -2058,6 +2121,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Leave it empty if there is none." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déjalo vacío si no hay."
           }
         }
       }
@@ -2258,6 +2331,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nombre"
+          }
+        }
+      }
+    },
+    "Needs details to connect" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita datos para conectar"
           }
         }
       }
@@ -2802,6 +2885,16 @@
         }
       }
     },
+    "Refused the saved details" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechazó los datos guardados"
+          }
+        }
+      }
+    },
     "Regenerate" : {
       "localizations" : {
         "es" : {
@@ -3002,6 +3095,16 @@
         }
       }
     },
+    "Scopes" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scopes"
+          }
+        }
+      }
+    },
     "Screens" : {
       "localizations" : {
         "es" : {
@@ -3138,6 +3241,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Separada"
+          }
+        }
+      }
+    },
+    "Separated by spaces." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separados por espacios."
           }
         }
       }
@@ -3472,12 +3585,32 @@
         }
       }
     },
+    "The server refused the saved value. Enter it again, or leave it empty to remove it." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El servidor rechazó el valor guardado. Escríbelo otra vez o déjalo vacío para borrarlo."
+          }
+        }
+      }
+    },
     "Theme" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tema"
+          }
+        }
+      }
+    },
+    "They go to your daemon and are not kept on this phone." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Van a tu daemon y no se guardan en este teléfono."
           }
         }
       }
@@ -3572,6 +3705,16 @@
         }
       }
     },
+    "Token" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token"
+          }
+        }
+      }
+    },
     "Tools" : {
       "localizations" : {
         "es" : {
@@ -3628,6 +3771,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Consumo por proveedor en la ventana actual."
+          }
+        }
+      }
+    },
+    "Use a client ID" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar un ID de cliente"
+          }
+        }
+      }
+    },
+    "Use a token instead" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar un token"
           }
         }
       }

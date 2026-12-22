@@ -8,7 +8,19 @@ struct ConnectorsPage: View {
     @Environment(SyncClient.self) private var client
     @State private var query = ""
     @State private var onlyActive = false
-    @State private var isAdding = false
+    @State private var form: Form?
+
+    private enum Form: Identifiable {
+        case add
+        case credentials(String)
+
+        var id: String {
+            switch self {
+            case .add: ""
+            case .credentials(let server): server
+            }
+        }
+    }
 
     var body: some View {
         let connectors = client.workspace.connectors
@@ -24,7 +36,7 @@ struct ConnectorsPage: View {
                     Tab(title: "Active servers", isOn: onlyActive) { onlyActive = true }
                     Tab(title: "All servers", isOn: !onlyActive) { onlyActive = false }
                     Spacer(minLength: 0)
-                    Button("+ Add server") { isAdding = true }
+                    Button("+ Add server") { form = .add }
                         .buttonStyle(OutlineButtonStyle())
                 }
                 .padding(.leading, -9)
@@ -32,11 +44,22 @@ struct ConnectorsPage: View {
                 .padding(.top, 4)
                 .padding(.bottom, 2)
                 ForEach(shown(connectors.servers)) { server in
-                    ServerRow(server: server) { isAdding = true }
+                    ServerRow(server: server) {
+                        if form == nil { form = server.isCustom ? .add : .credentials(server.id) }
+                    }
                 }
             }
         }
-        .sheet(isPresented: $isAdding) { AddServerSheet() }
+        .sheet(item: $form) { form in
+            switch form {
+            case .add: AddServerSheet { ask(for: $0) }
+            case .credentials(let id): CredentialsSheet(id: id)
+            }
+        }
+    }
+
+    private func ask(for server: Connectors.Server?) {
+        form = server.flatMap { $0.needsCredentials ? .credentials($0.id) : nil }
     }
 
     private func shown(_ servers: [Connectors.Server]) -> [Connectors.Server] {
@@ -107,8 +130,10 @@ extension Connectors.Server {
 
 private struct ServerRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     let server: Connectors.Server
-    let onAdd: () -> Void
+    let onAsk: () -> Void
+    @State private var isConnecting = false
 
     var body: some View {
         HStack(spacing: 13) {
@@ -119,6 +144,13 @@ private struct ServerRow: View {
                     HStack(spacing: 6) {
                         Dot(color: Theme.green)
                         server.policy.type(13)
+                    }
+                } else if server.needsCredentials {
+                    HStack(spacing: 6) {
+                        Dot(color: Theme.amber)
+                        (server.refused.isEmpty
+                            ? Text("Needs details to connect") : Text("Refused the saved details"))
+                            .type(13)
                     }
                 } else {
                     (server.isCustom ? Text("Remote URL or stdio") : Text(server.endpoint)).mono(
@@ -146,60 +178,26 @@ private struct ServerRow: View {
             } else if let link = URL.web(server.authorizationUrl) {
                 AuthorizeButton(server: server, page: link)
             } else {
-                Button("Connect") {
-                    if server.isCustom {
-                        onAdd()
-                    } else {
-                        app.perform(.connectors(.connect(server: server.id)))
-                    }
+                Button(action: connect) {
+                    if isConnecting { ProgressView() } else { Text("Connect") }
                 }
                 .buttonStyle(OutlineButtonStyle(height: 36, ink: Theme.text))
+                .disabled(isConnecting)
                 .accessibilityLabel("Connect \(server.name)")
             }
         }
         .frame(minHeight: 64)
     }
-}
 
-private struct AddServerSheet: View {
-    @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var target = ""
-    @State private var isSending = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Add server").type(20, .bold).foregroundStyle(Theme.text)
-                .accessibilityAddTraits(.isHeader)
-            LineField(label: "Name", text: $name)
-            VStack(alignment: .leading, spacing: 7) {
-                LineField(label: "URL or command", text: $target, isCode: true)
-                Help(text: "A command runs on the computer where the daemon lives.")
-            }
-            Button {
-                isSending = true
-                Task {
-                    let name = name.isEmpty ? nil : name
-                    let command = Command.connectors(.addServer(name: name, target: target))
-                    if await app.attempt(command, done: "Server added") { dismiss() }
-                    isSending = false
-                }
-            } label: {
-                if isSending { ProgressView().tint(.white) } else { Text("Add") }
-            }
-            .buttonStyle(ActionButtonStyle(kind: .go))
-            .disabled(isSending || target.trimmingCharacters(in: .whitespaces).isEmpty)
-            .accessibilityLabel("Add")
+    private func connect() {
+        guard !server.isCustom, !server.needsCredentials else { return onAsk() }
+        isConnecting = true
+        Task {
+            _ = await app.attempt(.connectors(.connect(server: server.id)))
+            isConnecting = false
+            let now = client.workspace.connectors.servers.first { $0.id == server.id }
+            if now?.needsCredentials == true { onAsk() }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 28)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .toast()
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(22)
-        .presentationBackground(Theme.canvas)
     }
 }
 
