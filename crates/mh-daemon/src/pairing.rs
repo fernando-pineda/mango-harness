@@ -10,12 +10,13 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, post};
 use mh_core::{Hub, now_ms};
+use mh_i18n::Text;
 use mh_protocol::{Event, UnixMs, settings};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
-use crate::{App, auth};
+use crate::{App, auth, texts};
 
 const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const MISS_WINDOW: Duration = Duration::from_secs(60);
@@ -107,19 +108,11 @@ impl Codes {
     }
 }
 
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
+impl Refusal {
+    fn answer(self) -> (StatusCode, Text) {
         match self {
-            Self::UnknownCode => (
-                StatusCode::FORBIDDEN,
-                "El código venció o ya se usó. Genera otro en la computadora.",
-            )
-                .into_response(),
-            Self::TooManyMisses => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "Demasiados códigos equivocados. Espera un minuto.",
-            )
-                .into_response(),
+            Self::UnknownCode => (StatusCode::FORBIDDEN, texts::CODE_EXPIRED),
+            Self::TooManyMisses => (StatusCode::TOO_MANY_REQUESTS, texts::TOO_MANY_CODES),
         }
     }
 }
@@ -132,19 +125,19 @@ async fn pair(
     State(app): State<Arc<App>>,
     request: Result<Json<PairRequest>, JsonRejection>,
 ) -> Response {
+    let refuse =
+        |status: StatusCode, reason: Text| (status, reason.get(app.hub.lang())).into_response();
     let request = match request {
         Ok(Json(request)) => request,
-        Err(rejection) => {
-            let status = rejection.status();
-            return (status, "La solicitud para vincular no es válida.").into_response();
-        }
+        Err(rejection) => return refuse(rejection.status(), texts::INVALID_PAIRING),
     };
     let name: String = request.name.trim().chars().take(MAX_NAME).collect();
     if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, "Falta el nombre del teléfono.").into_response();
+        return refuse(StatusCode::BAD_REQUEST, texts::NO_PHONE_NAME);
     }
     if let Err(refusal) = app.codes.redeem(&request.code) {
-        return refusal.into_response();
+        let (status, reason) = refusal.answer();
+        return refuse(status, reason);
     }
     match admit(&app, name) {
         Ok(paired) => ([(header::CACHE_CONTROL, "no-store")], Json(paired)).into_response(),

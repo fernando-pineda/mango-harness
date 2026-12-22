@@ -97,7 +97,7 @@ impl CuttableStream {
 }
 
 impl Connection {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
             number: NEXT.fetch_add(1, Ordering::Relaxed),

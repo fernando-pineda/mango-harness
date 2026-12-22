@@ -1,6 +1,8 @@
 use mh_core::{BoxFuture, Ctx, Domain, DomainError};
-use mh_i18n::Lang;
+use mh_i18n::{Lang, Text};
 use mh_protocol::{Event, settings};
+
+use crate::texts;
 
 const COMPACT_THRESHOLD: std::ops::RangeInclusive<u8> = 70..=90;
 
@@ -15,70 +17,63 @@ impl Service {
 
     fn check(&self, command: &settings::Command) -> Result<(), DomainError> {
         use settings::Command;
+        let lang = self.ctx.hub.lang();
+        let ensure = |valid: bool, problem: Text| {
+            valid
+                .then_some(())
+                .ok_or_else(|| DomainError::Invalid(problem.get(lang).into()))
+        };
+        let required = |value: &str, missing| ensure(!value.trim().is_empty(), missing);
         match command {
             Command::SetGeneral(general) => {
-                ensure(
-                    Lang::ALL.iter().any(|x| x.code() == general.language),
-                    "el idioma debe ser en o es",
-                )?;
-                ensure(
-                    general.auto_update,
-                    "las actualizaciones automáticas siempre están activas",
-                )?;
-                ensure(
-                    general.unified_sync,
-                    "la sincronización entre dispositivos siempre está activa",
-                )
+                let is_known = Lang::ALL.iter().any(|x| x.code() == general.language);
+                ensure(is_known, texts::LANGUAGE)?;
+                ensure(general.auto_update, texts::AUTO_UPDATE)?;
+                ensure(general.unified_sync, texts::UNIFIED_SYNC)
             }
             Command::SetChief(chief) => {
-                required("el nombre", &chief.name)?;
-                required("el proveedor", &chief.provider)?;
-                required("la expresión del avatar", &chief.avatar.expression)?;
-                required("la forma del avatar", &chief.avatar.shape)?;
-                required("el color del avatar", &chief.avatar.color)?;
+                required(&chief.name, texts::NO_NAME)?;
+                required(&chief.provider, texts::NO_PROVIDER)?;
+                required(&chief.avatar.expression, texts::NO_EXPRESSION)?;
+                required(&chief.avatar.shape, texts::NO_SHAPE)?;
+                required(&chief.avatar.color, texts::NO_COLOR)?;
                 if chief.self_learning.enabled {
-                    required(
-                        "el proveedor del autoaprendizaje",
-                        &chief.self_learning.provider,
-                    )?;
-                    required("el modelo del autoaprendizaje", &chief.self_learning.model)?;
+                    required(&chief.self_learning.provider, texts::NO_LEARNING_PROVIDER)?;
+                    required(&chief.self_learning.model, texts::NO_LEARNING_MODEL)?;
                 }
                 Ok(())
             }
             Command::UpsertProject(project) => {
-                ensure(
-                    is_folder_tag(&project.id),
-                    "la etiqueta del proyecto solo admite letras sin acento, números, guiones y puntos",
-                )?;
-                required("el nombre del proyecto", &project.name)?;
+                ensure(is_folder_tag(&project.id), texts::PROJECT_TAG)?;
+                required(&project.name, texts::NO_PROJECT_NAME)?;
                 ensure(
                     project.path.starts_with('/') || project.path.starts_with("~/"),
-                    "la ruta del proyecto debe ser absoluta o empezar con ~/",
+                    texts::PROJECT_PATH,
                 )
             }
             Command::RemoveProject { id } => {
                 let projects = self.ctx.hub.snapshot().settings.projects;
-                exists(projects.iter().any(|p| &p.id == id), "ese proyecto")
+                ensure(projects.iter().any(|p| &p.id == id), texts::NO_PROJECT)
             }
             Command::RevokeDevice { id } => {
                 let devices = self.ctx.hub.snapshot().settings.devices;
-                exists(devices.iter().any(|d| &d.id == id), "ese dispositivo")
+                ensure(devices.iter().any(|d| &d.id == id), texts::NO_DEVICE)
             }
             Command::SetRules(rules) => {
                 if rules.skill_enabled {
-                    required("la ruta de la skill", &rules.skill_path)?;
+                    required(&rules.skill_path, texts::NO_SKILL_PATH)?;
                 }
                 ensure(
                     COMPACT_THRESHOLD.contains(&rules.compact_threshold_pct),
-                    "el umbral para compactar debe estar entre 70 y 90 %",
+                    texts::COMPACT_THRESHOLD,
                 )
             }
-            Command::SetProvider(provider) => required("el proveedor", &provider.id),
+            Command::SetProvider(provider) => required(&provider.id, texts::NO_PROVIDER),
             Command::SetBrowser(browser) => {
                 let url = &browser.home_url;
                 ensure(
                     url.is_empty() || url.starts_with("https://") || url.starts_with("http://"),
-                    "la página de inicio debe ser una dirección http o https",
+                    texts::HOME_URL,
                 )
             }
         }
@@ -95,26 +90,6 @@ impl Domain for Service {
             Ok(())
         })
     }
-}
-
-fn ensure(valid: bool, message: &str) -> Result<(), DomainError> {
-    if valid {
-        Ok(())
-    } else {
-        Err(DomainError::Invalid(message.into()))
-    }
-}
-
-fn exists(found: bool, what: &str) -> Result<(), DomainError> {
-    if found {
-        Ok(())
-    } else {
-        Err(DomainError::NotFound(what.into()))
-    }
-}
-
-fn required(what: &str, value: &str) -> Result<(), DomainError> {
-    ensure(!value.trim().is_empty(), &format!("falta {what}"))
 }
 
 fn is_folder_tag(id: &str) -> bool {
@@ -174,10 +149,33 @@ mod tests {
         };
         service.handle(remove.clone()).await.unwrap();
         assert!(store.snapshot().settings.projects.is_empty());
-        assert!(matches!(
-            service.handle(remove).await,
-            Err(DomainError::NotFound(_))
-        ));
+        let error = service.handle(remove).await.unwrap_err();
+        assert_eq!(error.to_string(), texts::NO_PROJECT.get(Lang::En));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_speaks_the_language_of_the_settings() {
+        let (_, service) = service();
+        let missing = Command::RemoveProject { id: "ghost".into() };
+        let mut spanish = default_settings().general;
+        spanish.language = "es".into();
+        let mut unknown = spanish.clone();
+        unknown.language = "fr".into();
+        for (not_found, invalid) in [
+            (
+                "that project does not exist",
+                "the language must be en or es",
+            ),
+            ("no existe ese proyecto", "el idioma debe ser en o es"),
+        ] {
+            let error = service.handle(missing.clone()).await.unwrap_err();
+            assert_eq!(error.to_string(), not_found);
+            let set = Command::SetGeneral(unknown.clone());
+            let error = service.handle(set).await.unwrap_err();
+            assert_eq!(error.to_string(), invalid);
+            let set = Command::SetGeneral(spanish.clone());
+            service.handle(set).await.unwrap();
+        }
     }
 
     #[tokio::test]

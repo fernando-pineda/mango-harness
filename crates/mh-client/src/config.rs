@@ -12,21 +12,21 @@ const DEFAULT_URL: &str = "http://127.0.0.1:4870";
 pub enum ConfigError {
     #[error("HOME is not set")]
     NoHome,
-    #[error("no se pudo leer {path}: {source}")]
+    #[error("cannot read {path}: {source}")]
     Read {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{path} no es válido: {source}")]
+    #[error("{path} is not valid: {source}")]
     Parse {
         path: PathBuf,
         source: toml::de::Error,
     },
-    #[error("{0} debe empezar con http://, usa la dirección del propio daemon")]
+    #[error("{0} must start with http://, use the address of the daemon itself")]
     Url(String),
-    #[error("la clave de actualización no es válida: {0}")]
+    #[error("the update key is not valid: {0}")]
     UpdateKey(#[from] mh_update::UpdateError),
-    #[error("no se encontró el archivo de este programa: {0}")]
+    #[error("cannot find the file of this program: {0}")]
     Program(std::io::Error),
 }
 

@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{AgentId, Event, UnixMs, WorkspaceState};
 use tokio::sync::broadcast;
@@ -38,6 +39,10 @@ pub trait Hub: Send + Sync + 'static {
     fn emit(&self, event: Event);
     fn snapshot(&self) -> WorkspaceState;
     fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>>;
+
+    fn lang(&self) -> Lang {
+        Lang::from_code(&self.snapshot().settings.general.language)
+    }
 
     fn presence(&self) -> Vec<Presence> {
         Vec::new()

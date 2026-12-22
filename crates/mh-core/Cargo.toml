@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
+mh-i18n.workspace = true
 mh-protocol.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

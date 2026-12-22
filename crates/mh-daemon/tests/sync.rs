@@ -172,7 +172,7 @@ async fn a_command_sent_again_runs_once() {
             replies.push((id, error));
         }
     }
-    let rejected = Some("no existe ese proyecto".to_string());
+    let rejected = Some("that project does not exist".to_string());
     assert_eq!(replies, [(1, None), (2, rejected.clone()), (3, None)]);
     drop(wire);
     daemon.stop().await.unwrap();
@@ -225,17 +225,26 @@ async fn a_rejected_command_comes_back_to_its_sender() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
     let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    desktop.wait_until("the desktop is online", |c| c.online());
     let command = Command::Settings(settings::Command::RemoveProject { id: "ghost".into() });
-    desktop.client.send(command.clone());
-    let mut failures = Vec::new();
-    while failures.is_empty() {
-        let seen = desktop.client.revision();
-        desktop.wait_until("something changes", |c| c.revision() > seen);
-        failures = desktop.client.take_failures();
+    for (language, reason) in [
+        ("en", "that project does not exist"),
+        ("es", "no existe ese proyecto"),
+    ] {
+        let mut general = desktop.client.state().settings.general.clone();
+        general.language = language.into();
+        desktop.send_and_confirm(settings::Command::SetGeneral(general));
+        desktop.client.send(command.clone());
+        let mut failures = Vec::new();
+        while failures.is_empty() {
+            let seen = desktop.client.revision();
+            desktop.wait_until("something changes", |c| c.revision() > seen);
+            failures = desktop.client.take_failures();
+        }
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].command, command);
+        assert_eq!(failures[0].error, reason);
     }
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].command, command);
-    assert_eq!(failures[0].error, "no existe ese proyecto");
     daemon.stop().await.unwrap();
 }
 

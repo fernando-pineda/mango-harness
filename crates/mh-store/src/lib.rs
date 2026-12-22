@@ -1,6 +1,7 @@
 mod defaults;
 mod service;
 mod store;
+mod texts;
 
 pub use defaults::settings as default_settings;
 pub use service::Service;

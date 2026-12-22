@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mh_core::{Hub, Presence};
+use mh_i18n::Lang;
 use mh_protocol::{AgentId, Event, WorkspaceState};
 use mh_store::Store;
 use subtle::ConstantTimeEq;
@@ -113,6 +114,10 @@ impl Hub for DaemonHub {
 
     fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, Event)>> {
         self.store.subscribe()
+    }
+
+    fn lang(&self) -> Lang {
+        self.store.lang()
     }
 
     fn presence(&self) -> Vec<Presence> {
