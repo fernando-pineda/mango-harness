@@ -355,6 +355,13 @@ impl Fake {
                     self.say(&session, &rest.replace("\\n", "\n"));
                     spoke = true;
                 }
+                "notice" => update(
+                    &session,
+                    json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": format!("\n\n> {rest}\n\n") },
+                    }),
+                ),
                 "usage" => {
                     let numbers: Vec<u64> =
                         rest.split(' ').filter_map(|n| n.parse().ok()).collect();
@@ -532,6 +539,7 @@ impl Fake {
                 }
                 "crash" => std::process::exit(3),
                 "leave" => self.leaving = true,
+                "decline" => return Ok(json!({ "stopReason": "refusal" })),
                 "refuse" => return Err(json!({ "code": -32603, "message": rest })),
                 _ => {}
             }

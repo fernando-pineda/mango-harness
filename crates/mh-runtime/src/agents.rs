@@ -66,7 +66,7 @@ impl Asked {
     fn notice(&self) -> String {
         let title = collapse(&self.title);
         format!(
-            "The gate \"{title}\" was closed before a decision on it reached you. This message does not approve it."
+            "The gate \"{title}\" was closed before you acted on a decision. No earlier message approves it, and this one does not either."
         )
     }
 }
@@ -130,13 +130,17 @@ impl Papers {
     }
 
     fn settle(&mut self, over: impl Fn(&Note) -> bool) {
-        for note in self.pending.extract_if(.., |note| over(note)) {
-            if note.taken && note.gate.is_some() {
-                self.asked
-                    .take_if(|asked| note.gate.as_ref() == Some(&asked.gate));
-            }
-            self.settled.push(note.id);
-        }
+        let over = self.pending.extract_if(.., |note| over(note));
+        self.settled.extend(over.map(|note| note.id));
+    }
+
+    fn forget(&mut self, gate: &str) {
+        self.asked.take_if(|asked| asked.gate == gate);
+    }
+
+    fn decision(&self) -> Option<String> {
+        let taken = self.pending.iter().find(|note| note.taken)?;
+        taken.gate.clone()
     }
 
     fn undecided(&self) -> Option<&Asked> {
@@ -562,8 +566,11 @@ impl Runtime {
         resumed: bool,
     ) -> Handle {
         let id = desk.agent.id.clone();
+        let asked = desk.papers.asked.as_ref().map(|asked| &asked.gate);
         for note in &mut desk.papers.pending {
-            note.taken = conversation.thread.lines.iter().any(|l| l.id == note.id);
+            let unheard = asked.is_some() && note.gate.as_ref() == asked;
+            let known = conversation.thread.lines.iter().any(|l| l.id == note.id);
+            note.taken = known && !unheard;
         }
         desk.papers.settle(|note| note.taken);
         let handle = Handle {
@@ -1055,10 +1062,18 @@ impl Worker {
             .map_or(self.conversation.provider(), |(need, _)| &need.provider);
         let provider = provider.to_owned();
         let stop = self.stop.clone();
-        let undecided = lock(&self.desk).papers.undecided().cloned();
+        let (undecided, decision) = {
+            let papers = &lock(&self.desk).papers;
+            (papers.undecided().cloned(), papers.decision())
+        };
         let undecided = undecided.filter(|_| asked.is_some());
         let notice = undecided.as_ref().map(Asked::notice);
         let mut on = |step: Step<'_>| match step {
+            Step::Acted => {
+                if let Some(gate) = &decision {
+                    runtime.update(&desk, |desk| desk.papers.forget(gate));
+                }
+            }
             _ if stop.has_changed().unwrap_or(true) => {}
             Step::Tool { kind } if starts_work(kind) => {
                 runtime.advance(&desk, Status::Running, None);
@@ -1092,8 +1107,7 @@ impl Worker {
             .turn(asked, notice.as_deref(), &mut stop, &self.wake, &mut on)
             .await?;
         if let Some(told) = undecided.filter(|_| turn.end != End::Cancelled) {
-            let papers = &mut lock(&self.desk).papers;
-            papers.asked.take_if(|asked| asked.gate == told.gate);
+            lock(&self.desk).papers.forget(&told.gate);
         }
         if let Some(model) = self.conversation.model() {
             lock(&self.desk).agent.model = Some(model);

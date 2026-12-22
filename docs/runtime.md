@@ -175,11 +175,15 @@ evidence, or a pull request with another number or other files. A gate does not 
 A note that waits is never given to an agent with an open gate, because its next message would pass for the
 decision. The decision on the gate goes first, then the notes in their order, also after a restart.
 
-A gate can close with no decision for the agent: its turn fails, or the owner stops it, also with a decision that
-was still waiting. The agent still expects one as its next message, so the daemon remembers the gate until its
-decision is delivered. Any other message that comes first, whatever its source, starts with one line that says
-that the gate was closed and that the message does not approve it. The owner's words follow, word for word. Once
-the agent has answered, the gate is forgotten. If that turn fails or is stopped, the next message says it again.
+A gate can close with no decision for the agent: its turn fails, the owner stops it, or the provider refuses the
+decision, for example over a quota. The agent still expects one as its next message, so the daemon remembers the
+gate until its decision counts as heard: the agent used a tool or wrote something in that turn, or the turn ended
+well. The words of a refusal are not a sign of the agent, and neither is work that began before the decision was
+sent. Any other message that comes first, whatever its source, starts with one line that says that the gate was
+closed and that neither that message nor an earlier one approves it, because a refused decision stays in the
+session of the provider. The owner's words follow, word for word. Once the agent has answered, the gate is
+forgotten. If that turn fails or is stopped, the next message says it again. A restart that cuts the turn before any
+sign gives the agent the decision again.
 
 Inside the crate, `Runtime::tell(agent, id, text)` gives an agent the owner's words the same way. While the
 note waits, the same `id` replaces its text. Once the agent has it, or a stop dropped it, the answer is `Settled`
