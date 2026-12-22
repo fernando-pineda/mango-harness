@@ -34,21 +34,21 @@
         }
       }
     },
-    "%@ window · resets in %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ventana %1$@ · reinicia en %2$@"
-          }
-        }
-      }
-    },
     "%@ · %@" : {
       "shouldTranslate" : false
     },
     "%@ · %@ · %@" : {
       "shouldTranslate" : false
+    },
+    "%@ · resets in %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · reinicia en %2$@"
+          }
+        }
+      }
     },
     "%@'s page, %@" : {
       "localizations" : {
@@ -1012,6 +1012,16 @@
         }
       }
     },
+    "Avoided mistake" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error evitado"
+          }
+        }
+      }
+    },
     "Back" : {
       "localizations" : {
         "es" : {
@@ -1652,6 +1662,16 @@
         }
       }
     },
+    "Decision" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Decisión"
+          }
+        }
+      }
+    },
     "Default provider" : {
       "localizations" : {
         "es" : {
@@ -2052,6 +2072,16 @@
         }
       }
     },
+    "Lesson" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lección"
+          }
+        }
+      }
+    },
     "Light" : {
       "localizations" : {
         "es" : {
@@ -2198,6 +2228,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Modelo"
+          }
+        }
+      }
+    },
+    "Monthly window" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventana mensual"
           }
         }
       }

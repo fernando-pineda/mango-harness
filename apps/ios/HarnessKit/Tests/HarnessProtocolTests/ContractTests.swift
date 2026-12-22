@@ -193,6 +193,18 @@ struct LeniencyTests {
         try Wire.decoder().decode(ServerMessage.self, from: Data(json.utf8))
     }
 
+    @Test(arguments: [
+        (#""decision""#, Learning.Category.decision), (#""avoided_mistake""#, .avoidedMistake),
+        (#""lesson""#, .lesson), (#""Gotcha""#, .lesson), ("null", .lesson),
+    ])
+    func anUnknownCategoryIsALesson(category: String, expected: Learning.Category) throws {
+        let json =
+            #"{"id":"e","store":"wiki","folder":"web","category":\#(category),"#
+            + #""text":"t","at":0,"status":"saved"}"#
+        let entry = try Wire.decoder().decode(Learning.Entry.self, from: Data(json.utf8))
+        #expect(entry.category == expected)
+    }
+
     @Test func anUnknownEventIsRecognizedInsteadOfFailing() throws {
         for event in [
             #"{"domain":"chat","event":{"type":"reaction_added","data":{"id":"m1"}}}"#,
