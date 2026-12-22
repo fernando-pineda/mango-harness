@@ -8,6 +8,7 @@ pub mod recording;
 pub mod texts;
 mod time;
 mod topbar;
+mod working;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ pub struct ShellState {
     learning_open: bool,
     learning_tab: Store,
     focus_composer: bool,
+    working: working::Working,
 }
 
 impl Default for ShellState {
@@ -64,6 +66,7 @@ impl Default for ShellState {
             learning_open: false,
             learning_tab: Store::Memorias,
             focus_composer: false,
+            working: working::Working::default(),
         }
     }
 }
@@ -152,7 +155,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     }
     look::keep(s);
     chat::forget_removed_message(s);
-    draft::poll(s, tx) | recording::poll(s, tx)
+    draft::poll(s, tx) | recording::poll(s, tx) | working::poll(s, tx)
 }
 
 pub mod scenes {
@@ -175,6 +178,23 @@ pub mod scenes {
 
     pub fn empty_idle(s: &mut AppState) {
         *s = AppState::with(mh_fixtures::empty());
+    }
+
+    pub fn first_start(s: &mut AppState) {
+        *s = AppState::with(mh_fixtures::first_start());
+    }
+
+    pub fn chief_working(s: &mut AppState) {
+        s.edit_offline(|state| {
+            state.chat.messages.pop();
+            state.chat.chief_busy = true;
+        });
+        s.shell.working.since = Some(f64::NEG_INFINITY);
+    }
+
+    pub fn chief_working_learning(s: &mut AppState) {
+        chief_learning_bg(s);
+        chief_working(s);
     }
 
     pub fn voice_recording(s: &mut AppState) {

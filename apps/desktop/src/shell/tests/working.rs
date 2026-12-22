@@ -1,0 +1,163 @@
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::Duration;
+
+use mh_client::{Client, Config, Endpoint};
+use mh_i18n::Lang;
+use mh_protocol::envelope::{BUILD, ClientKind};
+use mh_protocol::{PROTOCOL_VERSION, ServerMsg};
+use rune::{Env, Runtime};
+use tungstenite::Message;
+
+use super::{FRAME, demo, element, scenes, shown};
+use crate::app::AppState;
+use crate::shell::working::LINE;
+
+const LEARNING: &str = "learning-indicator";
+const OFFLINE: &str = "connection-notice";
+
+fn set_busy(rt: &mut Runtime<AppState>, busy: bool) {
+    rt.update(move |s, _| s.edit_offline(|w| w.chat.chief_busy = busy));
+    rt.frame(0.0);
+}
+
+fn heard(rt: &Runtime<AppState>, label: &str) -> Vec<String> {
+    let tree = rt.accessibility_tree();
+    let nodes = tree.nodes.iter();
+    nodes
+        .filter(|(_, node)| node.label() == Some(label))
+        .map(|(id, _)| format!("{id:?}"))
+        .collect()
+}
+
+fn linked(prepare: impl FnOnce(&mut AppState)) -> (Runtime<AppState>, Sender<()>, Receiver<()>) {
+    let mut wanted = AppState::demo();
+    prepare(&mut wanted);
+    let snapshot = ServerMsg::Snapshot {
+        seq: 1,
+        state: Box::new(wanted.client.state().clone()),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        token: "token".into(),
+    };
+    let (open, hang_up) = channel::<()>();
+    thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        socket.read().unwrap();
+        let welcome = ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            build: BUILD.into(),
+        };
+        for message in [welcome, snapshot] {
+            let text = serde_json::to_string(&message).unwrap();
+            socket.send(Message::text(text)).unwrap();
+        }
+        hang_up.recv().ok();
+    });
+    let (wake, wakes) = channel();
+    let waker = Arc::new(move || {
+        wake.send(()).ok();
+    });
+    let mut state = AppState::demo();
+    state.ready = false;
+    state.client = Client::connect(Config::new(endpoint, ClientKind::Desktop), waker);
+    let rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    (rt, open, wakes)
+}
+
+fn until(rt: &mut Runtime<AppState>, wakes: &Receiver<()>, done: fn(&AppState) -> bool) {
+    rt.frame(0.0);
+    while !done(&rt.state) {
+        wakes.recv_timeout(Duration::from_secs(20)).unwrap();
+        rt.frame(0.0);
+    }
+}
+
+#[test]
+fn the_line_waits_a_second_and_goes_as_soon_as_the_chief_ends() {
+    let mut rt = demo(|s| s.edit_offline(|w| w.settings.chief.name = "Nova".into()));
+    set_busy(&mut rt, true);
+    rt.frame(0.9);
+    assert!(!shown(&rt, LINE));
+    assert!(rt.next_wake().unwrap() < Duration::from_millis(200));
+    rt.frame(0.2);
+    assert!(rt.find_by_role("status", "Nova is working").is_ok());
+    set_busy(&mut rt, false);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some(LINE)));
+}
+
+#[test]
+fn an_answer_that_comes_at_once_shows_no_line() {
+    let mut rt = demo(|_| ());
+    for _ in 0..3 {
+        set_busy(&mut rt, true);
+        rt.frame(0.9);
+        assert!(!shown(&rt, LINE));
+        set_busy(&mut rt, false);
+        rt.frame(0.9);
+        assert!(!shown(&rt, LINE));
+    }
+}
+
+#[test]
+fn the_line_is_in_the_language_of_the_owner() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| w.settings.general.language = Lang::Es.code().into());
+        scenes::chief_working(s);
+    });
+    rt.frame(FRAME);
+    assert!(rt.find_by_role("status", "Chief está trabajando").is_ok());
+}
+
+#[test]
+fn a_screen_reader_hears_the_line_once() {
+    let mut rt = demo(scenes::chief_working);
+    rt.frame(FRAME);
+    let first = heard(&rt, "Chief is working");
+    assert_eq!(first.len(), 1);
+    for _ in 0..120 {
+        rt.frame(FRAME);
+        assert_eq!(heard(&rt, "Chief is working"), first);
+    }
+}
+
+#[test]
+fn the_lines_share_one_row_and_the_composer_stays() {
+    let measure = |prepare: fn(&mut AppState)| {
+        let mut rt = demo(prepare);
+        rt.frame(FRAME);
+        let chat = element(&rt, "chat-scroll").rect[3];
+        (chat, element(&rt, "composer").rect)
+    };
+    let (rest, composer) = measure(|_| ());
+    let (one, still) = measure(scenes::chief_working);
+    assert_eq!((rest - one, still), (32.0, composer));
+    assert_eq!(measure(scenes::chief_learning_bg), (one, composer));
+    assert_eq!(measure(scenes::chief_working_learning), (one, composer));
+}
+
+#[test]
+fn a_lost_link_takes_the_place_of_the_line() {
+    let (mut rt, open, wakes) = linked(scenes::chief_working_learning);
+    until(&mut rt, &wakes, |s| s.ready);
+    rt.frame(1.1);
+    rt.frame(FRAME);
+    assert!(shown(&rt, LINE) && shown(&rt, LEARNING) && !shown(&rt, OFFLINE));
+    let chat = element(&rt, "chat-scroll").rect[3];
+    let learning = element(&rt, LEARNING).rect;
+
+    drop(open);
+    until(&mut rt, &wakes, AppState::disconnected);
+    for _ in 0..4 {
+        assert!(!rt.state.link_lost && !shown(&rt, LINE) && !shown(&rt, OFFLINE));
+        rt.frame(1.0);
+    }
+    rt.frame(2.0);
+    assert!(rt.state.link_lost && !shown(&rt, LINE) && shown(&rt, OFFLINE));
+    assert_eq!(element(&rt, "chat-scroll").rect[3], chat);
+    assert_eq!(element(&rt, LEARNING).rect, learning);
+}

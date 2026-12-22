@@ -2,7 +2,7 @@ use mh_protocol::chat::{Command, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{El, TextEdit, Tx, auto_grow, col, row, text};
 
-use super::{learning, picker, recording, texts};
+use super::{learning, picker, recording, texts, working};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{self, CloseSize, sans};
@@ -81,19 +81,21 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     if let Some(open) = &s.shell.picker {
         composer = composer.portal(ui::POPOVERS, picker::view(s, &t, open));
     }
-    let mut area = col().w_full();
+    let mut status = row().w_full().items_start().gap(12.0);
+    if learning::visible(s) {
+        status = status.child(learning::indicator(s, &t, now));
+    }
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
     if s.link_lost && (s.disconnected() || waits_at_startup) {
         let notice = match s.client.outdated() {
             Some(outdated) => outdated.text(t.lang).replace('\n', " "),
             None => texts::OFFLINE.get(t.lang).into(),
         };
-        area = area.child(connection_notice(&t, notice));
+        status = status.child(connection_notice(&t, notice).shrink().min_w(0.0));
+    } else if s.shell.working.shown {
+        status = status.child(working::line(s, &t));
     }
-    if learning::visible(s) {
-        area = area.child(learning::indicator(s, &t, now));
-    }
-    area.child(composer)
+    col().w_full().child(status).child(composer)
 }
 
 fn connection_notice(t: &Tokens, notice: String) -> El {

@@ -136,7 +136,7 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Text fields, edit box, project search | Input, Textarea, Search Field | `text_field`, `text_area`, `search_field` | ported |
 | `#` project picker | Token Input, its menu | `with_tokens`, `menu`, `menu_item` | ported |
 | Folder and routing chips | Chip | `chip`, `chip_button` | ported |
-| Working and thinking states | Spinner, Agent Thinking | | waits for the owner |
+| The Chief working | | `shell/working.rs` | a line above the composer after 1 s, with no spinner. Nothing waits inside the chat |
 | Usage rings and popover | Progress ring, Agent Limits Card | `usage_ring` | ported |
 | Agents filter menu | Dropdown (compact), rows of Context Menu | `menu`, `MenuItem`, `menu_label`, `menu_divider` | ported |
 | Usage, learning and mobile popovers | Popover | `popover` | ported |
