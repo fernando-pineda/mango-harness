@@ -158,7 +158,6 @@ pub struct Agent {
     pub approved: bool,
     pub parent: Option<AgentId>,
     pub avatar: AgentAvatar,
-    pub browser_active: bool,
     pub inspector: Option<Inspector>,
 }
 
@@ -318,7 +317,6 @@ mod tests {
                 shape: "bean".to_owned(),
                 color: "mint".to_owned(),
             },
-            browser_active: false,
             inspector: None,
         }))
     }
@@ -331,6 +329,16 @@ mod tests {
         let nori = stored["agents"][0].as_object_mut().unwrap();
         assert!(nori.remove("answer").is_some() && nori.remove("approved").is_some());
         assert_eq!(serde_json::from_value::<State>(stored).unwrap(), state);
+    }
+
+    #[test]
+    fn an_agent_saved_with_a_field_that_is_gone_still_loads() {
+        let Event::AgentUpserted(agent) = agent("nori", None) else {
+            unreachable!()
+        };
+        let mut saved = serde_json::to_value(&agent).unwrap();
+        saved["browser_active"] = true.into();
+        assert_eq!(serde_json::from_value::<Agent>(saved).unwrap(), *agent);
     }
 
     #[test]

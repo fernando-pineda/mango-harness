@@ -133,7 +133,6 @@ public enum Agents {
         @Default public var approved: Bool
         public var parent: String?
         @Default public var avatar: Avatar
-        @Default public var browserActive: Bool
         public var inspector: Inspector?
 
         public var gateID: String? {

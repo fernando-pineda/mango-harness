@@ -550,9 +550,7 @@ fn the_thumbnail_opens_the_browser_and_escape_closes_it() {
 
 #[test]
 fn the_thumbnail_follows_the_open_session() {
-    let mut ui = Harness::new(|s| {
-        s.edit_offline(|state| agent(&mut state.agents, "nico").browser_active = false);
-    });
+    let mut ui = Harness::new(|_| ());
     let thumbnail = list::browser_key("nico");
     ui.click(&thumbnail);
     assert_eq!(ui.state().nav.browser.as_deref(), Some("nico"));

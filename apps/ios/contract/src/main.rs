@@ -164,7 +164,6 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
             shape: s("shield"),
             color: s("teal"),
         },
-        browser_active: status == agents::Status::Running,
         inspector,
     })))
 }

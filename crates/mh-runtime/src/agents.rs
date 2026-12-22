@@ -310,10 +310,7 @@ impl Runtime {
         write_atomic(&desk.file, &papers).map_err(failed)
     }
 
-    fn publish(&self, desk: &mut Desk) {
-        if let Some(shown) = self.known_agents().iter().find(|a| a.id == desk.agent.id) {
-            desk.agent.browser_active = shown.browser_active;
-        }
+    fn publish(&self, desk: &Desk) {
         self.emit_agent(Event::AgentUpserted(Box::new(desk.agent.clone())));
     }
 
@@ -521,7 +518,6 @@ impl Runtime {
                 approved: false,
                 parent,
                 avatar,
-                browser_active: false,
                 inspector: None,
             },
         )?;
@@ -543,7 +539,7 @@ impl Runtime {
         let id = desk.agent.id.clone();
         let conversation = Conversation::open(self.host.clone(), &id).map_err(failed)?;
         self.store(&mut desk)?;
-        self.publish(&mut desk);
+        self.publish(&desk);
         drop(naming);
         self.hire(&mut live, desk, conversation, false);
         Ok(id)
@@ -1167,7 +1163,6 @@ impl Runtime {
                 approved: false,
                 parent: Some(desk.agent.id.clone()),
                 avatar,
-                browser_active: false,
                 inspector: None,
                 ..desk.agent.clone()
             };
@@ -1246,7 +1241,6 @@ mod tests {
             approved: false,
             parent: None,
             avatar: names::avatar("Nori", &HashSet::new(), 0),
-            browser_active: false,
             inspector: None,
         }
     }

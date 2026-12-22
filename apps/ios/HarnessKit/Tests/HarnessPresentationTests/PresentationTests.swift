@@ -70,7 +70,6 @@ struct AgentFilterTests {
     @Test func anOpenSessionIsEnoughToWatchTheBrowser() throws {
         let workspace = try workspace()
         let agents = workspace.agents.agents
-        #expect(agents.allSatisfy { !$0.browserActive })
         let live = agents.filter { $0.hasLiveBrowser(in: workspace.browser) }
         #expect(live.map(\.id) == ["milo"])
     }

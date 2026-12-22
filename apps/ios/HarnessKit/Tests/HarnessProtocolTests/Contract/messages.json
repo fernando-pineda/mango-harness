@@ -736,7 +736,6 @@
                 "shape": "shield",
                 "color": "teal"
               },
-              "browser_active": true,
               "inspector": null
             },
             {
@@ -758,7 +757,6 @@
                 "shape": "shield",
                 "color": "teal"
               },
-              "browser_active": false,
               "inspector": {
                 "kind": "pr",
                 "number": 219,
@@ -826,7 +824,6 @@
                 "shape": "shield",
                 "color": "teal"
               },
-              "browser_active": false,
               "inspector": {
                 "kind": "visual",
                 "title": "Checkout móvil",
@@ -918,7 +915,6 @@
                 "shape": "shield",
                 "color": "teal"
               },
-              "browser_active": false,
               "inspector": {
                 "kind": "visual",
                 "title": "Checkout móvil",
