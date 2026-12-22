@@ -108,6 +108,7 @@ pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
 }
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
+    panel::forget_confirmed(s);
     let file = &s.shell.draft;
     if file.path.is_none() {
         return false;

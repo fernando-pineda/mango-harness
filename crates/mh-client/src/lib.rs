@@ -68,7 +68,7 @@ pub struct Client {
     state: WorkspaceState,
     confirmed: Option<Box<WorkspaceState>>,
     pending: Vec<(u64, Event)>,
-    queued: Vec<(u64, Command)>,
+    unanswered: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
     failures: Vec<(Command, Problem)>,
@@ -108,7 +108,7 @@ impl Client {
             state,
             confirmed: None,
             pending: Vec::new(),
-            queued: Vec::new(),
+            unanswered: Vec::new(),
             revision: 0,
             online: false,
             failures: Vec::new(),
@@ -256,8 +256,12 @@ impl Client {
         events
     }
 
+    pub fn unanswered(&self) -> impl Iterator<Item = &Command> {
+        self.unanswered.iter().map(|(_, command)| command)
+    }
+
     pub fn queued(&self) -> impl Iterator<Item = &Command> {
-        self.queued.iter().map(|(_, command)| command)
+        self.unanswered().filter(|command| waits_forever(command))
     }
 
     pub fn take_failures(&mut self) -> Vec<Failure> {
@@ -280,10 +284,7 @@ impl Client {
     }
 
     fn expect(&mut self, id: u64, command: &Command) -> bool {
-        let is_queued = waits_forever(command);
-        if is_queued {
-            self.queued.push((id, command.clone()));
-        }
+        self.unanswered.push((id, command.clone()));
         if let Some(event) = expected_event(command) {
             self.confirmed
                 .get_or_insert_with(|| Box::new(self.state.clone()));
@@ -291,12 +292,12 @@ impl Client {
             self.pending.push((id, event));
             return true;
         }
-        is_queued
+        waits_forever(command)
     }
 
     fn settle(&mut self, id: u64) {
         self.pending.retain(|(pending, _)| *pending != id);
-        self.queued.retain(|(queued, _)| *queued != id);
+        self.unanswered.retain(|(unanswered, _)| *unanswered != id);
     }
 
     fn rebuild(&mut self) {
@@ -343,14 +344,14 @@ fn simulated_event(command: &Command, state: &WorkspaceState) -> Option<Event> {
 
 #[cfg(test)]
 mod tests {
-    use mh_protocol::{connectors, providers, settings};
+    use mh_protocol::{agents, chat, connectors, providers, settings};
+    use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
 
-    #[test]
-    fn a_problem_is_told_in_the_language_of_the_settings() {
+    fn linked() -> (Client, mpsc::Sender<Update>, UnboundedReceiver<ClientMsg>) {
         let (updates, inbox) = mpsc::channel();
-        let (outgoing, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (outgoing, sent) = tokio::sync::mpsc::unbounded_channel();
         let backend = Backend::Online {
             endpoint: Endpoint {
                 url: "http://mango:4870".into(),
@@ -361,7 +362,42 @@ mod tests {
             next_id: 1,
             shelf: Outbox::in_memory().shelf,
         };
-        let mut client = Client::new(WorkspaceState::default(), backend);
+        let client = Client::new(WorkspaceState::default(), backend);
+        (client, updates, sent)
+    }
+
+    #[test]
+    fn a_command_is_unanswered_until_its_answer_and_only_chat_is_queued() {
+        let (mut client, updates, _sent) = linked();
+        let message = Command::Chat(chat::Command::Send {
+            text: "hola".into(),
+            reply_to: None,
+        });
+        let approval = Command::Agents(agents::Command::ApproveGate {
+            agent: "nori".into(),
+            gate: Some("gate-1".into()),
+        });
+        let refresh = Command::Providers(providers::Command::RefreshUsage);
+        for command in [&message, &approval, &refresh] {
+            client.send(command.clone());
+        }
+        let every = [&message, &approval, &refresh];
+        assert!(client.unanswered().eq(every));
+        assert!(client.queued().eq([&message]));
+
+        let refusal = Box::new((approval, Problem::Offline));
+        for (id, failure) in [(2, Some(refusal)), (3, None)] {
+            updates.send(Update::Settled { id, failure }).unwrap();
+        }
+        client.poll();
+        assert!(client.unanswered().eq([&message]));
+        assert!(client.queued().eq([&message]));
+        assert_eq!(client.take_failures().len(), 1);
+    }
+
+    #[test]
+    fn a_problem_is_told_in_the_language_of_the_settings() {
+        let (mut client, updates, _sent) = linked();
         let texts = [
             (
                 Lang::En,

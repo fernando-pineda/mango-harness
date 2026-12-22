@@ -150,7 +150,8 @@ client.poll();      // applies what arrived, returns the daemon's new events
 client.revision();  // grows when state, link or failures changed, snapshots included
 client.send(command);
 client.take_failures(); // commands that were rejected or never delivered, with the reason
-client.queued();    // chat messages the daemon has not answered yet
+client.unanswered(); // commands the daemon has not answered yet
+client.queued();    // the chat messages among them
 client.fetcher("/v1/journeys/a/1.png"); // closure for a loader thread, takes the byte limit
 client.set_active(true); // on focus, false on blur; the client repeats it after a reconnect
 client.endpoint();  // URL and token, `endpoint.ws(path)` for the browser stream

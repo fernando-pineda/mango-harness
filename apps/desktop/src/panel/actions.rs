@@ -77,7 +77,8 @@ pub fn request_changes(s: &mut AppState, agent: AgentId, gate: Option<String>, t
 
 pub fn cancel_request(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
     let gate = drawer::agent(s).and_then(Agent::gate_id);
-    if let Some(draft) = s.panel.drafts.get_mut(&agent) {
+    let draft = s.panel.drafts.get_mut(&agent);
+    if let Some(draft) = draft.filter(|draft| draft.sent.is_none()) {
         draft.gate = gate;
     }
     s.nav.drawer = Some(Drawer::Inspector(agent));
@@ -86,18 +87,15 @@ pub fn cancel_request(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
 
 pub fn send_request(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
     let gate = drawer::agent(s).and_then(Agent::gate_id);
-    let ready = |draft: &&Draft| draft.gate == gate && !draft.is_blank();
-    let Some(draft) = s.panel.drafts.get(&agent).filter(ready) else {
+    let ready =
+        |draft: &&mut Draft| draft.gate == gate && draft.sent.is_none() && !draft.is_blank();
+    let Some(draft) = s.panel.drafts.get_mut(&agent).filter(ready) else {
         tx.focus(request::NOTE_KEY, false);
         return;
     };
-    let note = draft.note.text.trim().to_string();
-    s.panel.drafts.remove(&agent);
-    s.client.send(Command::Agents(AgentCommand::RequestChanges {
-        agent,
-        gate,
-        note,
-    }));
+    let request = draft.request(&agent);
+    draft.sent = Some(request.clone());
+    s.client.send(request);
     close_drawer(s, tx);
     announce(s, texts::changes_sent(s.lang(), name), tx);
 }
