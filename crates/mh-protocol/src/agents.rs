@@ -152,6 +152,10 @@ pub struct Agent {
     pub finished_at: Option<UnixMs>,
     pub progress: Option<u8>,
     pub output: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default)]
+    pub approved: bool,
     pub parent: Option<AgentId>,
     pub avatar: AgentAvatar,
     pub browser_active: bool,
@@ -307,6 +311,8 @@ mod tests {
             finished_at: None,
             progress: None,
             output: String::new(),
+            answer: String::new(),
+            approved: false,
             parent: parent.map(str::to_owned),
             avatar: AgentAvatar {
                 shape: "bean".to_owned(),
@@ -315,6 +321,16 @@ mod tests {
             browser_active: false,
             inspector: None,
         }))
+    }
+
+    #[test]
+    fn an_agent_stored_without_an_answer_still_loads() {
+        let mut state = State::default();
+        state.apply(&agent("nori", None));
+        let mut stored = serde_json::to_value(&state).unwrap();
+        let nori = stored["agents"][0].as_object_mut().unwrap();
+        assert!(nori.remove("answer").is_some() && nori.remove("approved").is_some());
+        assert_eq!(serde_json::from_value::<State>(stored).unwrap(), state);
     }
 
     #[test]
