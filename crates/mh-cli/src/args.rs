@@ -83,6 +83,26 @@ pub enum JourneyVerb {
         /// The journey.json file; its captures are relative to its folder
         file: PathBuf,
     },
+    /// Read the open comments of a journey
+    Comments {
+        id: String,
+        /// Show the resolved ones too
+        #[arg(long)]
+        all: bool,
+    },
+    /// Answer a comment; the owner sees it below the comment
+    Reply {
+        id: String,
+        /// The id of the comment (mh journey comments shows it)
+        comment: String,
+        text: String,
+    },
+    /// Close a comment that needs nothing more
+    Resolve {
+        id: String,
+        /// The id of the comment (mh journey comments shows it)
+        comment: String,
+    },
 }
 
 const JOURNEY_FILE: &str = r#"The file lists the screens in order and the PNG captures of each one:

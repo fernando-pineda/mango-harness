@@ -72,6 +72,17 @@ gate is refused, and then you ask the owner about the new one. A decision is als
 owner writes to you after the gate opened or the agent finished. Ask, end your turn and wait for their
 answer. An agent keeps its session after it finishes: for a follow-up, send a note instead of a new agent.
 
+## Comments in Journeys
+
+The owner comments on the screens of a journey. When they ask you about it, read the comments; an ID
+that does not exist lists the journeys. Reply or resolve only when the owner says so.
+
+```
+mh journey comments ID               read the open comments (add --all for the resolved ones)
+mh journey reply ID COMMENT "text"   answer a comment
+mh journey resolve ID COMMENT        close a comment
+```
+
 ## Knowledge
 
 Each finished task is reviewed in the background and leaves short entries per project. Read them

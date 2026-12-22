@@ -13,6 +13,7 @@ use mh_core::Hub;
 use mh_daemon::{Config, Daemon};
 use mh_protocol::agents::{Agent, Command, Inspector, Status};
 use mh_protocol::envelope::{BUILD, ClientKind};
+use mh_protocol::journeys;
 use mh_protocol::settings::{Event, Project, ProviderConfig};
 use mh_protocol::{Command as AnyCommand, Event as AnyEvent};
 use serde_json::{Value, json};
@@ -225,7 +226,7 @@ async fn the_owner_asks_on_the_desktop_and_approves_on_the_phone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_publishes_a_journey_and_reads_the_daemons_refusals() {
+async fn an_agent_publishes_a_journey_and_answers_its_comments() {
     let office = Office::open().await;
     let folder = office.path("flow");
     std::fs::create_dir_all(folder.join("shots")).unwrap();
@@ -251,6 +252,48 @@ async fn an_agent_publishes_a_journey_and_reads_the_daemons_refusals() {
     );
     let stored = || office.hub().snapshot().journeys.journeys;
     assert_eq!(stored()[0].published_by.as_deref(), Some("tito"));
+
+    let mut desktop = connect(office.owner(), ClientKind::Desktop);
+    desktop
+        .client
+        .send(AnyCommand::Journeys(journeys::Command::AddComment {
+            journey: "sign-in".to_owned(),
+            screen: "form".to_owned(),
+            pin_x: 0.5,
+            pin_y: 0.25,
+            body: "Bigger button".to_owned(),
+        }));
+    let comment = |c: &Client| {
+        let journey = c.state().journeys.journeys.first()?;
+        journey.comments.first().cloned()
+    };
+    desktop.wait_until("the comment is stored", |c| comment(c).is_some());
+    let id = comment(&desktop.client).unwrap().id;
+    let read = office.mh("tito", &["journey", "comments", "sign-in"]);
+    let place = "screen form (Form), 50% from the left, 25% from the top";
+    assert_eq!(
+        said(&read.stdout),
+        format!("\"Sign in\". Open comments: 1.\n\n{id}  {place}\n  owner: Bigger button\n")
+    );
+    let answers = |args: &[&str]| office.mh("chief", &[&["journey"], args].concat());
+    let replied = answers(&["reply", "sign-in", &id, "Done, 48 px now"]);
+    assert_eq!(
+        said(&replied.stdout),
+        "Reply published. The owner sees it below the comment.\n"
+    );
+    let resolved = answers(&["resolve", "sign-in", &id]);
+    assert_eq!(said(&resolved.stdout), "Comment resolved.\n");
+    desktop.wait_until("the owner sees the answer", |c| {
+        comment(c).is_some_and(|c| {
+            c.resolved && c.replies[0].by_agent && c.replies[0].body == "Done, 48 px now"
+        })
+    });
+    let missing = answers(&["resolve", "sign-in", "c-9"]);
+    assert_eq!(
+        said(&missing.stderr),
+        "Error: that comment no longer exists\n"
+    );
+    drop(desktop);
 
     let refusal = |agent: &str| said(&office.mh(agent, &args).stderr);
     assert_eq!(

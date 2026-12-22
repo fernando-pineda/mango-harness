@@ -24,6 +24,17 @@ it, and in English when an agent did.
 
 Every change sends `JourneyUpserted` with the whole journey and sets its `updated_at`.
 
+An agent reads and answers with `mh`, as itself:
+
+```sh
+mh journey comments kinal-onboarding          # the open ones; --all adds the resolved ones
+mh journey reply kinal-onboarding c-1f "text"
+mh journey resolve kinal-onboarding c-1f
+```
+
+`comments` shows the id, the screen, the place on it and the whole conversation of each comment. With an id
+that does not exist, it lists the journeys.
+
 ## Publish
 
 `PUT /v1/journeys/{id}` creates or replaces a journey. It needs `Authorization: Bearer <token>`, like every
