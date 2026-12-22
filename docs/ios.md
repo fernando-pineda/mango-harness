@@ -160,6 +160,24 @@ in-app Safari sheet the app listens on that port, takes the callback and sends
 `complete_authorization`. If the owner leaves the app during the sign-in iOS can stop the listener:
 when they come back the app says so and offers to start again.
 
+## Connector credentials
+
+`Connect` asks for exactly the fields a server lists in `missing`. The daemon never sends a value, only
+names, so the app has no code for any vendor:
+
+- A field in both `credentials` and `missing` is a saved value the server refused. The form says so, and an
+  empty field removes the value.
+- When the client id and its secret are missing, a token can be given instead. The secret may stay empty.
+- The client id and the scopes are readable, everything else is masked.
+- The values live only in the open sheet. They are never saved, logged or queued: offline the command
+  fails at once. The masked fields say they hold a one-time code, or iOS offers to save them as a
+  password.
+- The sheet closes when the server connects, asks for a login or is removed. An empty `missing` alone does
+  not close it: the daemon empties it while it tries a value, and leaves it empty if the server fails.
+- `Add server` takes the same fields, and headers and environment variables by name.
+
+The rules are in `CredentialForm` (`HarnessPresentation`), the sheets in `Settings/CredentialsSheet.swift`.
+
 ## Differences from Journey #7
 
 - No microphone in the journey comment box or in the box to request changes: those commands take only

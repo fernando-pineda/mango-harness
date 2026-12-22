@@ -59,11 +59,22 @@ private func workspace() throws -> WorkspaceState {
             + #""status":"\#(status)","parent":\#(parent)}"#
     }.joined(separator: ",")
     let projects = ["kinal-web", "shield-ui"].map { #"{"id":"\#($0)"}"# }.joined(separator: ",")
-    let json = #"{"agents":{"agents":[\#(agents)]},"settings":{"projects":[\#(projects)]}}"#
+    let browser = #"{"sessions":[{"agent":"milo","controller":"agent"}]}"#
+    let json =
+        #"{"agents":{"agents":[\#(agents)]},"browser":\#(browser),"#
+        + #""settings":{"projects":[\#(projects)]}}"#
     return try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8))
 }
 
 struct AgentFilterTests {
+    @Test func anOpenSessionIsEnoughToWatchTheBrowser() throws {
+        let workspace = try workspace()
+        let agents = workspace.agents.agents
+        #expect(agents.allSatisfy { !$0.browserActive })
+        let live = agents.filter { $0.hasLiveBrowser(in: workspace.browser) }
+        #expect(live.map(\.id) == ["milo"])
+    }
+
     @Test func countsLeaveSubagentsOut() throws {
         let agents = try workspace().agents
         #expect(

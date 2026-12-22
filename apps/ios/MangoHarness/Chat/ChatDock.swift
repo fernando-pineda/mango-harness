@@ -151,8 +151,8 @@ private struct LessonRow: View {
             HStack(spacing: 6) {
                 Text(entry.folder).mono(11.5).foregroundStyle(Theme.text3)
                 Text(verbatim: "·")
-                Text(entry.category).type(12.5, .semibold)
-                    .foregroundStyle(entry.category == "Lección" ? Theme.amber : Theme.green)
+                Text(entry.category.label).type(12.5, .semibold)
+                    .foregroundStyle(entry.category == .lesson ? Theme.amber : Theme.green)
                 Spacer(minLength: 6)
                 Ticking(every: 60) { source(now: $0) }
             }

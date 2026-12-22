@@ -52,6 +52,10 @@ public struct AgentFilter: Equatable, Sendable {
 extension Agents.Agent {
     public var isActive: Bool { status == .running || status == .planning }
 
+    public func hasLiveBrowser(in browser: Browser.State) -> Bool {
+        browser.session(of: id) != nil
+    }
+
     public func elapsed(now: Int) -> String {
         Moment.elapsed(from: startedAt, to: finishedAt ?? now)
     }

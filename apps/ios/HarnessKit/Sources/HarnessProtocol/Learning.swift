@@ -3,6 +3,18 @@ public enum Learning {
         case memorias, wiki
     }
 
+    public enum Category: String, Model, DefaultValue {
+        case decision, lesson
+        case avoidedMistake = "avoided_mistake"
+
+        public static let defaultValue = lesson
+
+        public init(from decoder: any Decoder) throws {
+            let id = try decoder.singleValueContainer().decode(String.self)
+            self = Self(rawValue: id) ?? .defaultValue
+        }
+    }
+
     public enum EntryStatus: String, Model {
         case saved, reviewing
     }
@@ -11,7 +23,7 @@ public enum Learning {
         public var id: String
         public var store: Store
         @Default public var folder: String
-        @Default public var category: String
+        @Default public var category: Category
         @Default public var text: String
         public var agent: String?
         @Default public var at: Int

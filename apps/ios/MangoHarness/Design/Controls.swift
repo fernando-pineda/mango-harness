@@ -44,6 +44,7 @@ struct ActionButtonStyle: ButtonStyle {
 
     var kind = Kind.plain
     var height: CGFloat = 50
+    @Environment(\.isEnabled) private var isEnabled
 
     private var fill: Color {
         switch kind {
@@ -74,7 +75,7 @@ struct ActionButtonStyle: ButtonStyle {
                 }
             }
             .contentShape(.rect)
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .opacity(isEnabled ? configuration.isPressed ? 0.7 : 1 : 0.45)
     }
 }
 

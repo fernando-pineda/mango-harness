@@ -30,13 +30,20 @@ struct LineField: View {
     let label: LocalizedStringKey
     @Binding var text: String
     var isCode = false
+    var isSecret = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             FieldLabel(text: label).accessibilityHidden(true)
             CodeAware(isCode: isCode, size: 14) {
-                TextField(label, text: $text, prompt: Text(verbatim: ""))
+                if isSecret {
+                    SecureField(label, text: $text, prompt: Text(verbatim: ""))
+                        .textContentType(.oneTimeCode)
+                } else {
+                    TextField(label, text: $text, prompt: Text(verbatim: ""))
+                }
             }
+            .accessibilityLabel(label)
             .foregroundStyle(Theme.text)
             .autocorrectionDisabled(isCode)
             .textInputAutocapitalization(isCode ? .never : .sentences)
@@ -58,6 +65,7 @@ struct AreaField: View {
             CodeAware(isCode: isCode, size: 13, proseSize: 15) {
                 TextField(label, text: $text, prompt: Text(verbatim: ""), axis: .vertical)
             }
+            .accessibilityLabel(label)
             .lineSpacing(5)
             .foregroundStyle(Theme.text)
             .autocorrectionDisabled(isCode)

@@ -47,6 +47,16 @@ extension Agents.Status {
     }
 }
 
+extension Learning.Category {
+    var label: LocalizedStringKey {
+        switch self {
+        case .decision: "Decision"
+        case .avoidedMistake: "Avoided mistake"
+        case .lesson: "Lesson"
+        }
+    }
+}
+
 extension AgentFilter.Status {
     var label: LocalizedStringKey {
         switch self {

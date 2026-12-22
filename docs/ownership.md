@@ -13,7 +13,7 @@ file owned by another area, report the exact change to the orchestrator, who rel
 | desktop shell (`feat/desktop-shell`) | `apps/desktop/Cargo.toml`, `apps/desktop/src/{main,app,theme,scenes}.rs`, `apps/desktop/src/theme/`, `apps/desktop/src/shell/`, `apps/desktop/src/ui/` (shared native primitives), `apps/desktop/assets/`, `docs/third-party.md`, `crates/mh-fixtures/src/{lib,chat,providers,learning}.rs`, `crates/mh-fixtures/Cargo.toml`, `docs/desktop.md` |
 | desktop panel (`feat/desktop-panel`) | `apps/desktop/src/panel/`, `apps/desktop/src/journeys/`, `crates/mh-fixtures/src/{agents,browser,journeys}.rs`, `crates/mh-journeys`, `crates/mh-protocol/src/journeys.rs`, `docs/journeys.md` |
 | desktop settings (`feat/desktop-settings`) | `apps/desktop/src/settings/`, `apps/desktop/src/avatar/`, `crates/mh-fixtures/src/{settings,connectors}.rs`, `crates/mh-i18n` |
-| mobile (`feat/ios`) | `apps/ios/`, `crates/mh-push`, `crates/mh-push-relay`, `crates/mh-protocol/src/push.rs`, `docs/ios.md`, `docs/push.md` |
+| mobile (`feat/ios`) | `apps/ios/`, `crates/mh-push`, `crates/mh-push-relay`, `crates/mh-protocol/src/push.rs`, `docs/ios.md`, `docs/push.md`, `docs/testflight.md` |
 | integration (`feat/integration`) | `tests/`, `.github/`, `scripts/check.sh`, `docs/testing.md` |
 
 ## Seams that must stay stable

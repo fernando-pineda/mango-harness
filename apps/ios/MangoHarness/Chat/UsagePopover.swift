@@ -64,7 +64,9 @@ extension Providers.Provider {
         guard let usage else {
             return Text(available ? "No usage data" : "Not available")
         }
-        guard let reset = usage.resetsAt else { return Text("\(usage.window) window") }
-        return Text("\(usage.window) window · resets in \(Moment.left(until: reset, now: now))")
+        let window =
+            usage.window == "month" ? Text("Monthly window") : Text("\(usage.window) window")
+        guard let reset = usage.resetsAt else { return window }
+        return Text("\(window) · resets in \(Moment.left(until: reset, now: now))")
     }
 }

@@ -23,6 +23,7 @@ ios_contract() (
 
 step cargo fmt --all --check
 step cargo test --locked --package mh-checks
+step python3 -m unittest discover -s apps/ios/release -p '*_test.py'
 step cargo clippy --locked --workspace --all-targets -- -D warnings
 step cargo test --locked --workspace --exclude mh-checks
 step ios_contract
