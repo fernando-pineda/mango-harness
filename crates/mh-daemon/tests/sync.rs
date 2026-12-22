@@ -12,8 +12,8 @@ const BURST: u64 = 200;
 async fn every_device_sees_one_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
-    let mut mobile = Device::connect(daemon.addr(), ClientKind::Mobile);
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
+    let mut mobile = Device::connect(daemon.endpoint(), ClientKind::Mobile);
     desktop.wait_until("the desktop has settings", |c| {
         c.online() && c.state().settings == mh_store::default_settings()
     });
@@ -37,9 +37,9 @@ async fn every_device_sees_one_workspace() {
 async fn a_reconnect_replays_only_what_was_missed() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut away = Wire::hello(daemon.addr(), None).await;
+    let mut away = Wire::hello(daemon.endpoint(), None).await;
     let (_, mut state) = away.snapshot().await;
-    let mut other = Wire::hello(daemon.addr(), None).await;
+    let mut other = Wire::hello(daemon.endpoint(), None).await;
     other.snapshot().await;
     other.command(1, add_project("first")).await;
     let Some(ServerMsg::Event { seq: seen, event }) = away.next().await else {
@@ -59,7 +59,7 @@ async fn a_reconnect_replays_only_what_was_missed() {
         }
     }
 
-    let mut back = Wire::hello(daemon.addr(), Some(seen)).await;
+    let mut back = Wire::hello(daemon.endpoint(), Some(seen)).await;
     let mut position = seen;
     for _ in 0..2 {
         let Some(ServerMsg::Event { seq, event }) = back.next().await else {
@@ -80,7 +80,7 @@ async fn a_client_resumes_across_a_daemon_restart() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
     let door = Door::to(daemon.addr()).await;
-    let mut desktop = Device::connect(door.addr, ClientKind::Desktop);
+    let mut desktop = Device::connect(endpoint(door.addr, &daemon.token), ClientKind::Desktop);
     desktop.send_and_confirm(settings::Command::UpsertProject(project("before")));
     daemon.stop().await.unwrap();
     desktop.wait_until("the desktop notices", |c| !c.online());
@@ -103,7 +103,7 @@ async fn a_client_resumes_across_a_daemon_restart() {
 async fn every_reply_arrives_after_its_events() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     let (_, mut state) = wire.snapshot().await;
     for id in 0..BURST {
         wire.command(id, add_project(&format!("p{id}"))).await;
@@ -120,7 +120,7 @@ async fn every_reply_arrives_after_its_events() {
 async fn a_stop_answers_every_command_it_ran() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     let (_, mut state) = wire.snapshot().await;
     for id in 0..BURST {
         wire.command(id, add_project(&format!("p{id}"))).await;
@@ -144,12 +144,12 @@ async fn a_stop_answers_every_command_it_ran() {
 async fn commands_outlive_their_connection() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     for id in 0..BURST {
         wire.command(id, add_project(&format!("p{id}"))).await;
     }
     wire.close().await;
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
     desktop.wait_until("every command ran", |c| {
         project_ids(c.state()).len() as u64 == BURST
     });
@@ -161,7 +161,7 @@ async fn a_command_sent_again_runs_once() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
     let remove = |id: &str| Command::Settings(settings::Command::RemoveProject { id: id.into() });
-    let mut wire = Wire::hello_as("phone", daemon.addr(), None).await;
+    let mut wire = Wire::hello_as("phone", daemon.endpoint(), None).await;
     wire.snapshot().await;
     wire.command(1, add_project("kinal-web")).await;
     wire.command(2, remove("shield")).await;
@@ -178,7 +178,7 @@ async fn a_command_sent_again_runs_once() {
     daemon.stop().await.unwrap();
 
     let daemon = boot(dir.path()).await;
-    let mut again = Wire::hello_as("phone", daemon.addr(), None).await;
+    let mut again = Wire::hello_as("phone", daemon.endpoint(), None).await;
     again.snapshot().await;
     again.command(1, add_project("kinal-web")).await;
     again.command(2, remove("shield")).await;
@@ -197,7 +197,7 @@ async fn a_command_sent_again_runs_once() {
 async fn a_silent_client_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     wire.snapshot().await;
     tokio::time::sleep(Duration::from_secs(60)).await;
     wire.until_dropped().await;
@@ -208,7 +208,7 @@ async fn a_silent_client_is_dropped() {
 async fn a_slow_upload_is_not_silence() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     let (_, mut state) = wire.snapshot().await;
     let mut long = project("kinal-web");
     long.instructions = "x".repeat(500);
@@ -224,7 +224,7 @@ async fn a_slow_upload_is_not_silence() {
 async fn a_rejected_command_comes_back_to_its_sender() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut desktop = Device::connect(daemon.addr(), ClientKind::Desktop);
+    let mut desktop = Device::connect(daemon.endpoint(), ClientKind::Desktop);
     desktop.wait_until("the desktop is online", |c| c.online());
     let command = Command::Settings(settings::Command::RemoveProject { id: "ghost".into() });
     for (language, reason) in [
@@ -260,7 +260,7 @@ async fn only_matching_clients_sync() {
         (ClientKind::Mobile, PROTOCOL_VERSION, "old-build", true),
         (ClientKind::Mobile, next, BUILD, false),
     ] {
-        let mut wire = Wire::open(daemon.addr()).await;
+        let mut wire = Wire::open(daemon.endpoint()).await;
         let label = format!("{client:?} protocol {protocol} build {build}");
         wire.send(&ClientMsg::Hello {
             protocol,
@@ -287,7 +287,7 @@ async fn only_matching_clients_sync() {
 async fn a_newer_phone_is_answered_not_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     wire.snapshot().await;
     for unknown in [
         r#"{"type":"command","id":1,"command":{"domain":"settings","command":{"type":"set_mood","data":7}}}"#,
@@ -322,7 +322,7 @@ async fn a_newer_phone_is_answered_not_dropped() {
 async fn an_older_phone_keeps_the_fields_it_does_not_know() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
-    let mut wire = Wire::hello(daemon.addr(), None).await;
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
     let (_, mut state) = wire.snapshot().await;
     let mut expected = state.settings.clone();
     wire.command(1, add_project("kinal-web")).await;
@@ -359,9 +359,9 @@ async fn only_the_device_token_opens_the_api() {
     assert_eq!(upgrade_status(&socket, None).await, 401);
     assert_eq!(upgrade_status(&socket, Some("wrong")).await, 401);
     assert_eq!(upgrade_status(&format!("{socket}?token="), None).await, 401);
-    assert_eq!(upgrade_status(&socket, Some(TOKEN)).await, 101);
+    assert_eq!(upgrade_status(&socket, Some(&daemon.token)).await, 101);
     assert_eq!(
-        upgrade_status(&endpoint(addr).ws("/v1/ws"), None).await,
+        upgrade_status(&daemon.endpoint().ws("/v1/ws"), None).await,
         101
     );
 

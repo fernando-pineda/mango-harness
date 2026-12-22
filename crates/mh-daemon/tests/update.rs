@@ -33,6 +33,10 @@ impl Bench {
         self.dir.path().join(name)
     }
 
+    fn token(&self) -> String {
+        token(self.dir.path())
+    }
+
     fn publish(&self, build: &str, release: u64, says: &str) {
         self.publish_with(&self.key, build, release, says);
     }
@@ -92,7 +96,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 async fn a_release_waits_for_the_chief_and_then_restarts_the_daemon() {
     let bench = Bench::new();
     let daemon = Daemon::start(bench.config("b1")).await.unwrap();
-    let mut phone = Wire::phone("phone", TOKEN, daemon.addr()).await;
+    let mut phone = Wire::phone("phone", &bench.token(), daemon.addr()).await;
     let (_, mut state) = phone.snapshot().await;
     phone.command(1, say("hola")).await;
     phone.reply(&mut state).await;
@@ -106,7 +110,7 @@ async fn a_release_waits_for_the_chief_and_then_restarts_the_daemon() {
     let current = bench.path("data/current");
     assert!(!current.exists());
 
-    let mut phone = Wire::phone("phone", TOKEN, daemon.addr()).await;
+    let mut phone = Wire::phone("phone", &bench.token(), daemon.addr()).await;
     phone.snapshot().await;
     phone.send(&ClientMsg::SetActive { active: true }).await;
     until("the phone is in use", || {
@@ -229,7 +233,8 @@ async fn only_a_token_opens_the_release() {
     bench.publish("b1", 1, "b1");
     bench.updater("dev").install().await.unwrap();
     let daemon = Daemon::start(bench.config("b1")).await.unwrap();
-    for (token, expected) in [(None, 401), (Some("guess"), 401), (Some(TOKEN), 200)] {
+    let owner = bench.token();
+    for (token, expected) in [(None, 401), (Some("guess"), 401), (Some(&*owner), 200)] {
         let path = "/v1/update/bundle.json";
         let (status, _) = http(daemon.addr(), "GET", path, token, "").await;
         assert_eq!(status, expected, "{token:?}");
@@ -263,7 +268,8 @@ async fn an_old_desktop_replaces_itself_before_it_syncs() {
     let exe = bench.path("app/mango-harness");
     executable(&exe, "desktop b1");
     let desktop = |build: &str| {
-        let mut config = mh_client::Config::new(endpoint(daemon.addr()), ClientKind::Desktop);
+        let mut config =
+            mh_client::Config::new(endpoint(daemon.addr(), &bench.token()), ClientKind::Desktop);
         config.build = build.into();
         config.updater = Some(Updater {
             key: bench.key.public(),

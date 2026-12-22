@@ -48,6 +48,7 @@ pub(crate) struct App {
     domains: Domains,
     token: String,
     build: String,
+    started: CancellationToken,
     stop: CancellationToken,
     tasks: TaskTracker,
     settled: Notify,
@@ -70,6 +71,7 @@ impl App {
             domains: Domains::new(&ctx, config.connectors, config.runtime),
             token: config.token,
             build: config.build,
+            started: CancellationToken::new(),
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
             settled: Notify::new(),
@@ -117,6 +119,7 @@ impl App {
 pub struct Daemon {
     addrs: Vec<SocketAddr>,
     hub: Arc<dyn Hub>,
+    started: CancellationToken,
     stop: CancellationToken,
     done: JoinHandle<anyhow::Result<Exit>>,
 }
@@ -150,12 +153,13 @@ impl Daemon {
         let feed = Releases::new(config.data_dir.clone()).feed_dir(&config.build);
 
         let app = Arc::new(App::new(config, store, addrs.clone()));
-        let (hub, stop) = (app.hub.clone(), app.stop.clone());
+        let (hub, started, stop) = (app.hub.clone(), app.started.clone(), app.stop.clone());
         let router = router(&app, &feed);
         let done = tokio::spawn(async move { run(&app, listeners, router, updater).await });
         Ok(Self {
             addrs,
             hub,
+            started,
             stop,
             done,
         })
@@ -171,6 +175,10 @@ impl Daemon {
 
     pub fn hub(&self) -> Arc<dyn Hub> {
         self.hub.clone()
+    }
+
+    pub async fn started(&self) {
+        self.started.cancelled().await;
     }
 
     pub fn stopper(&self) -> CancellationToken {
@@ -226,7 +234,10 @@ async fn run(
     servers.close();
     let starting = tokio::spawn({
         let app = app.clone();
-        async move { app.domains.start().await }
+        async move {
+            app.domains.start().await;
+            app.started.cancel();
+        }
     });
 
     let mut revocations = JoinSet::new();

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 
-use common::{Device, Door, TOKEN, config, http};
+use common::{Device, Door, config, http, token};
 use mh_client::{Client, Endpoint, Pairing};
 use mh_core::Hub;
 use mh_daemon::{Config, Daemon};
@@ -44,7 +44,7 @@ impl Office {
             ..config(dir.path())
         };
         config.runtime.env = Some(env.clone());
-        config.runtime.daemon = Some(owner(door.addr).url);
+        config.runtime.daemon = Some(format!("http://{}", door.addr));
         config.runtime.usage_every = None;
         let daemon = Daemon::start(config).await.unwrap();
         door.lead_to(daemon.addr());
@@ -65,7 +65,7 @@ impl Office {
         }
         let provider = bin.join("claude-agent-acp");
         symlink(env!("CARGO_BIN_EXE_mh-cli-fake-agent"), &provider).unwrap();
-        std::fs::write(fake.join("forbidden"), TOKEN).unwrap();
+        std::fs::write(fake.join("forbidden"), token(self.dir.path())).unwrap();
         std::fs::write(shop.join("policy.sql"), "using (true);\n").unwrap();
         for args in [
             &["init", "--quiet"][..],
@@ -108,6 +108,10 @@ impl Office {
         self.daemon.hub()
     }
 
+    fn owner(&self) -> Endpoint {
+        common::endpoint(self.addr, &token(self.dir.path()))
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -143,10 +147,6 @@ impl Office {
     }
 }
 
-fn owner(addr: SocketAddr) -> Endpoint {
-    common::endpoint(addr)
-}
-
 fn connect(endpoint: Endpoint, kind: ClientKind) -> Device {
     Device::with_config(mh_client::Config::new(endpoint, kind))
 }
@@ -162,7 +162,7 @@ fn said(output: &[u8]) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owner_asks_on_the_desktop_and_approves_on_the_phone() {
     let office = Office::open().await;
-    let mut desktop = connect(owner(office.addr), ClientKind::Desktop);
+    let mut desktop = connect(office.owner(), ClientKind::Desktop);
     let mut phone = office.pair(&mut desktop).await;
     phone.wait_until("the phone is online", |c| c.online());
 

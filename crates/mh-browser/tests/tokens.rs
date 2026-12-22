@@ -4,7 +4,7 @@ use std::time::Duration;
 use mh_daemon::{Config, Daemon};
 use reqwest::{Client, StatusCode};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const TOKEN: &str = "only-for-the-tokens-test";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_token_opens_its_own_tools_and_no_stream() {
