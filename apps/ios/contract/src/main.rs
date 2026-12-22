@@ -589,6 +589,12 @@ fn commands() -> Vec<Command> {
                 gate: Some(s("g-1")),
                 note: s("Falta DELETE solo para admin"),
             },
+            agents::Command::RequestChangesAudio {
+                agent: agent(),
+                gate: Some(s("g-1")),
+                mime: s("audio/mp4"),
+                data_b64: s("AAECAw=="),
+            },
             agents::Command::Stop { agent: agent() },
             agents::Command::Dismiss { agent: agent() },
             agents::Command::Report {

@@ -141,15 +141,7 @@ struct Bubble: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let audioMs {
-                HStack(spacing: 6) {
-                    Icon("mic", 14)
-                    Text(Moment.stopwatch(audioMs / 1000)).mono(13)
-                }
-                .foregroundStyle(Theme.text3)
-                .accessibilityElement()
-                .accessibilityLabel("Voice message, \(audioMs / 1000) seconds")
-            }
+            if let audioMs { VoiceLength(seconds: audioMs / 1000) }
             if !text.isEmpty {
                 Text(text).type(16).lineSpacing(3).foregroundStyle(Theme.text)
             }
@@ -221,17 +213,13 @@ struct PendingMessage: View {
             if let error = message.error {
                 Failure(text: error)
                 HStack(spacing: 8) {
-                    Button("Discard") { change { try client.discard(message) } }
-                    Button("Try again") { change { try client.retry(message) } }
+                    Button("Discard") { app.save { try client.discard(message) } }
+                    Button("Try again") { app.save { try client.retry(message) } }
                 }
                 .buttonStyle(OutlineButtonStyle(height: 34, size: 13.5))
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-    }
-
-    private func change(_ work: () throws -> Void) {
-        do { try work() } catch { app.notify("Could not save on this phone.") }
     }
 }
 

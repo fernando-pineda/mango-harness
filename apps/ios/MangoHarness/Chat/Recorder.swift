@@ -16,6 +16,7 @@ final class Recorder {
 
     func start() async throws {
         guard await AVAudioApplication.requestRecordPermission() else { throw Denied() }
+        try Task.checkCancellation()
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .spokenAudio)
         try session.setActive(true)

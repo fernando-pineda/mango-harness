@@ -5,13 +5,15 @@ struct MicButton: View {
     @Environment(AppModel.self) private var app
     let recorder: Recorder
     let onStart: () -> Void
+    @State private var starting: Task<Void, Never>?
 
     var body: some View {
         IconButton(icon: "mic", label: "Record audio") {
-            Task {
+            starting = Task {
                 do {
                     try await recorder.start()
                     onStart()
+                } catch is CancellationError {
                 } catch is Recorder.Denied {
                     app.notify("Allow the microphone in Settings to record.")
                 } catch {
@@ -19,6 +21,21 @@ struct MicButton: View {
                 }
             }
         }
+        .onDisappear { starting?.cancel() }
+    }
+}
+
+struct VoiceLength: View {
+    let seconds: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Icon("mic", 14)
+            Text(Moment.stopwatch(seconds)).mono(13)
+        }
+        .foregroundStyle(Theme.text3)
+        .accessibilityElement()
+        .accessibilityLabel("Voice message, \(seconds) seconds")
     }
 }
 

@@ -4,7 +4,6 @@ import HarnessSync
 import SwiftUI
 
 struct AgentDetail: View {
-    @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     let id: String
 
@@ -21,8 +20,8 @@ struct AgentDetail: View {
                 }
                 .scrollIndicators(.hidden)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if app.changeRequest?.agent == agent.id {
-                        ChangeRequestBox(agent: agent)
+                    if let request = client.requests[agent.id], request.isOpen {
+                        ChangeRequestBox(agent: agent, request: request)
                     } else {
                         InspectorFoot(agent: agent)
                     }
@@ -38,7 +37,6 @@ struct AgentDetail: View {
         }
         .background(Theme.drawer)
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .onDisappear { app.changeRequest = nil }
     }
 }
 
@@ -375,6 +373,7 @@ private struct TaskBody: View {
 
 private struct InspectorFoot: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     @Environment(\.openURL) private var openURL
     let agent: Agents.Agent
 
@@ -409,7 +408,7 @@ private struct InspectorFoot: View {
         gate: String?, label: LocalizedStringKey, _ done: LocalizedStringResource
     ) -> some View {
         Button("Request changes") {
-            app.changeRequest = ChangeRequest(agent: agent.id, gate: gate)
+            app.save { try client.requests.open(agent.id, gate: gate) }
         }
         .buttonStyle(ActionButtonStyle())
         ApproveButton(agent: agent.id, gate: gate, label: label, done: done)
