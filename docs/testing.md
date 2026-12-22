@@ -58,9 +58,10 @@ It needs ImageMagick 7 and runs on Linux and macOS.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs `check.sh` on Ubuntu 24.04 when something other than Markdown lands on
-`main`, and by hand from the Actions tab. It does not run on pull requests, because the repository is
-private and its minutes are limited: run `check.sh` before you open one. It uses no secrets.
+`.github/workflows/ci.yml` runs `check.sh` on Ubuntu 24.04 only by hand, from the Actions tab. Nothing
+starts it on its own, because the private repositories of the account share a small number of free
+minutes. Run `check.sh` before you open a pull request; bot 45 runs it locally before each merge. The
+workflow uses no secrets.
 
 ## Times
 
