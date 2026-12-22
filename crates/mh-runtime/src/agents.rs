@@ -276,7 +276,7 @@ impl Runtime {
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
                 self.decide(&handle, &sender, gate.as_deref(), |subject| {
-                    format!("Approved: {subject}. You can continue.")
+                    Ok(format!("Approved: {subject}. You can continue."))
                 })
             }
             Command::RequestChanges { agent, gate, note } => {
@@ -284,7 +284,7 @@ impl Runtime {
                     return Err(Refusal::EmptyNote);
                 }
                 let handle = self.handle(&agent)?;
-                self.decide(&handle, &sender, gate.as_deref(), |_| note)
+                self.decide(&handle, &sender, gate.as_deref(), |_| Ok(note))
             }
             Command::RequestChangesAudio {
                 agent,
@@ -294,18 +294,22 @@ impl Runtime {
             } => {
                 let voice = Voice::new(mime, data_b64)?;
                 let handle = self.handle(&agent)?;
+                let epoch = *handle.stop.borrow();
                 self.reviewed(&lock(&handle.desk), &sender, gate.as_deref())?;
                 let note = self.listen(voice).await?;
-                self.decide(&handle, &sender, gate.as_deref(), |_| note)
+                self.decide(&handle, &sender, gate.as_deref(), |_| {
+                    let stopped = *handle.stop.borrow() != epoch;
+                    (!stopped).then_some(note).ok_or(Refusal::AgentStopped)
+                })
             }
             Command::Stop { agent } => {
                 let handle = self.handle(&agent)?;
                 let mut desk = lock(&handle.desk);
+                handle.stop.send_modify(|epoch| *epoch += 1);
                 if matches!(desk.agent.status, Status::Done | Status::Failed) {
                     return Err(Refusal::Ended);
                 }
                 desk.papers.pending.clear();
-                handle.stop.send_modify(|epoch| *epoch += 1);
                 let note = texts::STOPPED.get(self.host.ctx.hub.lang());
                 self.settle(&mut desk, Status::Failed, note);
                 Ok(())
@@ -543,12 +547,12 @@ impl Runtime {
         handle: &Handle,
         sender: &Sender,
         seen: Option<&str>,
-        note: impl FnOnce(&str) -> String,
+        note: impl FnOnce(&str) -> Result<String, Refusal>,
     ) -> Result<(), Refusal> {
         let mut desk = lock(&handle.desk);
-        let subject = self.reviewed(&desk, sender, seen)?;
+        let note = note(&self.reviewed(&desk, sender, seen)?)?;
         let before = (desk.agent.clone(), desk.papers.clone());
-        desk.papers.pending.push(Note::new(sender, note(&subject)));
+        desk.papers.pending.push(Note::new(sender, note));
         desk.papers.gate = None;
         desk.papers.said.clear();
         desk.agent.status = Status::Running;

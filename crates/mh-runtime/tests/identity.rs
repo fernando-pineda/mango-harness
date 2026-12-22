@@ -1,6 +1,6 @@
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mh_core::Hub;
@@ -235,9 +235,7 @@ async fn the_chief_decides_a_gate_only_after_the_owner_writes() {
     world.agent(&agent.id, Status::Done).await;
 }
 
-#[tokio::test]
-async fn the_chief_approves_a_result_only_after_the_agent_finishes() {
-    let world = World::new("resume").await;
+async fn busy_with_evidence(world: &World) -> (String, PathBuf) {
     let flag = world.dir.path().join("go");
     let shot = world.dir.path().join("after.png");
     std::fs::write(&shot, PNG).unwrap();
@@ -260,6 +258,13 @@ async fn the_chief_approves_a_result_only_after_the_agent_finishes() {
         notes: Vec::new(),
     }));
     world.agents(evidence).await.unwrap();
+    (agent, flag)
+}
+
+#[tokio::test]
+async fn the_chief_approves_a_result_only_after_the_agent_finishes() {
+    let world = World::new("resume").await;
+    let (agent, flag) = busy_with_evidence(&world).await;
     world.ask("¿Cómo va?").await;
     let early = world.agents_as_the_chief(approve(&agent, None)).await;
     assert!(early.is_err());
@@ -368,6 +373,26 @@ async fn a_newer_gate_or_a_stop_wins_over_a_voice_note_still_being_heard() {
     assert_eq!(world.state().agents.agents[0].gate_id(), now.gate_id());
     let listener = world.requests("rules")[2]["pid"].clone();
     world.gone(listener.as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_stopped_agent_stays_stopped_when_its_voice_note_is_understood() {
+    let world = World::new("resume,audio,hold").await;
+    world.open_the_provider();
+    let (agent, _) = busy_with_evidence(&world).await;
+    world.hold_the_provider();
+    let stop = async {
+        let opening = |_: &_| (world.requests("rules").len() == 2).then_some(());
+        world.until("the voice note to be heard", opening).await;
+        let stop = Command::Stop {
+            agent: agent.clone(),
+        };
+        world.agents(stop).await.unwrap();
+        world.open_the_provider();
+    };
+    let (refused, ()) = tokio::join!(world.agents(by_voice(&agent, None)), stop);
+    assert_eq!(refused.unwrap_err().to_string(), "that agent is stopped");
+    assert_eq!(world.state().agents.agents[0].status, Status::Failed);
 }
 
 #[tokio::test]
