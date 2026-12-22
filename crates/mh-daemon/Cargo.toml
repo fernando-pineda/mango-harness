@@ -23,6 +23,7 @@ mh-protocol.workspace = true
 mh-runtime.workspace = true
 mh-store.workspace = true
 mh-update.workspace = true
+percent-encoding = "2.3"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -41,6 +42,7 @@ serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

@@ -2,13 +2,30 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mh_core::{Hub, Presence};
-use mh_protocol::{Event, WorkspaceState};
+use mh_protocol::{AgentId, Event, WorkspaceState};
 use mh_store::Store;
+use subtle::ConstantTimeEq;
 use tokio::sync::broadcast;
 
+use crate::auth::{self, Caller};
+use crate::sockets::CallerSockets;
+
 pub struct DaemonHub {
+    pub sockets: CallerSockets,
     store: Arc<Store>,
     seats: Mutex<Seats>,
+    grants: Mutex<Grants>,
+}
+
+#[derive(Default)]
+struct Grants {
+    next: u64,
+    held: HashMap<AgentId, Grant>,
+}
+
+struct Grant {
+    token: String,
+    number: u64,
 }
 
 #[derive(Default)]
@@ -25,8 +42,10 @@ pub struct Seat {
 impl DaemonHub {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
+            sockets: CallerSockets::default(),
             store,
             seats: Mutex::default(),
+            grants: Mutex::default(),
         }
     }
 
@@ -42,6 +61,26 @@ impl DaemonHub {
             hub: self.clone(),
             number,
         }
+    }
+
+    pub fn agent_with_token(&self, given: &str) -> Option<Caller> {
+        let grants = self.grants();
+        let matches = |grant: &Grant| grant.token.as_bytes().ct_eq(given.as_bytes()).into();
+        let mut found = grants.held.iter().filter(|(_, grant)| matches(grant));
+        found.next().map(|(id, grant)| Caller::Agent {
+            id: id.clone(),
+            grant: grant.number,
+        })
+    }
+
+    pub fn is_granted(&self, agent: &str, number: u64) -> bool {
+        let grants = self.grants();
+        let held = grants.held.get(agent);
+        held.is_some_and(|grant| grant.number == number)
+    }
+
+    fn grants(&self) -> MutexGuard<'_, Grants> {
+        self.grants.lock().expect("no code panics with the grants")
     }
 
     fn seats(&self) -> MutexGuard<'_, Seats> {
@@ -79,10 +118,38 @@ impl Hub for DaemonHub {
     fn presence(&self) -> Vec<Presence> {
         self.seats().taken.values().cloned().collect()
     }
+
+    fn issue_agent_token(&self, agent: &str) -> Option<String> {
+        let mut grants = self.grants();
+        if let Some(grant) = grants.held.get(agent) {
+            return Some(grant.token.clone());
+        }
+        let token = auth::random_hex::<32>()
+            .inspect_err(|error| tracing::error!(%error, "cannot issue an agent token"))
+            .ok()?;
+        let grant = Grant {
+            token: token.clone(),
+            number: grants.next,
+        };
+        grants.next += 1;
+        grants.held.insert(agent.into(), grant);
+        Some(token)
+    }
+
+    fn revoke_agent_token(&self, agent: &str) {
+        let Some(revoked) = self.grants().held.remove(agent) else {
+            return;
+        };
+        self.sockets.cut(&Caller::Agent {
+            id: agent.into(),
+            grant: revoked.number,
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use mh_core::Sender;
     use mh_protocol::envelope::ClientKind;
 
     use super::*;
@@ -94,6 +161,30 @@ mod tests {
             device: Some("iphone".into()),
             active: false,
         }
+    }
+
+    #[test]
+    fn an_agent_has_one_token_until_it_is_revoked() {
+        let hub = DaemonHub::new(Arc::new(Store::in_memory().unwrap()));
+        let nico = hub.issue_agent_token("nico").unwrap();
+        assert_eq!(nico.len(), 64);
+        assert_eq!(hub.issue_agent_token("nico").unwrap(), nico);
+        let chief = hub.issue_agent_token("chief").unwrap();
+        assert_ne!(chief, nico);
+        let caller = hub.agent_with_token(&nico).unwrap();
+        assert_eq!(caller.sender(), Sender::Agent("nico".into()));
+        let Caller::Agent { grant, .. } = caller else {
+            panic!("expected an agent");
+        };
+        assert!(hub.is_granted("nico", grant));
+
+        hub.revoke_agent_token("nico");
+        assert_eq!(hub.agent_with_token(&nico), None);
+        assert!(!hub.is_granted("nico", grant));
+        assert!(hub.agent_with_token(&chief).is_some());
+        assert_ne!(hub.issue_agent_token("nico").unwrap(), nico);
+        assert_eq!(hub.agent_with_token(&nico), None);
+        assert!(!hub.is_granted("nico", grant));
     }
 
     #[test]

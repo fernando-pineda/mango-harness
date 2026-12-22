@@ -4,6 +4,7 @@ mod domains;
 mod hub;
 mod pairing;
 mod partial;
+mod permissions;
 mod sockets;
 mod sync;
 mod update;
@@ -31,7 +32,7 @@ use auth::Caller;
 pub use config::Config;
 use domains::Domains;
 use hub::DaemonHub;
-use sockets::{Connection, CuttableListener, DeviceSockets};
+use sockets::{Connection, CuttableListener};
 pub use update::{UpdateConfig, Updater};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,7 +41,6 @@ pub(crate) struct App {
     store: Arc<Store>,
     hub: Arc<DaemonHub>,
     codes: pairing::Codes,
-    sockets: DeviceSockets,
     public_url: Option<String>,
     addrs: Vec<SocketAddr>,
     domains: Domains,
@@ -53,10 +53,33 @@ pub(crate) struct App {
 }
 
 impl App {
+    fn new(config: Config, store: Arc<Store>, addrs: Vec<SocketAddr>) -> Self {
+        let hub = Arc::new(DaemonHub::new(store.clone()));
+        let ctx = Ctx {
+            data_dir: config.data_dir,
+            hub: hub.clone(),
+        };
+        Self {
+            store,
+            hub,
+            codes: pairing::Codes::default(),
+            public_url: config.public_url,
+            addrs,
+            domains: Domains::new(&ctx, config.connectors, config.runtime),
+            token: config.token,
+            build: config.build,
+            stop: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+            settled: Notify::new(),
+            settings_turn: Mutex::default(),
+        }
+    }
+
     fn allows(&self, caller: &Caller) -> Result<bool, StoreError> {
         match caller {
             Caller::Owner => Ok(true),
             Caller::Device(device) => self.store.is_paired(device),
+            Caller::Agent { id, grant } => Ok(self.hub.is_granted(id, *grant)),
         }
     }
 }
@@ -90,32 +113,14 @@ impl Daemon {
             .iter()
             .map(TcpListener::local_addr)
             .collect::<Result<_, _>>()?;
-        let hub = Arc::new(DaemonHub::new(store.clone()));
         let updater = config
             .update
+            .clone()
             .map(|update| Updater::new(update, &config.data_dir, &config.build));
         let feed = Releases::new(config.data_dir.clone()).feed_dir(&config.build);
 
-        let ctx = Ctx {
-            data_dir: config.data_dir,
-            hub: hub.clone(),
-        };
-        let stop = CancellationToken::new();
-        let app = Arc::new(App {
-            store,
-            hub: hub.clone(),
-            codes: pairing::Codes::default(),
-            sockets: DeviceSockets::default(),
-            public_url: config.public_url,
-            addrs: addrs.clone(),
-            domains: Domains::new(&ctx, config.connectors, config.runtime),
-            token: config.token,
-            build: config.build,
-            stop: stop.clone(),
-            tasks: TaskTracker::new(),
-            settled: Notify::new(),
-            settings_turn: Mutex::default(),
-        });
+        let app = Arc::new(App::new(config, store, addrs.clone()));
+        let (hub, stop) = (app.hub.clone(), app.stop.clone());
         let router = router(&app, &feed);
         let done = tokio::spawn(async move { run(&app, listeners, router, updater).await });
         Ok(Self {
@@ -158,6 +163,7 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .with_state(app.clone())
         .nest_service("/v1/update", ServeDir::new(feed))
         .merge(app.domains.routes())
+        .layer(axum::middleware::from_fn(permissions::limit_agents))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             auth::require_token,
@@ -237,10 +243,12 @@ async fn cut_revoked_devices(app: &App) -> StoreError {
     };
     loop {
         match follower.next().await {
-            Ok(Update::Snapshot { state, .. }) => app.sockets.keep_only(&state.settings.devices),
+            Ok(Update::Snapshot { state, .. }) => {
+                app.hub.sockets.keep_paired(&state.settings.devices)
+            }
             Ok(Update::Event(event)) => {
                 if let Event::Settings(settings::Event::DeviceRevoked { id }) = &event.1 {
-                    app.sockets.cut(id);
+                    app.hub.sockets.cut(&Caller::Device(id.clone()));
                 }
             }
             Err(error) => return error,

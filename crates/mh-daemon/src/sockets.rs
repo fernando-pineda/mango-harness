@@ -18,7 +18,7 @@ use tokio_util::sync::{CancellationToken, DropGuard, WaitForCancellationFutureOw
 use crate::auth::Caller;
 
 #[derive(Default)]
-pub struct DeviceSockets(Mutex<HashMap<String, HashMap<u64, CancellationToken>>>);
+pub struct CallerSockets(Mutex<HashMap<Caller, HashMap<u64, CancellationToken>>>);
 
 #[derive(Clone)]
 pub struct Connection {
@@ -38,30 +38,33 @@ pub struct CuttableStream {
     _forget_when_closed: DropGuard,
 }
 
-impl DeviceSockets {
+impl CallerSockets {
     pub fn assign(&self, caller: &Caller, connection: &Connection) {
-        let mut devices = self.0.lock().expect("no code panics with the sockets");
-        devices.retain(|_, sockets| {
+        let mut callers = self.0.lock().expect("no code panics with the sockets");
+        callers.retain(|_, sockets| {
             sockets.retain(|number, cut| *number != connection.number && !cut.is_cancelled());
             !sockets.is_empty()
         });
-        if let Caller::Device(device) = caller {
-            let sockets = devices.entry(device.clone()).or_default();
+        if *caller != Caller::Owner {
+            let sockets = callers.entry(caller.clone()).or_default();
             sockets.insert(connection.number, connection.cut.clone());
         }
     }
 
-    pub fn keep_only(&self, paired: &[Device]) {
-        self.cut_if(|device| !paired.iter().any(|paired| paired.id == device));
+    pub fn keep_paired(&self, paired: &[Device]) {
+        self.cut_if(|caller| match caller {
+            Caller::Device(id) => !paired.iter().any(|device| device.id == *id),
+            Caller::Owner | Caller::Agent { .. } => false,
+        });
     }
 
-    pub fn cut(&self, revoked: &str) {
-        self.cut_if(|device| device == revoked);
+    pub fn cut(&self, revoked: &Caller) {
+        self.cut_if(|caller| caller == revoked);
     }
 
-    fn cut_if(&self, revoked: impl Fn(&str) -> bool) {
-        let mut devices = self.0.lock().expect("no code panics with the sockets");
-        for (_, sockets) in devices.extract_if(|device, _| revoked(device)) {
+    fn cut_if(&self, revoked: impl Fn(&Caller) -> bool) {
+        let mut callers = self.0.lock().expect("no code panics with the sockets");
+        for (_, sockets) in callers.extract_if(|caller, _| revoked(caller)) {
             sockets.into_values().for_each(|cut| cut.cancel());
         }
     }
@@ -245,7 +248,7 @@ mod tests {
     #[tokio::test]
     async fn a_cut_wakes_a_waiting_reader_and_a_blocked_writer() {
         let (stream, mut peer) = connected().await;
-        let sockets = DeviceSockets::default();
+        let sockets = CallerSockets::default();
         sockets.assign(&phone("a"), &stream.connection);
         let (mut reader, mut writer) = tokio::io::split(stream);
         let reading = tokio::spawn(async move { reader.read_u8().await });
@@ -257,7 +260,7 @@ mod tests {
             io::Result::Ok(())
         });
         peer.read_u8().await.unwrap();
-        sockets.cut("a");
+        sockets.cut(&phone("a"));
         for ended in [reading.await.unwrap().err(), writing.await.unwrap().err()] {
             assert_eq!(ended.unwrap().kind(), io::ErrorKind::ConnectionAborted);
         }
@@ -282,8 +285,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_revoked_device_loses_its_sockets() {
-        let sockets = DeviceSockets::default();
+    async fn only_the_revoked_caller_loses_its_sockets() {
+        let sockets = CallerSockets::default();
         let (first, _peer) = connected().await;
         let (second, _peer) = connected().await;
         let (other, _peer) = connected().await;
@@ -295,12 +298,24 @@ mod tests {
         sockets.assign(&Caller::Owner, &pooled.connection);
         let is_cut = |stream: &CuttableStream| stream.connection.cut.is_cancelled();
 
-        sockets.keep_only(&[paired("a"), paired("b")]);
+        sockets.keep_paired(&[paired("a"), paired("b")]);
         assert!(!is_cut(&first));
-        sockets.keep_only(&[paired("b")]);
+        sockets.keep_paired(&[paired("b")]);
         assert!(is_cut(&first) && is_cut(&second));
         assert!(!is_cut(&other) && !is_cut(&pooled));
-        sockets.cut("b");
+        sockets.cut(&phone("b"));
         assert!(is_cut(&other) && !is_cut(&pooled));
+
+        let (agent, _peer) = connected().await;
+        let nico = |grant| Caller::Agent {
+            id: "nico".into(),
+            grant,
+        };
+        sockets.assign(&nico(2), &agent.connection);
+        sockets.keep_paired(&[]);
+        sockets.cut(&nico(1));
+        assert!(!is_cut(&agent));
+        sockets.cut(&nico(2));
+        assert!(is_cut(&agent));
     }
 }
