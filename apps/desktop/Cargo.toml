@@ -18,6 +18,8 @@ mh-i18n.workspace = true
 mh-protocol.workspace = true
 qrcodegen = "1.8"
 rune.workspace = true
+rune-kit-core = { workspace = true, features = ["markdown"] }
+rune-markdown.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

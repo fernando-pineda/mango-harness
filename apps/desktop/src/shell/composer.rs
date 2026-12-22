@@ -206,11 +206,11 @@ fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
         if message.audio.is_some() {
             texts::VOICE.get(t.lang).to_string()
         } else {
-            message
-                .text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
+            let text = match message.role {
+                Role::Chief => ui::plain(&message.text),
+                Role::Owner => message.text.clone(),
+            };
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
         }
     });
     Some(
