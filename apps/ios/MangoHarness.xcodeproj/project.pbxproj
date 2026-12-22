@@ -1,0 +1,287 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		4D4800000000000000000011 /* HarnessProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000021 /* HarnessProtocol */; };
+		4D4800000000000000000012 /* HarnessSync in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000022 /* HarnessSync */; };
+		4D4800000000000000000013 /* HarnessPresentation in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000023 /* HarnessPresentation */; };
+		4D4800000000000000000014 /* HarnessLive in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000024 /* HarnessLive */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		4D4800000000000000000031 /* MangoHarness.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MangoHarness.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		4D4800000000000000000041 /* Exceptions for "MangoHarness" folder in "MangoHarness" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 4D4800000000000000000061 /* MangoHarness */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		4D4800000000000000000051 /* MangoHarness */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4D4800000000000000000041 /* Exceptions for "MangoHarness" folder in "MangoHarness" target */,
+			);
+			path = MangoHarness;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4D4800000000000000000071 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4D4800000000000000000011 /* HarnessProtocol in Frameworks */,
+				4D4800000000000000000012 /* HarnessSync in Frameworks */,
+				4D4800000000000000000014 /* HarnessLive in Frameworks */,
+				4D4800000000000000000013 /* HarnessPresentation in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		4D4800000000000000000081 = {
+			isa = PBXGroup;
+			children = (
+				4D4800000000000000000051 /* MangoHarness */,
+				4D4800000000000000000082 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		4D4800000000000000000082 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4D4800000000000000000031 /* MangoHarness.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4D4800000000000000000061 /* MangoHarness */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4D48000000000000000000A2 /* Build configuration list for PBXNativeTarget "MangoHarness" */;
+			buildPhases = (
+				4D4800000000000000000072 /* Sources */,
+				4D4800000000000000000071 /* Frameworks */,
+				4D4800000000000000000073 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4D4800000000000000000051 /* MangoHarness */,
+			);
+			name = MangoHarness;
+			packageProductDependencies = (
+				4D4800000000000000000021 /* HarnessProtocol */,
+				4D4800000000000000000022 /* HarnessSync */,
+				4D4800000000000000000023 /* HarnessPresentation */,
+			);
+			productName = MangoHarness;
+			productReference = 4D4800000000000000000031 /* MangoHarness.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4D4800000000000000000091 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2730;
+			};
+			buildConfigurationList = 4D48000000000000000000A1 /* Build configuration list for PBXProject "MangoHarness" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				es,
+				Base,
+			);
+			mainGroup = 4D4800000000000000000081;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				4D48000000000000000000B1 /* XCLocalSwiftPackageReference "HarnessKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4D4800000000000000000082 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4D4800000000000000000061 /* MangoHarness */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4D4800000000000000000073 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		4D4800000000000000000072 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		4D48000000000000000000C1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4D48000000000000000000C3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MangoHarness/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Mango Harness";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scans the code your desktop shows.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your desktop when it is on the same network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Records the voice messages you send to Chief.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.mango.harness.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		4D48000000000000000000C2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		4D48000000000000000000C4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MangoHarness/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Mango Harness";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scans the code your desktop shows.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your desktop when it is on the same network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Records the voice messages you send to Chief.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.mango.harness.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4D48000000000000000000A1 /* Build configuration list for PBXProject "MangoHarness" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D48000000000000000000C1 /* Debug */,
+				4D48000000000000000000C2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4D48000000000000000000A2 /* Build configuration list for PBXNativeTarget "MangoHarness" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D48000000000000000000C3 /* Debug */,
+				4D48000000000000000000C4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		4D48000000000000000000B1 /* XCLocalSwiftPackageReference "HarnessKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = HarnessKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		4D4800000000000000000021 /* HarnessProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HarnessProtocol;
+		};
+		4D4800000000000000000022 /* HarnessSync */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HarnessSync;
+		};
+		4D4800000000000000000023 /* HarnessPresentation */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HarnessPresentation;
+		};
+		4D4800000000000000000024 /* HarnessLive */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HarnessLive;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 4D4800000000000000000091 /* Project object */;
+}
