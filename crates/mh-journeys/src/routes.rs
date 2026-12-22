@@ -6,7 +6,8 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
+use mh_core::Sender;
 use mh_protocol::journeys::Journey;
 use tokio::task::spawn_blocking;
 
@@ -48,6 +49,7 @@ async fn capture(
 
 async fn publish(
     State(desk): State<Arc<Desk>>,
+    Extension(sender): Extension<Sender>,
     Path(id): Path<String>,
     upload: Result<Multipart, MultipartRejection>,
 ) -> Result<(StatusCode, Json<Journey>)> {
@@ -57,7 +59,7 @@ async fn publish(
         while let Ok(Some(_)) = upload.next_field().await {}
     }
     let (manifest, delivery) = received?;
-    let (journey, created) = spawn_blocking(move || desk.publish(&id, manifest, delivery))
+    let (journey, created) = spawn_blocking(move || desk.publish(sender, &id, manifest, delivery))
         .await
         .expect("publishing does not panic")?;
     let status = if created {

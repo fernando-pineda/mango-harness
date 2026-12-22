@@ -6,7 +6,7 @@ use std::time::Duration;
 use mh_client::{Client, Endpoint};
 use mh_daemon::{Config, Daemon};
 use mh_protocol::envelope::ClientKind;
-use mh_protocol::journeys::{Command, Journey};
+use mh_protocol::journeys::{Command, Journey, JourneyStatus};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -143,13 +143,22 @@ fn call(addr: SocketAddr, method: &str, path: &str, token: &str, body: Vec<u8>) 
 }
 
 fn publish(addr: SocketAddr, path: &str, parts: &[(&str, Vec<u8>)]) -> (u16, String) {
+    publish_as(TOKEN, addr, path, parts)
+}
+
+fn publish_as(
+    token: &str,
+    addr: SocketAddr,
+    path: &str,
+    parts: &[(&str, Vec<u8>)],
+) -> (u16, String) {
     let mut body = Vec::new();
     for (name, bytes) in parts {
         let head = format!("--edge\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n");
         body.extend([head.as_bytes(), bytes, b"\r\n"].concat());
     }
     body.extend(b"--edge--\r\n");
-    let (status, answer) = call(addr, "PUT", path, TOKEN, body);
+    let (status, answer) = call(addr, "PUT", path, token, body);
     (status, String::from_utf8(answer).unwrap())
 }
 
@@ -159,6 +168,14 @@ fn version(pixels: &str) -> [(&'static str, Vec<u8>); 3] {
         ("/me/chat-dark.png", png(pixels)),
         ("/me/chat-light.png", png("light")),
     ]
+}
+
+fn approved(pixels: &str) -> [(&'static str, Vec<u8>); 3] {
+    let mut parts = version(pixels);
+    let mut manifest: Value = serde_json::from_slice(&parts[0].1).unwrap();
+    manifest["status"] = "approved".into();
+    parts[0].1 = manifest.to_string().into_bytes();
+    parts
 }
 
 fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
@@ -306,5 +323,66 @@ async fn a_bad_upload_says_what_is_wrong_and_stores_nothing() {
     assert!(daemon.hub().snapshot().journeys.journeys.is_empty());
     let left = std::fs::read_dir(dir.path().join("data/journeys")).unwrap();
     assert_eq!(left.count(), 0);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_only_replaces_what_it_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let (addr, hub) = (daemon.addr(), daemon.hub());
+    let [tito, nico, chief] =
+        ["tito", "nico", "chief"].map(|id| hub.issue_agent_token(id).unwrap());
+    let stored = || hub.snapshot().journeys.journeys;
+
+    assert_eq!(publish_as(&tito, addr, JOURNEY, &version("one")).0, 201);
+    let first = stored();
+    assert_eq!(first[0].published_by.as_deref(), Some("tito"));
+    let (status, reason) = publish_as(&nico, addr, JOURNEY, &version("two"));
+    assert_eq!(status, 403);
+    assert_eq!(
+        reason,
+        "only the owner, the Chief or the agent that first published this journey may replace it"
+    );
+    assert_eq!(stored(), first);
+    let dark = first[0].screens[0].dark.as_ref().unwrap();
+    assert_eq!(get(addr, dark), (200, png("one")));
+    let captures = std::fs::read_dir(dir.path().join("data/journeys/kinal"));
+    assert_eq!(captures.unwrap().count(), 2);
+
+    for (token, pixels) in [(TOKEN, "two"), (&chief, "three"), (&tito, "four")] {
+        let (status, answer) = publish_as(token, addr, JOURNEY, &version(pixels));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(stored()[0].published_by.as_deref(), Some("tito"));
+    }
+
+    let owned = "/v1/journeys/owned";
+    assert_eq!(publish(addr, owned, &version("one")).0, 201);
+    assert_eq!(publish_as(&tito, addr, owned, &version("two")).0, 403);
+    drop(hub);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_approves_and_a_new_version_needs_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let (addr, hub) = (daemon.addr(), daemon.hub());
+    let [tito, chief] = ["tito", "chief"].map(|id| hub.issue_agent_token(id).unwrap());
+    for token in [&tito, &chief] {
+        let (status, reason) = publish_as(token, addr, JOURNEY, &approved("one"));
+        assert_eq!(status, 403);
+        assert_eq!(
+            reason,
+            "only the owner approves a journey, publish it without that status"
+        );
+        assert!(hub.snapshot().journeys.journeys.is_empty());
+    }
+    assert_eq!(publish(addr, JOURNEY, &approved("one")).0, 201);
+    let status = || hub.snapshot().journeys.journeys.remove(0).status;
+    assert_eq!(status(), JourneyStatus::Approved);
+    assert_eq!(publish_as(&chief, addr, JOURNEY, &version("two")).0, 200);
+    assert_eq!(status(), JourneyStatus::Published);
+    drop(hub);
     daemon.stop().await.unwrap();
 }

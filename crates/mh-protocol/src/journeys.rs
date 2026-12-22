@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::UnixMs;
+use crate::{AgentId, UnixMs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +61,8 @@ pub struct Journey {
     pub updated_at: UnixMs,
     pub screens: Vec<Screen>,
     pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub published_by: Option<AgentId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

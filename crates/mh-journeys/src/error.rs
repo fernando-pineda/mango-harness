@@ -11,6 +11,12 @@ use crate::routes::MAX_UPLOAD_MB;
 pub enum Error {
     #[error("that capture no longer exists")]
     NoCapture,
+    #[error(
+        "only the owner, the Chief or the agent that first published this journey may replace it"
+    )]
+    NotPublisher,
+    #[error("only the owner approves a journey, publish it without that status")]
+    NotApprover,
     #[error("a journey id has only lowercase letters, digits and hyphens, up to 64")]
     BadId,
     #[error("the `journey` part with the JSON is missing")]
@@ -65,6 +71,7 @@ impl Error {
     fn status(&self) -> StatusCode {
         match self {
             Self::NoCapture => StatusCode::NOT_FOUND,
+            Self::NotPublisher | Self::NotApprover => StatusCode::FORBIDDEN,
             Self::LargePart(..) | Self::LargeUpload => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Unsaved | Self::Disk(_) => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,

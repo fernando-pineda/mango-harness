@@ -60,7 +60,7 @@ impl Domain for Service {
             })
             .await
             .expect("a journey command does not panic")
-            .map_err(|reason| DomainError::Internal(reason.into()))
+            .map_err(|reason| DomainError::Invalid(reason.into()))
         })
     }
 
@@ -72,7 +72,7 @@ impl Domain for Service {
 impl Desk {
     fn lang(&self, sender: &Sender) -> Lang {
         match sender {
-            Sender::Owner => Lang::from_code(&self.hub.snapshot().settings.general.language),
+            Sender::Owner => self.hub.lang(),
             Sender::Agent(_) => Lang::En,
         }
     }
@@ -186,10 +186,15 @@ impl Desk {
 
     pub fn publish(
         &self,
+        sender: Sender,
         id: &str,
         mut manifest: Manifest,
         delivery: Delivery,
     ) -> Result<(Journey, bool)> {
+        let status = manifest.status.unwrap_or(JourneyStatus::Published);
+        if status == JourneyStatus::Approved && sender != Sender::Owner {
+            return Err(Error::NotApprover);
+        }
         let shots = manifest.shots()?;
         if let Some(unknown) = delivery.labels().find(|label| !manifest.names(label)) {
             return Err(Error::UnknownCapture(unknown.into()));
@@ -217,17 +222,28 @@ impl Desk {
 
         let _turn = self.turn();
         let replaced = self.journey(id);
+        if replaced
+            .as_ref()
+            .is_some_and(|it| !may_replace(&sender, it))
+        {
+            return Err(Error::NotPublisher);
+        }
         let created = replaced.is_none();
         let journey = Journey {
             id: id.into(),
             platform: manifest.platform,
             title: manifest.title,
-            status: manifest.status.unwrap_or(JourneyStatus::Published),
+            status,
             updated_at: now_ms(),
             screens,
             comments: replaced
                 .as_ref()
                 .map_or_else(Vec::new, |journey| journey.comments.clone()),
+            published_by: match (&replaced, sender) {
+                (Some(journey), _) => journey.published_by.clone(),
+                (None, Sender::Agent(id)) => Some(id),
+                (None, Sender::Owner) => None,
+            },
         };
         let placed = self.shelf.place(id, &delivery);
         if placed.is_ok() {
@@ -246,6 +262,13 @@ impl Desk {
         if let Err(error) = self.shelf.tidy(id, versions) {
             tracing::warn!(id, %error, "cannot remove unused journey captures");
         }
+    }
+}
+
+fn may_replace(sender: &Sender, journey: &Journey) -> bool {
+    match sender {
+        Sender::Owner => true,
+        Sender::Agent(id) => id == CHIEF || journey.published_by.as_ref() == Some(id),
     }
 }
 
@@ -336,7 +359,8 @@ mod tests {
             delivery
                 .add("/tmp/all.png".into(), &png(8, 8, &[pixels]))
                 .unwrap();
-            self.service.desk.publish("kinal", manifest, delivery)
+            let desk = &self.service.desk;
+            desk.publish(Sender::Owner, "kinal", manifest, delivery)
         }
 
         fn run(&self, sender: Sender, command: Command) -> Result<(), Refusal> {
