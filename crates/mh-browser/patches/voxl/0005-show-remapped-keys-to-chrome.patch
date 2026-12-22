@@ -1,0 +1,65 @@
+diff --git a/src/input.rs b/src/input.rs
+index c0a7a15..dbdaa18 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -154,6 +154,21 @@ impl SmoothScroll {
+ }
+ const SHIFT_R: u32 = 0xffe2;
+ 
++/// The XI key release event and the id of a keyboard besides XTEST's.
++fn other_keyboard(conn: &RustConnection) -> Option<(u8, u8)> {
++    use x11rb::connection::RequestConnection;
++    use x11rb::protocol::xinput::{self, ConnectionExt as _, DeviceType};
++    let xi = conn.extension_information(xinput::X11_EXTENSION_NAME);
++    let xi = xi.ok()??;
++    conn.xinput_xi_query_version(2, 2).ok()?.reply().ok()?;
++    let devices = conn.xinput_xi_query_device(xinput::Device::ALL).ok()?;
++    let keyboard = devices.reply().ok()?.infos.into_iter().find(|d| {
++        d.type_ == DeviceType::SLAVE_KEYBOARD && !String::from_utf8_lossy(&d.name).contains("XTEST")
++    })?;
++    let release = xi.first_event + xinput::DEVICE_KEY_RELEASE_EVENT;
++    Some((release, u8::try_from(keyboard.deviceid).ok()?))
++}
++
+ struct Injector {
+     conn: RustConnection,
+     root: u32,
+@@ -174,6 +189,7 @@ struct Injector {
+     scroll_acc: (f64, f64),
+     px_per_notch: f64,
+     shift_kc: u8,
++    other_keyboard: Option<(u8, u8)>,
+     scratch_path: std::path::PathBuf,
+ }
+ 
+@@ -200,6 +216,7 @@ impl Injector {
+             scroll_acc: (0.0, 0.0),
+             px_per_notch: 180.0,
+             shift_kc: 0,
++            other_keyboard: None,
+             scratch_path: scratch_file(display),
+         };
+         // Undo remaps left behind by a previous run that didn't exit cleanly.
+@@ -218,6 +235,7 @@ impl Injector {
+         me.load_keymap(max_kc)?;
+         me.shift_kc = me.lookup.get(&SHIFT_L).map(|&(k, _)| k).unwrap_or(50);
+         me.smooth = SmoothScroll::detect(&me.conn);
++        me.other_keyboard = other_keyboard(&me.conn);
+         match &me.smooth {
+             Some(s) => log::info!(
+                 "smooth scrolling via XTEST device {} (axes {}/{})",
+@@ -334,6 +352,14 @@ impl Injector {
+         let _ = self
+             .conn
+             .change_keyboard_mapping(1, kc, self.per as u8, &row);
++        // Chrome rereads the keymap only when another keyboard takes over. A release of a
++        // key that isn't down makes this one take over, and the next key XTEST's again.
++        if let Some((release, device)) = self.other_keyboard {
++            let (now, root) = (x11rb::CURRENT_TIME, self.root);
++            let _ = self
++                .conn
++                .xtest_fake_input(release, kc, now, root, 0, 0, device);
++        }
+         let _ = self.conn.sync();
+         // Clients must process MappingNotify before they see the key.
+         std::thread::sleep(Duration::from_millis(8));
