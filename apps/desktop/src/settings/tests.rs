@@ -1,7 +1,7 @@
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
 
-use mh_client::{Client, Failure, Pairing};
+use mh_client::{Client, Failure, Pairing, Problem};
 use mh_i18n::Lang;
 use mh_protocol::connectors::{self, Credential, Credentials, Server};
 use mh_protocol::settings::{self, Theme};
@@ -258,12 +258,14 @@ fn popover(s: &AppState, cx: &mut Cx<AppState>, pairing: &Pairing) -> El {
 #[test]
 fn a_refused_code_shows_the_reason_and_can_be_asked_again() {
     fn refused(s: &AppState, cx: &mut Cx<AppState>) -> El {
-        popover(s, cx, &Pairing::Failed("sin dirección".into()))
+        popover(s, cx, &Pairing::Failed(Problem::Offline))
     }
-    let state = AppState::demo();
+    let mut state = AppState::demo();
+    state.ready = false;
+    state.shell.last_look.look.lang = Lang::Es;
     let mut rt = Runtime::new(state, refused, (400.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    assert!(shows(&rt, "sin dirección"));
+    assert!(shows(&rt, "no hubo conexión con el daemon"));
     assert!(rt.find("mobile-copy").is_none());
     click(&mut rt, "mobile-retry");
     assert!(matches!(rt.state.client.pairing(), Pairing::Ready { .. }));
@@ -548,7 +550,7 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
             server: "linear".into(),
             credentials: Default::default(),
         }),
-        error: "Linear no responde".into(),
+        problem: Problem::Refused("Linear no responde".into()),
     };
     rt.update(|s, tx| app::report_failure(s, failure, tx));
     rt.frame(STEP.into());
@@ -563,7 +565,7 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
 fn reject(rt: &mut Runtime<AppState>, command: Command) {
     let failure = Failure {
         command,
-        error: "sin espacio".into(),
+        problem: Problem::Refused("sin espacio".into()),
     };
     rt.update(|s, tx| app::report_failure(s, failure, tx));
     rt.frame(STEP.into());

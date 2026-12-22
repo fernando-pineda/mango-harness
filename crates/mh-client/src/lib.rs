@@ -9,13 +9,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
-use mh_i18n::Lang;
 use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
 use outbox::{Outbox, Shelf, waits_forever};
-use texts::Problem;
+pub use texts::Problem;
 
 const OFFLINE_PAIRING_LINK: &str = "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b5a69788796a5b4c3d2e1f00f";
 
@@ -24,7 +23,7 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub command: Command,
-    pub error: String,
+    pub problem: Problem,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,7 +35,7 @@ pub enum Pairing {
         link: String,
         expires_at: UnixMs,
     },
-    Failed(String),
+    Failed(Problem),
 }
 
 pub(crate) enum Update {
@@ -45,10 +44,9 @@ pub(crate) enum Update {
     Event(Box<Event>),
     Settled {
         id: u64,
-        failure: Option<Box<(Command, Problem)>>,
+        failure: Option<Box<Failure>>,
     },
     Pairing(Pairing),
-    PairingFailed(Problem),
 }
 
 enum Backend {
@@ -71,7 +69,7 @@ pub struct Client {
     unanswered: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
-    failures: Vec<(Command, Problem)>,
+    failures: Vec<Failure>,
     pairing: Pairing,
     backend: Backend,
 }
@@ -243,9 +241,6 @@ impl Client {
                     events.push(*event);
                 }
                 Update::Pairing(pairing) => self.pairing = pairing,
-                Update::PairingFailed(problem) => {
-                    self.pairing = Pairing::Failed(problem.text(self.lang()));
-                }
                 Update::Settled { id, failure } => {
                     self.failures.extend(failure.map(|failure| *failure));
                     self.settle(id);
@@ -265,18 +260,7 @@ impl Client {
     }
 
     pub fn take_failures(&mut self) -> Vec<Failure> {
-        let lang = self.lang();
-        let failures = self.failures.drain(..);
-        failures
-            .map(|(command, problem)| Failure {
-                command,
-                error: problem.text(lang),
-            })
-            .collect()
-    }
-
-    fn lang(&self) -> Lang {
-        Lang::from_code(&self.state.settings.general.language)
+        std::mem::take(&mut self.failures)
     }
 
     fn daemon_state(&mut self) -> &mut WorkspaceState {
@@ -385,7 +369,10 @@ mod tests {
         assert!(client.unanswered().eq(every));
         assert!(client.queued().eq([&message]));
 
-        let refusal = Box::new((approval, Problem::Offline));
+        let refusal = Box::new(Failure {
+            command: approval,
+            problem: Problem::Offline,
+        });
         for (id, failure) in [(2, Some(refusal)), (3, None)] {
             updates.send(Update::Settled { id, failure }).unwrap();
         }
@@ -393,46 +380,6 @@ mod tests {
         assert!(client.unanswered().eq([&message]));
         assert!(client.queued().eq([&message]));
         assert_eq!(client.take_failures().len(), 1);
-    }
-
-    #[test]
-    fn a_problem_is_told_in_the_language_of_the_settings() {
-        let (mut client, updates, _sent) = linked();
-        let texts = [
-            (
-                Lang::En,
-                "there was no connection to the daemon",
-                "the connection dropped 5 times while sending it",
-                "it is too large to send",
-            ),
-            (
-                Lang::Es,
-                "no hubo conexión con el daemon",
-                "la conexión se cortó 5 veces al enviarlo",
-                "es demasiado grande para enviarlo",
-            ),
-        ];
-        for (lang, offline, dropped, too_large) in texts {
-            let mut state = WorkspaceState::default();
-            state.settings.general.language = lang.code().into();
-            updates.send(Update::Snapshot(Box::new(state))).unwrap();
-            updates
-                .send(Update::PairingFailed(Problem::Offline))
-                .unwrap();
-            for problem in [Problem::Dropped { times: 5 }, Problem::TooLarge] {
-                let command = Command::Providers(providers::Command::RefreshUsage);
-                let failure = Some(Box::new((command, problem)));
-                updates.send(Update::Settled { id: 1, failure }).unwrap();
-            }
-            client.poll();
-            assert_eq!(*client.pairing(), Pairing::Failed(offline.into()));
-            let told: Vec<String> = client
-                .take_failures()
-                .into_iter()
-                .map(|failure| failure.error)
-                .collect();
-            assert_eq!(told, [dropped, too_large]);
-        }
     }
 
     #[test]

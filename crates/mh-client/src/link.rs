@@ -21,7 +21,7 @@ use tokio_util::io::InspectReader;
 use crate::outbox::{Outbox, Saved, Shelf, now_ms, waits_forever};
 use crate::texts::Problem;
 use crate::update::was_updated_to;
-use crate::{Config, Pairing, Update, Waker};
+use crate::{Config, Failure, Pairing, Update, Waker};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
@@ -429,12 +429,12 @@ impl Link {
         match self.in_flight.remove(&id).map(|request| request.message) {
             Some(ClientMsg::Command { command, .. }) => {
                 self.shelf.remove(id);
-                let failure = problem.map(|problem| Box::new((command, problem)));
+                let failure = problem.map(|problem| Box::new(Failure { command, problem }));
                 self.outlet.push(Update::Settled { id, failure });
             }
             Some(ClientMsg::RequestPairing { .. }) => {
                 let problem = problem.unwrap_or(Problem::Refused(String::new()));
-                self.outlet.push(Update::PairingFailed(problem));
+                self.outlet.push(Update::Pairing(Pairing::Failed(problem)));
             }
             _ => {}
         }

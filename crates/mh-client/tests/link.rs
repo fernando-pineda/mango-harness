@@ -3,7 +3,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mh_client::{Client, Config, Endpoint, Pairing};
+use mh_client::{Client, Config, Endpoint, Pairing, Problem};
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{
     ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, WorkspaceState, chat, providers,
@@ -223,7 +223,7 @@ async fn a_change_shows_at_once_and_a_rejection_restores_the_daemon_value() {
     let failures = device.client.take_failures();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].command, command);
-    assert_eq!(failures[0].error, "invalid: no");
+    assert_eq!(failures[0].problem, Problem::Refused("invalid: no".into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

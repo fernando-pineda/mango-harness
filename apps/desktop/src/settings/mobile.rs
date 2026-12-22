@@ -85,7 +85,7 @@ pub fn code(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> E
                 .child(copy(t, link.clone()))
                 .children(renewal)
         }
-        Pairing::Failed(reason) => surface.child(refused(t, reason)),
+        Pairing::Failed(problem) => surface.child(refused(t, &problem.text(t.lang))),
     };
     let surface = dismissable(surface, TRIGGER, |s: &mut AppState, _| {
         s.settings.open_popover = None;

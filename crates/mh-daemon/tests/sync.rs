@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use mh_client::Problem;
 use mh_daemon::Daemon;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{ClientMsg, Command, Event, PROTOCOL_VERSION, ServerMsg, settings};
@@ -243,7 +244,7 @@ async fn a_rejected_command_comes_back_to_its_sender() {
         }
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].command, command);
-        assert_eq!(failures[0].error, reason);
+        assert_eq!(failures[0].problem, Problem::Refused(reason.into()));
     }
     daemon.stop().await.unwrap();
 }

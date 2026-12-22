@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use mh_client::{Client, Endpoint};
 use mh_daemon::{Config, Daemon};
+use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::journeys::{Command, Journey, JourneyStatus};
 use serde_json::{Value, json};
@@ -89,7 +90,8 @@ impl Device {
     fn refusal(&mut self, command: Command) -> String {
         self.send(command);
         self.wait("the refusal", |client| {
-            client.take_failures().pop().map(|failure| failure.error)
+            let failure = client.take_failures().pop()?;
+            Some(failure.problem.text(Lang::En))
         })
     }
 }
