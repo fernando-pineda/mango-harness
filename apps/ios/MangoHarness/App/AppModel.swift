@@ -131,7 +131,9 @@ final class AppModel {
         guard let client else { return }
         do {
             guard try await client.requestChanges(from: agent.id) else { return }
-            notify("Changes sent to \(agent.name)")
+            notify(
+                agent.hasReview
+                    ? "Changes sent to \(agent.name)" : "Message sent to \(agent.name)")
             leave(agent: agent.id)
         } catch {
             let isExplained =

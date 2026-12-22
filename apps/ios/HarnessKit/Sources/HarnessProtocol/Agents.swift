@@ -139,6 +139,18 @@ public enum Agents {
             guard case .gate(let gate) = inspector else { return nil }
             return gate.id
         }
+
+        public var hasReview: Bool {
+            switch inspector {
+            case .pr, .visual, .gate: true
+            case .task, nil: false
+            }
+        }
+
+        public var takesMessages: Bool {
+            let isWorking = status == .planning || status == .running
+            return hasReview || !isWorking && parent == nil
+        }
     }
 
     public struct State: Model, DefaultValue {

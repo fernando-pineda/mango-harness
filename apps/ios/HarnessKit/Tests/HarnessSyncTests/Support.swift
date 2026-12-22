@@ -52,9 +52,10 @@ final class FakeLink: Connection {
         )
     }
 
-    func agent(_ seq: Int, _ id: String) {
+    func agent(_ seq: Int, _ id: String, status: String = "gate", gate: String? = nil) {
+        let inspector = gate.map { #"{"kind":"gate","id":"\#($0)"}"# } ?? "null"
         say(
-            #"{"type":"event","seq":\#(seq),"event":{"domain":"agents","event":{"type":"agent_upserted","data":{"id":"\#(id)","status":"gate"}}}}"#
+            #"{"type":"event","seq":\#(seq),"event":{"domain":"agents","event":{"type":"agent_upserted","data":{"id":"\#(id)","status":"\#(status)","inspector":\#(inspector)}}}}"#
         )
     }
 

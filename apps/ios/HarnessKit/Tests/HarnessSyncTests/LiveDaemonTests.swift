@@ -43,7 +43,7 @@ struct LiveDaemonTests {
         await until { first.hasState && second.hasState && first.link == .online }
         let id = "ios-\(UUID().uuidString.prefix(8))"
         let project = Settings.Project(
-            id: id, name: "iOS", path: "~/code/ios", instructions: "Hola, ñandú")
+            id: id, name: "iOS", path: "~/", instructions: "Hola, ñandú")
         try await first.perform(.settings(.upsertProject(project)))
         await until { second.workspace.settings.projects.contains(project) }
         #expect(first.workspace.state == second.workspace.state)

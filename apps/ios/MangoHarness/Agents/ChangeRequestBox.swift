@@ -10,9 +10,6 @@ struct ChangeRequestBox: View {
     @State private var recorder = Recorder()
     @FocusState private var isTyping: Bool
 
-    private static let staleness: LocalizedStringResource =
-        "The gate changed. Cancel and review it before you answer."
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if recorder.isRecording {
@@ -22,7 +19,7 @@ struct ChangeRequestBox: View {
             } else {
                 content
                 if let problem = request.problem { Failure(text: app.words(for: problem)) }
-                if isStale { Text(Self.staleness).type(13).foregroundStyle(Theme.amber) }
+                if let hold { Text(hold).type(13).foregroundStyle(Theme.amber) }
                 toolbar
             }
         }
@@ -36,8 +33,8 @@ struct ChangeRequestBox: View {
         .onChange(of: request.problem, initial: true) { _, problem in
             if let problem { announce(app.words(for: problem)) }
         }
-        .onChange(of: isStale, initial: true) { _, isStale in
-            if isStale { announce(app.words(Self.staleness)) }
+        .onChange(of: hold, initial: true) { _, hold in
+            if let hold { announce(hold) }
         }
         .onDisappear {
             keepRecording()
@@ -45,7 +42,15 @@ struct ChangeRequestBox: View {
         }
     }
 
-    private var isStale: Bool { !request.isSending && request.gate != agent.gateID }
+    private var hold: String? {
+        request.isSending ? nil : request.hold(for: agent).map { app.words($0.reason) }
+    }
+    private var hint: LocalizedStringKey {
+        agent.hasReview ? "What should change" : "Write to \(agent.name)"
+    }
+    private var sendLabel: LocalizedStringKey {
+        agent.hasReview ? "Send changes to \(agent.name)" : "Send to \(agent.name)"
+    }
     private var canRecord: Bool { request.isBlank && !app.chat.recorder.isRecording }
 
     @ViewBuilder
@@ -53,13 +58,13 @@ struct ChangeRequestBox: View {
         switch request.content {
         case .text(let note):
             TextField(
-                "What should change",
+                hint,
                 text: Binding {
                     note
                 } set: {
                     write(.text($0))
                 },
-                prompt: Text("What should change").foregroundStyle(Theme.muted), axis: .vertical
+                prompt: Text(hint).foregroundStyle(Theme.muted), axis: .vertical
             )
             .type(16)
             .foregroundStyle(Theme.text)
@@ -109,8 +114,8 @@ struct ChangeRequestBox: View {
                 .contentShape(.circle.inset(by: -4))
             }
             .buttonStyle(.plain)
-            .disabled(request.isSending || isStale)
-            .accessibilityLabel("Send changes to \(agent.name)")
+            .disabled(request.isSending || hold != nil)
+            .accessibilityLabel(sendLabel)
             .padding(.leading, canRecord ? 0 : 14)
         }
     }
@@ -136,7 +141,7 @@ struct ChangeRequestBox: View {
     }
 
     private func send() {
-        guard !isStale else { return }
+        guard hold == nil else { return }
         Task { await app.requestChanges(from: agent) }
     }
 }

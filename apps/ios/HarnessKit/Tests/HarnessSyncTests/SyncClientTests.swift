@@ -230,6 +230,50 @@ final class SyncClientTests {
         client.stop()
     }
 
+    private func hold(in client: SyncClient) -> ChangeRequest.Hold? {
+        guard let agent = client.workspace.agents.agents.first else { return nil }
+        return client.requests[agent.id]?.hold(for: agent)
+    }
+
+    @Test func aRecordedReplyWaitsUntilItsAgentFinishes() async throws {
+        let (client, link) = try await online()
+        link.agent(2, "nori", status: "done")
+        await until { !client.workspace.agents.agents.isEmpty }
+        try client.requests.open("nori", gate: nil)
+        try client.requests.write(recording, for: "nori")
+        #expect(hold(in: client) == nil)
+        link.agent(3, "nori", status: "running")
+        await until { self.hold(in: client) == .working }
+        link.agent(4, "nori", gate: "g-1")
+        await until { self.hold(in: client) == .changedGate }
+        link.agent(5, "nori", status: "done")
+        await until { self.hold(in: client) == nil }
+
+        let reply = Task { try await client.requestChanges(from: "nori") }
+        let sent = try #require(await link.command())
+        #expect(sent.command?.command.type == "request_changes_audio")
+        #expect(sent.command?.command.data?.dataB64 == "AQID")
+        #expect(sent.command?.command.data?.gate == nil)
+        #expect(client.requests["nori"]?.content == recording)
+        link.reply(try #require(sent.id))
+        #expect(try await reply.value)
+        #expect(client.requests["nori"] == nil)
+        client.stop()
+    }
+
+    @Test func aRecordingForAClosedGateNeverBecomesAReply() async throws {
+        let (client, link) = try await reviewing()
+        link.agent(3, "nori", gate: "g-1")
+        await until { self.hold(in: client) == nil }
+        link.agent(4, "nori", status: "done")
+        await until { self.hold(in: client) == .closedGate }
+        try client.requests.close("nori")
+        #expect(client.requests["nori"]?.content == recording)
+        try client.requests.open("nori", gate: nil)
+        #expect(client.requests["nori"]?.isBlank == true)
+        client.stop()
+    }
+
     @Test func keepsTheQueueAndNeverReusesAnIDAfterRelaunch() async throws {
         let first = try launch()
         try first.say(.text("luego"))
@@ -250,6 +294,25 @@ final class SyncClientTests {
         try client.retry(client.outbox[0])
         #expect(await link.command()?.summary == "2 send hola")
         client.stop()
+    }
+
+    @Test func aRefusedVoiceNoteStaysWithItsReasonUntilTheOwnerSendsItAgain() async throws {
+        let (first, link) = try await online()
+        try first.say(recording)
+        link.reply(try #require(await link.command()?.id), error: "nadie puede oírla")
+        await until { first.outbox.first?.error == "nadie puede oírla" }
+        first.stop()
+
+        let (second, next) = try await online()
+        let kept = try #require(second.outbox.first)
+        #expect(kept.content == recording && kept.error == "nadie puede oírla")
+        try second.retry(kept)
+        let sent = try #require(await next.command())
+        #expect(sent.id == 2 && sent.command?.command.type == "send_audio")
+        #expect(sent.command?.command.data?.dataB64 == "AQID")
+        next.reply(2)
+        await until { second.outbox.isEmpty }
+        second.stop()
     }
 
     @Test func anApprovalIsNeverQueued() async throws {

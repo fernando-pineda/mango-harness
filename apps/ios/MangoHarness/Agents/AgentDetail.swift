@@ -71,8 +71,8 @@ private struct InspectorBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             switch agent.inspector {
-            case .pr(let pr): PullRequestBody(pr: pr)
-            case .visual(let evidence): EvidenceBody(evidence: evidence)
+            case .pr(let pr): PullRequestBody(pr: pr, answer: agent.answer)
+            case .visual(let evidence): EvidenceBody(evidence: evidence, answer: agent.answer)
             case .gate(let gate): GateBody(agent: agent, gate: gate)
             case .task(let note): TaskBody(agent: agent, note: note)
             case nil: TaskBody(agent: agent, note: "")
@@ -111,6 +111,22 @@ private struct Summary: View {
     }
 }
 
+private struct LastAnswer: View {
+    let text: String
+
+    var body: some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Last answer").type(13.5, .semibold).foregroundStyle(Theme.text3)
+                    .accessibilityAddTraits(.isHeader)
+                MarkdownText(source: text, isArriving: false)
+            }
+            .padding(.top, 18)
+            .padding(.bottom, 7)
+        }
+    }
+}
+
 private struct Meta<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -142,6 +158,7 @@ private struct Fact: View {
 
 private struct PullRequestBody: View {
     let pr: Agents.PullRequest
+    let answer: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -159,6 +176,7 @@ private struct PullRequestBody: View {
             Text(verbatim: "·")
             Text("\(pr.files.count) files")
         }
+        LastAnswer(text: answer)
         VStack(spacing: 10) {
             ForEach(pr.files.indices, id: \.self) {
                 FileDiffView(file: pr.files[$0], isCollapsible: true, isOpen: $0 == 0)
@@ -186,10 +204,12 @@ private struct PullRequestBody: View {
 
 private struct EvidenceBody: View {
     let evidence: Agents.VisualEvidence
+    let answer: String
 
     var body: some View {
         DetailTitle(text: evidence.title)
         Summary(text: evidence.summary)
+        LastAnswer(text: answer)
         let shots = [evidence.before, evidence.after].compactMap(\.self)
         let isWide = shots.contains { $0.width > $0.height }
         let layout =
@@ -312,6 +332,7 @@ private struct GateBody: View {
             Text(verbatim: "·")
             files
         }
+        LastAnswer(text: agent.answer)
         VStack(spacing: 10) {
             ForEach(gate.files.indices, id: \.self) {
                 FileDiffView(file: gate.files[$0], isCollapsible: false, isOpen: true)
@@ -342,7 +363,8 @@ private struct TaskBody: View {
 
     var body: some View {
         DetailTitle(text: agent.task)
-        if !note.isEmpty { Summary(text: note) }
+        if !agent.answer.hasPrefix(opening) { Summary(text: note) }
+        LastAnswer(text: agent.answer)
         VStack(spacing: 0) {
             row("Status") {
                 Dot(color: agent.status.color)
@@ -354,6 +376,10 @@ private struct TaskBody: View {
             row("Provider") { Text(agent.provider).mono(14).foregroundStyle(Theme.text) }
         }
         .padding(.top, 18)
+    }
+
+    private var opening: Substring {
+        note.hasSuffix("...") ? note.dropLast(3) : note[...]
     }
 
     private func row(_ name: LocalizedStringKey, @ViewBuilder value: () -> some View) -> some View {
@@ -380,7 +406,8 @@ private struct InspectorFoot: View {
     var body: some View {
         switch agent.inspector {
         case .pr(let pr):
-            bar {
+            bar(isApproved: agent.approved) {
+                requestButton
                 Button {
                     if let url = URL.web(pr.url) { openURL(url) }
                 } label: {
@@ -395,28 +422,50 @@ private struct InspectorFoot: View {
         case .visual(let evidence):
             let done: LocalizedStringResource =
                 evidence.pr.map { "PR #\(String($0.number)) approved" } ?? "Evidence approved"
-            bar { decision(gate: nil, label: evidence.pr == nil ? "Approve" : "Approve PR", done) }
-        case .gate(let gate):
-            bar { decision(gate: gate.id, label: "Approve", "Gate approved") }
+            bar(isApproved: agent.approved) {
+                requestButton
+                if !agent.approved {
+                    approveButton(evidence.pr == nil ? "Approve" : "Approve PR", done)
+                }
+            }
+        case .gate:
+            bar {
+                requestButton
+                approveButton("Approve", "Gate approved")
+            }
         case .task, nil:
-            EmptyView()
+            if agent.takesMessages { bar { requestButton } }
         }
     }
 
-    @ViewBuilder
-    private func decision(
-        gate: String?, label: LocalizedStringKey, _ done: LocalizedStringResource
-    ) -> some View {
-        Button("Request changes") {
-            app.save { try client.requests.open(agent.id, gate: gate) }
+    private var requestButton: some View {
+        let label: LocalizedStringKey = agent.hasReview ? "Request changes" : "Reply"
+        return Button(label) {
+            app.save { try client.requests.open(agent.id, gate: agent.gateID) }
         }
         .buttonStyle(ActionButtonStyle())
-        ApproveButton(agent: agent.id, gate: gate, label: label, done: done)
     }
 
-    private func bar(@ViewBuilder _ actions: () -> some View) -> some View {
+    private func approveButton(
+        _ label: LocalizedStringKey, _ done: LocalizedStringResource
+    ) -> some View {
+        ApproveButton(agent: agent.id, gate: agent.gateID, label: label, done: done)
+    }
+
+    private func bar(
+        isApproved: Bool = false, @ViewBuilder _ actions: () -> some View
+    ) -> some View {
         VStack(spacing: 0) {
             Hairline()
+            if isApproved {
+                HStack(spacing: 7) {
+                    Icon("check", 15)
+                    Text("Approved").type(14.5, .semibold)
+                }
+                .foregroundStyle(Theme.green)
+                .padding(.top, 10)
+                .accessibilityElement(children: .combine)
+            }
             HStack(spacing: 10, content: actions)
                 .padding(.top, 10)
                 .padding(.bottom, 2)

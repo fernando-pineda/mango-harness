@@ -1,5 +1,6 @@
 import HarnessPresentation
 import HarnessProtocol
+import HarnessSync
 import SwiftUI
 
 extension Moment {
@@ -44,6 +45,16 @@ extension Agents.Status {
         case .gate: "Gate"
         case .done: "Done"
         case .failed: "Failed"
+        }
+    }
+}
+
+extension ChangeRequest.Hold {
+    var reason: LocalizedStringResource {
+        switch self {
+        case .working: "It is working again. Send this when it finishes."
+        case .closedGate: "That gate closed, so this can no longer answer it."
+        case .changedGate: "The gate changed. Cancel and review it before you answer."
         }
     }
 }

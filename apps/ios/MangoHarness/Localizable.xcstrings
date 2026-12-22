@@ -2065,6 +2065,16 @@
         }
       }
     },
+    "It is working again. Send this when it finishes." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Está trabajando de nuevo. Envíalo cuando termine."
+          }
+        }
+      }
+    },
     "It leaves the list and its saved details are deleted." : {
       "localizations" : {
         "es" : {
@@ -2111,6 +2121,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Idioma"
+          }
+        }
+      }
+    },
+    "Last answer" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Última respuesta"
           }
         }
       }
@@ -2341,6 +2361,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Memorias"
+          }
+        }
+      }
+    },
+    "Message sent to %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensaje enviado a %@"
           }
         }
       }
@@ -3595,6 +3625,16 @@
         }
       }
     },
+    "That gate closed, so this can no longer answer it." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ese gate se cerró, esto ya no puede responderlo."
+          }
+        }
+      }
+    },
     "That link is not from Mango Harness." : {
       "localizations" : {
         "es" : {
@@ -3991,6 +4031,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Preocupado"
+          }
+        }
+      }
+    },
+    "Write to %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe a %@"
           }
         }
       }

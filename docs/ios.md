@@ -112,8 +112,14 @@ An app and a daemon of different builds talk to each other, so the wire has thes
   is never sent again by itself. If it fails, the box opens again with the reason, and the note or the
   recording can be sent again or discarded. It carries the gate the owner was looking at: with another
   gate open it cannot be sent until the owner reviews that one. It is deleted with its agent and when
-  the phone leaves the daemon. The answer to a recording comes after the transcript, up to 2 minutes
+  the phone leaves the daemon. A recording for a gate that closed never becomes a reply: opening the
+  box without a gate deletes it. The answer to a recording comes after the transcript, up to 2 minutes
   later, and the rest of the app works meanwhile.
+- "Reply" is the same box without a gate, for an agent that ended with nothing to review. A subagent and
+  an agent at work have none. If the agent starts again with the box open, what was written stays and can
+  be sent when it finishes.
+- A voice message the daemon refuses stays in the queue with its reason, also after the app closes, until
+  the owner taps "Try again" or "Discard". One that a restart of the daemon cut goes out again with its id.
 - A dropped link shows as `offline` only after 3 seconds. Coming back to the foreground probes the
   link for 1.5 seconds and reconnects if it is dead.
 - The app says `set_active` after every `Welcome` and when it enters or leaves the foreground. A new
@@ -191,7 +197,7 @@ The rules are in `CredentialForm` (`HarnessPresentation`), the sheets in `Settin
 
 `Markdown` (`HarnessPresentation`) reads bold, italic, inline code, links, headings, lists and fenced
 code. `Chat/MarkdownText.swift` draws them, without boxes. Anything else stays as written, and so do the
-owner's messages.
+owner's messages. The agent screen draws `Agent.answer` with it, whole and before the captures or the diff.
 
 - Links open only `http`, `https` and `mailto`. A web address without marks is a link too.
 - While the Chief is writing, a mark that is still open already counts, and one that has just started is

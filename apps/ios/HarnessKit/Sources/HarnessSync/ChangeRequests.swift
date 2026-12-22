@@ -3,6 +3,10 @@ import HarnessProtocol
 import Observation
 
 public struct ChangeRequest: Codable, Equatable, Sendable {
+    public enum Hold: Sendable {
+        case working, closedGate, changedGate
+    }
+
     public internal(set) var gate: String?
     public internal(set) var content = QueuedMessage.Content.text("")
     public internal(set) var problem: CommandError?
@@ -12,6 +16,16 @@ public struct ChangeRequest: Codable, Equatable, Sendable {
     public var isBlank: Bool {
         guard case .text(let note) = content else { return false }
         return Self.trimmed(note).isEmpty
+    }
+
+    public func hold(for agent: Agents.Agent) -> Hold? {
+        if gate == agent.gateID { return agent.takesMessages ? nil : .working }
+        return agent.gateID == nil ? .closedGate : .changedGate
+    }
+
+    func isOver(with gate: String?) -> Bool {
+        guard case .audio = content, !isSending else { return false }
+        return self.gate != nil && gate == nil
     }
 
     func command(for agent: String) -> Command {
@@ -49,7 +63,8 @@ public final class ChangeRequests {
     public subscript(agent: String) -> ChangeRequest? { requests[agent] }
 
     public func open(_ agent: String, gate: String?) throws {
-        var request = requests[agent] ?? ChangeRequest(gate: gate)
+        let saved = requests[agent].flatMap { $0.isOver(with: gate) ? nil : $0 }
+        var request = saved ?? ChangeRequest(gate: gate)
         if !request.isSending { request.gate = gate }
         request.isOpen = true
         try keep(request, for: agent)

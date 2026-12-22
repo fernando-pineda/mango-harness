@@ -80,7 +80,7 @@ python3 -m unittest discover -s apps/ios/release -p '*_test.py'
 
 ## What to test
 
-For the first build.
+For 0.0.1.
 
 ### English
 
@@ -88,6 +88,7 @@ For the first build.
 > - Send Chief a message and a voice message. Reply to one of its messages, and edit one of yours.
 > - Turn on airplane mode, write a message, and turn it off. It should be sent once.
 > - Open an agent that waits for you, read its changes, and approve it or ask for changes.
+> - Open an agent that finished, read its last answer and reply to it.
 > - Open the browser of an agent, zoom in, take control and give it back.
 > - Open a journey, tap a point of a capture and leave a comment.
 > - Change the theme and the language in Settings. Your desktop should change too.
@@ -101,6 +102,7 @@ For the first build.
 > - Envía a Chief un mensaje y una nota de voz. Responde a uno de sus mensajes y edita uno tuyo.
 > - Activa el modo avión, escribe un mensaje y desactívalo. Debe enviarse una sola vez.
 > - Abre un agente que te espera, lee sus cambios, y apruébalos o pide otros.
+> - Abre un agente que terminó, lee su última respuesta y respóndele.
 > - Abre el navegador de un agente, acércate, toma el control y devuélvelo.
 > - Abre un journey, toca un punto de una captura y deja un comentario.
 > - Cambia el tema y el idioma en Settings. Tu escritorio también debe cambiar.
