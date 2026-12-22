@@ -6,3 +6,4 @@ dist/
 *.log
 /.mh-dev/
 /shots-tmp/
+__pycache__/
