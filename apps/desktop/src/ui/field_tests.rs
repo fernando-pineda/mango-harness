@@ -1,0 +1,149 @@
+use rune::{Cx, ElementInfo, Env, Key, KeyEvent, Mods, Runtime, SecretInput, TextEdit, col};
+
+use super::*;
+use crate::app::AppState;
+use crate::theme::tokens;
+
+fn gallery() -> Runtime<AppState> {
+    let mut state = AppState::demo();
+    gallery::fields_scene(&mut state);
+    let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn element<S: 'static>(rt: &Runtime<S>, key: &str) -> ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+}
+
+fn around(rt: &Runtime<AppState>, key: &str, levels: usize) -> ElementInfo {
+    let mut path = element(rt, key).path;
+    for _ in 0..levels {
+        path.truncate(path.rfind('/').unwrap());
+    }
+    rt.elements().into_iter().find(|e| e.path == path).unwrap()
+}
+
+fn press(rt: &mut Runtime<AppState>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(0.1);
+}
+
+fn query(rt: &Runtime<AppState>, key: &'static str) -> String {
+    rt.state.gallery.edits[key].text.clone()
+}
+
+#[test]
+fn fields_and_chips_measure_the_same_as_in_a_browser() {
+    let rt = gallery();
+    for (element, name, size, radius) in [
+        (element(&rt, "field-empty"), "input", [320.0, 32.0], 10.0),
+        (
+            around(&rt, "area-scroll", 1),
+            "textarea",
+            [320.0, 96.0],
+            10.0,
+        ),
+        (
+            around(&rt, "search-medium-empty", 2),
+            "search",
+            [320.0, 36.0],
+            18.0,
+        ),
+        (
+            around(&rt, "search-small-empty", 2),
+            "small search",
+            [320.0, 32.0],
+            16.0,
+        ),
+        (element(&rt, "chip-lime"), "chip", [75.17, 24.0], 6.0),
+        (element(&rt, "composer-card"), "card", [320.0, 64.0], 24.0),
+        (element(&rt, "composer-add"), "add", [36.0, 36.0], 18.0),
+        (element(&rt, "composer-mic"), "mic", [36.0, 36.0], 18.0),
+        (element(&rt, "composer-send"), "send", [36.0, 36.0], 18.0),
+        (element(&rt, "ring-md-google"), "ring", [24.0, 24.0], 0.0),
+        (
+            element(&rt, "ring-lg-google"),
+            "large ring",
+            [32.0, 32.0],
+            0.0,
+        ),
+    ] {
+        let near = |axis: usize| (element.rect[axis + 2] - size[axis]).abs() < 0.1;
+        assert!(
+            near(0) && near(1),
+            "{name} measures {:?}",
+            &element.rect[2..]
+        );
+        assert_eq!(element.radius, radius, "{name}");
+    }
+}
+
+#[test]
+fn the_clear_button_empties_the_search_and_keeps_the_focus() {
+    let mut rt = gallery();
+    assert!(rt.find("search-medium-empty-clear").is_none());
+    rt.click("search-medium-filled-clear");
+    rt.frame(0.1);
+    assert_eq!(query(&rt, "search-medium-filled"), "");
+    assert!(rt.find("search-medium-filled-clear").is_none());
+    press(&mut rt, Key::Text("mango".into()));
+    assert_eq!(query(&rt, "search-medium-filled"), "mango");
+}
+
+#[test]
+fn escape_empties_a_search_and_the_keyboard_skips_its_clear_button() {
+    let mut rt = gallery();
+    rt.click("search-small-filled");
+    press(&mut rt, Key::Tab);
+    assert!(!element(&rt, "search-small-filled-clear").focused);
+    rt.click("search-small-filled");
+    press(&mut rt, Key::Escape);
+    assert_eq!(query(&rt, "search-small-filled"), "");
+}
+
+#[test]
+fn a_secret_field_has_the_box_and_the_text_of_a_text_field() {
+    struct Form {
+        plain: TextEdit,
+        secret: SecretInput,
+    }
+    let form = Form {
+        plain: TextEdit::new("clave"),
+        secret: SecretInput::new("clave"),
+    };
+    let view = |s: &Form, _: &mut Cx<Form>| {
+        let t = tokens(true);
+        let plain = text_field(&t, "plain", &s.plain, "", "", true, |s: &mut Form| {
+            &mut s.plain
+        });
+        let secret = secret_field(&t, "secret", &s.secret, "", |s: &mut Form| &mut s.secret);
+        col().child(plain).child(secret)
+    };
+    let mut rt = Runtime::new(form, view, (320.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let look = |key: &str| {
+        let e = element(&rt, key);
+        let size = [e.rect[2], e.rect[3]];
+        (size, e.radius, e.effective_fill, e.text_color, e.text_style)
+    };
+    assert_eq!(look("secret").0, [320.0, 32.0]);
+    assert_eq!(look("secret"), look("plain"));
+}
+
+#[test]
+fn chips_use_the_status_colors() {
+    let b = tokens(true).board;
+    let rt = gallery();
+    let fill = |key: &str| element(&rt, key).effective_fill;
+    assert_eq!(fill("chip-neutral"), Some(b.background_tertiary_default));
+    assert_eq!(fill("chip-lime"), Some(b.status_lime_background));
+    assert_eq!(fill("chip-rose"), Some(b.status_rose_background));
+    assert_eq!(fill("chip-button"), Some(b.background_tertiary_default));
+}

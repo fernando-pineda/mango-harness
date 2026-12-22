@@ -16,7 +16,7 @@ pub const TOGGLE_PANEL: Text = Text::new("Show or hide the panel", "Mostrar u oc
 pub const CLOSE_WINDOW: Text = Text::new("Close window", "Cerrar ventana");
 pub const MINIMIZE_WINDOW: Text = Text::new("Minimize window", "Minimizar ventana");
 pub const MAXIMIZE_WINDOW: Text = Text::new("Maximize window", "Maximizar ventana");
-pub const USAGE: Text = Text::new("USAGE", "USO");
+pub const USAGE: Text = Text::new("Usage", "Uso");
 pub const CURRENT_WINDOW: Text =
     Text::new("Providers · current window", "Proveedores · ventana actual");
 pub const PROVIDER_USAGE: Text = Text::new("Provider usage", "Uso de proveedores");

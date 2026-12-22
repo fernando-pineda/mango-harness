@@ -5,23 +5,40 @@ use rune::{Color, El, LineCap, Path, Shape, canvas, el, text};
 use super::sans;
 use crate::theme::Tokens;
 
-pub fn usage_ring(t: &Tokens, provider: &str, used_pct: u8, size: f32, letter_size: f32) -> El {
-    let k = size / 24.0;
-    let center = [12.0 * k, 12.0 * k];
-    let radius = 8.6 * k;
-    let width = 2.3 * k;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RingSize {
+    #[default]
+    Md,
+    Lg,
+}
+
+impl RingSize {
+    fn side_and_line(self) -> (f32, f32) {
+        match self {
+            Self::Md => (24.0, 2.5),
+            Self::Lg => (32.0, 3.0),
+        }
+    }
+
+    fn letter(self) -> f32 {
+        match self {
+            Self::Md => 9.0,
+            Self::Lg => 12.0,
+        }
+    }
+}
+
+pub fn usage_ring(t: &Tokens, provider: &str, used_pct: u8, size: RingSize) -> El {
+    let (side, line) = size.side_and_line();
     let sweep = TAU * f32::from(used_pct.min(100)) / 100.0;
-    let ring = |from: f32, to: f32, color: Color, shape: Shape| {
-        shape.stroke_path(
-            &Path::arc(center, radius, from, to),
-            width,
-            LineCap::Round,
-            color,
-        )
+    let arc = |shape: Shape, from: f32, to: f32, color: Color| {
+        let path = Path::arc([side / 2.0; 2], (side - line) / 2.0, from, to);
+        shape.stroke_path(&path, line, LineCap::Round, color)
     };
-    let mut shape = ring(0.0, TAU, t.line_strong, Shape::new());
+    let mut shape = arc(Shape::new(), 0.0, TAU, t.board.border_button_default);
     if used_pct > 0 {
-        shape = ring(-FRAC_PI_2, sweep - FRAC_PI_2, t.provider(provider), shape);
+        let start = -FRAC_PI_2;
+        shape = arc(shape, start, start + sweep, t.provider(provider));
     }
     let letter = provider
         .chars()
@@ -29,19 +46,19 @@ pub fn usage_ring(t: &Tokens, provider: &str, used_pct: u8, size: f32, letter_si
         .unwrap_or(' ')
         .to_uppercase()
         .to_string();
-    el().size(size, size)
+    el().size(side, side)
         .center()
         .a11y_hidden()
         .child(
             canvas(shape)
-                .size(size, size)
+                .size(side, side)
                 .absolute(0.0, 0.0)
                 .a11y_hidden(),
         )
         .child(
             text(letter)
-                .font(sans(letter_size, 600.0, letter_size, -0.01))
-                .color(t.text_3)
+                .font(sans(size.letter(), 600.0, size.letter(), 0.0))
+                .color(t.board.text_secondary)
                 .a11y_hidden(),
         )
 }

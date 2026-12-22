@@ -1,26 +1,35 @@
 use mh_protocol::chat::{Command, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
-use rune::{Cursor, El, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input};
+use rune::{El, TextEdit, Tx, auto_grow, col, row, text};
 
 use super::{learning, picker, recording, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, CloseSize, icons, sans};
+use crate::ui::{self, CloseSize, sans};
 
 pub const COMPOSER: &str = "composer-input";
 pub const COMPOSER_BOX: &str = "composer";
+const MAX_LINES: usize = 10;
 
-pub fn set_text(s: &mut AppState, content: impl Into<String>, tx: &mut Tx) {
-    s.shell.composer.replace_text_recorded(content);
-    tx.focus(COMPOSER, false);
+pub fn add_above(edit: &mut TextEdit, content: &str) {
+    if edit.text.trim().is_empty() {
+        edit.replace_text_recorded(content);
+    } else if !content.trim().is_empty() {
+        let added = content.len() + 1;
+        let (anchor, focus) = (edit.anchor + added, edit.focus + added);
+        edit.set_caret(0);
+        edit.insert(&format!("{content}\n"));
+        edit.set_selection(anchor, focus);
+    }
 }
 
-pub fn joined(first: &str, second: &str) -> String {
-    [first, second]
-        .into_iter()
-        .filter(|part| !part.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn add_below(edit: &mut TextEdit, content: &str) {
+    if edit.text.trim().is_empty() {
+        edit.replace_text_recorded(content);
+    } else if !content.trim().is_empty() {
+        edit.set_caret(edit.text.len());
+        edit.insert(&format!("\n{content}"));
+    }
 }
 
 pub fn take_reply(s: &mut AppState) -> Option<MessageId> {
@@ -41,13 +50,12 @@ pub fn can_send(s: &mut AppState, tx: &mut Tx) -> bool {
 }
 
 fn insert_hash(s: &mut AppState, tx: &mut Tx) {
-    let mut content = s.shell.composer.text.clone();
-    if !content.is_empty() && !content.ends_with(char::is_whitespace) {
-        content.push(' ');
-    }
-    content.push('#');
-    set_text(s, content, tx);
-    picker::refresh(s);
+    let edit = &mut s.shell.composer;
+    let is_apart = edit.text.is_empty() || edit.text.ends_with(char::is_whitespace);
+    edit.set_caret(edit.text.len());
+    edit.insert(if is_apart { "#" } else { " #" });
+    tx.focus(COMPOSER, false);
+    picker::reopen(s);
 }
 
 fn send(s: &mut AppState, tx: &mut Tx) {
@@ -63,6 +71,7 @@ fn send(s: &mut AppState, tx: &mut Tx) {
     s.shell.composer = TextEdit::default();
     tx.focus(COMPOSER, false);
     s.shell.picker = None;
+    s.shell.dismissed_query = None;
     tx.scroll_to_bottom("chat-scroll");
 }
 
@@ -107,106 +116,73 @@ fn connection_notice(t: &Tokens) -> El {
 }
 
 fn composer(s: &AppState, t: &Tokens) -> El {
-    let mut card = col()
+    let card = ui::composer_card(t)
         .key(COMPOSER_BOX)
-        .pt(15.0)
-        .pr(15.0)
-        .pb(12.0)
-        .pl(17.0)
-        .gap(8.0)
-        .radius(18.0)
-        .fill(t.composer)
-        .border(1.0, t.composer_border)
-        .focus_within_ring(3.0, 0.0, t.focus_ring);
-    if let Some(strip) = reply_strip(s, t) {
-        card = card.child(strip);
-    }
+        .children(reply_strip(s, t));
+    let content = col().pt(6.0).gap(20.0);
     if let Some(active) = &s.shell.recording {
-        return card
-            .child(recording::strip(t, active))
-            .child(recording::footer(t));
+        return card.child(
+            content
+                .child(recording::strip(t, active))
+                .child(recording::footer(t)),
+        );
     }
+    let b = t.board;
+    let (message, placeholder) = (texts::MESSAGE.get(t.lang), texts::PLACEHOLDER.get(t.lang));
+    let prompt = ui::input(t, &s.shell.composer, ui::body_regular(), message, "")
+        .key(COMPOSER)
+        .placeholder(placeholder, b.text_tertiary)
+        .caret_color(b.accent_500)
+        .wrap_anywhere()
+        .w_full()
+        .on_edit(|s: &mut AppState| &mut s.shell.composer)
+        .on_input_change(|s: &mut AppState, _: &mut Tx| picker::refresh(s))
+        .on_input_selection(|s: &mut AppState, _: &mut Tx| picker::follow_caret(s))
+        .on_input_key(picker::on_key)
+        .on_submit(send);
+    let prompt = ui::with_tokens(t, prompt, &s.shell.composer);
     card.child(
-        row().w_full().min_h(28.0).items_start().child(auto_grow(
-            text_input(&s.shell.composer, sans(13.5, 400.0, 21.33, 0.0))
-                .key(COMPOSER)
-                .label(texts::MESSAGE.get(t.lang))
-                .placeholder(texts::PLACEHOLDER.get(t.lang), t.muted)
-                .wrap_anywhere()
-                .color(t.text)
-                .caret_color(t.blue)
-                .selection_color(t.blue.alpha(0.28))
-                .w_full()
-                .on_edit(|s: &mut AppState| &mut s.shell.composer)
-                .on_input_change(|s: &mut AppState, _: &mut Tx| picker::refresh(s))
-                .on_input_key(picker::on_key)
-                .on_submit(send),
-            1,
-            4,
-        )),
+        content
+            .child(
+                row()
+                    .w_full()
+                    .px(6.0)
+                    .child(auto_grow(prompt, 1, MAX_LINES)),
+            )
+            .child(toolbar(t)),
     )
-    .child(toolbar(t))
 }
 
 fn toolbar(t: &Tokens) -> El {
     row()
         .w_full()
-        .h(30.0)
         .center_y()
         .justify_between()
+        .gap(8.0)
         .child(
             row()
                 .center_y()
                 .gap(8.0)
                 .child(
-                    ui::icon_button(
-                        t,
-                        "composer-add",
-                        texts::INSERT_PROJECT.get(t.lang),
-                        &icons::PLUS,
-                        16.0,
-                        24.0,
-                    )
-                    .radius(12.0)
-                    .on_press(insert_hash),
+                    ui::composer_add(t, "composer-add", texts::INSERT_PROJECT.get(t.lang))
+                        .on_press(insert_hash),
                 )
                 .child(
                     text(texts::AUTO_ROUTE.get(t.lang))
-                        .font(sans(11.0, 400.0, 16.0, 0.01))
-                        .color(t.muted),
+                        .font(ui::body_medium())
+                        .color(t.board.text_secondary),
                 ),
         )
         .child(
             row()
                 .center_y()
-                .gap(6.0)
+                .gap(8.0)
                 .child(
-                    ui::icon_button(
-                        t,
-                        "composer-mic",
-                        texts::SEND_AUDIO.get(t.lang),
-                        &icons::MIC,
-                        16.0,
-                        28.0,
-                    )
-                    .radius(14.0)
-                    .on_press(recording::start),
+                    ui::composer_mic(t, "composer-mic", texts::SEND_AUDIO.get(t.lang))
+                        .on_press(recording::start),
                 )
                 .child(
-                    el().key("composer-send")
-                        .role("button")
-                        .label(texts::SEND_MESSAGE.get(t.lang))
-                        .help(texts::SEND.get(t.lang))
-                        .size(30.0, 30.0)
-                        .center()
-                        .radius(15.0)
-                        .fill(t.blue_btn)
-                        .hover_brightness(1.08)
-                        .press_scale(0.95)
-                        .cursor(Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(2.0, 2.0, t.blue)
-                        .child(icon(&icons::SEND, 18.0).color(t.blue_btn_text))
+                    ui::composer_send(t, "composer-send", texts::SEND_MESSAGE.get(t.lang), false)
                         .on_press(send),
                 ),
         )
@@ -237,28 +213,27 @@ fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
         row()
             .key("reply-strip")
             .w_full()
-            .min_h(30.0)
             .center_y()
             .gap(8.0)
-            .mt(-2.0)
-            .mb(9.0)
-            .py(2.0)
-            .pl(12.0)
-            .border_sides([0.0, 0.0, 0.0, 2.0], t.line_strong)
+            .mt(4.0)
+            .mb(8.0)
+            .ml(6.0)
+            .pl(10.0)
+            .pr(6.0)
+            .border_sides([0.0, 0.0, 0.0, 2.0], t.board.border_button_hover)
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .gap(1.0)
                     .child(
                         text(label)
-                            .font(sans(10.5, 600.0, 14.0, 0.002))
-                            .color(t.text_2),
+                            .font(ui::body_2_medium())
+                            .color(t.board.text_primary),
                     )
                     .children(snippet.map(|snippet| {
                         text(snippet)
-                            .font(sans(11.0, 400.0, 15.0, 0.0))
-                            .color(t.muted)
+                            .font(ui::body_2_regular())
+                            .color(t.board.text_secondary)
                             .truncate()
                     })),
             )

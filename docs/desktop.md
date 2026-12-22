@@ -68,11 +68,14 @@ takes a unique `key`.
 | `close_button(&t, key, label, CloseSize::Xs)` | Round dismiss button, `Xxs` to `Md` |
 | `icon_button` | Quiet icon with a tooltip, no box until hover |
 | `switch`, `tab`, `Select` | Toggles, flat underline tabs, dropdown with its menu |
-| `text_field`, `text_area`, `search_field` | Inputs bound to a `rune::TextEdit` |
+| `text_field`, `text_area`, `search_field` | Inputs bound to a `rune::TextEdit`. The search has a clear button, and Esc empties it |
 | `secret_field` | Masked input bound to a `rune::SecretInput`: no copy, no undo, wiped from memory when it is dropped |
+| `field_label`, `input`, `field_box`, `area_box` | Parts of a field: label, styled text, and the box with its hover and focus borders. A new kind of field uses the same box |
+| `chip(&t, label, ChipColor::Lime)`, `chip_button` | Small label, and one that can be pressed |
+| `composer_card`, `composer_add`, `composer_mic`, `composer_send`, `with_tokens` | Box of a message field, its round buttons, and its `#folder` tokens |
 | `popover_surface` + `dismissable` | Floating surface that closes on Esc and outside press, and returns focus to its trigger. Attach it with `trigger.portal(ui::POPOVERS, surface.anchored(..))` so no scroll area clips it |
 | `menu_item`, `menu_label` | Rows inside a popover |
-| `toast`, `scrim`, `hairline`, `vline`, `dot`, `usage_ring` | Surfaces and marks |
+| `toast`, `scrim`, `hairline`, `vline`, `dot`, `usage_ring(&t, id, pct, RingSize::Md)` | Surfaces and marks |
 | `body_medium()`, `caption_1_semibold()`, ... | BoardUI's type scale, for controls |
 | `sans`, `mono` | `TextStyle` from size, weight, line height and tracking in em, for prototype text |
 | `shadowed(el, &t.board.shadow_xs)` | BoardUI's elevation shadows |
@@ -92,8 +95,8 @@ and its values are ported to Rust. Screens never draw their own control: they ca
   heights, weights and letter spacing are BoardUI's. Regular, medium and semibold are bundled in
   `apps/desktop/assets/fonts`, so do not ask for bold. Rune takes emoji, Japanese and any other
   character that Geist lacks from the system fonts, so `FAMILIES` needs no fallback names.
-- `--scene ui-gallery` and `--scene ui-gallery-light` draw every ported control. A new family adds its
-  section in `ui/gallery.rs`.
+- `--scene ui-gallery` and `--scene ui-gallery-fields` draw every ported control, and `-light` draws them
+  in light. A new family adds its section or its page in `ui/gallery.rs`.
 - Icons are drawn on a 24 px grid with padding, so use BoardUI's sizes: 20, 18, 16 or 14.
 - Sources and licenses: `docs/third-party.md`.
 
@@ -103,12 +106,12 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Copy, Edit, Reply, Regenerate, Manage | Link Button | `LinkButton` | ported |
 | Close of the learning popover and of the reply | Close Button | `close_button` | ported |
 | Topbar and "More actions" icons | Action button of Agent Chat | `icon_button` | ported, except its disabled look |
-| Composer box and its add, voice and send buttons | Composer Panel | | pending |
-| Text fields, edit box, project search | Input, Textarea, Search Field | `text_field`, `text_area`, `search_field` | pending |
-| `#` project picker | Token Input | | pending |
-| Folder and routing chips, counts, key hints | Chip, Counter, Kbd | | pending |
-| Working and thinking states | Spinner, Agent Thinking | | pending |
-| Usage rings and popover | Progress ring, Agent Limits Card | `usage_ring` | pending |
+| Composer box and its add, voice and send buttons | Composer Panel | `composer_card`, `composer_add`, `composer_mic`, `composer_send` | ported |
+| Text fields, edit box, project search | Input, Textarea, Search Field | `text_field`, `text_area`, `search_field` | ported |
+| `#` project picker | Token Input | `with_tokens`, `shell/picker.rs` | ported, its menu is pending |
+| Folder and routing chips | Chip | `chip`, `chip_button` | ported |
+| Working and thinking states | Spinner, Agent Thinking | | waits for the owner |
+| Usage rings and popover | Progress ring, Agent Limits Card | `usage_ring` | ported |
 | Popovers, menus, drawer, toast | Popover, Dropdown, Context Menu, Drawer, Toast | `popover_surface`, `menu_item`, `toast` | pending |
 | Status dots, nested agents, loading, theme choice | Status Dot, Tree View, Skeleton, Segmented Control | `dot` | pending |
 | Settings window | Modal | `scrim` | pending |
@@ -127,3 +130,11 @@ Differences from BoardUI:
 - The label of a pressed button sits half a point higher, because Rune places text on whole pixels.
 - The focus ring of a `Button` appears at once. BoardUI fades it in over 150 ms.
 - With reduced motion BoardUI drops the color fades of a `Button`. Rune keeps them short.
+- The clear button of a search and the arc of a usage ring change at once. BoardUI fades and moves them.
+- The icon of a `#folder` token is 13 pt with a gap of 3, because Rune sizes it from the text. BoardUI
+  uses 14 and 4.
+- The `#` menu keeps the prototype's place above the composer and its search. BoardUI opens it at the caret.
+- The usage popover keeps the prototype's rings in place of the bars of Agent Limits Card.
+
+No screen shows a count, a key hint or an attachment, so Counter, Kbd and Composer Attachments are not
+ported.

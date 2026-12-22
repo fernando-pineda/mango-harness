@@ -7,7 +7,7 @@ const LINK_RADIUS: f32 = 4.0;
 const ACTIVE_FACE_INSET: f32 = 1.0;
 const STANDARD: Easing = Easing::cubic(0.4, 0.0, 0.2, 1.0);
 const BUTTON_COLOR: Curve = Curve::tween(0.15, Easing::EASE);
-const COLOR: Curve = Curve::tween(0.15, STANDARD);
+pub(super) const COLOR: Curve = Curve::tween(0.15, STANDARD);
 const PRESS_DOWN: Curve = Curve::tween(0.22, STANDARD);
 const PRESS_UP: Curve = Curve::tween(0.42, STANDARD);
 
@@ -245,7 +245,7 @@ fn face(radius: f32) -> El {
         .press_motion(BUTTON_COLOR, BUTTON_COLOR)
 }
 
-fn gradient_faces(g: &ButtonGradient, radius: f32, disabled: bool) -> Vec<El> {
+pub(super) fn gradient_faces(g: &ButtonGradient, radius: f32, disabled: bool) -> Vec<El> {
     let painted = |g: Gradient| face(radius).gradient(g.top, g.bottom);
     let edge = Some(ACTIVE_FACE_INSET);
     if disabled {
@@ -273,13 +273,13 @@ pub fn shadowed(face: El, layers: &[Shadow]) -> El {
         .fold(face, |face, layer| face.box_shadow(*layer))
 }
 
-fn with_offset_ring(control: El, radius: f32, b: &Board) -> El {
+pub(super) fn with_offset_ring(control: El, radius: f32, b: &Board) -> El {
     control
         .focus_ring(2.0, 2.0, b.border_focus_ring)
         .child(face(radius).focus_ring(2.0, 0.0, Color::WHITE))
 }
 
-fn pressable(button: El, key: String, label: String, disabled: bool) -> El {
+pub(super) fn pressable(button: El, key: String, label: String, disabled: bool) -> El {
     let button = button.key(key).role("button").label(label);
     if disabled {
         return button.cursor(Cursor::NotAllowed).disabled(true);
