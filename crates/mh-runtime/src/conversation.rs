@@ -5,9 +5,10 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::acp::{Launch, Permissions, ProviderError};
+use crate::acp::ProviderError;
 use crate::context::{self, Line, Speaker};
 use crate::host::Host;
+use crate::rules::Permissions;
 use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
 use crate::thread::Thread;
 
@@ -141,9 +142,13 @@ impl Conversation {
         let mut message: Option<String> = None;
         let mut failures = Vec::new();
         let mut compacted = false;
+        let mut rejected = None;
         let mut observe = |step: Step<'_>| {
             match &step {
+                Step::Rejected { tool } => rejected = Some(tool.clone()),
+                Step::Tool { .. } => rejected = None,
                 Step::Text { message: id, text } => {
+                    rejected = None;
                     let changed = message.as_deref() != *id;
                     if changed && !reply.is_empty() {
                         reply.push_str("\n\n");
@@ -186,7 +191,12 @@ impl Conversation {
             self.say(Speaker::Agent, reply.clone())?;
         }
         self.thread.record.delivered = self.thread.lines.len();
-        let end = end?;
+        let end = match (end, rejected) {
+            (Ok(End::Done) | Err(ProviderError::EndedEarly(_)), Some(tool)) => {
+                return Err(ProviderError::Rejected(tool));
+            }
+            (end, _) => end?,
+        };
         self.compact_if_full(compacted, usage)?;
         Ok(Turn { end, text: reply })
     }
@@ -214,13 +224,15 @@ impl Conversation {
             .clone()
             .filter(|_| record.provider == need.provider);
         let setup = Setup {
-            launch: Launch {
-                provider: need.provider.clone(),
-                command: self.host.command(&need.provider).await?,
-                env: self.host.launch_env(&need.provider, &self.key).await,
-                cwd: need.cwd.clone(),
-                permissions: Permissions::Allow,
-            },
+            launch: self
+                .host
+                .launch(
+                    &need.provider,
+                    &self.key,
+                    need.cwd.clone(),
+                    Permissions::Allow,
+                )
+                .await?,
             system: &need.system,
             model: Wish::Model(&need.model),
             servers: self.host.servers(&self.key).await,

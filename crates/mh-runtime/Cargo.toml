@@ -16,7 +16,9 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.3"
 imagesize = "0.14"
+jsonc-parser = { version = "0.34", features = ["serde"] }
 mh-client.workspace = true
+mh-connectors.workspace = true
 mh-core.workspace = true
 mh-protocol.workspace = true
 rustix = { version = "1", features = ["process"] }

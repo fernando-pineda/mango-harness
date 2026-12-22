@@ -1,5 +1,6 @@
 mod support;
 
+use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
 use mh_core::Hub;
@@ -594,14 +595,15 @@ async fn a_decision_that_cannot_be_saved_is_refused_and_the_gate_stays_open() {
     let world = World::new("resume").await;
     let agent = gated(&world).await;
     let papers = world.data().join("sessions").join(&agent.id);
-    std::fs::create_dir(papers.join("agent.tmp")).unwrap();
+    let writable = |mode| std::fs::set_permissions(&papers, Permissions::from_mode(mode)).unwrap();
+    writable(0o500);
     let approve = Command::ApproveGate {
         agent: agent.id.clone(),
         gate: agent.gate_id(),
     };
     assert!(world.agents(approve.clone()).await.is_err());
     assert_eq!(world.state().agents.agents[0].status, Status::Gate);
-    std::fs::remove_dir(papers.join("agent.tmp")).unwrap();
+    writable(0o700);
     world.agents(approve).await.unwrap();
     world.agent(&agent.id, Status::Done).await;
 }

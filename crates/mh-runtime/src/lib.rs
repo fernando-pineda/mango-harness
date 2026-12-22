@@ -9,7 +9,9 @@ mod names;
 mod oneshot;
 mod providers;
 mod routing;
+mod rules;
 mod session;
+mod slack;
 mod thread;
 mod usage;
 
