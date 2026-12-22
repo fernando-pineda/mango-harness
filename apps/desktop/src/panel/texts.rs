@@ -1,0 +1,291 @@
+use mh_i18n::Lang::{self, En, Es};
+use mh_i18n::Text;
+
+use super::count;
+
+pub const OFFLINE: Text = Text::new(
+    "Offline. It has not been sent yet.",
+    "Sin conexión. Todavía no se ha enviado.",
+);
+pub const CANCEL: Text = Text::new("Cancel", "Cancelar");
+pub const CLOSE: Text = Text::new("Close", "Cerrar");
+pub const NO_IMAGE: Text = Text::new("Image not available", "Captura no disponible");
+
+pub const AGENTS: Text = Text::new("Deployed agents", "Deployed agents");
+pub const SEARCH: Text = Text::new("Filter by folder…", "Filtrar por carpeta…");
+pub const FILTER: Text = Text::new("Filter agents", "Filtrar agentes");
+pub const STATUS: Text = Text::new("Status", "Estado");
+pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
+pub const ANY: Text = Text::new("Any", "Cualquiera");
+pub const CLEAR_FILTERS: Text = Text::new("Clear filters", "Limpiar filtros");
+pub const CLEAR_FILTER: Text = Text::new("Clear filter", "Limpiar filtro");
+pub const ONLY_ACTIVE: Text = Text::new("Active only", "Solo activos");
+pub const FILTERED: Text = Text::new("Filter applied", "Filtro aplicado");
+pub const NO_MATCHES: Text = Text::new("No matches", "Sin coincidencias");
+pub const NO_MATCHES_ABOUT: Text = Text::new(
+    "No agent matches this filter.",
+    "Ningún agente coincide con este filtro.",
+);
+pub const NO_AGENTS: Text = Text::new("No agents deployed", "No agents deployed");
+pub const NO_AGENTS_ABOUT: Text = Text::new(
+    "When you start a task, it appears here with its folder, progress and provider.",
+    "Cuando lances una tarea, aparecerá aquí con su carpeta, avance y proveedor.",
+);
+pub const SHOW_SUBAGENTS: Text = Text::new("Show subagents", "Mostrar subagentes");
+pub const HIDE_SUBAGENTS: Text = Text::new("Hide subagents", "Ocultar subagentes");
+
+pub fn filter_by(lang: Lang, filter: &str) -> String {
+    match lang {
+        En => format!("Filter agents, {filter}"),
+        Es => format!("Filtrar agentes, {filter}"),
+    }
+}
+
+pub fn agents(lang: Lang, n: usize) -> String {
+    count(lang, n, ["agent", "agents"], ["agente", "agentes"])
+}
+
+pub fn toggle_subagents(lang: Lang, open: bool, n: usize, agent: &str) -> String {
+    let subagents = count(
+        lang,
+        n,
+        ["subagent", "subagents"],
+        ["subagente", "subagentes"],
+    );
+    match (lang, open) {
+        (En, true) => format!("Hide {agent}'s {subagents}"),
+        (En, false) => format!("Show {agent}'s {subagents}"),
+        (Es, true) => format!("Ocultar {subagents} de {agent}"),
+        (Es, false) => format!("Mostrar {subagents} de {agent}"),
+    }
+}
+
+pub fn subagents_of(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("{agent}'s subagents"),
+        Es => format!("Subagentes de {agent}"),
+    }
+}
+
+pub const CLOSE_INSPECTOR: Text = Text::new("Close inspector", "Cerrar inspector");
+pub const PULL_REQUEST: Text = Text::new("Pull request", "Pull request");
+pub const OPEN_PR: Text = Text::new("Open PR", "Open PR");
+pub const EVIDENCE: Text = Text::new("Visual evidence", "Evidencia visual");
+pub const BEFORE: Text = Text::new("before", "antes");
+pub const AFTER: Text = Text::new("after", "después");
+pub const APPROVE: Text = Text::new("Approve", "Approve");
+pub const APPROVE_PR: Text = Text::new("Approve PR", "Approve PR");
+pub const REQUEST: Text = Text::new("Request changes", "Pedir cambios");
+pub const ELAPSED: Text = Text::new("elapsed", "elapsed");
+pub const CUT_DIFF: Text = Text::new(
+    "Truncated diff: some lines are not shown here.",
+    "Diff recortado: hay líneas que no se muestran aquí.",
+);
+pub const GATE_NOTE: Text = Text::new("Approving opens the gate", "El gate se abre al aprobar");
+pub const TASK_NOTE: Text = Text::new(
+    "Details live here, outside the conversation",
+    "El detalle vive aquí, fuera de la conversación",
+);
+pub const TIME: Text = Text::new("Time", "Tiempo");
+pub const FOLDER: Text = Text::new("Folder", "Carpeta");
+
+pub fn inspector(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("{agent}'s inspector"),
+        Es => format!("Inspector de {agent}"),
+    }
+}
+
+pub fn files(lang: Lang, n: usize) -> String {
+    count(lang, n, ["file", "files"], ["archivo", "archivos"])
+}
+
+pub fn migrations(lang: Lang, n: usize) -> String {
+    count(
+        lang,
+        n,
+        ["migration", "migrations"],
+        ["migración", "migraciones"],
+    )
+}
+
+pub fn ci(lang: Lang, passed: u32, total: u32) -> String {
+    match (lang, total) {
+        (En, 0) => "No checks".into(),
+        (Es, 0) => "Sin checks".into(),
+        (En, _) if passed == total => format!("CI green · {passed}/{total} checks"),
+        (Es, _) if passed == total => format!("CI en verde · {passed}/{total} checks"),
+        (En, _) => format!("CI not green · {passed}/{total} checks"),
+        (Es, _) => format!("CI sin verde · {passed}/{total} checks"),
+    }
+}
+
+pub fn conflicts(lang: Lang, mergeable: bool, base: &str) -> String {
+    match (lang, mergeable) {
+        (En, true) => format!("No conflicts with {base}"),
+        (En, false) => format!("Conflicts with {base}"),
+        (Es, true) => format!("Sin conflictos con {base}"),
+        (Es, false) => format!("Con conflictos con {base}"),
+    }
+}
+
+pub fn branch_updated(lang: Lang, ago: &str) -> String {
+    match lang {
+        En => format!("branch updated {ago}"),
+        Es => format!("rama actualizada {ago}"),
+    }
+}
+
+pub fn pr_approved(lang: Lang, number: u32, agent: &str) -> String {
+    match lang {
+        En => format!("PR #{number} approved. {agent} can continue."),
+        Es => format!("PR #{number} aprobado. {agent} puede continuar."),
+    }
+}
+
+pub fn evidence_approved(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Evidence approved. {agent} can continue."),
+        Es => format!("Evidencia aprobada. {agent} puede continuar."),
+    }
+}
+
+pub fn migration_approved(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Migration approved. {agent} will apply the gate."),
+        Es => format!("Migración aprobada. {agent} aplicará el gate."),
+    }
+}
+
+pub fn gate_approved(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Gate approved. {agent} can continue."),
+        Es => format!("Gate aprobado. {agent} puede continuar."),
+    }
+}
+
+pub fn pr_opened(lang: Lang, number: u32) -> String {
+    match lang {
+        En => format!("PR #{number} opened in the browser"),
+        Es => format!("PR #{number} abierto en el navegador"),
+    }
+}
+
+pub fn pr_not_opened(lang: Lang, number: u32, reason: &str) -> String {
+    match lang {
+        En => format!("PR #{number} could not be opened: {reason}"),
+        Es => format!("No se pudo abrir el PR #{number}: {reason}"),
+    }
+}
+
+pub const CANCEL_REQUEST: Text = Text::new("Cancel change request", "Cancelar pedir cambios");
+pub const SEND_AUDIO: Text = Text::new("Send audio", "Enviar audio");
+pub const STALE_GATE: Text = Text::new(
+    "The gate changed. Cancel and review it before you answer.",
+    "El gate cambió. Cancela y revísalo antes de responder.",
+);
+
+pub fn request_from(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Request changes from {agent}"),
+        Es => format!("Pedir cambios a {agent}"),
+    }
+}
+
+pub fn note_for(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Comment for {agent}"),
+        Es => format!("Comentario para {agent}"),
+    }
+}
+
+pub fn what_to_change(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("What {agent} should change"),
+        Es => format!("Qué debe cambiar {agent}"),
+    }
+}
+
+pub fn send_to(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Send to {agent}"),
+        Es => format!("Enviar a {agent}"),
+    }
+}
+
+pub fn changes_sent(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Changes sent to {agent}"),
+        Es => format!("Cambios enviados a {agent}"),
+    }
+}
+
+pub const FULL_SCREEN: Text = Text::new("Open full screen", "Abrir en pantalla completa");
+pub const BROWSER: Text = Text::new("Full screen browser", "Browser en pantalla completa");
+pub const CLOSE_BROWSER: Text = Text::new("Close browser (Esc)", "Cerrar browser (Esc)");
+pub const BROWSER_CLOSED: Text = Text::new(
+    "This agent's browser is closed",
+    "El browser de este agente está cerrado",
+);
+pub const IN_CONTROL: Text = Text::new("You have control", "Tú tienes el control");
+pub const TAKE_CONTROL: Text = Text::new("Take control", "Take control");
+pub const GIVE_BACK: Text = Text::new("Give back control", "Devolver control");
+pub const BACK: Text = Text::new("Back", "Atrás");
+pub const FORWARD: Text = Text::new("Forward", "Adelante");
+pub const RELOAD: Text = Text::new("Reload", "Recargar");
+pub const SHARED_SESSION: Text = Text::new("Shared session", "Sesión compartida");
+pub const SHARED_SESSION_ABOUT: Text = Text::new(
+    "Cookies and logins that every agent shares",
+    "Cookies y sesiones persistentes entre agentes",
+);
+
+pub fn open_browser(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Open {agent}'s live browser"),
+        Es => format!("Abrir el browser en vivo de {agent}"),
+    }
+}
+
+pub fn address(lang: Lang, url: &str) -> String {
+    match lang {
+        En => format!("Address {url}"),
+        Es => format!("Dirección {url}"),
+    }
+}
+
+pub fn using_browser(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("{agent} is using the browser"),
+        Es => format!("{agent} está usando el browser"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ci_is_green_only_when_every_check_passed() {
+        let both = |passed, total| Lang::ALL.map(|lang| ci(lang, passed, total));
+        assert_eq!(
+            both(9, 9),
+            ["CI green · 9/9 checks", "CI en verde · 9/9 checks"]
+        );
+        assert_eq!(
+            both(3, 4),
+            ["CI not green · 3/4 checks", "CI sin verde · 3/4 checks"]
+        );
+        assert_eq!(both(0, 0), ["No checks", "Sin checks"]);
+    }
+
+    #[test]
+    fn one_is_never_plural() {
+        let both = |n| Lang::ALL.map(|lang| files(lang, n));
+        assert_eq!(both(0), ["0 files", "0 archivos"]);
+        assert_eq!(both(1), ["1 file", "1 archivo"]);
+        assert_eq!(
+            Lang::ALL.map(|lang| toggle_subagents(lang, false, 1, "Sora")),
+            ["Show Sora's 1 subagent", "Mostrar 1 subagente de Sora"]
+        );
+    }
+}

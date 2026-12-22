@@ -1,3 +1,4 @@
+use mh_i18n::Text;
 use mh_protocol::agents::{Agent, State, Status};
 use rune::{
     Align, Color, Cursor, Cx, El, HasPopup, Icon, ScrollSpec, Side, Tx, col, el, icon, row, spacer,
@@ -5,7 +6,7 @@ use rune::{
 };
 
 use super::filter::{PROVIDERS, StatusFilter, provider_count};
-use super::{actions, browser, drawer, time, tree};
+use super::{actions, browser, drawer, texts, time, tree};
 use crate::app::AppState;
 use crate::avatar;
 use crate::theme::{ROW_H, Tokens};
@@ -43,7 +44,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let pane = col()
         .key("agents-pane")
         .role("complementary")
-        .label("Deployed agents")
+        .label(texts::AGENTS.get(t.lang))
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -64,7 +65,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 &t,
                 "agents-search",
                 &s.panel.query,
-                "Filtrar por carpeta…",
+                texts::SEARCH.get(t.lang),
                 26.0,
                 |s: &mut AppState| &mut s.panel.query,
             )
@@ -101,7 +102,7 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
     let button = row()
         .key(FILTER_KEY)
         .role("button")
-        .label(format!("Filtrar agentes, {}", s.panel.filter.label(agents)))
+        .label(texts::filter_by(t.lang, &s.panel.filter.label(agents)))
         .has_popup(HasPopup::Menu)
         .expanded(open)
         .h(26.0)
@@ -148,7 +149,7 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
         .center_y()
         .justify_between()
         .child(
-            text("Deployed agents")
+            text(texts::AGENTS.get(t.lang))
                 .role("heading")
                 .font(sans(13.5, 600.0, 26.0, -0.006))
                 .color(t.text),
@@ -198,20 +199,20 @@ fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
         .child(clear_button(
             t,
             "filter-clear",
-            "Limpiar filtros",
+            texts::CLEAR_FILTERS,
             filter.is_set(),
         ))
         .child(
-            text(format!("{} agentes", tree::roots(agents).count()))
+            text(texts::agents(t.lang, tree::roots(agents).count()))
                 .font(mono(10.0, 400.0, 14.5, 0.0))
                 .color(t.muted),
         );
-    let surface = ui::popover_surface(t, "agents-menu", "Filtrar agentes", 12.0)
+    let surface = ui::popover_surface(t, "agents-menu", texts::FILTER.get(t.lang), 12.0)
         .role("menu")
         .w(260.0)
         .padding(6.0)
         .border_layout()
-        .child(ui::menu_label(t, "Estado"))
+        .child(ui::menu_label(t, texts::STATUS.get(t.lang)))
         .children(statuses)
         .child(
             el().h(1.0)
@@ -221,7 +222,7 @@ fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
                 .fill(t.line_soft)
                 .a11y_hidden(),
         )
-        .child(ui::menu_label(t, "Proveedor"))
+        .child(ui::menu_label(t, texts::PROVIDER.get(t.lang)))
         .child(any)
         .children(providers)
         .child(foot)
@@ -230,7 +231,7 @@ fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
 }
 
 fn provider_item(t: &Tokens, provider: Option<&'static str>, count: usize, active: bool) -> El {
-    let name = provider.unwrap_or("Cualquiera");
+    let name = provider.unwrap_or(texts::ANY.get(t.lang));
     let swatch = provider.map_or(t.muted.alpha(0.7), |p| t.provider(p));
     menu_item(
         t,
@@ -428,17 +429,17 @@ fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
     } else {
         t.muted
     };
-    let verb = if open { "Ocultar" } else { "Mostrar" };
-    let plural = if count == 1 { "" } else { "s" };
+    let help = if open {
+        texts::HIDE_SUBAGENTS
+    } else {
+        texts::SHOW_SUBAGENTS
+    };
     let id = agent.id.clone();
     row()
         .key(format!("agent-subs-{}", agent.id))
         .role("button")
-        .label(format!(
-            "{verb} {count} subagente{plural} de {}",
-            agent.name
-        ))
-        .help(format!("{verb} subagentes"))
+        .label(texts::toggle_subagents(t.lang, open, count, &agent.name))
+        .help(help.get(t.lang))
         .expanded(open)
         .h(16.0)
         .pl(3.0)
@@ -478,7 +479,7 @@ fn subagents(t: &Tokens, s: &AppState, parent: &Agent, now: i64) -> El {
     col()
         .key(format!("agent-children-{}", parent.id))
         .role("group")
-        .label(format!("Subagentes de {}", parent.name))
+        .label(texts::subagents_of(t.lang, &parent.name))
         .mt(-1.0)
         .ml(29.0)
         .mb(5.0)
@@ -555,6 +556,11 @@ fn foot(t: &Tokens, s: &AppState) -> Option<El> {
     }
     let only_active =
         filter.status == StatusFilter::Active && filter.provider.is_none() && !searching;
+    let applied = if only_active {
+        texts::ONLY_ACTIVE
+    } else {
+        texts::FILTERED
+    };
     Some(
         row()
             .h(22.0)
@@ -564,20 +570,16 @@ fn foot(t: &Tokens, s: &AppState) -> Option<El> {
             .center_y()
             .justify_between()
             .child(
-                text(if only_active {
-                    "Solo activos"
-                } else {
-                    "Filtro aplicado"
-                })
-                .font(sans(11.0, 400.0, 16.0, 0.0))
-                .color(t.muted),
+                text(applied.get(t.lang))
+                    .font(sans(11.0, 400.0, 16.0, 0.0))
+                    .color(t.muted),
             )
-            .child(clear_button(t, "agents-clear", "Limpiar filtro", true)),
+            .child(clear_button(t, "agents-clear", texts::CLEAR_FILTER, true)),
     )
 }
 
-fn clear_button(t: &Tokens, key: &str, label: &str, enabled: bool) -> El {
-    LinkButton::new(key, label)
+fn clear_button(t: &Tokens, key: &str, label: Text, enabled: bool) -> El {
+    LinkButton::new(key, label.get(t.lang))
         .kind(LinkKind::Secondary)
         .size(ButtonSize::Xs)
         .disabled(!enabled)
@@ -592,16 +594,16 @@ fn no_matches(t: &Tokens) -> El {
         .gap(8.0)
         .items_center()
         .child(
-            text("Sin coincidencias")
+            text(texts::NO_MATCHES.get(t.lang))
                 .font(sans(12.5, 600.0, 19.4, 0.0))
                 .color(t.text),
         )
         .child(
-            text("Ningún agente coincide con este filtro.")
+            text(texts::NO_MATCHES_ABOUT.get(t.lang))
                 .font(sans(12.0, 400.0, 18.6, 0.0))
                 .color(t.muted),
         )
-        .child(clear_button(t, "agents-clear", "Limpiar filtros", true))
+        .child(clear_button(t, "agents-clear", texts::CLEAR_FILTERS, true))
 }
 
 static EMPTY_EDGE: Icon = Icon::svg(
@@ -632,13 +634,13 @@ fn no_agents(t: &Tokens) -> El {
         .pb(72.0)
         .child(el().size(56.0, 56.0).mb(18.0).a11y_hidden().children(art))
         .child(
-            text("No agents deployed")
+            text(texts::NO_AGENTS.get(t.lang))
                 .role("heading")
                 .font(sans(13.5, 600.0, 20.0, -0.006))
                 .color(t.text),
         )
         .child(
-            text("Cuando lances una tarea, aparecerá aquí con su carpeta, avance y proveedor.")
+            text(texts::NO_AGENTS_ABOUT.get(t.lang))
                 .font(sans(12.0, 400.0, 19.4, 0.0))
                 .color(t.muted)
                 .align(Align::Center)

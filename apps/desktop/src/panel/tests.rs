@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use mh_client::Failure;
+use mh_i18n::Lang;
 use mh_protocol::agents::{
     Agent, Command as AgentCommand, Event as AgentEvent, Inspector, State, Status,
 };
@@ -87,7 +88,7 @@ fn search_narrows_the_list_and_offers_a_way_back() {
     assert_eq!(rows(&ui), ["tito", "sora"]);
     ui.type_text("-nada");
     assert!(rows(&ui).is_empty());
-    assert!(ui.labels().contains("Sin coincidencias"));
+    assert!(ui.labels().contains("No matches"));
     ui.click("agents-clear");
     assert_eq!(rows(&ui).len(), 10);
 }
@@ -199,7 +200,7 @@ fn open_pr_hands_the_url_to_the_system_browser() {
     );
     assert_eq!(
         ui.state().toast.as_ref().map(|t| t.text.as_str()),
-        Some("PR #219 abierto en el navegador")
+        Some("PR #219 opened in the browser")
     );
 }
 
@@ -217,7 +218,7 @@ fn approving_a_gate_sends_the_command_and_closes() {
     assert_eq!(ui.state().nav.drawer, None);
     assert_eq!(
         ui.state().toast.as_ref().map(|t| t.text.as_str()),
-        Some("Migración aprobada. Nori aplicará el gate.")
+        Some("Migration approved. Nori will apply the gate.")
     );
 }
 
@@ -265,7 +266,7 @@ fn a_note_never_answers_a_gate_that_opened_later() {
     ui.click(drawer::REQUEST_KEY);
     ui.type_text("Falta DELETE");
     replace_gate(&mut ui, "gate-2");
-    assert!(ui.labels().contains("El gate cambió"));
+    assert!(ui.labels().contains("The gate changed"));
     ui.press(Key::Enter);
     assert!(ui.sent().is_empty());
     ui.click("request-cancel");
@@ -309,18 +310,18 @@ fn a_gate_without_files_is_not_called_a_migration() {
         });
     });
     ui.click(&list::row_key("nori"));
-    assert!(ui.labels().contains("0 archivos"));
+    assert!(ui.labels().contains("0 files"));
     ui.click("drawer-approve");
     assert_eq!(
         ui.state().toast.as_ref().map(|t| t.text.as_str()),
-        Some("Gate aprobado. Nori puede continuar.")
+        Some("Gate approved. Nori can continue.")
     );
 }
 
 #[test]
 fn a_cut_gate_diff_says_so() {
     let mut ui = opened("nori");
-    assert!(!ui.labels().contains("Diff recortado"));
+    assert!(!ui.labels().contains("Truncated diff"));
     ui.receive(&Event::Agents(AgentEvent::AgentUpserted(Box::new({
         let mut nori = ui.state().client.state().agents.agents[2].clone();
         if let Some(Inspector::Gate(gate)) = &mut nori.inspector {
@@ -328,7 +329,7 @@ fn a_cut_gate_diff_says_so() {
         }
         nori
     }))));
-    assert!(ui.labels().contains("Diff recortado"));
+    assert!(ui.labels().contains("Truncated diff"));
 }
 
 #[test]
@@ -347,7 +348,7 @@ fn evidence_without_a_pr_keeps_its_notes() {
     ui.click(&list::row_key("tito"));
     let labels = ui.labels();
     assert!(labels.contains("sin overflow horizontal"));
-    assert!(!labels.contains("0 archivos") && !labels.contains("checks"));
+    assert!(!labels.contains("0 files") && !labels.contains("checks"));
 }
 
 #[test]
@@ -399,7 +400,7 @@ fn the_thumbnail_opens_the_browser_and_escape_closes_it() {
     ui.click(&list::browser_key("nico"));
     assert_eq!(ui.state().nav.browser.as_deref(), Some("nico"));
     assert_eq!(ui.state().nav.drawer, None);
-    assert!(ui.labels().contains("Nico está usando el browser"));
+    assert!(ui.labels().contains("Nico is using the browser"));
     ui.escape();
     assert_eq!(ui.state().nav.browser, None);
     assert!(ui.sent().is_empty());
@@ -430,7 +431,7 @@ fn the_control_button_follows_the_session() {
     assert_eq!(ui.sent(), [take()]);
     assert!(ui.labels().contains("Take control"));
     owner_controls(&mut ui);
-    assert!(ui.labels().contains("Tú tienes el control"));
+    assert!(ui.labels().contains("You have control"));
     ui.click("browser-control");
     assert_eq!(ui.sent(), [release()]);
     ui.click("browser-close");
@@ -482,7 +483,7 @@ fn a_closed_session_cannot_be_controlled() {
     }));
     ui.click("browser-control");
     assert!(ui.sent().is_empty());
-    assert!(ui.labels().contains("está cerrado"));
+    assert!(ui.labels().contains("browser is closed"));
 }
 
 #[test]
@@ -506,4 +507,14 @@ fn no_screen_names_the_protocol_behind_the_providers() {
         let labels = Harness::new(scene).labels().to_lowercase();
         assert!(!labels.contains("acp"));
     }
+}
+
+#[test]
+fn a_new_language_applies_at_once() {
+    let mut ui = Harness::new(scenes::filter_open);
+    assert!(ui.labels().contains("Clear filters"));
+    ui.update(|s| {
+        s.edit_offline(|state| state.settings.general.language = Lang::Es.code().into());
+    });
+    assert!(ui.labels().contains("Limpiar filtros"));
 }

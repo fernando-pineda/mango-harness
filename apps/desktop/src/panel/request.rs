@@ -1,7 +1,7 @@
 use mh_protocol::agents::Agent;
 use rune::{Color, El, Shadow, Tx, auto_grow, col, el, icon, row, spacer, text, text_input};
 
-use super::actions;
+use super::{actions, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{self, icons, sans};
@@ -30,7 +30,7 @@ pub fn view(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let float = col()
         .key("request-float")
         .role("group")
-        .label(format!("Pedir cambios a {}", agent.name))
+        .label(texts::request_from(t.lang, &agent.name))
         .pin(Some(18.0), None, Some(18.0), Some(74.0))
         .pt(11.0)
         .pr(12.0)
@@ -66,8 +66,8 @@ fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .map_or(&empty, |draft| &draft.note);
     let field = text_input(draft, sans(12.5, 400.0, 19.375, 0.001))
         .key(NOTE_KEY)
-        .label(format!("Comentario para {}", agent.name))
-        .placeholder(format!("Qué debe cambiar {}", agent.name), t.muted)
+        .label(texts::note_for(t.lang, &agent.name))
+        .placeholder(texts::what_to_change(t.lang, &agent.name), t.muted)
         .color(t.text)
         .caret_color(t.blue)
         .selection_color(t.blue.alpha(0.28))
@@ -84,11 +84,11 @@ fn note(t: &Tokens, s: &AppState, agent: &Agent) -> El {
 
 fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
     let (cancelling, sending, name) = (agent.id.clone(), agent.id.clone(), agent.name.clone());
-    let send = format!("Enviar a {}", agent.name);
+    let send = texts::send_to(t.lang, &agent.name);
     let cancel = row()
         .key("request-cancel")
         .role("button")
-        .label("Cancelar pedir cambios")
+        .label(texts::CANCEL_REQUEST.get(t.lang))
         .h(24.0)
         .pl(7.0)
         .pr(8.0)
@@ -109,7 +109,7 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text("Cancelar")
+            text(texts::CANCEL.get(t.lang))
                 .font(sans(11.0, 500.0, 16.0, 0.0))
                 .color(t.text_2)
                 .group_color(t.text)
@@ -126,7 +126,7 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
         .child(spacer())
         .child(
             text(if stale {
-                "El gate cambió. Cancela y revísalo antes de responder.".into()
+                texts::STALE_GATE.get(t.lang).into()
             } else {
                 send.clone()
             })
@@ -138,9 +138,16 @@ fn bar(t: &Tokens, agent: &Agent, stale: bool) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(
-                    ui::icon_button(t, "request-mic", "Enviar audio", &icons::MIC, 16.0, 28.0)
-                        .radius(14.0)
-                        .disabled(true),
+                    ui::icon_button(
+                        t,
+                        "request-mic",
+                        texts::SEND_AUDIO.get(t.lang),
+                        &icons::MIC,
+                        16.0,
+                        28.0,
+                    )
+                    .radius(14.0)
+                    .disabled(true),
                 )
                 .child(
                     row()

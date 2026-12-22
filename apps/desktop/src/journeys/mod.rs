@@ -1,5 +1,6 @@
 mod actions;
 mod list;
+mod texts;
 mod viewer;
 
 #[cfg(test)]
@@ -8,7 +9,7 @@ mod tests;
 use std::collections::HashMap;
 
 use mh_protocol::Command;
-use mh_protocol::journeys::{Command as JourneyCommand, Journey, JourneyStatus, Platform, Screen};
+use mh_protocol::journeys::{Command as JourneyCommand, Journey, JourneyStatus, Screen};
 use rune::{Color, Cx, El, TextEdit, TxHandler, col, el};
 
 use crate::app::{AppState, JourneysView};
@@ -56,7 +57,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     col()
         .key("journeys")
         .role("main")
-        .label("Journeys")
+        .label(texts::JOURNEYS.get(s.lang()))
         .pin(Some(0.0), Some(TOPBAR_H), Some(0.0), Some(0.0))
         .fill(s.tokens().canvas)
         .on_press(TxHandler::any(|tx| tx.live_only()))
@@ -74,19 +75,12 @@ fn shown(s: &AppState) -> Option<&Journey> {
     journeys.find(|journey| &journey.id == id)
 }
 
-fn status(t: &Tokens, status: JourneyStatus) -> (Color, &'static str) {
+fn status_color(t: &Tokens, status: JourneyStatus) -> Color {
     match status {
-        JourneyStatus::Published => (t.muted, "Publicado"),
-        JourneyStatus::Review => (t.blue, "En revisión"),
-        JourneyStatus::Approved => (t.green, "Aprobado"),
-        JourneyStatus::Changes => (t.amber, "Cambios solicitados"),
-    }
-}
-
-fn platform(platform: Platform) -> &'static str {
-    match platform {
-        Platform::DesktopWeb => "Desktop web",
-        Platform::Mobile => "Mobile",
+        JourneyStatus::Published => t.muted,
+        JourneyStatus::Review => t.blue,
+        JourneyStatus::Approved => t.green,
+        JourneyStatus::Changes => t.amber,
     }
 }
 

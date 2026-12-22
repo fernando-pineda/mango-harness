@@ -37,7 +37,7 @@ fn a_search_without_matches_says_so() {
     let mut ui = Harness::new(scenes::journeys_list);
     ui.click("journeys-search");
     ui.type_text("nada");
-    assert!(ui.labels().contains("Sin journeys que coincidan"));
+    assert!(ui.labels().contains("No journeys match"));
 }
 
 #[test]
@@ -62,9 +62,9 @@ fn an_empty_list_stays_quiet_until_the_workspace_arrives() {
         s.ready = false;
         scenes::journeys_list(s);
     });
-    assert!(!ui.labels().contains("Sin journeys"));
+    assert!(!ui.labels().contains("No journeys yet"));
     ui.update(|s| s.ready = true);
-    assert!(ui.labels().contains("Sin journeys"));
+    assert!(ui.labels().contains("No journeys yet"));
 }
 
 #[test]
@@ -112,9 +112,9 @@ fn a_nameless_author_is_the_owner() {
         s.edit_offline(|state| state.journeys.journeys[1].comments[0].author.clear());
         scenes::journey_viewer(s);
     });
-    assert!(ui.labels().contains("Comentario de Owner"));
+    assert!(ui.labels().contains("Comment by Owner"));
     ui.click(&viewer::reply_button_key(COMMENT));
-    assert!(ui.labels().contains("Respuesta para Owner"));
+    assert!(ui.labels().contains("Reply to Owner"));
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn a_comment_is_resolved_loses_its_pin_and_can_be_reopened() {
     resolved.comments[0].resolved = true;
     ui.receive(&Event::Journeys(JourneyEvent::JourneyUpserted(resolved)));
     assert!(!ui.shows(&pin));
-    assert!(ui.labels().contains("Sin abiertos"));
+    assert!(ui.labels().contains("None open"));
     ui.click(&settle);
     let reopen = JourneyCommand::Reopen { journey, comment };
     assert_eq!(ui.sent(), [Command::Journeys(reopen)]);
@@ -193,7 +193,7 @@ fn the_canvas_theme_is_independent_of_the_app() {
         board.unwrap().fill
     };
     assert_eq!(board(&ui), Color::srgb(0x151515));
-    ui.click("journey-theme-claro");
+    ui.click("journey-theme-light");
     assert_eq!(board(&ui), Color::srgb(0xf2f2f3));
     assert!(ui.state().dark());
 }
