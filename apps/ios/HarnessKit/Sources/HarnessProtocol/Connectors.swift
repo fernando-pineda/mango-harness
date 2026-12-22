@@ -74,6 +74,7 @@ public enum Connectors {
         public var id: String
         @Default public var name: String
         @Default public var endpoint: String
+        @Default public var added: Bool
         public var transport: Transport
         @Default public var connected: Bool
         @Default public var exposed: Bool

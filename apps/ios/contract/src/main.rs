@@ -326,7 +326,7 @@ fn connector_events() -> Vec<Event> {
             id: s(id),
             name: s("Slack"),
             endpoint: s("mcp.slack.com/mcp"),
-            added: false,
+            added: true,
             transport,
             connected,
             exposed: connected,

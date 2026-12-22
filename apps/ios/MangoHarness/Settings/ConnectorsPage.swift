@@ -134,6 +134,7 @@ private struct ServerRow: View {
     let server: Connectors.Server
     let onAsk: () -> Void
     @State private var isConnecting = false
+    @State private var isDisconnecting = false
 
     var body: some View {
         HStack(spacing: 13) {
@@ -151,6 +152,7 @@ private struct ServerRow: View {
                         (server.refused.isEmpty
                             ? Text("Needs details to connect") : Text("Refused the saved details"))
                             .type(13)
+                            .lineLimit(2)
                     }
                 } else {
                     (server.isCustom ? Text("Remote URL or stdio") : Text(server.endpoint)).mono(
@@ -160,6 +162,18 @@ private struct ServerRow: View {
             .lineLimit(1)
             .foregroundStyle(Theme.muted)
             Spacer(minLength: 0)
+            if server.added, !server.connected {
+                Menu {
+                    Button("Disconnect", role: .destructive) { isDisconnecting = true }
+                } label: {
+                    Icon("more", 18)
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 44)
+                        .contentShape(.rect.inset(by: -6))
+                }
+                .accessibilityLabel("Options for \(server.name)")
+                .padding(.trailing, -10)
+            }
             if server.connected {
                 Button {
                     app.settingsPath.append(.connector(server.id))
@@ -187,6 +201,7 @@ private struct ServerRow: View {
             }
         }
         .frame(minHeight: 64)
+        .modifier(DisconnectQuestion(server: server, isAsking: $isDisconnecting))
     }
 
     private func connect() {
@@ -201,10 +216,42 @@ private struct ServerRow: View {
     }
 }
 
+private struct DisconnectQuestion: ViewModifier {
+    @Environment(AppModel.self) private var app
+    let server: Connectors.Server
+    @Binding var isAsking: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Disconnect \(server.name)?", isPresented: $isAsking) {
+            Button("Disconnect", role: .destructive) {
+                Task {
+                    let command = Command.connectors(.disconnect(server: server.id))
+                    if await app.attempt(command) { app.leave(.connector(server.id)) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            outcome
+        }
+    }
+
+    private var outcome: Text {
+        if server.added {
+            Text("It leaves the list and its saved details are deleted.")
+        } else if server.credentials.isEmpty {
+            Text("Its saved session is deleted. It stays in the list.")
+        } else {
+            Text(
+                "Its saved session is deleted. It stays in the list, with the details you entered.")
+        }
+    }
+}
+
 struct ConnectorPage: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     let id: String
+    @State private var isDisconnecting = false
 
     var body: some View {
         if let server = client.workspace.connectors.servers.first(where: { $0.id == id }) {
@@ -248,17 +295,13 @@ struct ConnectorPage: View {
                     .padding(.vertical, 9)
                     .frame(minHeight: 61)
                 }
-                Button("Disconnect \(server.name)") {
-                    Task {
-                        let command = Command.connectors(.disconnect(server: id))
-                        if await app.attempt(command) { app.leave(.connector(id)) }
-                    }
-                }
-                .buttonStyle(.plain)
-                .type(15, .medium)
-                .foregroundStyle(Theme.red)
-                .frame(minHeight: 44)
-                .padding(.top, 16)
+                Button("Disconnect \(server.name)") { isDisconnecting = true }
+                    .buttonStyle(.plain)
+                    .type(15, .medium)
+                    .foregroundStyle(Theme.red)
+                    .frame(minHeight: 44)
+                    .padding(.top, 16)
+                    .modifier(DisconnectQuestion(server: server, isAsking: $isDisconnecting))
             }
         } else {
             SettingsScaffold(title: Text("Connector"), back: "Connectors") {

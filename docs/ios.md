@@ -189,4 +189,5 @@ The rules are in `CredentialForm` (`HarnessPresentation`), the sheets in `Settin
   strangers install the public beta.
 - Journeys are listed newest first, like the desktop, and a resolved comment can be opened again.
 - "Sitios abiertos" instead of "Sitios con sesión": the state has the open pages, not the cookies.
-- "Desconectar" in a connector and "Quitar proyecto" in a project, which the design left out.
+- "Desconectar" in a connector and "Quitar proyecto" in a project, which the design left out. Both ask
+  first. A server the owner added has "Desconectar" in its row too while it is not connected.
