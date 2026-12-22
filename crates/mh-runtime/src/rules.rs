@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use mh_connectors::policy::{READING, SLACK_SENDS};
 use serde_json::{Value, json};
 
-use crate::acp::ProviderError;
+use crate::error::ProviderError;
 use crate::slack::{COMMAND_SENDS, INTERPRETERS, METHODS, NAMED, Slack, read_configs};
 use crate::thread::write_atomic;
 
@@ -114,9 +114,8 @@ impl Start<'_> {
 }
 
 fn cannot(reason: impl std::fmt::Display) -> ProviderError {
-    ProviderError::Setup(format!(
-        "the Slack safety rules cannot be applied: {reason}"
-    ))
+    tracing::error!(%reason, "the Slack safety rules cannot be applied");
+    ProviderError::NoRules
 }
 
 fn version(text: &str) -> Option<[u64; 3]> {
@@ -151,10 +150,11 @@ impl Rules {
             return Ok(());
         }
         let [major, minor, patch] = self.tested.since;
-        Err(cannot(format!(
-            "{} runs version {reported} of its CLI, and they need {major}.{minor}.{patch} or newer",
-            self.label
-        )))
+        Err(ProviderError::OldCli {
+            label: self.label,
+            reported: reported.to_owned(),
+            needed: format!("{major}.{minor}.{patch}"),
+        })
     }
 }
 
@@ -217,7 +217,7 @@ fn scripts_on_stdin() -> impl Iterator<Item = String> {
 
 fn antigravity(permissions: Permissions, start: &mut Start<'_>) -> Result<Slack, ProviderError> {
     if !start.runs("agy") || start.command.get(1).map(String::as_str) != Some("acp") {
-        return Err(cannot("Google needs its default command"));
+        return Err(ProviderError::CustomCommand("Google"));
     }
     let own = start.home()?.join(".gemini");
     let review = permissions == Permissions::Deny;
@@ -358,11 +358,11 @@ fn outranks_our_policies(config: &Value) -> bool {
 
 fn open_code(permissions: Permissions, start: &mut Start<'_>) -> Result<Slack, ProviderError> {
     if !start.runs("opencode") {
-        return Err(cannot("Fireworks needs its default command"));
+        return Err(ProviderError::CustomCommand("Fireworks"));
     }
     let configs = read_configs(&open_code_files(start)?).map_err(cannot)?;
     if configs.iter().any(outranks_our_policies) {
-        return Err(cannot("a policy in the OpenCode configuration lifts them"));
+        return Err(ProviderError::LiftedRules);
     }
     let (slack, policies) = if permissions == Permissions::Deny {
         let none = ["mcp.use", "experimental.tool.auto"];

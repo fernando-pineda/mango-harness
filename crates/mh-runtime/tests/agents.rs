@@ -174,7 +174,7 @@ async fn a_plan_moves_the_progress_and_subagents_nest_under_their_agent() {
         .await
         .unwrap();
     let stopped = world.agent(&agent.id, Status::Failed).await;
-    assert_eq!(stopped.output, "Detenido");
+    assert_eq!(stopped.output, "Stopped");
     world
         .until("the provider to hear it", |_| {
             (!world.requests("session/cancel").is_empty()).then_some(())
@@ -214,7 +214,7 @@ async fn a_gate_shows_the_old_and_new_lines_and_approval_continues_the_session()
     world.agent(&agent.id, Status::Done).await;
     assert_eq!(
         world.prompts().pop().unwrap(),
-        "Aprobado: Políticas RLS. Puedes continuar."
+        "Approved: Políticas RLS. You can continue."
     );
     assert_eq!(world.requests("session/new").len(), 1);
     assert!(
@@ -245,14 +245,13 @@ async fn a_decision_on_an_older_gate_is_refused_and_the_newer_one_stays_open() {
     let Command::OpenGate(mut empty) = open("Sin cambios") else {
         unreachable!();
     };
+    empty.paths = vec!["/etc/hostname".to_owned()];
+    let outside = world.agents(Command::OpenGate(empty.clone())).await;
+    let outside = outside.unwrap_err().to_string();
+    assert!(outside.contains("inside your worktree"), "{outside}");
     empty.paths = vec!["README.md".to_owned()];
     let refused = world.agents(Command::OpenGate(empty)).await;
-    assert!(
-        refused
-            .unwrap_err()
-            .to_string()
-            .contains("no tienen cambios")
-    );
+    assert!(refused.unwrap_err().to_string().contains("have no changes"));
     let prompts = world.prompts().len();
     for gate in [first.gate_id(), None] {
         let approval = Command::ApproveGate {
@@ -260,7 +259,7 @@ async fn a_decision_on_an_older_gate_is_refused_and_the_newer_one_stays_open() {
             gate: gate.clone(),
         };
         let refused = world.agents(approval).await.unwrap_err().to_string();
-        assert!(refused.contains("Borrar tabla"), "{refused}");
+        assert!(refused.contains("the gate that is open now"), "{refused}");
         let changes = Command::RequestChanges {
             agent: first.id.clone(),
             gate,
@@ -299,7 +298,7 @@ async fn a_decision_without_a_gate_is_only_for_a_pull_request_or_evidence() {
         .unwrap();
     for (accepted, prompt) in [
         (change, "Prueba a 390px."),
-        (approve, "Aprobado: Checkout. Puedes continuar."),
+        (approve, "Approved: Checkout. You can continue."),
     ] {
         world.agents(accepted).await.unwrap();
         world
@@ -397,7 +396,7 @@ async fn decided_mid_turn(world: &World) -> (String, std::path::PathBuf) {
     (agent.id, flag)
 }
 
-const APPROVED: &str = "Aprobado: Borrar tabla. Puedes continuar.";
+const APPROVED: &str = "Approved: Borrar tabla. You can continue.";
 
 #[tokio::test]
 async fn a_decision_made_before_the_turn_ends_is_not_shown_as_finished_until_it_is_done() {
@@ -423,7 +422,7 @@ async fn a_decision_made_before_a_restart_reaches_the_agent_after_it() {
     let world = world.restart(|_| {}).await;
     std::fs::write(&flag, "").unwrap();
     world.agent(&id, Status::Done).await;
-    assert_eq!(world.prompts()[1..], ["Continúa.", APPROVED]);
+    assert_eq!(world.prompts()[1..], ["Continue.", APPROVED]);
 }
 
 #[tokio::test]
@@ -730,7 +729,7 @@ async fn an_agent_cut_by_a_restart_continues_in_its_session() {
     world.agent(&agent.id, Status::Running).await;
     let world = world.restart(|_| {}).await;
     world.agent(&agent.id, Status::Done).await;
-    assert_eq!(world.prompts().pop().unwrap(), "Continúa.");
+    assert_eq!(world.prompts().pop().unwrap(), "Continue.");
     assert_eq!(world.requests("session/new").len(), 1);
 }
 
@@ -773,6 +772,6 @@ async fn a_folder_without_git_fails_with_the_reason() {
     assert!(failed.output.len() > 10);
     assert!(matches!(
         failed.inspector,
-        Some(Inspector::Task { note }) if note.contains("no es un repositorio Git")
+        Some(Inspector::Task { note }) if note.contains("is not a Git repository")
     ));
 }

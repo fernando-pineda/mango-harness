@@ -2,18 +2,18 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use mh_core::{DomainError, Sender};
+use mh_core::Sender;
 use mh_protocol::chat::{Audio, Command, Event, Message, Role, State};
 use mh_protocol::{AgentId, MessageId, UnixMs};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::acp::ProviderError;
 use crate::context::{self, Speaker, chief_system};
 use crate::conversation::{Conversation, Input, Need};
+use crate::error::{ProviderError, Refusal, because, failed};
 use crate::oneshot::OneShots;
 use crate::session::{End, Step, Wish, scratch, stopped};
-use crate::{CHIEF, Runtime, internal, lock, now_ms, unique};
+use crate::{CHIEF, Runtime, lock, now_ms, unique};
 
 const TRANSCRIBE: &str =
     "Transcribe this voice note word for word in its own language. Reply with the transcript only.";
@@ -24,11 +24,14 @@ pub(crate) struct Voice {
 }
 
 impl Voice {
-    pub(crate) fn new(mime: String, data: String) -> Result<Self, DomainError> {
-        STANDARD
-            .decode(&data)
-            .map_err(|error| DomainError::Invalid(format!("la nota de voz: {error}")))?;
-        Ok(Self { mime, data })
+    pub(crate) fn new(mime: String, data: String) -> Result<Self, Refusal> {
+        match STANDARD.decode(&data) {
+            Ok(_) => Ok(Self { mime, data }),
+            Err(error) => {
+                tracing::warn!(%error, mime, "a voice note was refused");
+                Err(Refusal::BadVoice)
+            }
+        }
     }
 }
 
@@ -85,12 +88,12 @@ fn message(role: Role, text: String) -> Message {
     }
 }
 
-fn find<'a>(chat: &'a State, id: &str) -> Result<(usize, &'a Message), DomainError> {
+fn find<'a>(chat: &'a State, id: &str) -> Result<(usize, &'a Message), Refusal> {
     chat.messages
         .iter()
         .enumerate()
         .find(|(_, message)| message.id == id)
-        .ok_or_else(|| DomainError::NotFound(format!("el mensaje {id}")))
+        .ok_or(Refusal::NoMessage)
 }
 
 fn prompt_text(chat: &State, message: &Message, chief: &str) -> String {
@@ -122,17 +125,15 @@ impl Runtime {
         spoken.any(|m| m.at >= at)
     }
 
-    pub(crate) fn chat(&self, sender: &Sender, command: Command) -> Result<(), DomainError> {
+    pub(crate) fn chat(&self, sender: &Sender, command: Command) -> Result<(), Refusal> {
         if *sender != Sender::Owner {
-            return Err(DomainError::Invalid(
-                "only the owner writes in the chat".to_owned(),
-            ));
+            return Err(Refusal::OnlyOwnerWrites);
         }
         let chat = self.host.ctx.hub.snapshot().chat;
         match command {
             Command::Send { text, reply_to } => {
                 if text.trim().is_empty() {
-                    return Err(DomainError::Invalid("el mensaje está vacío".to_owned()));
+                    return Err(Refusal::EmptyMessage);
                 }
                 self.say(
                     Message {
@@ -164,9 +165,7 @@ impl Runtime {
             Command::Edit { id, text } => {
                 let (at, edited) = find(&chat, &id)?;
                 if edited.role != Role::Owner || text.trim().is_empty() {
-                    return Err(DomainError::Invalid(
-                        "solo se edita un mensaje tuyo y con texto".to_owned(),
-                    ));
+                    return Err(Refusal::NotEditable);
                 }
                 let edited = Message {
                     text,
@@ -181,11 +180,7 @@ impl Runtime {
                 let asked = chat.messages[..at]
                     .iter()
                     .rposition(|m| m.role == Role::Owner)
-                    .ok_or_else(|| {
-                        DomainError::Invalid(
-                            "esa respuesta no tiene un mensaje tuyo antes".to_owned(),
-                        )
-                    })?;
+                    .ok_or(Refusal::NoQuestion)?;
                 self.again(&chat, asked + 1, chat.messages[asked].clone())
             }
             Command::Stop => {
@@ -195,7 +190,7 @@ impl Runtime {
         }
     }
 
-    fn say(&self, message: Message, voice: Option<Voice>) -> Result<(), DomainError> {
+    fn say(&self, message: Message, voice: Option<Voice>) -> Result<(), Refusal> {
         let epoch = *self.chief.stop.borrow();
         let id = message.id.clone();
         self.emit_chat(Event::MessageUpserted(message));
@@ -203,7 +198,7 @@ impl Runtime {
         self.ask(Ask::Say { epoch, id, voice })
     }
 
-    fn again(&self, chat: &State, from: usize, asked: Message) -> Result<(), DomainError> {
+    fn again(&self, chat: &State, from: usize, asked: Message) -> Result<(), Refusal> {
         let id = asked.id.clone();
         let later = chat.messages[from..].iter().map(|m| m.id.clone());
         let dropped = std::iter::once(id.clone()).chain(later).collect();
@@ -222,11 +217,11 @@ impl Runtime {
         self.ask(Ask::Again { epoch, id, dropped })
     }
 
-    fn ask(&self, ask: Ask) -> Result<(), DomainError> {
+    fn ask(&self, ask: Ask) -> Result<(), Refusal> {
         self.chief
             .inbox
             .send(ask)
-            .map_err(|_| internal("el Chief no está en marcha"))
+            .map_err(|_| failed("the Chief is not running"))
     }
 
     fn interrupt(&self, reply: &mut Reply) -> u64 {
@@ -281,21 +276,22 @@ impl Runtime {
         if reply.epoch != epoch {
             return;
         }
+        let lang = self.host.ctx.hub.lang();
         let error = match result {
             Ok(End::Cancelled) => return,
             Ok(End::Done) if live.is_some() => None,
-            Ok(End::Done) => Some("el proveedor no devolvió respuesta".to_owned()),
-            Err(error) => Some(error.visible()),
+            Ok(End::Done) => Some(ProviderError::NoAnswer.say(lang)),
+            Err(error) => Some(error.say(lang)),
         };
         let live = live.unwrap_or_else(|| message(Role::Chief, String::new()));
         self.emit_chat(Event::MessageUpserted(Message { error, ..live }));
     }
 
-    pub(crate) fn start_chief(self: Arc<Self>) -> Result<(), DomainError> {
+    pub(crate) fn start_chief(self: Arc<Self>) -> Result<(), Refusal> {
         let Some(waiting) = lock(&self.chief.waiting).take() else {
             return Ok(());
         };
-        let conversation = Conversation::open(self.host.clone(), CHIEF).map_err(internal)?;
+        let conversation = Conversation::open(self.host.clone(), CHIEF).map_err(failed)?;
         let chat = self.host.ctx.hub.snapshot().chat;
         if conversation.interrupted() {
             self.ask(Ask::Continue)?;
@@ -420,12 +416,9 @@ impl Runtime {
     fn input(&self, id: MessageId) -> Result<Input, ProviderError> {
         let state = self.host.ctx.hub.snapshot();
         let asked = state.chat.messages.iter().find(|m| m.id == id);
-        let asked =
-            asked.ok_or_else(|| ProviderError::Setup("el mensaje ya no existe".to_owned()))?;
+        let asked = asked.ok_or(ProviderError::NoMessage)?;
         if asked.text.trim().is_empty() {
-            return Err(ProviderError::Setup(
-                "la nota de voz no tiene transcripción; grábala otra vez".to_owned(),
-            ));
+            return Err(ProviderError::NoTranscript);
         }
         Ok(Input::Say {
             text: prompt_text(&state.chat, asked, &state.settings.chief.name),
@@ -437,8 +430,8 @@ impl Runtime {
     fn chief_need(&self) -> Result<Need, ProviderError> {
         let settings = self.host.settings();
         let provider = self.host.default_provider();
-        let cwd = scratch(&self.host.ctx.data_dir, CHIEF)
-            .map_err(|error| ProviderError::Setup(error.to_string()))?;
+        let cwd =
+            scratch(&self.host.ctx.data_dir, CHIEF).map_err(because(ProviderError::NotSaved))?;
         Ok(Need {
             model: self.host.default_model(&provider),
             provider,
@@ -464,21 +457,17 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) async fn listen(self: &Arc<Self>, voice: Voice) -> Result<String, DomainError> {
+    pub(crate) async fn listen(self: &Arc<Self>, voice: Voice) -> Result<String, Refusal> {
         let (heard, transcript) = oneshot::channel();
         let runtime = self.clone();
         self.host.spawn(async move {
             let limit = runtime.host.options.voice_timeout;
-            let late = |_| {
-                Err(ProviderError::Setup(
-                    "the voice note took too long".to_owned(),
-                ))
-            };
+            let late = |_| Err(ProviderError::LongVoice);
             let transcript = tokio::time::timeout(limit, runtime.transcribe(voice)).await;
             let _ = heard.send(transcript.unwrap_or_else(late));
         });
         let transcript = transcript.await.unwrap_or(Err(ProviderError::Stopped));
-        transcript.map_err(|error| DomainError::Invalid(error.visible()))
+        Ok(transcript?)
     }
 
     async fn transcribe(&self, voice: Voice) -> Result<String, ProviderError> {
@@ -497,15 +486,11 @@ impl Runtime {
             let transcript = listener.ask_blocks(blocks).await?;
             listener.close().await;
             return match transcript.trim() {
-                "" => Err(ProviderError::Setup(
-                    "no se entendió la nota de voz".to_owned(),
-                )),
+                "" => Err(ProviderError::UnclearVoice),
                 transcript => Ok(transcript.to_owned()),
             };
         }
-        Err(ProviderError::Setup(
-            "ningún proveedor activo transcribe audio".to_owned(),
-        ))
+        Err(ProviderError::NoListener)
     }
 }
 

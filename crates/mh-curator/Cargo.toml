@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 mh-core.workspace = true
+mh-i18n.workspace = true
 mh-protocol.workspace = true
 mh-runtime.workspace = true
 serde.workspace = true

@@ -5,14 +5,14 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::acp::ProviderError;
 use crate::context::{self, Line, Speaker};
+use crate::error::{ProviderError, because};
 use crate::host::{Host, Pass};
 use crate::rules::Permissions;
 use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
 use crate::thread::Thread;
 
-const CONTINUE: &str = "Continúa.";
+const CONTINUE: &str = "Continue.";
 const MAX_FAILURES: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub(crate) struct Conversation {
 }
 
 fn stored(error: std::io::Error) -> ProviderError {
-    ProviderError::Setup(format!("no se pudo guardar la sesión: {error}"))
+    because(ProviderError::NotSaved)(error)
 }
 
 impl Conversation {

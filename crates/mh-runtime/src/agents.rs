@@ -6,7 +6,7 @@ use axum::extract::{Path as UrlPath, State as Shared};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use mh_core::{DomainError, Sender};
+use mh_core::Sender;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
     AGENT_SHAPES, Agent, AgentAvatar, Command, Event, Gate, Inspector, PullRequest, Shot, ShotFile,
@@ -16,14 +16,15 @@ use mh_protocol::settings::Project;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
-use crate::acp::ProviderError;
 use crate::chief::Voice;
 use crate::context::{Speaker, agent_system, collapse, truncate};
 use crate::conversation::{Conversation, Input, Need, Turn};
+use crate::error::{ProviderError, Refusal, failed};
 use crate::host::expand_home;
 use crate::session::{End, Step, SubagentState};
+use crate::texts;
 use crate::thread::write_atomic;
-use crate::{CHIEF, Runtime, git, internal, lock, names, now_ms, random, routing, unique};
+use crate::{CHIEF, Runtime, git, lock, names, now_ms, random, routing, unique};
 
 const OUTPUT_CHARS: usize = 28;
 const NOTE_CHARS: usize = 600;
@@ -143,18 +144,12 @@ fn under_review(papers: &Papers) -> Option<String> {
     gate.or(pr).or(visual)
 }
 
-fn same_gate(papers: &Papers, seen: Option<&str>) -> Result<(), DomainError> {
-    let open = papers.gate.as_ref();
-    if open.map(|gate| gate.id.as_str()) == seen {
-        return Ok(());
+fn same_gate(papers: &Papers, seen: Option<&str>) -> Result<(), Refusal> {
+    match papers.gate.as_ref().map(|gate| gate.id.as_str()) {
+        open if open == seen => Ok(()),
+        Some(_) => Err(Refusal::OlderGate),
+        None => Err(Refusal::ClosedGate),
     }
-    Err(DomainError::Invalid(match open {
-        Some(gate) => format!(
-            "la decisión no corresponde al gate abierto: {} ({})",
-            gate.title, gate.id
-        ),
-        None => "ese gate ya no está abierto".to_owned(),
-    }))
 }
 
 fn title(task: &str) -> String {
@@ -199,7 +194,7 @@ impl Runtime {
         }
     }
 
-    fn find_agent(&self, wanted: &str) -> Result<Agent, DomainError> {
+    fn find_agent(&self, wanted: &str) -> Result<Agent, Refusal> {
         let agents = self.known_agents();
         agents
             .iter()
@@ -210,7 +205,7 @@ impl Runtime {
                     .find(|agent| agent.name.to_lowercase() == wanted.to_lowercase())
             })
             .cloned()
-            .ok_or_else(|| DomainError::NotFound(format!("el agente {wanted}")))
+            .ok_or(Refusal::NoAgent)
     }
 
     fn update(&self, desk: &Mutex<Desk>, change: impl FnOnce(&mut Desk)) {
@@ -224,16 +219,16 @@ impl Runtime {
             return;
         }
         if let Err(error) = self.store(desk) {
-            tracing::error!(%error, agent = desk.agent.id, "cannot store an agent");
+            tracing::error!(?error, agent = desk.agent.id, "cannot store an agent");
         }
         self.publish(desk);
     }
 
-    fn store(&self, desk: &mut Desk) -> Result<(), DomainError> {
+    fn store(&self, desk: &mut Desk) -> Result<(), Refusal> {
         desk.agent.output = output(&desk.agent, &desk.papers);
         desk.agent.inspector = inspector(&desk.papers);
-        let papers = serde_json::to_vec_pretty(&desk.papers).map_err(internal)?;
-        write_atomic(&desk.file, &papers).map_err(internal)
+        let papers = serde_json::to_vec_pretty(&desk.papers).map_err(failed)?;
+        write_atomic(&desk.file, &papers).map_err(failed)
     }
 
     fn publish(&self, desk: &mut Desk) {
@@ -267,7 +262,7 @@ impl Runtime {
         self: Arc<Self>,
         sender: Sender,
         command: Command,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), Refusal> {
         match command {
             Command::Dispatch {
                 project,
@@ -281,12 +276,12 @@ impl Runtime {
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
                 self.decide(&handle, &sender, gate.as_deref(), |subject| {
-                    format!("Aprobado: {subject}. Puedes continuar.")
+                    format!("Approved: {subject}. You can continue.")
                 })
             }
             Command::RequestChanges { agent, gate, note } => {
                 if note.trim().is_empty() {
-                    return Err(DomainError::Invalid("la nota está vacía".to_owned()));
+                    return Err(Refusal::EmptyNote);
                 }
                 let handle = self.handle(&agent)?;
                 self.decide(&handle, &sender, gate.as_deref(), |_| note)
@@ -307,11 +302,12 @@ impl Runtime {
                 let handle = self.handle(&agent)?;
                 let mut desk = lock(&handle.desk);
                 if matches!(desk.agent.status, Status::Done | Status::Failed) {
-                    return Err(DomainError::Invalid(format!("{agent} ya terminó")));
+                    return Err(Refusal::Ended);
                 }
                 desk.papers.pending.clear();
                 handle.stop.send_modify(|epoch| *epoch += 1);
-                self.settle(&mut desk, Status::Failed, "Detenido");
+                let note = texts::STOPPED.get(self.host.ctx.hub.lang());
+                self.settle(&mut desk, Status::Failed, note);
                 Ok(())
             }
             Command::Dismiss { agent } => {
@@ -339,17 +335,11 @@ impl Runtime {
                 let handle = self.handle(&request.agent)?;
                 let files = self.changed_files(&handle.desk, &request.paths).await?;
                 if files.is_empty() && !request.paths.is_empty() {
-                    return Err(DomainError::Invalid(
-                        "esos archivos no tienen cambios; haz el cambio en tu worktree y abre el gate de nuevo"
-                            .to_owned(),
-                    ));
+                    return Err(Refusal::NoChanges);
                 }
                 let mut desk = lock(&handle.desk);
                 if desk.agent.status == Status::Failed {
-                    return Err(DomainError::Invalid(format!(
-                        "{} está detenido",
-                        desk.agent.name
-                    )));
+                    return Err(Refusal::AgentStopped);
                 }
                 desk.agent.status = Status::Gate;
                 desk.papers.gate = Some(Gate {
@@ -365,12 +355,10 @@ impl Runtime {
             }
             Command::AttachPr { agent } => {
                 let handle = self.handle(&agent)?;
-                if self.refresh_pr(&handle.desk).await.map_err(internal)? {
+                if self.refresh_pr(&handle.desk).await.map_err(failed)? {
                     Ok(())
                 } else {
-                    Err(DomainError::NotFound(
-                        "un pull request en la rama de este worktree".to_owned(),
-                    ))
+                    Err(Refusal::NoPullRequest)
                 }
             }
             Command::AttachEvidence(request) => {
@@ -402,19 +390,16 @@ impl Runtime {
         task: Note,
         provider: Option<String>,
         parent: Option<AgentId>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), Refusal> {
         let settings = self.host.settings();
         let project = routing::resolve(&settings.projects, folder)?;
         if task.text.trim().is_empty() {
-            return Err(DomainError::Invalid("la tarea está vacía".to_owned()));
+            return Err(Refusal::EmptyTask);
         }
         let provider = provider
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| self.host.default_provider());
-        self.host
-            .command(&provider)
-            .await
-            .map_err(|error| DomainError::Invalid(error.visible()))?;
+        self.host.command(&provider).await?;
         let by_chief = parent.as_deref() == Some(CHIEF);
         let parent = match parent.filter(|_| !by_chief) {
             Some(parent) => Some(self.find_agent(&parent)?.id),
@@ -456,13 +441,13 @@ impl Runtime {
         self: &Arc<Self>,
         papers: Papers,
         make: impl FnOnce(String, AgentAvatar) -> Agent,
-    ) -> Result<AgentId, DomainError> {
+    ) -> Result<AgentId, Refusal> {
         let mut live = lock(&self.agents.live);
         let naming = lock(&self.agents.naming);
         let (name, avatar) = self.new_face();
         let mut desk = self.desk(make(name, avatar), papers);
         let id = desk.agent.id.clone();
-        let conversation = Conversation::open(self.host.clone(), &id).map_err(internal)?;
+        let conversation = Conversation::open(self.host.clone(), &id).map_err(failed)?;
         self.store(&mut desk)?;
         self.publish(&mut desk);
         drop(naming);
@@ -507,15 +492,13 @@ impl Runtime {
         handle
     }
 
-    fn papers(&self, agent: &Agent) -> Result<Papers, DomainError> {
+    fn papers(&self, agent: &Agent) -> Result<Papers, Refusal> {
         let file = papers_file(&self.host.ctx.data_dir, &agent.id);
-        let papers = std::fs::read(&file).map_err(|_| {
-            DomainError::Invalid(format!("{} trabaja dentro de otro agente", agent.name))
-        })?;
-        serde_json::from_slice(&papers).map_err(internal)
+        let papers = std::fs::read(&file).map_err(|_| Refusal::Nested)?;
+        serde_json::from_slice(&papers).map_err(failed)
     }
 
-    fn handle(self: &Arc<Self>, wanted: &str) -> Result<Handle, DomainError> {
+    fn handle(self: &Arc<Self>, wanted: &str) -> Result<Handle, Refusal> {
         self.employ(&mut lock(&self.agents.live), wanted)
     }
 
@@ -523,14 +506,14 @@ impl Runtime {
         self: &Arc<Self>,
         live: &mut HashMap<AgentId, Handle>,
         wanted: &str,
-    ) -> Result<Handle, DomainError> {
+    ) -> Result<Handle, Refusal> {
         let agent = self.find_agent(wanted)?;
         if let Some(handle) = live.get(&agent.id) {
             return Ok(handle.clone());
         }
         let papers = self.papers(&agent)?;
         let resumed = working(&agent);
-        let conversation = Conversation::open(self.host.clone(), &agent.id).map_err(internal)?;
+        let conversation = Conversation::open(self.host.clone(), &agent.id).map_err(failed)?;
         Ok(self.hire(live, self.desk(agent, papers), conversation, resumed))
     }
 
@@ -539,25 +522,18 @@ impl Runtime {
         desk: &Desk,
         sender: &Sender,
         seen: Option<&str>,
-    ) -> Result<String, DomainError> {
+    ) -> Result<String, Refusal> {
         if desk.dismissed {
-            return Err(DomainError::NotFound(format!(
-                "el agente {}",
-                desk.agent.name
-            )));
+            return Err(Refusal::NoAgent);
         }
         same_gate(&desk.papers, seen)?;
-        let subject = under_review(&desk.papers).ok_or_else(|| {
-            DomainError::Invalid(format!("{} no tiene nada por revisar", desk.agent.name))
-        })?;
+        let subject = under_review(&desk.papers).ok_or(Refusal::NothingToReview)?;
         let asked = match &desk.papers.gate {
             Some(gate) => Some(gate.requested_at),
             None => desk.agent.finished_at,
         };
         if *sender != Sender::Owner && !asked.is_some_and(|at| self.owner_spoke_since(at)) {
-            return Err(DomainError::Invalid(format!(
-                "the owner has not written since \"{subject}\" was ready for review; ask them and wait for their answer"
-            )));
+            return Err(Refusal::OwnerSilent);
         }
         Ok(subject)
     }
@@ -568,7 +544,7 @@ impl Runtime {
         sender: &Sender,
         seen: Option<&str>,
         note: impl FnOnce(&str) -> String,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), Refusal> {
         let mut desk = lock(&handle.desk);
         let subject = self.reviewed(&desk, sender, seen)?;
         let before = (desk.agent.clone(), desk.papers.clone());
@@ -618,7 +594,11 @@ impl Runtime {
         let handle = match self.employ(live, &agent.id) {
             Ok(handle) => handle,
             Err(error) => {
-                tracing::debug!(%error, agent = agent.id, "a dismissed agent has no worktree");
+                tracing::debug!(
+                    ?error,
+                    agent = agent.id,
+                    "a dismissed agent has no worktree"
+                );
                 self.emit_agent(removed);
                 return;
             }
@@ -636,16 +616,17 @@ impl Runtime {
         &self,
         desk: &Mutex<Desk>,
         paths: &[String],
-    ) -> Result<Vec<mh_protocol::agents::FileDiff>, DomainError> {
+    ) -> Result<Vec<mh_protocol::agents::FileDiff>, Refusal> {
         let papers = lock(desk).papers.clone();
-        let worktree = papers
-            .worktree
-            .ok_or_else(|| DomainError::Invalid("el agente aún no tiene worktree".to_owned()))?;
+        let worktree = papers.worktree.ok_or(Refusal::NoWorktree)?;
         let env = self.host.env().await;
         let base = git::fork_point(&worktree, papers.upstream.as_deref(), &papers.base, env).await;
         git::diff(&worktree, &base, paths, env)
             .await
-            .map_err(DomainError::Invalid)
+            .map_err(|error| {
+                tracing::warn!(%error, worktree = %worktree.display(), "cannot compare the files of a gate");
+                Refusal::NoDiff
+            })
     }
 
     async fn refresh_pr(&self, desk: &Mutex<Desk>) -> Result<bool, String> {
@@ -670,24 +651,27 @@ impl Runtime {
         Ok(true)
     }
 
-    fn store_shot(&self, agent: &str, side: &str, shot: ShotFile) -> Result<Shot, DomainError> {
-        let refuse = |error: &dyn std::fmt::Display| {
-            DomainError::Invalid(format!("la captura {}: {error}", shot.file))
+    fn store_shot(&self, agent: &str, side: &str, shot: ShotFile) -> Result<Shot, Refusal> {
+        let refused = |refusal, error: &dyn std::fmt::Display| {
+            tracing::warn!(%error, file = shot.file, "a capture was refused");
+            refusal
         };
-        let bytes = std::fs::read(&shot.file).map_err(|error| refuse(&error))?;
-        let kind = imagesize::image_type(&bytes).map_err(|error| refuse(&error))?;
+        let unread = |error| refused(Refusal::NoCapture, &error);
+        let not_image = |error| refused(Refusal::BadCapture, &error);
+        let bytes = std::fs::read(&shot.file).map_err(unread)?;
+        let kind = imagesize::image_type(&bytes).map_err(not_image)?;
         let extension = match kind {
             imagesize::ImageType::Png => "png",
             imagesize::ImageType::Jpeg => "jpg",
             imagesize::ImageType::Webp => "webp",
-            _ => return Err(refuse(&"usa PNG, JPEG o WebP")),
+            _ => return Err(refused(Refusal::BadCapture, &"another kind of image")),
         };
-        let size = imagesize::blob_size(&bytes).map_err(|error| refuse(&error))?;
+        let size = imagesize::blob_size(&bytes).map_err(not_image)?;
         let dir = self.host.ctx.data_dir.join("evidence").join(agent);
         let name = format!("{}.{extension}", unique(side));
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join(&name), &bytes))
-            .map_err(internal)?;
+            .map_err(failed)?;
         Ok(Shot {
             label: shot.label,
             caption: shot.caption,
@@ -705,11 +689,11 @@ impl Runtime {
                 continue;
             }
             if let Err(error) = self.employ(&mut live, &agent.id) {
-                tracing::info!(%error, agent = agent.id, "an agent does not resume");
+                tracing::info!(?error, agent = agent.id, "an agent does not resume");
                 self.emit_agent(Event::AgentUpserted(Box::new(Agent {
                     status: Status::Failed,
                     finished_at: Some(now_ms()),
-                    output: "Interrumpido".to_owned(),
+                    output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
                     ..agent
                 })));
             }
@@ -780,7 +764,7 @@ impl Worker {
         })
     }
 
-    async fn make_worktree(&self) -> Result<(), String> {
+    async fn make_worktree(&self) -> Result<(), ProviderError> {
         let (agent, repo) = {
             let desk = lock(&self.desk);
             (desk.agent.clone(), desk.papers.repo.clone())
@@ -794,7 +778,16 @@ impl Worker {
             .join(&agent.id);
         let suffix = agent.id.rsplit('-').next().unwrap_or(&agent.id);
         let branch = format!("mh/{}-{suffix}", names::slug(&agent.task, 40));
-        let made = git::add_worktree(&repo, &path, &branch, host.env().await).await?;
+        let env = host.env().await;
+        if !git::is_repository(&repo, env).await {
+            tracing::warn!(repo = %repo.display(), "a project folder is not a Git repository");
+            return Err(ProviderError::NoRepository);
+        }
+        let made = git::add_worktree(&repo, &path, &branch, env).await;
+        let made = made.map_err(|error| {
+            tracing::error!(%error, agent = agent.id, "cannot make a worktree");
+            ProviderError::NoWorktree
+        })?;
         self.runtime.update(&self.desk, |desk| {
             desk.papers.worktree = Some(made.path);
             desk.papers.base = made.base;
@@ -806,7 +799,7 @@ impl Worker {
     async fn prepare(&self) -> Result<Need, ProviderError> {
         let missing = lock(&self.desk).papers.worktree.is_none();
         if missing {
-            self.make_worktree().await.map_err(ProviderError::Setup)?;
+            self.make_worktree().await?;
         }
         self.need()
     }
@@ -825,7 +818,7 @@ impl Worker {
             .papers
             .worktree
             .clone()
-            .ok_or_else(|| ProviderError::Setup("el worktree no existe".to_owned()))?;
+            .ok_or(ProviderError::NoWorktree)?;
         Ok(Need {
             provider: agent.provider.clone(),
             model: desk.papers.model.clone(),
@@ -858,8 +851,8 @@ impl Worker {
         match result {
             Ok(turn) => self.runtime.settle(&mut desk, Status::Done, &turn.text),
             Err(error) => {
-                self.runtime
-                    .settle(&mut desk, Status::Failed, &error.visible());
+                let note = error.say(self.runtime.host.ctx.hub.lang());
+                self.runtime.settle(&mut desk, Status::Failed, &note);
             }
         }
     }

@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
-use crate::acp::ProviderError;
+use crate::error::ProviderError;
 use crate::host::{KINDS, kind};
 use crate::oneshot::OneShots;
 use crate::session::Wish;

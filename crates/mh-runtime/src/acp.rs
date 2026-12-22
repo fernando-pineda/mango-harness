@@ -11,6 +11,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::error::ProviderError;
 use crate::lock;
 use crate::rules::{Guard, Rules, Verdict};
 use crate::slack::tool_name;
@@ -21,37 +22,9 @@ const AUTH_REQUIRED: i64 = -32000;
 const STDERR_TAIL: usize = 16 * 1024;
 pub(crate) const ASK: &str = "session/request_permission";
 
-#[derive(Clone, Debug, thiserror::Error)]
-pub enum ProviderError {
-    #[error("no se pudo iniciar el proveedor {0}")]
-    Spawn(String),
-    #[error("el proveedor se detuvo antes de terminar")]
-    Stopped,
-    #[error("el proveedor pide iniciar sesión en su propia CLI")]
-    SignIn,
-    #[error("el proveedor rechazó la petición: {message}")]
-    Refused { code: i64, message: String },
-    #[error("el proveedor terminó antes de tiempo: {0}")]
-    EndedEarly(&'static str),
-    #[error("the turn ended when the Slack safety rules rejected {0}")]
-    Rejected(String),
-    #[error("{0}")]
-    Setup(String),
-}
-
-impl ProviderError {
-    pub fn visible(&self) -> String {
-        let text = self.to_string();
-        if text.to_ascii_lowercase().contains("acp") {
-            tracing::warn!(error = %text, "provider error with internal wording");
-            return "el proveedor devolvió un error".to_owned();
-        }
-        text
-    }
-}
-
 pub(crate) struct Launch {
     pub provider: String,
+    pub label: &'static str,
     pub command: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
@@ -93,7 +66,7 @@ impl Connection {
         let program = launch.command.first().cloned().unwrap_or_default();
         let failed = |reason: String| {
             tracing::error!(%program, %reason, "provider did not start");
-            ProviderError::Spawn(launch.provider.clone())
+            ProviderError::Spawn(launch.label)
         };
         let mut child = Command::new(&program)
             .args(launch.command.iter().skip(1))
@@ -336,16 +309,17 @@ fn refusal(error: &Value) -> ProviderError {
     if code == AUTH_REQUIRED {
         return ProviderError::SignIn;
     }
-    let message = error["message"].as_str().unwrap_or("error interno");
     let detail = error["data"]
         .as_str()
         .or_else(|| error["data"]["details"].as_str());
+    let said: Vec<_> = error["message"]
+        .as_str()
+        .into_iter()
+        .chain(detail)
+        .collect();
     ProviderError::Refused {
         code,
-        message: match detail {
-            Some(detail) => format!("{message}: {detail}"),
-            None => message.to_owned(),
-        },
+        message: said.join(": "),
     }
 }
 
@@ -391,6 +365,8 @@ fn answer(id: &Value, method: &str, params: &Value, allowed: bool) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use mh_i18n::Lang;
+
     use super::*;
     use crate::rules::Permissions;
     use crate::slack::Slack;
@@ -446,9 +422,15 @@ mod tests {
             code: 1,
             message: "ACP adapter crashed".to_owned(),
         };
-        assert_eq!(error.visible(), "el proveedor devolvió un error");
         assert_eq!(
-            ProviderError::Stopped.visible(),
+            Lang::ALL.map(|lang| error.say(lang)),
+            [
+                "the provider returned an error",
+                "el proveedor devolvió un error"
+            ]
+        );
+        assert_eq!(
+            ProviderError::Stopped.say(Lang::En),
             ProviderError::Stopped.to_string()
         );
     }
@@ -468,7 +450,11 @@ mod tests {
         assert_eq!(
             refusal(&json!({ "code": -32603, "message": "Internal error", "data": { "details": "502" } }))
                 .to_string(),
-            "el proveedor rechazó la petición: Internal error: 502"
+            "the provider refused the request: Internal error: 502"
+        );
+        assert_eq!(
+            refusal(&json!({ "code": 1 })).to_string(),
+            "the provider returned an error"
         );
     }
 }

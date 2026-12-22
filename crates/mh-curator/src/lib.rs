@@ -1,16 +1,18 @@
 mod review;
+mod texts;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mh_core::{BoxFuture, Ctx, Domain, DomainError};
+use mh_core::{BoxFuture, Ctx, Domain, DomainError, Sender};
+use mh_i18n::Lang;
 use mh_protocol::agents::{Agent, Event as AgentEvent, Status};
 use mh_protocol::learning::{Command, Entry, EntryStatus, Event, Store};
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{AgentId, Event as AnyEvent};
-use mh_runtime::{OneShots, Options, transcript};
+use mh_runtime::{OneShots, Options, lang_of, transcript};
 use tokio::sync::Semaphore;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -46,9 +48,18 @@ impl Domain for Service {
     type Command = Command;
 
     fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
+        self.handle_from(Sender::Owner, command)
+    }
+
+    fn handle_from(
+        &self,
+        sender: Sender,
+        command: Self::Command,
+    ) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async move {
+            let lang = lang_of(&*self.curator.ctx.hub, &sender);
             match command {
-                Command::Forget { id } => self.curator.forget(&id),
+                Command::Forget { id } => self.curator.forget(&id, lang),
             }
         })
     }
@@ -156,7 +167,11 @@ impl Curator {
             model: reviewer.model().to_owned(),
         });
         let known = self.known(&agent.folder);
-        match reviewer.ask(&review::prompt(&agent, &lines, &known)).await {
+        let lang = self.ctx.hub.lang();
+        match reviewer
+            .ask(&review::prompt(&agent, &lines, &known, lang))
+            .await
+        {
             Ok(reply) => {
                 if let Err(error) = self.learn(&agent, &reply) {
                     tracing::warn!(%error, agent = agent.id, "a review left no entries");
@@ -212,15 +227,16 @@ impl Curator {
             .join(format!("{}.md", safe(&entry.id)))
     }
 
-    fn forget(&self, id: &str) -> Result<(), DomainError> {
+    fn forget(&self, id: &str, lang: Lang) -> Result<(), DomainError> {
         let entries = self.ctx.hub.snapshot().learning.entries;
         let entry = entries
             .iter()
             .find(|entry| entry.id == id)
-            .ok_or_else(|| DomainError::NotFound(format!("la entrada {id}")))?;
+            .ok_or_else(|| DomainError::Invalid(texts::GONE.get(lang).to_owned()))?;
         match std::fs::remove_file(self.path(entry)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(DomainError::Internal(error.to_string()));
+                tracing::error!(%error, id, "cannot delete an entry");
+                return Err(DomainError::Internal(texts::KEPT.get(lang).to_owned()));
             }
             _ => {}
         }
@@ -242,7 +258,7 @@ fn save(path: &Path, entry: &Entry, agent: &str) -> std::io::Result<()> {
         "---\nid: {}\nfolder: {}\ncategory: {}\nagent: {}\nat: {}\n---\n\n{}\n",
         quoted(&entry.id),
         quoted(&entry.folder),
-        quoted(&entry.category),
+        quoted(entry.category.id()),
         quoted(agent),
         entry.at,
         entry.text

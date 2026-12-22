@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
             link.run(command).await?;
             loop {
                 if let Some(agent) = deployed(&link.state, &before, &task) {
-                    println!("{} trabaja en #{} ({})", agent.name, agent.folder, agent.id);
+                    println!("{} works in #{} ({})", agent.name, agent.folder, agent.id);
                     break;
                 }
                 link.next().await?;

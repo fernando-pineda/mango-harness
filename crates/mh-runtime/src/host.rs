@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::CHIEF;
-use crate::acp::{Launch, ProviderError};
+use crate::acp::Launch;
+use crate::error::ProviderError;
 use crate::rules::{Cli, Permissions, Rules, Start, Tested};
 
 const DAEMON_URL: &str = "MANGO_HARNESS_URL";
@@ -123,15 +124,9 @@ pub(crate) fn kind(id: &str) -> Option<&'static Kind> {
 }
 
 fn tested(id: &str) -> Result<(&'static Kind, &'static Tested), ProviderError> {
-    let kind =
-        kind(id).ok_or_else(|| ProviderError::Setup(format!("no existe el proveedor {id}")))?;
-    let tested = kind.tested.as_ref().ok_or_else(|| {
-        ProviderError::Setup(format!(
-            "{} stays off: its CLI cannot take the Slack safety rules yet",
-            kind.label
-        ))
-    })?;
-    Ok((kind, tested))
+    let kind = kind(id).ok_or(ProviderError::Unknown)?;
+    let tested = kind.tested.as_ref();
+    Ok((kind, tested.ok_or(ProviderError::Off(kind.label))?))
 }
 
 pub(crate) struct Server {
@@ -219,9 +214,8 @@ impl Host {
 
     pub(crate) fn pass(&self, agent: &str) -> Result<Pass, ProviderError> {
         let hub = self.ctx.hub.clone();
-        let token = hub.issue_agent_token(agent).ok_or_else(|| {
-            ProviderError::Setup("the daemon gave this session no token of its own".to_owned())
-        })?;
+        let token = hub.issue_agent_token(agent);
+        let token = token.ok_or(ProviderError::NoToken)?;
         Ok(Pass {
             hub,
             agent: agent.to_owned(),
@@ -248,6 +242,7 @@ impl Host {
         let rules = Rules::apply(kind.label, tested, permissions, &mut start)?;
         Ok(Launch {
             provider: provider.to_owned(),
+            label: kind.label,
             command,
             env,
             cwd,
@@ -355,10 +350,10 @@ pub(crate) fn resolve_command(
     path: &str,
 ) -> Result<Vec<String>, ProviderError> {
     let config = configured.iter().find(|config| config.id == provider);
-    if config.is_some_and(|config| !config.enabled) {
-        return Err(ProviderError::Setup(format!(
-            "el proveedor {provider} está desactivado en Settings"
-        )));
+    if let Some(kind) = kind(provider)
+        && config.is_some_and(|config| !config.enabled)
+    {
+        return Err(ProviderError::Disabled(kind.label));
     }
     let (kind, _) = tested(provider)?;
     let own = config
@@ -366,19 +361,13 @@ pub(crate) fn resolve_command(
         .filter(|command| !command.is_empty());
     let candidates = own.map_or_else(|| kind.commands.to_vec(), |command| vec![command]);
     for candidate in candidates {
-        let mut words = shlex::split(candidate).ok_or_else(|| {
-            ProviderError::Setup(format!(
-                "el comando del proveedor {provider} tiene una comilla sin cerrar"
-            ))
-        })?;
+        let mut words = shlex::split(candidate).ok_or(ProviderError::OpenQuote(kind.label))?;
         if let Some(program) = words.first().and_then(|word| find_program(word, path)) {
             words[0] = program.display().to_string();
             return Ok(words);
         }
     }
-    Err(ProviderError::Setup(format!(
-        "la CLI del proveedor {provider} no está instalada"
-    )))
+    Err(ProviderError::NotInstalled(kind.label))
 }
 
 fn with_own_dir(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -485,13 +474,24 @@ mod tests {
     #[test]
     fn a_disabled_unknown_or_missing_provider_says_why() {
         let reason = |configured: &[ProviderConfig], id: &str| {
-            resolve_command(configured, id, "/nonexistent")
-                .unwrap_err()
-                .to_string()
+            resolve_command(configured, id, "/nonexistent").unwrap_err()
         };
-        assert!(reason(&[config("openai", false, "")], "openai").contains("desactivado"));
-        assert!(reason(&[], "other").contains("no existe"));
-        assert!(reason(&[], "fireworks").contains("no está instalada"));
-        assert!(reason(&[config("openai", true, "sh")], "openai").contains("stays off"));
+        assert_eq!(
+            reason(&[config("openai", false, "")], "openai"),
+            ProviderError::Disabled("OpenAI")
+        );
+        assert_eq!(reason(&[], "other"), ProviderError::Unknown);
+        assert_eq!(
+            reason(&[], "fireworks"),
+            ProviderError::NotInstalled("Fireworks")
+        );
+        assert_eq!(
+            reason(&[config("openai", true, "sh")], "openai"),
+            ProviderError::Off("OpenAI")
+        );
+        assert_eq!(
+            reason(&[config("google", true, "agy 'acp")], "google"),
+            ProviderError::OpenQuote("Google")
+        );
     }
 }

@@ -2,7 +2,7 @@ use mh_core::Sender;
 use mh_protocol::settings::{Project, State as Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::acp::ProviderError;
+use crate::error::ProviderError;
 use crate::host::expand_home;
 
 pub const SKILL: &str = include_str!("../../../skill/chief/SKILL.md");
@@ -73,9 +73,10 @@ fn skill_text(path: &str) -> Result<String, ProviderError> {
             tracing::info!(path, "no skill file there; the bundled one is used");
             Ok(SKILL.to_owned())
         }
-        Err(error) => Err(ProviderError::Setup(format!(
-            "no se pudo leer la skill {path}: {error}"
-        ))),
+        Err(error) => {
+            tracing::error!(%error, path, "cannot read the skill");
+            Err(ProviderError::NoSkill)
+        }
     }
 }
 

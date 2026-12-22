@@ -281,7 +281,7 @@ fn learning_events() -> Vec<Event> {
             id: s(id),
             store,
             folder: s("shield"),
-            category: s("Lección"),
+            category: learning::Category::Lesson,
             text: s("Agregar política DELETE para admin en RLS"),
             agent: (status == learning::EntryStatus::Saved).then(|| s("nori")),
             at: 1_798_360_880_000,

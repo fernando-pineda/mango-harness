@@ -19,7 +19,7 @@ pub struct Link {
 }
 
 fn client_id() -> anyhow::Result<String> {
-    let id = getrandom::u64().map_err(|error| anyhow!("sin aleatoriedad: {error}"))?;
+    let id = getrandom::u64().map_err(|error| anyhow!("no randomness: {error}"))?;
     Ok(format!("mh-{id:016x}"))
 }
 
@@ -30,8 +30,8 @@ impl Link {
         let connect = connect_async(config.endpoint.ws("/v1/ws"));
         let (socket, _) = timeout(CONNECT_LIMIT, connect)
             .await
-            .with_context(|| format!("{url} no respondió"))?
-            .with_context(|| format!("no hay conexión con {url}"))?;
+            .with_context(|| format!("{url} did not answer"))?
+            .with_context(|| format!("cannot connect to {url}"))?;
         let mut link = Self {
             socket,
             state: WorkspaceState::default(),
@@ -51,7 +51,7 @@ impl Link {
                     return Ok(link);
                 }
                 ServerMsg::UpdateRequired { build } => {
-                    bail!("este mh no corresponde al daemon {build}")
+                    bail!("this mh does not match the daemon {build}")
                 }
                 _ => {}
             }
@@ -71,7 +71,7 @@ impl Link {
     pub async fn next(&mut self) -> anyhow::Result<ServerMsg> {
         let message = timeout(REPLY_LIMIT, self.receive())
             .await
-            .context("el daemon no respondió")??;
+            .context("the daemon did not answer")??;
         if let ServerMsg::Event { event, .. } = &message {
             self.state.apply(event);
         }
@@ -86,9 +86,9 @@ impl Link {
     async fn receive(&mut self) -> anyhow::Result<ServerMsg> {
         loop {
             let message = self.socket.next().await;
-            match message.context("el daemon cerró la conexión")?? {
+            match message.context("the daemon closed the connection")?? {
                 Message::Text(text) => return Ok(serde_json::from_str(&text)?),
-                Message::Close(_) => bail!("el daemon cerró la conexión"),
+                Message::Close(_) => bail!("the daemon closed the connection"),
                 _ => {}
             }
         }

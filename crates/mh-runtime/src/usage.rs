@@ -96,7 +96,7 @@ fn from_fireworks(quotas: &Value, now: DateTime<Utc>) -> Option<Usage> {
     };
     Some(Usage {
         used_pct: percent(quota["usage"].as_f64()? / limit * 100.0),
-        window: "mes".to_owned(),
+        window: "month".to_owned(),
         resets_at: Utc
             .with_ymd_and_hms(year, month, 1, 0, 0, 0)
             .single()
@@ -122,7 +122,7 @@ pub(crate) async fn fireworks(env: Env<'_>) -> Result<Option<Usage>, String> {
     };
     let accounts = fetch(&format!("{FIREWORKS_API}/accounts"), key, env).await?;
     let Some(account) = accounts["accounts"][0]["name"].as_str() else {
-        return Err("la clave no tiene cuentas".to_owned());
+        return Err("the key has no accounts".to_owned());
     };
     let quotas = fetch(
         &format!("{FIREWORKS_API}/{account}/quotas?pageSize=200"),
@@ -161,7 +161,7 @@ async fn finish(
 ) -> Result<Value, String> {
     let output = tokio::time::timeout(LIMIT, output)
         .await
-        .map_err(|_| format!("{program} no respondió"))?
+        .map_err(|_| format!("{program} did not answer"))?
         .map_err(|error| format!("{program}: {error}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
@@ -240,7 +240,7 @@ mod tests {
             from_fireworks(&quotas("50"), now),
             Some(Usage {
                 used_pct: 27,
-                window: "mes".to_owned(),
+                window: "month".to_owned(),
                 resets_at: Some(1_798_761_600_000),
             })
         );

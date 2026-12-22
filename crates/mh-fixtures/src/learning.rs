@@ -1,5 +1,5 @@
 use mh_i18n::{Lang, Text};
-use mh_protocol::learning::{Entry, EntryStatus, State, Store};
+use mh_protocol::learning::{Category, Entry, EntryStatus, State, Store};
 
 use crate::NOW_MS;
 
@@ -10,7 +10,7 @@ struct Lesson {
     agent: &'static str,
     minutes_ago: i64,
     status: EntryStatus,
-    category: &'static str,
+    category: Category,
     memory: Text,
     wiki: Text,
 }
@@ -21,7 +21,7 @@ const LESSONS: [Lesson; 3] = [
         agent: "tito",
         minutes_ago: 1,
         status: EntryStatus::Saved,
-        category: "Error evitado",
+        category: Category::AvoidedMistake,
         memory: Text::new(
             "Avoid horizontal overflow in the mobile CTA at 390px",
             "Evitar overflow horizontal en CTA móvil a 390px",
@@ -36,7 +36,7 @@ const LESSONS: [Lesson; 3] = [
         agent: "brisa",
         minutes_ago: 3,
         status: EntryStatus::Saved,
-        category: "Error evitado",
+        category: Category::AvoidedMistake,
         memory: Text::new(
             "Use onConflictDoNothing for repeated webhooks",
             "Usar onConflictDoNothing en webhooks repetidos",
@@ -51,7 +51,7 @@ const LESSONS: [Lesson; 3] = [
         agent: "nori",
         minutes_ago: 4,
         status: EntryStatus::Reviewing,
-        category: "Lección",
+        category: Category::Lesson,
         memory: Text::new(
             "Add a DELETE policy for admin in RLS",
             "Agregar política DELETE para admin en RLS",
@@ -66,13 +66,13 @@ const LESSONS: [Lesson; 3] = [
 fn entry(lang: Lang, lesson: &Lesson, store: Store) -> Entry {
     let (prefix, category, text) = match store {
         Store::Memorias => ("mem", lesson.category, lesson.memory),
-        Store::Wiki => ("wiki", "Lección", lesson.wiki),
+        Store::Wiki => ("wiki", Category::Lesson, lesson.wiki),
     };
     Entry {
         id: format!("{prefix}-{}", lesson.folder),
         store,
         folder: lesson.folder.into(),
-        category: category.into(),
+        category,
         text: text.get(lang).into(),
         agent: Some(lesson.agent.into()),
         at: NOW_MS - lesson.minutes_ago * MINUTE_MS,

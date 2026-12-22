@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::acp::{ASK, Connection, Launch, Notice, ProviderError, Response};
+use crate::acp::{ASK, Connection, Launch, Notice, Response};
 use crate::context::truncate;
+use crate::error::{Early, ProviderError};
 use crate::host::{Server, kind};
 use crate::slack::tool_name;
 
@@ -104,13 +105,10 @@ pub(crate) async fn stopped(stop: &mut watch::Receiver<u64>) {
 
 impl Session {
     pub(crate) async fn open(setup: Setup<'_>) -> Result<Self, ProviderError> {
-        let late = format!(
-            "el proveedor {} no abrió la sesión a tiempo; revisa que su CLI tenga la sesión iniciada",
-            setup.launch.provider
-        );
+        let late = ProviderError::SlowToOpen(setup.launch.label);
         tokio::time::timeout(setup.limit, Self::negotiate(setup))
             .await
-            .unwrap_or(Err(ProviderError::Setup(late)))
+            .unwrap_or(Err(late))
     }
 
     async fn negotiate(setup: Setup<'_>) -> Result<Self, ProviderError> {
@@ -148,10 +146,7 @@ impl Session {
         };
         let choice = Models::of(&session, &setup.launch.provider);
         if choice.only_foreign() {
-            return Err(ProviderError::Setup(format!(
-                "la CLI del proveedor {0} no ofrece modelos de {0}; agrega su clave en esa CLI",
-                setup.launch.provider
-            )));
+            return Err(ProviderError::NoModels(setup.launch.label));
         }
         let mut opened = Self {
             connection,
@@ -206,7 +201,7 @@ impl Session {
         let request = self.connection.request("quota/status", json!({}));
         tokio::time::timeout(QUOTA_LIMIT, request)
             .await
-            .unwrap_or(Err(ProviderError::EndedEarly("dejó de responder")))
+            .unwrap_or(Err(ProviderError::EndedEarly(Early::Silent)))
     }
 
     pub(crate) async fn discard(self) {
@@ -257,7 +252,7 @@ impl Session {
                     if cancelled {
                         return Ok(End::Cancelled);
                     }
-                    return Err(ProviderError::EndedEarly("dejó de responder"));
+                    return Err(ProviderError::EndedEarly(Early::Silent));
                 }
             }
         };
@@ -267,13 +262,9 @@ impl Session {
         match (result, cancelled) {
             (_, true) => Ok(End::Cancelled),
             (Ok(reply), false) => match reply["stopReason"].as_str() {
-                Some("refusal") => Err(ProviderError::EndedEarly("el modelo no quiso continuar")),
-                Some("max_turn_requests") => Err(ProviderError::EndedEarly(
-                    "llegó al límite de peticiones de un turno",
-                )),
-                Some("cancelled") => {
-                    Err(ProviderError::EndedEarly("canceló el turno por su cuenta"))
-                }
+                Some("refusal") => Err(ProviderError::EndedEarly(Early::Refused)),
+                Some("max_turn_requests") => Err(ProviderError::EndedEarly(Early::Requests)),
+                Some("cancelled") => Err(ProviderError::EndedEarly(Early::Cancelled)),
                 _ => Ok(End::Done),
             },
             (Err(error), false) => Err(error),

@@ -28,7 +28,7 @@ const PROTOCOL_ALLOWED: [(&str, &[&str]); 4] = [
 
 const DESKTOP: &str = "apps/desktop/src";
 const TEXTS: &str = "texts.rs";
-const TEXT_ALLOWED: [(&str, &[&str]); 5] = [
+const TEXT_ALLOWED: [(&str, &[&str]); 4] = [
     (
         "English in both languages, see docs/i18n.md",
         &[
@@ -48,10 +48,6 @@ const TEXT_ALLOWED: [(&str, &[&str]); 5] = [
         ],
     ),
     ("name of a key", &["Esc"]),
-    (
-        "learning category that the state still keeps in Spanish",
-        &["Lección"],
-    ),
     (
         "typed by the owner in a demo scene",
         &[
