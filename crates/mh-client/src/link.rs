@@ -315,7 +315,10 @@ impl Link {
         let installer = updater.clone();
         let wanted = build.to_string();
         let installing = tokio::task::spawn_blocking(move || installer.install(&endpoint, &wanted));
-        let Ok(installed) = self.while_offline(installing).await else {
+        self.outlet.push(Update::Installing(true));
+        let installed = self.while_offline(installing).await;
+        self.outlet.push(Update::Installing(false));
+        let Ok(installed) = installed else {
             return Ok(());
         };
         installed.map_err(|error| UpdateProblem::Failed(error.to_string()))??;

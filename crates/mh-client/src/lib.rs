@@ -48,6 +48,7 @@ pub(crate) enum Update {
         failure: Option<Box<Failure>>,
     },
     Pairing(Pairing),
+    Installing(bool),
     Outdated(Option<Outdated>),
 }
 
@@ -71,6 +72,7 @@ pub struct Client {
     unanswered: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
+    installing: bool,
     outdated: Option<Outdated>,
     failures: Vec<Failure>,
     pairing: Pairing,
@@ -112,6 +114,7 @@ impl Client {
             unanswered: Vec::new(),
             revision: 0,
             online: false,
+            installing: false,
             outdated: None,
             failures: Vec::new(),
             pairing: Pairing::None,
@@ -129,6 +132,10 @@ impl Client {
 
     pub fn online(&self) -> bool {
         self.online
+    }
+
+    pub fn installing(&self) -> bool {
+        self.installing
     }
 
     pub fn outdated(&self) -> Option<&Outdated> {
@@ -249,6 +256,7 @@ impl Client {
                     events.push(*event);
                 }
                 Update::Pairing(pairing) => self.pairing = pairing,
+                Update::Installing(installing) => self.installing = installing,
                 Update::Outdated(outdated) => self.outdated = outdated,
                 Update::Settled { id, failure } => {
                     self.failures.extend(failure.map(|failure| *failure));

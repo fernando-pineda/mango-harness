@@ -83,7 +83,7 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     }
     let mut area = col().w_full();
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
-    if s.disconnected() || waits_at_startup {
+    if s.link_lost && (s.disconnected() || waits_at_startup) {
         let notice = match s.client.outdated() {
             Some(outdated) => outdated.text(t.lang).replace('\n', " "),
             None => texts::OFFLINE.get(t.lang).into(),

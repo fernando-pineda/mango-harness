@@ -13,6 +13,7 @@ use crate::{journeys, live, panel, settings, shell, theme, ui};
 pub const BELOW_TOPBAR: &str = "below-topbar";
 const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
+const RECONNECT_GRACE_SECS: f64 = 5.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,6 +74,8 @@ pub struct AppState {
     told_in_use: bool,
     pub ready: bool,
     pub startup_notice: Option<String>,
+    lost_at: Option<f64>,
+    pub link_lost: bool,
     pub images: ImageCache,
     pub frozen_now: Option<UnixMs>,
     pub toasts: ui::Toasts,
@@ -119,6 +122,8 @@ impl AppState {
             told_in_use: false,
             ready: true,
             startup_notice: None,
+            lost_at: Some(f64::NEG_INFINITY),
+            link_lost: true,
             images: ImageCache::new(Arc::new(|| {})),
             frozen_now: Some(mh_fixtures::NOW_MS),
             toasts: ui::Toasts::default(),
@@ -186,6 +191,10 @@ impl AppState {
 
     pub fn disconnected(&self) -> bool {
         self.ready && self.client.endpoint().is_some() && !self.client.online()
+    }
+
+    fn updating(&self) -> bool {
+        self.client.installing() && self.client.outdated().is_none()
     }
 
     pub fn edit_offline(&mut self, edit: impl FnOnce(&mut mh_protocol::WorkspaceState)) {
@@ -282,6 +291,21 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+fn follow_link(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
+    let lost = s.link_lost;
+    if s.client.online() || s.updating() {
+        s.lost_at = None;
+        s.link_lost = false;
+    } else {
+        let due = *s.lost_at.get_or_insert(clock) + RECONNECT_GRACE_SECS;
+        s.link_lost = clock >= due || s.client.outdated().is_some();
+        if !s.link_lost {
+            tx.wake_at(due);
+        }
+    }
+    s.link_lost != lost
+}
+
 pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
     let lang = s.lang();
     let reason = failure.problem.text(lang);
@@ -298,6 +322,7 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     settings::poll(s, &events);
     let mut changed = s.client.revision() != revision;
     changed |= follow_startup(s, clock, tx);
+    changed |= follow_link(s, clock, tx);
     for failure in s.client.take_failures() {
         report_failure(s, failure, tx);
         changed = true;
@@ -370,9 +395,10 @@ mod tests {
     use std::thread;
     use std::time::{Duration, SystemTime};
 
+    use mh_client::update::Updater;
     use mh_client::{Endpoint, Problem};
     use mh_protocol::envelope::BUILD;
-    use mh_protocol::{Command, PROTOCOL_VERSION, ServerMsg, providers};
+    use mh_protocol::{Command, PROTOCOL_VERSION, ServerMsg, chat, providers};
     use rune::{AudioInputFeeder, AudioInputStream, Env, Runtime};
     use tungstenite::Message;
 
@@ -415,6 +441,8 @@ mod tests {
     enum Answer {
         Refuse,
         Welcome,
+        Close,
+        CutInstall,
     }
 
     fn answer(listener: &TcpListener, answers: &Receiver<Answer>) -> Option<()> {
@@ -422,9 +450,12 @@ mod tests {
         loop {
             let answer = answers.recv().ok()?;
             drop(open.take());
-            let mut socket = tungstenite::accept(listener.accept().ok()?.0).ok()?;
-            socket.read().ok()?;
             let messages = match answer {
+                Answer::Close => continue,
+                Answer::CutInstall => {
+                    listener.accept().ok()?;
+                    continue;
+                }
                 Answer::Refuse => vec![ServerMsg::UpdateRequired {
                     build: "9.9.9".into(),
                 }],
@@ -439,6 +470,8 @@ mod tests {
                     },
                 ],
             };
+            let mut socket = tungstenite::accept(listener.accept().ok()?.0).ok()?;
+            socket.read().ok()?;
             for message in messages {
                 let text = serde_json::to_string(&message).unwrap();
                 socket.send(Message::text(text)).ok()?;
@@ -458,8 +491,9 @@ mod tests {
         (endpoint, says)
     }
 
-    #[test]
-    fn versions_that_cannot_match_are_explained_until_they_do() {
+    type Until = Box<dyn Fn(&mut Runtime<AppState>, fn(&AppState) -> bool)>;
+
+    fn linked(updater: Option<Updater>) -> (Runtime<AppState>, Sender<Answer>, Until) {
         let (endpoint, says) = daemon();
         let (wake, wakes) = channel();
         let waker = Arc::new(move || {
@@ -467,15 +501,110 @@ mod tests {
         });
         let mut state = AppState::with(mh_fixtures::empty());
         state.ready = false;
-        state.client = Client::connect(Config::new(endpoint, ClientKind::Desktop), waker);
-        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
-        let until = |rt: &mut Runtime<AppState>, done: fn(&AppState) -> bool| {
+        let config = Config {
+            updater,
+            ..Config::new(endpoint, ClientKind::Desktop)
+        };
+        state.client = Client::connect(config, waker);
+        let rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        let until = move |rt: &mut Runtime<AppState>, done: fn(&AppState) -> bool| {
             rt.frame(0.0);
             while !done(&rt.state) {
                 wakes.recv_timeout(Duration::from_secs(20)).unwrap();
                 rt.frame(0.0);
             }
         };
+        (rt, says, Box::new(until))
+    }
+
+    fn updater() -> Option<Updater> {
+        Some(Updater {
+            key: format!("58{}", "66".repeat(31)).parse().unwrap(),
+            exe: "/no/program/in/tests".into(),
+            relaunch: |_, _, _| unreachable!(),
+        })
+    }
+
+    fn offline(rt: &Runtime<AppState>) -> bool {
+        let notice = shell::texts::OFFLINE.get(Lang::En);
+        rt.find_by_role("status", notice).is_ok()
+    }
+
+    fn comes_after_the_grace(rt: &mut Runtime<AppState>) {
+        rt.frame(RECONNECT_GRACE_SECS - 0.1);
+        assert!(!offline(rt));
+        assert!(rt.next_wake().unwrap() < Duration::from_millis(200));
+        rt.frame(0.2);
+        assert!(offline(rt));
+    }
+
+    #[test]
+    fn a_short_break_of_the_link_is_not_announced() {
+        let (mut rt, says, until) = linked(None);
+        says.send(Answer::Welcome).unwrap();
+        until(&mut rt, |s| s.ready);
+
+        says.send(Answer::Close).unwrap();
+        until(&mut rt, AppState::disconnected);
+        rt.frame(RECONNECT_GRACE_SECS - 0.1);
+        assert!(!offline(&rt));
+        says.send(Answer::Welcome).unwrap();
+        until(&mut rt, |s| s.client.online());
+
+        drop(says);
+        until(&mut rt, AppState::disconnected);
+        comes_after_the_grace(&mut rt);
+    }
+
+    #[test]
+    fn an_update_is_not_announced_however_long_it_takes() {
+        for starting in [false, true] {
+            let (mut rt, says, until) = linked(updater());
+            if !starting {
+                says.send(Answer::Welcome).unwrap();
+                until(&mut rt, |s| s.ready);
+            }
+            says.send(Answer::Refuse).unwrap();
+            until(&mut rt, |s| s.client.installing());
+            rt.update(|s, _| {
+                s.client.send(Command::Chat(chat::Command::Send {
+                    text: "hola".into(),
+                    reply_to: None,
+                }));
+            });
+            rt.frame(60.0);
+            assert!(!offline(&rt), "starting: {starting}");
+
+            drop(says);
+            until(&mut rt, |s| !s.client.installing());
+            comes_after_the_grace(&mut rt);
+        }
+    }
+
+    #[test]
+    fn a_reason_stays_while_the_update_is_tried_again() {
+        let (mut rt, says, until) = linked(updater());
+        says.send(Answer::Welcome).unwrap();
+        until(&mut rt, |s| s.ready);
+        for _ in 0..2 {
+            says.send(Answer::Refuse).unwrap();
+            until(&mut rt, |s| s.client.installing());
+            says.send(Answer::CutInstall).unwrap();
+            until(&mut rt, |s| !s.client.installing());
+        }
+        until(&mut rt, |s| s.client.outdated().is_some());
+        let reason = rt.state.client.outdated().unwrap().text(Lang::En);
+
+        says.send(Answer::Refuse).unwrap();
+        until(&mut rt, |s| s.client.installing());
+        rt.frame(60.0);
+        let line = reason.replace('\n', " ");
+        assert!(rt.find_by_role("status", &line).is_ok());
+    }
+
+    #[test]
+    fn versions_that_cannot_match_are_explained_until_they_do() {
+        let (mut rt, says, until) = linked(None);
         rt.frame(1.0);
         let connecting = "Connecting to the daemon...";
         assert!(rt.find_by_role("status", connecting).is_ok());
