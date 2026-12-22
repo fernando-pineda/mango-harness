@@ -8,7 +8,7 @@ use rune::{
 };
 
 use super::composer::{self, COMPOSER};
-use super::{picker, texts, time};
+use super::{attachments, picker, texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
@@ -139,14 +139,16 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
 }
 
 fn unanswered(command: &Workspace, now: UnixMs) -> Option<Message> {
-    let (text, audio) = match command {
-        Workspace::Chat(Command::Send { text, .. }) => (text.clone(), None),
+    let (text, audio, attachments) = match command {
+        Workspace::Chat(Command::Send {
+            text, attachments, ..
+        }) => (text.clone(), None, attachments.clone()),
         Workspace::Chat(Command::SendAudio { duration_ms, .. }) => {
             let audio = Audio {
                 duration_ms: *duration_ms,
                 transcript: None,
             };
-            (String::new(), Some(audio))
+            (String::new(), Some(audio), Vec::new())
         }
         _ => return None,
     };
@@ -159,6 +161,7 @@ fn unanswered(command: &Workspace, now: UnixMs) -> Option<Message> {
         reply_to: None,
         audio,
         error: None,
+        attachments,
     })
 }
 
@@ -178,7 +181,7 @@ fn waiting_bubble(s: &AppState, t: &Tokens, index: usize, message: &Message) -> 
     let mut item = list_item(t, format!("waiting-{index}"), label)
         .items_end()
         .mb(14.0)
-        .child(owner_bubble(t, message).opacity(WAITING_OPACITY));
+        .child(owner_content(s, t, message).opacity(WAITING_OPACITY));
     if !s.client.online() {
         item = item.child(
             text(texts::WAITING.get(t.lang))
@@ -215,7 +218,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
         Role::Owner => {
             item = item
                 .items_end()
-                .child(owner_bubble(t, message))
+                .child(owner_content(s, t, message))
                 .children(failure(t, message))
                 .child(actions_slot(shown, || actions(s, t, message).pr(1.0)));
         }
@@ -223,10 +226,15 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             let chat = &s.client.state().chat;
             let last = chat.messages.iter().rfind(|m| m.role == Role::Chief);
             let writing = chat.chief_busy && last.is_some_and(|last| last.id == message.id);
+            let media = (!message.attachments.is_empty())
+                .then(|| attachments::chat_media(s, t, &message.attachments, false).mb(6.0));
+            let body = (!message.text.is_empty() || writing || message.attachments.is_empty())
+                .then(|| ui::markdown(t, &message.text, writing).max_w(632.0));
             item = item
                 .items_start()
                 .child(chief_head(s, t, beside))
-                .child(ui::markdown(t, &message.text, writing).max_w(632.0))
+                .children(media)
+                .children(body)
                 .children(failure(t, message))
                 .child(actions_slot(shown, || actions(s, t, message)));
             let routed: Vec<&Agent> = message
@@ -255,6 +263,15 @@ fn failure(t: &Tokens, message: &Message) -> Option<El> {
             .wrap()
             .wrap_anywhere(),
     )
+}
+
+fn owner_content(s: &AppState, t: &Tokens, message: &Message) -> El {
+    let media = (!message.attachments.is_empty())
+        .then(|| attachments::chat_media(s, t, &message.attachments, true));
+    let bubble =
+        (message.audio.is_some() || !message.text.is_empty() || message.attachments.is_empty())
+            .then(|| owner_bubble(t, message));
+    col().items_end().gap(6.0).children(media).children(bubble)
 }
 
 fn owner_bubble(t: &Tokens, message: &Message) -> El {
@@ -340,7 +357,14 @@ fn plain_text(lang: Lang, message: &Message) -> String {
             .transcript
             .clone()
             .unwrap_or_else(|| texts::VOICE.get(lang).into()),
-        None => message.text.clone(),
+        None if !message.text.is_empty() => message.text.clone(),
+        None if !message.attachments.is_empty() => message
+            .attachments
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => String::new(),
     }
 }
 

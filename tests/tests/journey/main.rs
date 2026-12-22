@@ -56,6 +56,7 @@ async fn a_task_goes_from_the_chat_to_its_approval_across_a_restart() {
     owner.send(Command::Chat(chat::Command::Send {
         text: REQUEST.into(),
         reply_to: None,
+        attachments: Vec::new(),
     }));
     let id = owner.sees("the Chief assigns the task", |state| {
         let answer = state.chat.messages.last()?;

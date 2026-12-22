@@ -7,7 +7,7 @@ use rune::{
     Align, Color, Cursor, El, HasPopup, Side, TextEdit, Tx, auto_grow, col, el, icon, row, text,
 };
 
-use super::{learning, picker, recording, texts, working};
+use super::{attachments, learning, picker, recording, texts, working};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
@@ -60,26 +60,24 @@ pub fn can_send(s: &mut AppState, tx: &mut Tx) -> bool {
     accepts
 }
 
-fn insert_hash(s: &mut AppState, tx: &mut Tx) {
-    let edit = &mut s.shell.composer;
-    let is_apart = edit.text.is_empty() || edit.text.ends_with(char::is_whitespace);
-    edit.set_caret(edit.text.len());
-    edit.insert(if is_apart { "#" } else { " #" });
-    tx.focus(COMPOSER, false);
-    picker::reopen(s);
-}
-
 fn send(s: &mut AppState, tx: &mut Tx) {
     let content = s.shell.composer.text.trim().to_string();
-    if content.is_empty() || !can_send(s, tx) {
+    if s.shell.attachments.has_uploading() {
+        s.notify(texts::ATTACHMENTS_UPLOADING.get(s.lang()), tx);
+        return;
+    }
+    let attached = s.shell.attachments.ready();
+    if (content.is_empty() && attached.is_empty()) || !can_send(s, tx) {
         return;
     }
     let reply_to = take_reply(s);
     s.client.send(Workspace::Chat(Command::Send {
         text: content,
         reply_to,
+        attachments: attached,
     }));
     s.shell.composer = TextEdit::default();
+    s.shell.attachments.clear_staged();
     tx.focus(COMPOSER, false);
     s.shell.picker = None;
     s.shell.dismissed_query = None;
@@ -160,6 +158,7 @@ fn composer(s: &AppState, t: &Tokens) -> El {
     let prompt = ui::with_tokens(t, prompt, &s.shell.composer);
     card.child(
         content
+            .children(attachments::composer_strip(s, t))
             .child(
                 row()
                     .w_full()
@@ -177,8 +176,8 @@ fn toolbar(s: &AppState, t: &Tokens) -> El {
         .justify_between()
         .gap(8.0)
         .child(
-            ui::composer_add(t, "composer-add", texts::INSERT_PROJECT.get(t.lang))
-                .on_press(insert_hash),
+            ui::composer_add(t, "composer-add", texts::ATTACH_FILES.get(t.lang))
+                .on_press(attachments::pick_files),
         )
         .child(
             row()

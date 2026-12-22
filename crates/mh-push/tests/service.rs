@@ -87,6 +87,7 @@ fn finish_a_reply(hub: &Workspace) {
         reply_to: None,
         audio: None,
         error: None,
+        attachments: Vec::new(),
     };
     for _ in 0..2 {
         hub.emit(Event::Chat(chat::Event::MessageUpserted(reply.clone())));

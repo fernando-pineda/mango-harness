@@ -1,5 +1,6 @@
 mod acp;
 mod agents;
+mod attachments;
 mod chief;
 mod claude;
 mod context;
@@ -93,6 +94,10 @@ impl Domain for Chat {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(self.0.host.stop())
+    }
+
+    fn routes(&self) -> axum::Router {
+        attachments::routes(self.0.host.clone())
     }
 }
 

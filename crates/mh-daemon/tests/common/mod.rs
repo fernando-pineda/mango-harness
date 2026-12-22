@@ -162,6 +162,7 @@ pub fn say(text: &str) -> Command {
     Command::Chat(chat::Command::Send {
         text: text.into(),
         reply_to: None,
+        attachments: Vec::new(),
     })
 }
 

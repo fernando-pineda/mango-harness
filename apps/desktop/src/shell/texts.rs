@@ -2,6 +2,8 @@ use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
 use mh_protocol::learning::Category;
 
+use crate::keep_awake::{KeepAwakeIssue, KeepAwakeStatus};
+
 pub const CONNECTING: Text =
     Text::new("Connecting to the daemon...", "Conectando con el daemon...");
 pub const NO_DAEMON: Text = Text::new("No connection to the daemon", "Sin conexión con el daemon");
@@ -13,6 +15,10 @@ pub const CANCEL: Text = Text::new("Cancel", "Cancelar");
 pub const CLOSE: Text = Text::new("Close", "Cerrar");
 pub const SAVE: Text = Text::new("Save", "Guardar");
 
+pub const KEEP_AWAKE: Text = Text::new("Keep awake", "Mantener despierto");
+const AWAKE: Text = Text::new("on", "activo");
+const NOT_AWAKE: Text = Text::new("off", "apagado");
+const NOT_AUTHORIZED: Text = Text::new("authorization cancelled", "autorización cancelada");
 pub const TOGGLE_PANEL: Text = Text::new("Show or hide the panel", "Mostrar u ocultar panel");
 pub const CLOSE_WINDOW: Text = Text::new("Close window", "Cerrar ventana");
 pub const MINIMIZE_WINDOW: Text = Text::new("Minimize window", "Minimizar ventana");
@@ -57,7 +63,18 @@ pub const PLACEHOLDER: Text = Text::new(
     "Habla con Mango Harness o escribe # para asignar una tarea...",
 );
 pub const MESSAGE: Text = Text::new("Message to Mango Harness", "Mensaje para Mango Harness");
-pub const INSERT_PROJECT: Text = Text::new("Insert # for a project", "Insertar # de proyecto");
+pub const ATTACH_FILES: Text = Text::new("Attach files", "Adjuntar archivos");
+pub const ATTACHMENTS_UPLOADING: Text = Text::new(
+    "Wait for the attached files to finish uploading",
+    "Espera a que terminen de subir los archivos adjuntos",
+);
+pub const ATTACHMENT_EMPTY: Text = Text::new("That file is empty", "Ese archivo está vacío");
+pub const ATTACHMENT_TOO_LARGE: Text = Text::new(
+    "Files larger than 256 MB cannot be attached",
+    "No se pueden adjuntar archivos mayores a 256 MB",
+);
+pub const OPEN_ATTACHMENT: Text = Text::new("Open", "Abrir");
+pub const ATTACHMENT_FALLBACK: Text = Text::new("Attachment", "Archivo adjunto");
 pub const PROVIDER_AND_EFFORT: Text = Text::new("Provider and effort", "Proveedor y esfuerzo");
 pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
 pub const MODEL: Text = Text::new("Models", "Modelos");
@@ -145,6 +162,29 @@ pub fn failed(lang: Lang, error: &str) -> String {
     }
 }
 
+pub fn remove_attachment(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Remove {name}"),
+        Es => format!("Quitar {name}"),
+    }
+}
+
+pub fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let value = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if value < MB {
+        format!("{:.1} KB", value / KB)
+    } else if value < GB {
+        format!("{:.1} MB", value / MB)
+    } else {
+        format!("{:.1} GB", value / GB)
+    }
+}
+
 pub fn unreadable_draft(lang: Lang, error: &str) -> String {
     match lang {
         En => format!("The draft could not be read: {error}"),
@@ -199,6 +239,16 @@ pub fn usage_of(lang: Lang, title: &str) -> String {
         En => format!("Provider usage: {title}"),
         Es => format!("Uso de {title}"),
     }
+}
+
+pub fn keep_awake(lang: Lang, status: &KeepAwakeStatus) -> String {
+    let state = match &status.issue {
+        Some(KeepAwakeIssue::Cancelled) => NOT_AUTHORIZED.get(lang),
+        Some(KeepAwakeIssue::Failed { message }) => message,
+        None if status.active => AWAKE.get(lang),
+        None => NOT_AWAKE.get(lang),
+    };
+    format!("{} ({state})", KEEP_AWAKE.get(lang))
 }
 
 fn count(lang: Lang, tasks: usize) -> String {

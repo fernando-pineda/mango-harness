@@ -3,6 +3,7 @@
 mod app;
 mod avatar;
 mod journeys;
+mod keep_awake;
 mod live;
 mod panel;
 mod scenes;
@@ -12,7 +13,7 @@ mod theme;
 mod ui;
 
 use mh_i18n::Lang;
-use rune::{App, AppSpec, Titlebar};
+use rune::{App, AppSpec, Titlebar, Tx};
 
 const WINDOW: (f32, f32) = (1440.0, 900.0);
 
@@ -43,7 +44,12 @@ fn app(init: fn() -> app::AppState) -> App<app::AppState> {
         .app_id("mango-harness")
         .on_focus(app::focus_changed)
         .on_visibility(app::visibility_changed)
-        .on_quit(shell::keep_draft)
+        .on_quit(quit)
+}
+
+fn quit(s: &mut app::AppState, tx: &mut Tx) {
+    shell::keep_draft(s, tx);
+    s.keep_awake.shutdown();
 }
 
 #[cfg(test)]

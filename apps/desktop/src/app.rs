@@ -8,6 +8,7 @@ use mh_protocol::settings::Theme;
 use mh_protocol::{AgentId, UnixMs};
 use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
 
+use crate::keep_awake::Controller;
 use crate::{journeys, live, panel, settings, shell, theme, ui};
 
 pub const BELOW_TOPBAR: &str = "below-topbar";
@@ -76,6 +77,7 @@ pub struct AppState {
     pub panel: panel::PanelState,
     pub journeys: journeys::JourneysState,
     pub settings: settings::SettingsState,
+    pub keep_awake: Controller,
 }
 
 impl AppState {
@@ -88,7 +90,10 @@ impl AppState {
     }
 
     pub fn live() -> Self {
-        Self::loading(|| Config::load(ClientKind::Desktop))
+        Self {
+            keep_awake: Controller::native(),
+            ..Self::loading(|| Config::load(ClientKind::Desktop))
+        }
     }
 
     pub fn loading(load: LoadConfig) -> Self {
@@ -125,6 +130,7 @@ impl AppState {
             panel: panel::PanelState::default(),
             journeys: journeys::JourneysState::default(),
             settings: settings::SettingsState::default(),
+            keep_awake: Controller::demo(),
         }
     }
 
@@ -193,6 +199,10 @@ impl AppState {
         self.client = Client::offline(state);
     }
 
+    pub fn waker_clone(&self) -> Option<Waker> {
+        self.waker.clone()
+    }
+
     pub fn notify(&mut self, text: impl Into<String>, tx: &mut Tx) {
         self.toasts.show(ui::ToastStatus::Neutral, text, tx);
     }
@@ -204,6 +214,8 @@ impl AppState {
 
 pub fn setup(s: &mut AppState, waker: Waker) {
     s.live.set_waker(waker.clone());
+    s.keep_awake.set_waker(waker.clone());
+    s.keep_awake.restore_stale();
     settings::setup(s, waker.clone());
     s.images = ImageCache::new(waker.clone());
     s.waker = Some(waker);
@@ -319,6 +331,7 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= shell::poll(s, tx);
     changed |= panel::poll(s, tx);
+    changed |= s.keep_awake.poll();
     tell_use(s);
     changed |= s.toasts.poll(clock, tx);
     if s.frozen_now.is_none() && s.visible && s.ready && s.nav.settings.is_none() {
@@ -376,6 +389,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .pt(theme::TOPBAR_H)
                 .child(body)
                 .child(panel::overlays(s, cx))
+                .child(shell::overlays(s, cx))
                 .child(journeys::view(s, cx))
                 .child(settings::view(s, cx)),
         )
@@ -574,6 +588,7 @@ mod tests {
                 s.client.send(Command::Chat(chat::Command::Send {
                     text: "hola".into(),
                     reply_to: None,
+                    attachments: Vec::new(),
                 }));
             });
             rt.frame(60.0);

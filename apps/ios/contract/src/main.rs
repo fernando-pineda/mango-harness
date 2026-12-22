@@ -70,6 +70,14 @@ fn message(id: &str, role: chat::Role) -> chat::Message {
             transcript: Some(s("hola")),
         }),
         error: None,
+        attachments: vec![chat::Attachment {
+            id: s("a1.png"),
+            kind: chat::AttachmentKind::Image,
+            name: s("screen.png"),
+            mime: s("image/png"),
+            size: 12_345,
+            path: s("/v1/chat/attachments/a1.png"),
+        }],
     }
 }
 
@@ -86,6 +94,7 @@ fn bare_message(id: &str) -> chat::Message {
             transcript: None,
         }),
         error: Some(s("sin conexión")),
+        attachments: vec![],
     }
 }
 
@@ -565,6 +574,7 @@ fn commands() -> Vec<Command> {
             chat::Command::Send {
                 text: s("#shield agrega la política"),
                 reply_to: None,
+                attachments: vec![],
             },
             chat::Command::SendAudio {
                 mime: s("audio/webm;codecs=opus"),

@@ -943,6 +943,7 @@ impl Worker {
                 id: note.id.clone(),
                 speaker: note.speaker,
                 text: note.text.clone(),
+                attachments: Vec::new(),
             })));
         }
         if self.conversation.at_work() {

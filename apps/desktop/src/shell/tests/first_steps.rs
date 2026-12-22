@@ -46,22 +46,18 @@ fn the_example_is_a_project_of_the_owner() {
 }
 
 #[test]
-fn the_plus_and_the_hash_offer_the_first_project() {
-    let by_plus: fn(&mut Runtime<AppState>) = |rt| rt.click("composer-add");
-    let by_hash: fn(&mut Runtime<AppState>) = |rt| type_in(rt, composer::COMPOSER, "#");
+fn the_hash_offers_the_first_project() {
     let by_mouse: fn(&mut Runtime<AppState>) = |rt| rt.click(PICKER_ROW);
     let by_return: fn(&mut Runtime<AppState>) = |rt| press(rt, Key::Enter);
-    for open in [by_plus, by_hash] {
-        for pick in [by_mouse, by_return] {
-            let mut rt = demo(scenes::first_start);
-            open(&mut rt);
-            rt.settle_all();
-            assert!(shown(&rt, PICKER_ROW) && says(&rt, "No projects yet"));
-            pick(&mut rt);
-            assert!(on_projects(&rt) && sent(&rt).is_empty());
-            assert!(rt.state.shell.picker.is_none());
-            assert_eq!(rt.state.shell.composer.text, "");
-        }
+    for pick in [by_mouse, by_return] {
+        let mut rt = demo(scenes::first_start);
+        type_in(&mut rt, composer::COMPOSER, "#");
+        rt.settle_all();
+        assert!(shown(&rt, PICKER_ROW) && says(&rt, "No projects yet"));
+        pick(&mut rt);
+        assert!(on_projects(&rt) && sent(&rt).is_empty());
+        assert!(rt.state.shell.picker.is_none());
+        assert_eq!(rt.state.shell.composer.text, "");
     }
 }
 

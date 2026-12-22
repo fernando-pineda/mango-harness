@@ -9,6 +9,7 @@ use mh_protocol::{AgentId, MessageId, UnixMs};
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use crate::attachments;
 use crate::context::{self, Speaker, chief_system};
 use crate::conversation::{Conversation, Input, Need};
 use crate::error::{ProviderError, Refusal, because, failed};
@@ -93,6 +94,7 @@ fn message(role: Role, text: String) -> Message {
         reply_to: None,
         audio: None,
         error: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -104,7 +106,17 @@ fn find<'a>(chat: &'a State, id: &str) -> Result<(usize, &'a Message), Refusal> 
         .ok_or(Refusal::NoMessage)
 }
 
-fn prompt_text(chat: &State, message: &Message, chief: &str) -> String {
+fn prompt_text(data_dir: &std::path::Path, chat: &State, message: &Message, chief: &str) -> String {
+    let body = if message.attachments.is_empty() {
+        message.text.clone()
+    } else {
+        let files = attachments::list(data_dir, &message.attachments);
+        if message.text.trim().is_empty() {
+            files
+        } else {
+            format!("{}\n\n{files}", message.text)
+        }
+    };
     let quoted = message
         .reply_to
         .as_ref()
@@ -116,9 +128,9 @@ fn prompt_text(chat: &State, message: &Message, chief: &str) -> String {
                 Role::Chief => chief,
             };
             let quote = context::reply_quote(author, &quoted.text);
-            format!("{quote}\n\n{}", message.text)
+            format!("{quote}\n\n{body}")
         }
-        None => message.text.clone(),
+        None => body,
     }
 }
 
@@ -142,13 +154,22 @@ impl Runtime {
         }
         let chat = self.host.ctx.hub.snapshot().chat;
         match command {
-            Command::Send { text, reply_to } => {
-                if text.trim().is_empty() {
+            Command::Send {
+                text,
+                reply_to,
+                attachments,
+            } => {
+                if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Refusal::EmptyMessage);
                 }
+                let resolved = attachments
+                    .iter()
+                    .map(|item| attachments::resolve(&self.host.ctx.data_dir, &item.id))
+                    .collect::<Result<Vec<_>, _>>()?;
                 self.say(
                     Message {
                         reply_to,
+                        attachments: resolved,
                         ..message(Role::Owner, text)
                     },
                     None,
@@ -483,13 +504,19 @@ impl Runtime {
         let state = self.host.ctx.hub.snapshot();
         let asked = state.chat.messages.iter().find(|m| m.id == id);
         let asked = asked.ok_or(ProviderError::NoMessage)?;
-        if asked.text.trim().is_empty() {
+        if asked.text.trim().is_empty() && asked.attachments.is_empty() {
             return Err(ProviderError::NoTranscript);
         }
         Ok(Input::Say {
-            text: prompt_text(&state.chat, asked, &state.settings.chief.name),
+            text: prompt_text(
+                &self.host.ctx.data_dir,
+                &state.chat,
+                asked,
+                &state.settings.chief.name,
+            ),
             speaker: Speaker::Owner,
             id,
+            attachments: asked.attachments.clone(),
         })
     }
 
@@ -543,10 +570,10 @@ impl Runtime {
     }
 
     async fn transcribe(&self, voice: Voice) -> Result<String, ProviderError> {
-        let blocks = json!([
-            { "type": "audio", "mimeType": voice.mime, "data": voice.data },
-            { "type": "text", "text": TRANSCRIBE },
-        ]);
+        let blocks = vec![
+            json!({ "type": "audio", "mimeType": voice.mime, "data": voice.data }),
+            json!({ "type": "text", "text": TRANSCRIBE }),
+        ];
         let mut listener = self.listener().await?;
         let transcript = listener.ask_blocks(blocks).await?;
         listener.close().await;
@@ -597,11 +624,12 @@ mod tests {
             messages: vec![quoted],
             chief_busy: false,
         };
+        let dir = std::path::Path::new("/tmp/mh-test");
         assert_eq!(
-            prompt_text(&chat, &asked, "Chief"),
+            prompt_text(dir, &chat, &asked, "Chief"),
             "[Replying to Chief: \"Quita el paso de empresa.\"]\n\n¿Por qué?"
         );
         let plain = message(Role::Owner, "hola".to_owned());
-        assert_eq!(prompt_text(&chat, &plain, "Chief"), "hola");
+        assert_eq!(prompt_text(dir, &chat, &plain, "Chief"), "hola");
     }
 }

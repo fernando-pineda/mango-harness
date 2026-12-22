@@ -1,7 +1,7 @@
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::UnixMs;
 use mh_protocol::providers::{Provider, Usage, UsageWindow};
-use rune::{Align, Color, El, Side, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, Side, Tx, col, el, icon, row, text};
 
 use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
@@ -11,6 +11,7 @@ use crate::ui::{self, RingSize, icons, sans};
 
 const HALOS: &str = "usage-halos";
 const POPOVER: &str = "usage-popover";
+const KEEP_AWAKE: &str = "topbar-keep-awake";
 
 pub fn topbar(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
@@ -49,6 +50,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
         .center_y()
         .gap(4.0)
         .child(halos)
+        .children(keep_awake(s, &t))
         .child(
             ui::icon_button(
                 &t,
@@ -169,6 +171,62 @@ fn localize_window_label(lang: Lang, raw: &str, fallback_win: &str) -> String {
 
 fn active(t: &Tokens, on: bool) -> Color {
     if on { t.selected } else { Color::TRANSPARENT }
+}
+
+fn keep_awake(s: &AppState, t: &Tokens) -> Option<El> {
+    let b = t.board;
+    let status = s.keep_awake.status();
+    let pending = s.keep_awake.pending();
+    let (key, glyph, color) = if status.active {
+        ("keep-awake-on", &icons::CUP_FILL, t.text)
+    } else {
+        (
+            "keep-awake-off",
+            &icons::CUP_LINE,
+            b.foreground_icon_secondary,
+        )
+    };
+    let dot = match &status.issue {
+        Some(_) => Some(t.red),
+        None => status.active.then_some(t.green),
+    };
+    let button = el()
+        .key(KEEP_AWAKE)
+        .role("button")
+        .label(texts::KEEP_AWAKE.get(t.lang))
+        .help(texts::keep_awake(t.lang, status))
+        .checked(status.active)
+        .busy(pending)
+        .disabled(pending)
+        .opacity(if pending { 0.6 } else { 1.0 })
+        .size(32.0, 32.0)
+        .center()
+        .radius(6.0)
+        .fill(active(t, status.active))
+        .hover_fill(b.background_primary_hover)
+        .hover_group_pointer()
+        .press_on_space_release()
+        .cursor(if pending {
+            Cursor::NotAllowed
+        } else {
+            Cursor::Pointer
+        })
+        .focus_ring(2.0, 0.0, b.border_focus_ring)
+        .child(
+            icon(glyph, 18.0)
+                .key(key)
+                .color(color)
+                .group_color(b.foreground_icon_primary)
+                .a11y_hidden(),
+        )
+        .children(dot.map(|color| {
+            ui::dot(color, 7.0)
+                .key("keep-awake-dot")
+                .outline(2.0, 0.0, t.canvas)
+                .pin(None, Some(6.0), Some(4.0), None)
+        }))
+        .on_press(|s: &mut AppState| s.keep_awake.toggle());
+    status.supported.then_some(button)
 }
 
 fn window_controls(t: &Tokens) -> El {

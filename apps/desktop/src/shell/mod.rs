@@ -1,3 +1,4 @@
+pub mod attachments;
 mod chat;
 mod composer;
 mod draft;
@@ -17,7 +18,7 @@ use std::path::Path;
 
 use mh_protocol::learning::Store;
 use mh_protocol::{Command, MessageId};
-use rune::{Cx, El, TextEdit, Tx, col};
+use rune::{Cx, El, TextEdit, Tx, col, el};
 
 use crate::app::AppState;
 use crate::panel;
@@ -27,6 +28,7 @@ pub use look::Look;
 
 pub struct ShellState {
     composer: TextEdit,
+    pub attachments: attachments::AttachmentsState,
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
     picker: Option<picker::Picker>,
@@ -52,6 +54,7 @@ impl Default for ShellState {
     fn default() -> Self {
         Self {
             composer: TextEdit::default(),
+            attachments: attachments::AttachmentsState::default(),
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
             picker: None,
@@ -103,6 +106,8 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .min_h(0.0)
         .items_center()
+        .on_drop_files(attachments::attach_paths)
+        .on_paste_content(attachments::on_paste)
         .child(chat::stream(s, cx, now))
         .child(
             col()
@@ -113,6 +118,11 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .pb(22.0)
                 .child(composer::area(s, now)),
         )
+}
+
+pub fn overlays(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+    let t = s.tokens();
+    el().children(attachments::lightbox(s, &t))
 }
 
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
@@ -134,8 +144,13 @@ pub fn is_recording(s: &AppState) -> bool {
 pub fn restore(s: &mut AppState, command: Command) {
     use mh_protocol::chat::Command as Chat;
     match command {
-        Command::Chat(Chat::Send { text, reply_to }) => {
+        Command::Chat(Chat::Send {
+            text,
+            reply_to,
+            attachments,
+        }) => {
             composer::add_above(&mut s.shell.composer, &text);
+            s.shell.attachments.restore(attachments);
             s.shell.reply_to = s.shell.reply_to.take().or(reply_to);
         }
         Command::Chat(Chat::Edit { id, text }) if s.shell.editing.is_none() => {
@@ -159,7 +174,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     }
     look::keep(s);
     chat::forget_removed_message(s);
-    draft::poll(s, tx) | recording::poll(s, tx) | working::poll(s, tx)
+    draft::poll(s, tx) | recording::poll(s, tx) | working::poll(s, tx) | attachments::poll(s, tx)
 }
 
 pub mod scenes {
@@ -237,5 +252,58 @@ pub mod scenes {
     pub fn chief_memory_wiki(s: &mut AppState) {
         chief_learning_bg(s);
         s.shell.learning_open = true;
+    }
+
+    pub fn chat_attachments(s: &mut AppState) {
+        let png = include_bytes!("../panel/assets/rls.png");
+        let thumb = include_bytes!("../panel/assets/checkout-thumb.png");
+        s.shell
+            .attachments
+            .stage_demo("/v1/chat/attachments/demo-shot.png", png.to_vec());
+        s.shell
+            .attachments
+            .stage_demo("/v1/chat/attachments/demo-clip.mp4/thumb", thumb.to_vec());
+        s.edit_offline(|state| {
+            state.chat.messages[4].attachments = vec![
+                mh_protocol::chat::Attachment {
+                    id: "demo-shot.png".into(),
+                    kind: mh_protocol::chat::AttachmentKind::Image,
+                    name: "onboarding-flow.png".into(),
+                    mime: "image/png".into(),
+                    size: png.len() as u64,
+                    path: "/v1/chat/attachments/demo-shot.png".into(),
+                },
+                mh_protocol::chat::Attachment {
+                    id: "demo-clip.mp4".into(),
+                    kind: mh_protocol::chat::AttachmentKind::Video,
+                    name: "demo-checkout.mp4".into(),
+                    mime: "video/mp4".into(),
+                    size: 4_820_000,
+                    path: "/v1/chat/attachments/demo-clip.mp4".into(),
+                },
+                mh_protocol::chat::Attachment {
+                    id: "demo-spec.pdf".into(),
+                    kind: mh_protocol::chat::AttachmentKind::File,
+                    name: "brief-kinal.pdf".into(),
+                    mime: "application/pdf".into(),
+                    size: 248_100,
+                    path: "/v1/chat/attachments/demo-spec.pdf".into(),
+                },
+            ];
+        });
+        super::attachments::stage_bytes(s, "captura.png".into(), "image/png".into(), png.to_vec());
+        super::attachments::stage_bytes(
+            s,
+            "notas.pdf".into(),
+            "application/pdf".into(),
+            b"%PDF-1.7 demo".to_vec(),
+        );
+        super::attachments::stage_bytes(
+            s,
+            "schema.rs".into(),
+            "text/plain".into(),
+            b"pub struct Demo;".to_vec(),
+        );
+        s.keep_awake.set_demo_active(true);
     }
 }

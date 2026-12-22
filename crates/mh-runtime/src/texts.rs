@@ -40,6 +40,15 @@ pub fn refusal(refusal: &Refusal) -> Text {
         Refusal::EmptyMessage => Text::new("the message is empty", "el mensaje está vacío"),
         Refusal::EmptyTask => Text::new("the task is empty", "la tarea está vacía"),
         Refusal::EmptyNote => Text::new("the note is empty", "la nota está vacía"),
+        Refusal::EmptyFile => Text::new("the file is empty", "el archivo está vacío"),
+        Refusal::LargeFile => Text::new(
+            "the file is larger than 256 MB",
+            "el archivo pesa más de 256 MB",
+        ),
+        Refusal::NoAttachment => Text::new(
+            "an attached file is not on the daemon's computer; attach it again",
+            "un archivo adjunto no está en el equipo del daemon; adjúntalo otra vez",
+        ),
         Refusal::BadVoice => Text::new(
             "the voice note could not be read; record it again",
             "la nota de voz no se pudo leer; grábala otra vez",
@@ -343,7 +352,7 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 26] = [
+    const REFUSALS: [Refusal; 29] = [
         Refusal::NoAgent,
         Refusal::NoFolder,
         Refusal::FolderWithAt,
@@ -353,6 +362,9 @@ mod tests {
         Refusal::EmptyMessage,
         Refusal::EmptyTask,
         Refusal::EmptyNote,
+        Refusal::EmptyFile,
+        Refusal::LargeFile,
+        Refusal::NoAttachment,
         Refusal::BadVoice,
         Refusal::OnlyOwnerWrites,
         Refusal::OlderGate,

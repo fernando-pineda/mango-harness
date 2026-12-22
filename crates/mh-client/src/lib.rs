@@ -177,6 +177,33 @@ impl Client {
         }
     }
 
+    pub fn uploader(
+        &self,
+    ) -> impl FnOnce(String, String, Vec<u8>) -> anyhow::Result<mh_protocol::chat::Attachment>
+    + Send
+    + 'static
+    + use<> {
+        let request = self
+            .endpoint()
+            .map(|endpoint| (endpoint.url("/v1/chat/attachments"), endpoint.token.clone()));
+        move |name, mime, bytes| {
+            let (url, token) = request.context("no daemon to upload the file to")?;
+            let encoded = percent_encode_header(&name);
+            let content_type = if mime.trim().is_empty() {
+                "application/octet-stream"
+            } else {
+                mime.as_str()
+            };
+            let body = mh_update::http::post_bytes(
+                &url,
+                Some(&token),
+                &[("Content-Type", content_type), ("X-Filename", &encoded)],
+                &bytes,
+            )?;
+            serde_json::from_slice(&body).context("unreadable attachment response")
+        }
+    }
+
     pub fn send(&mut self, command: Command) {
         match &mut self.backend {
             Backend::Offline { sent } => {
@@ -336,6 +363,19 @@ fn expected_event(command: &Command) -> Option<Event> {
     }
 }
 
+fn percent_encode_header(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn simulated_event(command: &Command, state: &WorkspaceState) -> Option<Event> {
     match command {
         Command::Connectors(command) => command.event(&state.connectors).map(Event::Connectors),
@@ -373,6 +413,7 @@ mod tests {
         let message = Command::Chat(chat::Command::Send {
             text: "hola".into(),
             reply_to: None,
+            attachments: Vec::new(),
         });
         let approval = Command::Agents(agents::Command::ApproveGate {
             agent: "nori".into(),

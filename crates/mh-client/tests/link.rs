@@ -161,6 +161,7 @@ fn a_message_is_on_disk_when_send_returns() {
     let message = Command::Chat(chat::Command::Send {
         text: "hola".into(),
         reply_to: None,
+        attachments: Vec::new(),
     });
     let mut client = connect();
     let revision = client.revision();

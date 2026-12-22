@@ -81,7 +81,6 @@ fn popovers_grow_from_the_side_of_their_trigger() {
     hover(&mut rt, "msg-m5");
     for (trigger, surface, right, bottom) in [
         ("msg-m5-more", "msg-more", 0.0, 0.0),
-        ("composer-add", "picker", 0.0, 1.0),
         ("learning-indicator", "learning-popover", 0.0, 1.0),
         ("usage-google", "usage-popover", 1.0, 0.0),
     ] {
@@ -247,7 +246,7 @@ fn the_picker_closes_when_the_focus_or_a_press_goes_elsewhere() {
     assert!(shown(&rt, "picker"));
     press_at(&mut rt, EMPTY_PLACE);
     assert!(rt.state.shell.picker.is_none());
-    rt.click("composer-add");
+    type_in(&mut rt, composer::COMPOSER, " #");
     settle(&mut rt);
     assert!(shown(&rt, "picker"));
     back_tab(&mut rt);

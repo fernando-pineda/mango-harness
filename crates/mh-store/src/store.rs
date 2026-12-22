@@ -507,6 +507,7 @@ mod tests {
             reply_to: None,
             audio: None,
             error: None,
+            attachments: Vec::new(),
         }))
     }
 

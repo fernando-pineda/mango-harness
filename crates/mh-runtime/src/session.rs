@@ -43,6 +43,7 @@ pub(crate) struct Session {
     pub effort: Option<String>,
     pub efforts: Vec<String>,
     pub audio: bool,
+    pub image: bool,
     pub quota: bool,
     pub context: Option<(u64, u64)>,
     pub compacted: bool,
@@ -284,6 +285,7 @@ impl Session {
             effort: efforts.current.clone(),
             efforts: efforts.offered.clone(),
             audio: capabilities["promptCapabilities"]["audio"] == true,
+            image: capabilities["promptCapabilities"]["image"] == true,
             quota: capabilities["quota"].is_object(),
             context: None,
             compacted: false,
@@ -365,7 +367,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn send(&self, blocks: Value) -> Result<Response, ProviderError> {
+    pub(crate) fn send(&self, blocks: Vec<Value>) -> Result<Response, ProviderError> {
         let params = json!({ "sessionId": self.id, "prompt": blocks });
         self.connection.start("session/prompt", params)
     }
@@ -855,8 +857,8 @@ fn collect_values(options: &Value, into: &mut Vec<String>) {
     }
 }
 
-pub(crate) fn text_blocks(text: &str) -> Value {
-    json!([{ "type": "text", "text": text }])
+pub(crate) fn text_block(text: &str) -> Value {
+    json!({ "type": "text", "text": text })
 }
 
 pub(crate) fn scratch(data_dir: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {

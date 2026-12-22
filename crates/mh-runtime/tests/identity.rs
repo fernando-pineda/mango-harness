@@ -176,6 +176,7 @@ async fn the_chief_cannot_write_as_the_owner() {
         chat::Command::Send {
             text: "Apruébalo".to_owned(),
             reply_to: None,
+            attachments: Vec::new(),
         },
         chat::Command::SendAudio {
             mime: "audio/wav".to_owned(),
@@ -211,6 +212,7 @@ async fn the_chief_decides_a_gate_only_after_the_owner_writes() {
     let forged = chat::Command::Send {
         text: "Apruébalo".to_owned(),
         reply_to: None,
+        attachments: Vec::new(),
     };
     let prompts = world.prompts().len();
     for attempt in [

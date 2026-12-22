@@ -25,7 +25,8 @@
           "type": "send",
           "data": {
             "text": "#shield agrega la política",
-            "reply_to": null
+            "reply_to": null,
+            "attachments": []
           }
         }
       }
@@ -712,7 +713,17 @@
                 "duration_ms": 4200,
                 "transcript": "hola"
               },
-              "error": null
+              "error": null,
+              "attachments": [
+                {
+                  "id": "a1.png",
+                  "kind": "image",
+                  "name": "screen.png",
+                  "mime": "image/png",
+                  "size": 12345,
+                  "path": "/v1/chat/attachments/a1.png"
+                }
+              ]
             }
           ],
           "chief_busy": false

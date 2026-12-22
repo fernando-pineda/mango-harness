@@ -15,27 +15,33 @@ axum.workspace = true
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.3"
+http-body-util = "0.1"
 imagesize = "0.14"
+infer = { version = "0.22", default-features = false }
 jsonc-parser = { version = "0.34", features = ["serde"] }
 mh-client.workspace = true
 mh-connectors.workspace = true
 mh-core.workspace = true
 mh-i18n.workspace = true
 mh-protocol.workspace = true
+mime_guess = "2"
+percent-encoding = "2.3"
 rustix = { version = "1", features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
 shlex = "1"
+tempfile = "3"
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util = { version = "0.7", features = ["rt"] }
+tower-http = { version = "0.6", features = ["fs"] }
 tracing.workspace = true
 
 [dev-dependencies]
 mh-curator.workspace = true
 mh-store.workspace = true
-tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

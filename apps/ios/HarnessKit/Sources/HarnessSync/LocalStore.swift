@@ -11,11 +11,23 @@ public struct QueuedMessage: Codable, Equatable, Identifiable, Sendable {
     public var content: Content
     public var replyTo: String?
     public var error: String?
+    @Default public var attachments: [Chat.Attachment]
+
+    public init(
+        id: UInt64, content: Content, replyTo: String?, error: String?,
+        attachments: [Chat.Attachment] = []
+    ) {
+        self.id = id
+        self.content = content
+        self.replyTo = replyTo
+        self.error = error
+        self._attachments = Default(wrappedValue: attachments)
+    }
 
     var command: Command {
         switch content {
         case .text(let text):
-            .chat(.send(text: text, replyTo: replyTo))
+            .chat(.send(text: text, replyTo: replyTo, attachments: attachments))
         case .audio(let mime, let data, let durationMs):
             .chat(
                 .sendAudio(
@@ -51,8 +63,9 @@ public struct LocalStore: Sendable {
     private let journalFile: URL
     private let workspaceFile: URL
     private let requestsFile: URL
+    private let attachments: URL
 
-    public init(directory: URL) throws {
+    public init(directory: URL, caches: URL = .cachesDirectory) throws {
         var directory = directory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()
@@ -61,6 +74,7 @@ public struct LocalStore: Sendable {
         journalFile = directory.appending(path: "journal.json")
         workspaceFile = directory.appending(path: "workspace.json")
         requestsFile = directory.appending(path: "requests.json")
+        attachments = caches.appending(path: "MangoHarnessAttachments")
     }
 
     public func loadJournal() throws -> Journal {
@@ -92,10 +106,19 @@ public struct LocalStore: Sendable {
     }
 
     public func clear() throws {
-        for file in [journalFile, workspaceFile, requestsFile]
+        for file in [journalFile, workspaceFile, requestsFile, attachments]
         where FileManager.default.fileExists(atPath: file.path) {
             try FileManager.default.removeItem(at: file)
         }
+    }
+
+    func file(for attachment: Chat.Attachment) -> URL {
+        attachments.appending(path: attachment.id)
+            .appending(path: attachment.name.replacing("/", with: "-"))
+    }
+
+    func poster(for attachment: Chat.Attachment) -> URL {
+        attachments.appending(path: "\(attachment.id).jpg")
     }
 
     private func load<Value: Decodable>(_ file: URL) throws -> Value? {

@@ -1,8 +1,16 @@
 public enum Providers {
+    public struct UsageWindow: Model {
+        @Default public var label: String
+        @Default public var usedPct: Int
+        @Default public var window: String
+        public var resetsAt: Int?
+    }
+
     public struct Usage: Model {
         @Default public var usedPct: Int
         @Default public var window: String
         public var resetsAt: Int?
+        @Default public var windows: [UsageWindow]
     }
 
     public struct Provider: Model, Identifiable {

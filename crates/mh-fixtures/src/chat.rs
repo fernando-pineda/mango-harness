@@ -15,6 +15,7 @@ fn message(index: i64, role: Role, text: &str, routed: &[&str]) -> Message {
         reply_to: None,
         audio: None,
         error: None,
+        attachments: Vec::new(),
     }
 }
 

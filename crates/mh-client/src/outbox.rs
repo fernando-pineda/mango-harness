@@ -183,6 +183,7 @@ mod tests {
             command: Command::Chat(chat::Command::Send {
                 text: text.into(),
                 reply_to: None,
+                attachments: Vec::new(),
             }),
             issued_at: 7,
         }

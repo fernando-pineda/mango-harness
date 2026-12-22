@@ -8,6 +8,19 @@ public enum Chat {
         public var transcript: String?
     }
 
+    public enum AttachmentKind: String, Model {
+        case image, video, file
+    }
+
+    public struct Attachment: Model, Identifiable, Hashable {
+        public var id: String
+        public var kind: AttachmentKind
+        public var name: String
+        public var mime: String
+        public var size: UInt64
+        public var path: String
+    }
+
     public struct Message: Model, Identifiable {
         public var id: String
         public var role: Role
@@ -17,6 +30,7 @@ public enum Chat {
         public var replyTo: String?
         public var audio: Audio?
         public var error: String?
+        @Default public var attachments: [Attachment]
     }
 
     public struct State: Model, DefaultValue {
@@ -27,7 +41,7 @@ public enum Chat {
     }
 
     public enum Command: Encodable, Sendable {
-        case send(text: String, replyTo: String?)
+        case send(text: String, replyTo: String?, attachments: [Attachment] = [])
         case sendAudio(mime: String, dataB64: String, durationMs: Int, replyTo: String?)
         case edit(id: String, text: String)
         case regenerate(id: String)
@@ -39,8 +53,9 @@ public enum Chat {
 
         private var wire: TaggedCommand {
             switch self {
-            case .send(let text, let replyTo):
-                TaggedCommand("send", ["text": text, "replyTo": replyTo])
+            case .send(let text, let replyTo, let attachments):
+                TaggedCommand(
+                    "send", ["text": text, "replyTo": replyTo, "attachments": attachments])
             case .sendAudio(let mime, let dataB64, let durationMs, let replyTo):
                 TaggedCommand(
                     "send_audio",

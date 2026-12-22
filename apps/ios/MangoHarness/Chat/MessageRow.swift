@@ -1,6 +1,8 @@
+import AVKit
 import HarnessPresentation
 import HarnessProtocol
 import HarnessSync
+import QuickLook
 import SwiftUI
 
 struct MessageRow: View {
@@ -77,19 +79,27 @@ struct MessageContent: View {
     var body: some View {
         switch message.role {
         case .owner:
-            VStack(alignment: .trailing, spacing: 5) {
+            VStack(alignment: .trailing, spacing: 6) {
                 if let quoted { Quoted(message: quoted) }
-                Bubble(text: message.spokenText, audioMs: message.audio?.durationMs)
+                if !message.attachments.isEmpty {
+                    ChatAttachmentsView(attachments: message.attachments, alignment: .trailing)
+                }
+                if message.audio != nil || !message.spokenText.isEmpty || message.attachments.isEmpty {
+                    Bubble(text: message.spokenText, audioMs: message.audio?.durationMs)
+                }
                 if let error = message.error { Failure(text: error) }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .chief:
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 7) {
                     ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 22)
                     Text(client.workspace.settings.chief.displayName)
                         .type(14, .semibold)
                         .foregroundStyle(Theme.text2)
+                }
+                if !message.attachments.isEmpty {
+                    ChatAttachmentsView(attachments: message.attachments, alignment: .leading)
                 }
                 if !message.text.isEmpty {
                     MarkdownText(source: message.text, isArriving: isArriving)
@@ -157,6 +167,143 @@ struct Bubble: View {
         )
         .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in
             (width - 32) * 0.85
+        }
+    }
+}
+
+private struct ChatAttachmentsView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let attachments: [Chat.Attachment]
+    let alignment: HorizontalAlignment
+    @State private var fullImage: Chat.Attachment?
+    @State private var playingVideo: URL?
+    @State private var previewFile: URL?
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 8) {
+            ForEach(attachments) { attachment in
+                switch attachment.kind {
+                case .image:
+                    Button {
+                        fullImage = attachment
+                    } label: {
+                        RemoteImage(path: attachment.path, detail: 720)
+                            .frame(maxWidth: 260, minHeight: 140, maxHeight: 240)
+                            .clipShape(.rect(cornerRadius: 14))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .strokeBorder(Theme.composerBorder)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(attachment.name)
+                case .video:
+                    Button {
+                        Task { await openVideo(attachment) }
+                    } label: {
+                        ZStack {
+                            RemoteImage(path: "\(attachment.path)/thumb", detail: 480)
+                                .background(Theme.bubble)
+                            Color.black.opacity(0.28)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 18))
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(.black.opacity(0.6), in: .circle)
+                            VStack {
+                                Spacer()
+                                HStack(spacing: 6) {
+                                    Text(attachment.name)
+                                        .type(12, .medium)
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))
+                                        .type(11)
+                                        .foregroundStyle(.white.opacity(0.8))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.black.opacity(0.55))
+                            }
+                        }
+                        .frame(width: 240, height: 144)
+                        .clipShape(.rect(cornerRadius: 14))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(Theme.composerBorder)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(attachment.name)
+                case .file:
+                    Button {
+                        Task { await openFile(attachment) }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.text2)
+                            Text(attachment.name)
+                                .type(13, .medium)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            if attachment.size > 0 {
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))
+                                    .type(12)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Theme.composer, in: .rect(cornerRadius: 10))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(Theme.composerBorder)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .sheet(item: $fullImage) { attachment in
+            NavigationStack {
+                RemoteImage(path: attachment.path, detail: 2048)
+                    .scaledToFit()
+                    .background(Color.black)
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle(attachment.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Close") { fullImage = nil }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: Binding(get: { playingVideo != nil }, set: { if !$0 { playingVideo = nil } })) {
+            if let url = playingVideo {
+                VideoPlayer(player: AVPlayer(url: url))
+                    .ignoresSafeArea()
+            }
+        }
+        .quickLookPreview($previewFile)
+    }
+
+    private func openVideo(_ attachment: Chat.Attachment) async {
+        do {
+            playingVideo = try await client.downloadAttachment(attachment)
+        } catch {
+            app.notify("Could not load \(attachment.name).")
+        }
+    }
+
+    private func openFile(_ attachment: Chat.Attachment) async {
+        do {
+            previewFile = try await client.downloadAttachment(attachment)
+        } catch {
+            app.notify("Could not load \(attachment.name).")
         }
     }
 }

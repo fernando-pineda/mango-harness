@@ -149,23 +149,75 @@ public final class SyncClient {
         return true
     }
 
-    public func say(_ content: QueuedMessage.Content, replyTo: String? = nil) throws {
-        try enqueue(content, replyTo: replyTo, replacing: nil)
+    public func say(
+        _ content: QueuedMessage.Content, attachments: [Chat.Attachment] = [],
+        replyTo: String? = nil
+    ) throws {
+        try enqueue(content, attachments: attachments, replyTo: replyTo, replacing: nil)
     }
 
     public func retry(_ message: QueuedMessage) throws {
-        try enqueue(message.content, replyTo: message.replyTo, replacing: message.id)
+        try enqueue(
+            message.content, attachments: message.attachments, replyTo: message.replyTo,
+            replacing: message.id)
     }
 
     public func discard(_ message: QueuedMessage) throws {
         try update { $0.outbox.removeAll { $0.id == message.id } }
     }
 
+    public func uploadAttachment(
+        name: String, mime: String, data: Data
+    ) async throws -> Chat.Attachment {
+        var request = endpoint.request(Self.attachmentsPath)
+        request.httpMethod = "POST"
+        request.setValue(mime, forHTTPHeaderField: "Content-Type")
+        request.setValue(
+            name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+            forHTTPHeaderField: "X-Filename")
+        let (answer, response) = try await URLSession.shared.upload(for: request, from: data)
+        guard (response as? HTTPURLResponse)?.statusCode == 201 else {
+            throw URLError(.badServerResponse)
+        }
+        return try Wire.decoder().decode(Chat.Attachment.self, from: answer)
+    }
+
+    public func downloadAttachment(_ attachment: Chat.Attachment) async throws -> URL {
+        try await download(
+            "\(Self.attachmentsPath)/\(attachment.id)", to: store.file(for: attachment))
+    }
+
+    public func downloadPoster(of attachment: Chat.Attachment) async throws -> URL {
+        try await download(
+            "\(Self.attachmentsPath)/\(attachment.id)/thumb", to: store.poster(for: attachment))
+    }
+
+    private static let attachmentsPath = "/v1/chat/attachments"
+
+    private func download(_ path: String, to file: URL) async throws -> URL {
+        let files = FileManager.default
+        if files.fileExists(atPath: file.path) { return file }
+        let (download, response) = try await URLSession.shared.download(for: endpoint.request(path))
+        defer { try? files.removeItem(at: download) }
+        try Task.checkCancellation()
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        if !files.fileExists(atPath: file.path) {
+            try files.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: download, to: file)
+        }
+        return file
+    }
+
     private func enqueue(
-        _ content: QueuedMessage.Content, replyTo: String?, replacing old: UInt64?
+        _ content: QueuedMessage.Content, attachments: [Chat.Attachment], replyTo: String?,
+        replacing old: UInt64?
     ) throws {
         let message = QueuedMessage(
-            id: journal.lastID + 1, content: content, replyTo: replyTo, error: nil)
+            id: journal.lastID + 1, content: content, replyTo: replyTo, error: nil,
+            attachments: attachments)
         try update {
             $0.lastID = message.id
             $0.outbox.removeAll { $0.id == old }

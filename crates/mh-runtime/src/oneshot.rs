@@ -7,7 +7,7 @@ use tokio::sync::{Notify, watch};
 use crate::error::{ProviderError, because};
 use crate::host::{Host, Options, Pass};
 use crate::rules::Permissions;
-use crate::session::{Session, Setup, Step, Wish, scratch, text_blocks};
+use crate::session::{Session, Setup, Step, Wish, scratch, text_block};
 use crate::unique;
 
 pub struct OneShots(Arc<Host>);
@@ -78,10 +78,10 @@ impl OneShot {
     }
 
     pub async fn ask(&mut self, text: &str) -> Result<String, ProviderError> {
-        self.ask_blocks(text_blocks(text)).await
+        self.ask_blocks(vec![text_block(text)]).await
     }
 
-    pub(crate) async fn ask_blocks(&mut self, blocks: Value) -> Result<String, ProviderError> {
+    pub(crate) async fn ask_blocks(&mut self, blocks: Vec<Value>) -> Result<String, ProviderError> {
         let (_keep, mut stop) = watch::channel(0);
         let mut reply = String::new();
         let mut collect = |step: Step<'_>| {

@@ -379,6 +379,7 @@ impl World {
         self.chat(chat::Command::Send {
             text: text.to_owned(),
             reply_to: None,
+            attachments: Vec::new(),
         })
         .await;
     }

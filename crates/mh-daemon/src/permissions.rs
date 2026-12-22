@@ -170,6 +170,7 @@ mod tests {
             Command::Chat(chat::Command::Send {
                 text: "hola".into(),
                 reply_to: None,
+                attachments: Vec::new(),
             }),
             Command::Chat(chat::Command::Stop),
             Command::Browser(browser::Command::TakeControl {

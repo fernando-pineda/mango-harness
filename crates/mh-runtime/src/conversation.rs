@@ -1,15 +1,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mh_protocol::chat::Attachment;
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::acp::Response;
+use crate::attachments;
 use crate::context::{self, Line, Speaker};
 use crate::error::{Early, ProviderError, because};
 use crate::host::{Host, Kept, Pass};
 use crate::rules::Permissions;
-use crate::session::{End, Session, Setup, Step, Wish, stopped, text_blocks};
+use crate::session::{End, Session, Setup, Step, Wish, stopped, text_block};
 use crate::thread::Thread;
 
 const CONTINUE: &str = "Continue.";
@@ -30,6 +32,7 @@ pub(crate) enum Input {
         id: String,
         speaker: Speaker,
         text: String,
+        attachments: Vec<Attachment>,
     },
     Continue,
 }
@@ -301,7 +304,10 @@ impl Conversation {
     }
 
     pub(crate) fn keep(&mut self, input: Input) -> Result<(), ProviderError> {
-        let Input::Say { id, speaker, text } = input else {
+        let Input::Say {
+            id, speaker, text, ..
+        } = input
+        else {
             return Ok(());
         };
         let thread = &mut self.thread;
@@ -319,6 +325,10 @@ impl Conversation {
         notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
     ) -> Result<Option<Response>, ProviderError> {
+        let attached = match &input {
+            Input::Say { attachments, .. } => attachments.clone(),
+            Input::Continue => Vec::new(),
+        };
         self.keep(input)?;
         self.thread.save().map_err(stored)?;
 
@@ -355,7 +365,11 @@ impl Conversation {
             Some(notice) => format!("{notice}\n\n{prompt}"),
             None => prompt,
         };
-        let response = live.session.send(text_blocks(&prompt))?;
+        let mut blocks = vec![text_block(&prompt)];
+        if live.session.image {
+            blocks.extend(attachments::image_blocks(&self.host.ctx.data_dir, &attached).await);
+        }
+        let response = live.session.send(blocks)?;
         self.thread.record.delivered = count;
         self.thread.record.background &= !cut;
         self.thread.save().map_err(stored)?;

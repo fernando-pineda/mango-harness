@@ -166,7 +166,10 @@ impl Fake {
         let mut all = json!({
             "loadSession": self.has("load"),
             "mcpCapabilities": { "http": true },
-            "promptCapabilities": { "audio": self.has("audio") },
+            "promptCapabilities": {
+                "audio": self.has("audio"),
+                "image": self.has("image"),
+            },
             "sessionCapabilities": session,
         });
         if self.has("quota") {

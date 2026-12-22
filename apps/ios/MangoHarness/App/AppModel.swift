@@ -147,9 +147,12 @@ final class AppModel {
         do { try change() } catch { show(words(for: error)) }
     }
 
-    func say(_ content: QueuedMessage.Content, replyTo: String? = nil) {
+    func say(
+        _ content: QueuedMessage.Content, attachments: [Chat.Attachment] = [],
+        replyTo: String? = nil
+    ) {
         do {
-            try client?.say(content, replyTo: replyTo)
+            try client?.say(content, attachments: attachments, replyTo: replyTo)
         } catch {
             notify("Could not save the message on this phone.")
         }

@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
 
 use mh_client::{Config, Endpoint};
 use mh_i18n::Lang;
@@ -15,6 +17,8 @@ use rune::{
 use super::chat::Editing;
 use super::{composer, recording, scenes, texts};
 use crate::app::{AppState, Drawer};
+use crate::keep_awake::fake::Fake;
+use crate::keep_awake::{Controller, KeepAwakeIssue, KeepAwakeStatus};
 
 mod first_steps;
 mod popovers;
@@ -245,7 +249,8 @@ fn a_chosen_folder_is_one_piece_and_is_sent_as_text() {
         sent(&rt),
         [Command::Send {
             text,
-            reply_to: None
+            reply_to: None,
+            attachments: Vec::new(),
         }]
     );
 }
@@ -255,7 +260,7 @@ fn chosen_folders_stay_when_other_text_is_added() {
     let mut rt = demo(|_| {});
     type_in(&mut rt, composer::COMPOSER, "#shield");
     press(&mut rt, Key::Enter);
-    rt.click("composer-add");
+    press(&mut rt, Key::Text("#".into()));
     assert!(shown(&rt, "picker"));
     press(&mut rt, Key::Escape);
     rt.update(|s, _| super::restore(s, rejected("antes")));
@@ -313,11 +318,11 @@ fn a_dismissed_picker_stays_closed_until_another_word_starts() {
 #[test]
 fn the_picker_closes_with_escape_and_outside_press() {
     let mut rt = demo(|_| {});
-    rt.click("composer-add");
+    type_in(&mut rt, composer::COMPOSER, "#");
     assert!(shown(&rt, "picker"));
     press(&mut rt, Key::Escape);
     assert!(rt.state.shell.picker.is_none());
-    rt.click("composer-add");
+    press(&mut rt, Key::Text(" #".into()));
     assert!(shown(&rt, "picker"));
     rt.click("topbar");
     assert!(rt.state.shell.picker.is_none());
@@ -333,7 +338,8 @@ fn enter_sends_and_clears_the_composer() {
         sent(&rt),
         [Command::Send {
             text: "hola".into(),
-            reply_to: None
+            reply_to: None,
+            attachments: Vec::new(),
         }]
     );
     press(&mut rt, Key::Enter);
@@ -403,7 +409,8 @@ fn a_reply_names_the_message_it_answers() {
         sent(&rt),
         [Command::Send {
             text: "sigue".into(),
-            reply_to: Some("m2".into())
+            reply_to: Some("m2".into()),
+            attachments: Vec::new(),
         }]
     );
     assert!(!shown(&rt, "reply-strip"));
@@ -429,6 +436,7 @@ fn rejected(text: &str) -> Workspace {
     Workspace::Chat(Command::Send {
         text: text.into(),
         reply_to: Some("m2".into()),
+        attachments: Vec::new(),
     })
 }
 
@@ -567,7 +575,7 @@ fn the_learning_title_has_no_count_without_reviews() {
 #[test]
 fn a_new_search_starts_at_the_first_folder() {
     let mut rt = demo(|_| {});
-    rt.click("composer-add");
+    type_in(&mut rt, composer::COMPOSER, "#");
     for _ in 0..3 {
         press(&mut rt, Key::Down);
     }
@@ -919,6 +927,121 @@ fn the_panel_toggle_and_settings_button_change_navigation() {
 }
 
 #[test]
+fn keep_awake_sits_between_the_usage_rings_and_journeys() {
+    let mut rt = demo(|_| {});
+    let [rings, button, journeys] =
+        ["usage-halos", "topbar-keep-awake", "topbar-journeys"].map(|key| element(&rt, key).rect);
+    assert!(rings[0] + rings[2] <= button[0]);
+    assert!(button[0] + button[2] <= journeys[0]);
+    assert_eq!(button[1..], journeys[1..]);
+
+    rt.state.keep_awake = Controller::for_test(KeepAwakeStatus {
+        supported: false,
+        active: false,
+        issue: None,
+    });
+    rt.update(|_, _| ());
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "topbar-keep-awake"));
+}
+
+#[test]
+fn keep_awake_waits_for_the_system_before_it_changes() {
+    let (allow, allowed) = channel::<()>();
+    let mut fake = Fake::default();
+    fake.during_start = Mutex::new(Some(Box::new(move || allowed.recv().unwrap())));
+    let (controller, wakes) = Controller::with_fake(fake);
+    let mut rt = demo(|_| {});
+    rt.state.keep_awake = controller;
+    let shows = |rt: &Runtime<AppState>, active: bool| {
+        let help = ["Keep awake (off)", "Keep awake (on)"][usize::from(active)];
+        assert_eq!(element(rt, "topbar-keep-awake").help.as_deref(), Some(help));
+        assert_eq!(shown(rt, "keep-awake-on"), active);
+        assert_eq!(shown(rt, "keep-awake-off"), !active);
+        assert_eq!(shown(rt, "keep-awake-dot"), active);
+    };
+    shows(&rt, false);
+
+    rt.click("topbar-keep-awake");
+    rt.settle_all();
+    rt.frame(FRAME);
+    let button = element(&rt, "topbar-keep-awake");
+    assert!(button.disabled && button.busy);
+    assert_eq!(button.opacity, 0.6);
+    rt.click("topbar-keep-awake");
+    rt.frame(FRAME);
+    shows(&rt, false);
+
+    allow.send(()).unwrap();
+    wakes.recv().unwrap();
+    rt.frame(FRAME);
+    shows(&rt, true);
+    let button = element(&rt, "topbar-keep-awake");
+    assert!(!button.disabled && !button.busy);
+    assert_eq!(button.fill, rt.state.tokens().selected);
+    assert_eq!(element(&rt, "keep-awake-dot").fill, rt.state.tokens().green);
+
+    rt.click("topbar-keep-awake");
+    wakes.recv().unwrap();
+    rt.frame(FRAME);
+    shows(&rt, false);
+}
+
+#[test]
+fn quitting_lets_the_computer_sleep_again() {
+    let (controller, wakes) = Controller::with_fake(Fake::default());
+    let mut rt = demo(|_| {});
+    rt.state.keep_awake = controller;
+    rt.click("topbar-keep-awake");
+    wakes.recv().unwrap();
+    rt.frame(FRAME);
+    assert!(rt.state.keep_awake.status().active);
+    rt.request_quit(QuitReason::User);
+    assert!(!rt.state.keep_awake.status().active);
+}
+
+#[test]
+fn keep_awake_says_why_it_did_not_change() {
+    let failed = KeepAwakeIssue::Failed {
+        message: "caffeinate did not start".into(),
+    };
+    let expected = [
+        (
+            KeepAwakeIssue::Cancelled,
+            [
+                "Keep awake (authorization cancelled)",
+                "Mantener despierto (autorización cancelada)",
+            ],
+        ),
+        (
+            failed,
+            [
+                "Keep awake (caffeinate did not start)",
+                "Mantener despierto (caffeinate did not start)",
+            ],
+        ),
+    ];
+    for (issue, helps) in expected {
+        for ((lang, help), active) in Lang::ALL.into_iter().zip(helps).zip([false, true]) {
+            let rt = demo(|s| {
+                s.edit_offline(|w| w.settings.general.language = lang.code().into());
+                s.keep_awake = Controller::for_test(KeepAwakeStatus {
+                    supported: true,
+                    active,
+                    issue: Some(issue.clone()),
+                });
+            });
+            let name = texts::KEEP_AWAKE.get(lang);
+            assert!(rt.find_by_role("button", name).is_ok(), "{lang:?}");
+            let button = element(&rt, "topbar-keep-awake");
+            assert_eq!(button.help.as_deref(), Some(help));
+            assert_eq!(element(&rt, "keep-awake-dot").fill, rt.state.tokens().red);
+            assert_eq!(shown(&rt, "keep-awake-on"), active);
+        }
+    }
+}
+
+#[test]
 fn the_composer_switches_provider_model_and_effort() {
     let mut rt = demo(|_| {});
     assert!(
@@ -991,4 +1114,103 @@ fn a_failed_message_shows_its_error() {
         rt.find_by_role("alert", "El proveedor no respondió")
             .is_ok()
     );
+}
+
+#[test]
+fn composer_plus_attaches_files_shows_tiles_and_sends_without_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("shot.png");
+    let doc_path = dir.path().join("spec.pdf");
+    let png = include_bytes!("../panel/assets/rls.png");
+    std::fs::write(&img_path, png).unwrap();
+    std::fs::write(&doc_path, b"%PDF-1.7 test").unwrap();
+
+    let mut rt = demo(|_| {});
+    assert_eq!(
+        element(&rt, "composer-add").help.as_deref(),
+        Some("Attach files")
+    );
+    rt.update({
+        let paths = vec![img_path.clone(), doc_path.clone()];
+        move |s, tx| super::attachments::attach_paths(s, &paths, tx)
+    });
+    rt.frame(FRAME);
+    assert!(shown(&rt, "composer-attachments"));
+    assert!(shown(&rt, "composer-tile-1"));
+    assert!(shown(&rt, "composer-tile-2"));
+
+    rt.click("composer-tile-remove-2");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "composer-tile-1"));
+    assert!(!shown(&rt, "composer-tile-2"));
+
+    rt.click("composer-send");
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "composer-attachments"));
+    let commands = sent(&rt);
+    assert_eq!(commands.len(), 1);
+    let Command::Send {
+        text,
+        reply_to,
+        attachments,
+    } = &commands[0]
+    else {
+        panic!("expected Command::Send");
+    };
+    assert!(text.is_empty());
+    assert!(reply_to.is_none());
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].name, "shot.png");
+    assert_eq!(
+        attachments[0].kind,
+        mh_protocol::chat::AttachmentKind::Image
+    );
+}
+
+#[test]
+fn chat_renders_image_video_and_file_attachments_and_opens_lightbox() {
+    let png = include_bytes!("../panel/assets/rls.png");
+    let mut rt = demo(|s| {
+        s.shell
+            .attachments
+            .stage_demo_bytes("/v1/chat/attachments/img1.png", png.to_vec());
+        s.edit_offline(|w| {
+            w.chat.messages[4].attachments = vec![
+                mh_protocol::chat::Attachment {
+                    id: "img1.png".into(),
+                    kind: mh_protocol::chat::AttachmentKind::Image,
+                    name: "mockup.png".into(),
+                    mime: "image/png".into(),
+                    size: png.len() as u64,
+                    path: "/v1/chat/attachments/img1.png".into(),
+                },
+                mh_protocol::chat::Attachment {
+                    id: "vid1.mp4".into(),
+                    kind: mh_protocol::chat::AttachmentKind::Video,
+                    name: "demo.mp4".into(),
+                    mime: "video/mp4".into(),
+                    size: 4_500_000,
+                    path: "/v1/chat/attachments/vid1.mp4".into(),
+                },
+                mh_protocol::chat::Attachment {
+                    id: "doc1.pdf".into(),
+                    kind: mh_protocol::chat::AttachmentKind::File,
+                    name: "report.pdf".into(),
+                    mime: "application/pdf".into(),
+                    size: 12_400,
+                    path: "/v1/chat/attachments/doc1.pdf".into(),
+                },
+            ];
+        });
+    });
+    assert!(shown(&rt, "chat-img-img1.png"));
+    assert!(shown(&rt, "chat-video-vid1.mp4"));
+    assert!(shown(&rt, "chat-file-doc1.pdf"));
+
+    rt.click("chat-img-img1.png");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "attachment-lightbox"));
+    press(&mut rt, Key::Escape);
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "attachment-lightbox"));
 }

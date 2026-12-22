@@ -15,6 +15,37 @@ pub struct Audio {
     pub transcript: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    Video,
+    File,
+}
+
+impl AttachmentKind {
+    pub fn of(mime: &str) -> Self {
+        let essence = mime.split(';').next().unwrap_or_default().trim();
+        match essence.to_ascii_lowercase().as_str() {
+            "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif"
+            | "image/heic" | "image/heif" | "image/avif" | "image/svg+xml" => Self::Image,
+            "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/x-matroska"
+            | "video/matroska" | "video/x-msvideo" | "video/vnd.avi" | "video/avi" => Self::Video,
+            _ => Self::File,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub kind: AttachmentKind,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub path: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
@@ -25,6 +56,8 @@ pub struct Message {
     pub reply_to: Option<MessageId>,
     pub audio: Option<Audio>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -39,6 +72,8 @@ pub enum Command {
     Send {
         text: String,
         reply_to: Option<MessageId>,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
     },
     SendAudio {
         mime: String,
@@ -97,6 +132,38 @@ mod tests {
             reply_to: None,
             audio: None,
             error: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn chat_from_before_attachments_still_opens() {
+        let saved = serde_json::json!({
+            "id": "a", "role": "chief", "text": "hola", "at": 1,
+            "routed": [], "reply_to": null, "audio": null, "error": null,
+        });
+        let opened: Message = serde_json::from_value(saved).unwrap();
+        assert_eq!(opened, message("a", "hola"));
+        let sent =
+            serde_json::json!({ "type": "send", "data": { "text": "hola", "reply_to": null } });
+        let Command::Send { attachments, .. } = serde_json::from_value(sent).unwrap() else {
+            panic!("expected a message");
+        };
+        assert!(attachments.is_empty());
+    }
+
+    #[test]
+    fn an_attachment_is_an_image_a_video_or_a_file() {
+        for (mime, kind) in [
+            ("image/png", AttachmentKind::Image),
+            ("Image/SVG+xml; charset=utf-8", AttachmentKind::Image),
+            ("video/quicktime", AttachmentKind::Video),
+            ("video/x-matroska", AttachmentKind::Video),
+            ("image/tiff", AttachmentKind::File),
+            ("application/pdf", AttachmentKind::File),
+            ("", AttachmentKind::File),
+        ] {
+            assert_eq!(AttachmentKind::of(mime), kind, "{mime}");
         }
     }
 
