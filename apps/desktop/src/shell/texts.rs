@@ -1,0 +1,247 @@
+use mh_i18n::Lang::{self, En, Es};
+use mh_i18n::Text;
+
+pub const CONNECTING: Text =
+    Text::new("Connecting to the daemon...", "Conectando con el daemon...");
+pub const NO_DAEMON: Text = Text::new("No connection to the daemon", "Sin conexión con el daemon");
+pub const OFFLINE: Text = Text::new(
+    "Offline. Your messages will be sent when you reconnect.",
+    "Sin conexión. Lo que envíes saldrá al reconectar.",
+);
+pub const CANCEL: Text = Text::new("Cancel", "Cancelar");
+pub const CLOSE: Text = Text::new("Close", "Cerrar");
+pub const SAVE: Text = Text::new("Save", "Guardar");
+
+pub const TOGGLE_PANEL: Text = Text::new("Show or hide the panel", "Mostrar u ocultar panel");
+pub const CLOSE_WINDOW: Text = Text::new("Close window", "Cerrar ventana");
+pub const MINIMIZE_WINDOW: Text = Text::new("Minimize window", "Minimizar ventana");
+pub const MAXIMIZE_WINDOW: Text = Text::new("Maximize window", "Maximizar ventana");
+pub const USAGE: Text = Text::new("USAGE", "USO");
+pub const CURRENT_WINDOW: Text =
+    Text::new("Providers · current window", "Proveedores · ventana actual");
+pub const PROVIDER_USAGE: Text = Text::new("Provider usage", "Uso de proveedores");
+
+pub const CONVERSATION: Text = Text::new("Conversation", "Conversación");
+pub const WAITING: Text = Text::new("Waiting", "En espera");
+pub const VOICE: Text = Text::new("Voice message", "Nota de voz");
+pub const MESSAGE_ACTIONS: Text = Text::new("Message actions", "Acciones del mensaje");
+pub const COPY: Text = Text::new("Copy", "Copiar");
+pub const COPIED: Text = Text::new("Copied", "Copiado");
+pub const EDIT: Text = Text::new("Edit", "Editar");
+pub const EDIT_MESSAGE: Text = Text::new("Edit message", "Editar mensaje");
+pub const REPLY: Text = Text::new("Reply", "Responder");
+pub const REGENERATE: Text = Text::new("Regenerate", "Regenerar");
+pub const MORE: Text = Text::new("More actions", "Más acciones");
+pub const COPY_QUOTE: Text = Text::new("Copy as quote", "Copiar como cita");
+pub const REUSE: Text = Text::new("Use in the composer", "Usar en el composer");
+pub const ROUTED: Text = Text::new("Routed", "Enrutado");
+pub const WELCOME: Text = Text::new("What are we building today?", "¿Qué construimos hoy?");
+pub const WELCOME_ABOUT: Text = Text::new(
+    "Talk to Mango Harness or assign a task to any of your projects. The team appears on the right without interrupting the conversation.",
+    "Habla con Mango Harness o asigna una tarea a cualquiera de tus proyectos. El equipo aparece a la derecha sin interrumpir la conversación.",
+);
+pub const ASSIGNS: Text = Text::new(
+    "assigns directly to a folder",
+    "asigna directo a una carpeta",
+);
+
+pub const PLACEHOLDER: Text = Text::new(
+    "Talk to Mango Harness or type # to assign a task...",
+    "Habla con Mango Harness o escribe # para asignar una tarea...",
+);
+pub const MESSAGE: Text = Text::new("Message to Mango Harness", "Mensaje para Mango Harness");
+pub const INSERT_PROJECT: Text = Text::new("Insert # for a project", "Insertar # de proyecto");
+pub const AUTO_ROUTE: Text = Text::new("auto-route", "auto-ruta");
+pub const SEND: Text = Text::new("Send", "Enviar");
+pub const SEND_MESSAGE: Text = Text::new("Send message", "Enviar mensaje");
+pub const SEND_AUDIO: Text = Text::new("Send voice message", "Enviar audio");
+pub const REPLYING_TO_CHIEF: Text =
+    Text::new("Replying to Mango Harness", "Respondiendo a Mango Harness");
+pub const REPLYING_TO_YOU: Text = Text::new("Replying to yourself", "Respondiendo a ti");
+pub const REPLYING: Text = Text::new("Replying to a message", "Respondiendo a un mensaje");
+pub const CANCEL_REPLY: Text = Text::new("Cancel reply", "Cancelar respuesta");
+
+pub const ASSIGN_PROJECT: Text = Text::new("Assign to a project", "Asignar proyecto");
+pub const SEARCH_PROJECT: Text = Text::new("Search projects...", "Buscar proyecto...");
+pub const FOLDERS: Text = Text::new("Folders", "Carpetas");
+pub const NO_MATCHES: Text = Text::new("No matches", "Sin coincidencias");
+
+pub const RECORDING: Text = Text::new("Recording", "Grabando audio");
+pub const SENT_AS_AUDIO: Text =
+    Text::new("Will be sent as a voice message", "Se enviará como audio");
+pub const NO_MICROPHONE: Text = Text::new(
+    "The microphone could not be opened",
+    "No se pudo abrir el micrófono",
+);
+pub const MICROPHONE_LOST: Text = Text::new(
+    "The microphone was disconnected. You can send what was recorded.",
+    "Se desconectó el micrófono. Puedes enviar lo grabado.",
+);
+pub const RECORDING_FULL: Text = Text::new(
+    "The voice message reached 5 minutes. You can send it now.",
+    "La nota llegó a 5 minutos. Ya puedes enviarla.",
+);
+pub const NO_AUDIO: Text = Text::new("Nothing was recorded", "No se grabó audio");
+
+pub const LEARNING: Text = Text::new("Learning", "Aprendiendo");
+pub const LEARNING_ABOUT: Text = Text::new("See what it is learning", "Ver qué está aprendiendo");
+pub const CLOSE_LEARNING: Text = Text::new("Close learning", "Cerrar aprendizajes");
+pub const MEMORIES: Text = Text::new("Memories", "Memorias");
+pub const WIKI: Text = Text::new("Wiki", "Wiki");
+pub const MEMORIES_AND_WIKI: Text = Text::new("Memories and wiki", "Memorias y wiki");
+pub const NOTHING_LEARNED: Text = Text::new("Nothing learned yet.", "Sin aprendizajes todavía.");
+pub const REVIEWING: Text = Text::new("in review", "en revisión");
+
+const TODAY: Text = Text::new("Today", "Hoy");
+const YESTERDAY: Text = Text::new("Yesterday", "Ayer");
+const MONTHS: [Text; 12] = [
+    Text::new("Jan", "ene"),
+    Text::new("Feb", "feb"),
+    Text::new("Mar", "mar"),
+    Text::new("Apr", "abr"),
+    Text::new("May", "may"),
+    Text::new("Jun", "jun"),
+    Text::new("Jul", "jul"),
+    Text::new("Aug", "ago"),
+    Text::new("Sep", "sep"),
+    Text::new("Oct", "oct"),
+    Text::new("Nov", "nov"),
+    Text::new("Dec", "dic"),
+];
+
+pub fn date(lang: Lang, days_ago: i64, day: u32, month: u32) -> String {
+    let month = MONTHS[month as usize - 1].get(lang);
+    match (days_ago, lang) {
+        (0, _) => TODAY.get(lang).into(),
+        (1, _) => YESTERDAY.get(lang).into(),
+        (_, En) => format!("{month} {day}"),
+        (_, Es) => format!("{day} {month}"),
+    }
+}
+
+pub fn unreadable_config(lang: Lang, error: &str) -> String {
+    match lang {
+        En => format!("The configuration could not be read: {error}"),
+        Es => format!("No se pudo leer la configuración: {error}"),
+    }
+}
+
+pub fn failed(lang: Lang, error: &str) -> String {
+    match lang {
+        En => format!("The action could not be completed: {error}"),
+        Es => format!("No se pudo completar: {error}"),
+    }
+}
+
+pub fn unreadable_draft(lang: Lang, error: &str) -> String {
+    match lang {
+        En => format!("The draft could not be read: {error}"),
+        Es => format!("No se pudo leer el borrador: {error}"),
+    }
+}
+
+pub fn unsaved_draft(lang: Lang, error: &str) -> String {
+    match lang {
+        En => format!("The draft could not be saved: {error}"),
+        Es => format!("No se pudo guardar el borrador: {error}"),
+    }
+}
+
+pub fn your_message(lang: Lang, content: &str) -> String {
+    match lang {
+        En => format!("Message from you: {content}"),
+        Es => format!("Mensaje de ti: {content}"),
+    }
+}
+
+pub fn message_from(lang: Lang, author: &str, content: &str) -> String {
+    match lang {
+        En => format!("Message from {author}: {content}"),
+        Es => format!("Mensaje de {author}: {content}"),
+    }
+}
+
+pub fn waiting_message(lang: Lang, content: &str) -> String {
+    match lang {
+        En => format!("Message from you, waiting: {content}"),
+        Es => format!("Mensaje de ti, en espera: {content}"),
+    }
+}
+
+pub fn open_agent(lang: Lang, name: &str, folder: &str) -> String {
+    match lang {
+        En => format!("Open {name}, {folder}"),
+        Es => format!("Abrir {name}, {folder}"),
+    }
+}
+
+pub fn used(lang: Lang, percent: u8) -> String {
+    match lang {
+        En => format!("{percent}% used"),
+        Es => format!("{percent}% usado"),
+    }
+}
+
+pub fn usage_of(lang: Lang, title: &str) -> String {
+    match lang {
+        En => format!("Provider usage: {title}"),
+        Es => format!("Uso de {title}"),
+    }
+}
+
+pub fn window(lang: Lang, window: &str) -> String {
+    match lang {
+        En => format!("{window} window"),
+        Es => format!("Ventana {window}"),
+    }
+}
+
+pub fn resets_in(lang: Lang, left: &str) -> String {
+    match lang {
+        En => format!("resets in {left}"),
+        Es => format!("reinicia en {left}"),
+    }
+}
+
+fn count(lang: Lang, tasks: usize) -> String {
+    match (lang, tasks) {
+        (_, 0) => String::new(),
+        (En, 1) => " · 1 task".into(),
+        (En, _) => format!(" · {tasks} tasks"),
+        (Es, 1) => " · 1 tarea".into(),
+        (Es, _) => format!(" · {tasks} tareas"),
+    }
+}
+
+pub fn learning(lang: Lang, tasks: usize) -> String {
+    format!("{}{}", LEARNING.get(lang), count(lang, tasks))
+}
+
+pub fn open_learning(lang: Lang, tasks: usize, model: &str) -> String {
+    let tasks = count(lang, tasks);
+    match lang {
+        En => format!("Learning in the background{tasks} · {model} · open memories and wiki"),
+        Es => format!("Aprendiendo en segundo plano{tasks} · {model} · abrir memorias y wiki"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_follow_the_order_of_each_language() {
+        let both = |days_ago| Lang::ALL.map(|lang| date(lang, days_ago, 30, 11));
+        assert_eq!(both(0), ["Today", "Hoy"]);
+        assert_eq!(both(1), ["Yesterday", "Ayer"]);
+        assert_eq!(both(27), ["Nov 30", "30 nov"]);
+    }
+
+    #[test]
+    fn one_task_is_singular() {
+        let both = |tasks| Lang::ALL.map(|lang| learning(lang, tasks));
+        assert_eq!(both(0), ["Learning", "Aprendiendo"]);
+        assert_eq!(both(1), ["Learning · 1 task", "Aprendiendo · 1 tarea"]);
+        assert_eq!(both(2), ["Learning · 2 tasks", "Aprendiendo · 2 tareas"]);
+    }
+}

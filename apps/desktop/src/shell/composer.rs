@@ -2,14 +2,13 @@ use mh_protocol::chat::{Command, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{Cursor, El, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input};
 
-use super::{learning, picker, recording};
+use super::{learning, picker, recording, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{self, CloseSize, icons, sans};
 
 pub const COMPOSER: &str = "composer-input";
 pub const COMPOSER_BOX: &str = "composer";
-const PLACEHOLDER: &str = "Habla con Mango Harness o escribe # para asignar una tarea...";
 
 pub fn set_text(s: &mut AppState, content: impl Into<String>, tx: &mut Tx) {
     s.shell.composer.replace_text_recorded(content);
@@ -36,7 +35,7 @@ pub fn take_reply(s: &mut AppState) -> Option<MessageId> {
 pub fn can_send(s: &mut AppState, tx: &mut Tx) -> bool {
     let accepts = s.accepts_commands();
     if !accepts {
-        s.notify("Sin conexión con el daemon", tx);
+        s.notify(texts::NO_DAEMON.get(s.lang()), tx);
     }
     accepts
 }
@@ -92,7 +91,7 @@ fn connection_notice(t: &Tokens) -> El {
     row()
         .key("connection-notice")
         .role("status")
-        .label("Sin conexión. Lo que envíes saldrá al reconectar.")
+        .label(texts::OFFLINE.get(t.lang))
         .h(24.0)
         .mb(8.0)
         .pl(4.0)
@@ -100,7 +99,7 @@ fn connection_notice(t: &Tokens) -> El {
         .center_y()
         .child(ui::dot(t.amber, 5.0))
         .child(
-            text("Sin conexión. Lo que envíes saldrá al reconectar.")
+            text(texts::OFFLINE.get(t.lang))
                 .font(sans(11.0, 400.0, 14.0, 0.0))
                 .color(t.muted)
                 .a11y_hidden(),
@@ -131,8 +130,8 @@ fn composer(s: &AppState, t: &Tokens) -> El {
         row().w_full().min_h(28.0).items_start().child(auto_grow(
             text_input(&s.shell.composer, sans(13.5, 400.0, 21.33, 0.0))
                 .key(COMPOSER)
-                .label("Mensaje para Mango Harness")
-                .placeholder(PLACEHOLDER, t.muted)
+                .label(texts::MESSAGE.get(t.lang))
+                .placeholder(texts::PLACEHOLDER.get(t.lang), t.muted)
                 .wrap_anywhere()
                 .color(t.text)
                 .caret_color(t.blue)
@@ -163,7 +162,7 @@ fn toolbar(t: &Tokens) -> El {
                     ui::icon_button(
                         t,
                         "composer-add",
-                        "Insertar # de proyecto",
+                        texts::INSERT_PROJECT.get(t.lang),
                         &icons::PLUS,
                         16.0,
                         24.0,
@@ -172,7 +171,7 @@ fn toolbar(t: &Tokens) -> El {
                     .on_press(insert_hash),
                 )
                 .child(
-                    text("auto-ruta")
+                    text(texts::AUTO_ROUTE.get(t.lang))
                         .font(sans(11.0, 400.0, 16.0, 0.01))
                         .color(t.muted),
                 ),
@@ -182,15 +181,22 @@ fn toolbar(t: &Tokens) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(
-                    ui::icon_button(t, "composer-mic", "Enviar audio", &icons::MIC, 16.0, 28.0)
-                        .radius(14.0)
-                        .on_press(recording::start),
+                    ui::icon_button(
+                        t,
+                        "composer-mic",
+                        texts::SEND_AUDIO.get(t.lang),
+                        &icons::MIC,
+                        16.0,
+                        28.0,
+                    )
+                    .radius(14.0)
+                    .on_press(recording::start),
                 )
                 .child(
                     el().key("composer-send")
                         .role("button")
-                        .label("Enviar mensaje")
-                        .help("Enviar")
+                        .label(texts::SEND_MESSAGE.get(t.lang))
+                        .help(texts::SEND.get(t.lang))
                         .size(30.0, 30.0)
                         .center()
                         .radius(15.0)
@@ -210,14 +216,15 @@ fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
     let id = s.shell.reply_to.as_ref()?;
     let message = s.client.state().chat.messages.iter().find(|m| m.id == *id);
     let label = match message.map(|m| m.role) {
-        Some(Role::Chief) => "Respondiendo a Mango Harness",
-        Some(Role::Owner) => "Respondiendo a ti",
+        Some(Role::Chief) => texts::REPLYING_TO_CHIEF,
+        Some(Role::Owner) => texts::REPLYING_TO_YOU,
         None if s.ready => return None,
-        None => "Respondiendo a un mensaje",
-    };
+        None => texts::REPLYING,
+    }
+    .get(t.lang);
     let snippet = message.map(|message| {
         if message.audio.is_some() {
-            "Nota de voz".to_string()
+            texts::VOICE.get(t.lang).to_string()
         } else {
             message
                 .text
@@ -256,9 +263,14 @@ fn reply_strip(s: &AppState, t: &Tokens) -> Option<El> {
                     })),
             )
             .child(
-                ui::close_button(t, "reply-close", "Cancelar respuesta", CloseSize::Xs)
-                    .help("Cancelar respuesta")
-                    .on_press(|s: &mut AppState| s.shell.reply_to = None),
+                ui::close_button(
+                    t,
+                    "reply-close",
+                    texts::CANCEL_REPLY.get(t.lang),
+                    CloseSize::Xs,
+                )
+                .help(texts::CANCEL_REPLY.get(t.lang))
+                .on_press(|s: &mut AppState| s.shell.reply_to = None),
             ),
     )
 }

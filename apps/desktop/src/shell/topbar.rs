@@ -1,7 +1,8 @@
+use mh_i18n::{Lang, time_until};
 use mh_protocol::UnixMs;
 use rune::{Color, El, Tx, el, row, text};
 
-use super::time::resets_in;
+use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
 use crate::settings;
 use crate::theme::{TOPBAR_H, Tokens};
@@ -12,12 +13,14 @@ const HALOS: &str = "usage-halos";
 pub fn topbar(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
     let mut halos = row().key(HALOS).center_y().gap(1.0).mr(5.0);
-    for (id, used, title) in usage(s).map(|(p, u)| (&p.id, u.used_pct, title(&p.id, u, now))) {
+    for (id, used, title) in
+        usage(s).map(|(p, u)| (&p.id, u.used_pct, title(t.lang, &p.id, u, now)))
+    {
         let provider = id.clone();
         halos = halos.child(
             el().key(format!("usage-{id}"))
                 .role("button")
-                .label(format!("Uso de {title}"))
+                .label(texts::usage_of(t.lang, &title))
                 .help(title)
                 .expanded(s.shell.usage.is_some())
                 .size(26.0, 26.0)
@@ -77,7 +80,7 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
             ui::icon_button(
                 &t,
                 "topbar-panel",
-                "Mostrar u ocultar panel",
+                texts::TOGGLE_PANEL.get(t.lang),
                 &icons::PANEL,
                 18.0,
                 32.0,
@@ -132,14 +135,16 @@ fn usage(
         .filter_map(|p| Some((p, p.usage.as_ref()?)))
 }
 
-fn title(id: &str, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
-    format!("{id} · {}% usado{}", usage.used_pct, reset_note(usage, now))
+fn title(lang: Lang, id: &str, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
+    let used = texts::used(lang, usage.used_pct);
+    format!("{id} · {used}{}", reset_note(lang, usage, now))
 }
 
-fn reset_note(usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
+fn reset_note(lang: Lang, usage: &mh_protocol::providers::Usage, now: UnixMs) -> String {
     usage
         .resets_at
-        .map(|at| format!(" · reinicia en {}", resets_in(at, now)))
+        .map(|at| time_until(lang, at, now))
+        .map(|left| format!(" · {}", texts::resets_in(lang, &left)))
         .unwrap_or_default()
 }
 
@@ -164,19 +169,19 @@ fn window_controls(t: &Tokens) -> El {
     controls
         .child(light(
             "window-close",
-            "Cerrar ventana",
+            texts::CLOSE_WINDOW.get(t.lang),
             t.traffic_red,
             |tx| tx.close_window(),
         ))
         .child(light(
             "window-minimize",
-            "Minimizar ventana",
+            texts::MINIMIZE_WINDOW.get(t.lang),
             t.traffic_yellow,
             |tx| tx.minimize(),
         ))
         .child(light(
             "window-zoom",
-            "Maximizar ventana",
+            texts::MAXIMIZE_WINDOW.get(t.lang),
             t.traffic_green,
             |tx| tx.toggle_maximized(),
         ))
@@ -190,19 +195,20 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
         .px(8.0)
         .pb(7.0)
         .child(
-            text("USO")
+            text(texts::USAGE.get(t.lang))
                 .font(sans(9.5, 600.0, 13.8, 0.09))
                 .color(t.muted),
         )
         .child(
-            text("Proveedores · ventana actual")
+            text(texts::CURRENT_WINDOW.get(t.lang))
                 .font(sans(10.5, 400.0, 15.2, 0.0))
                 .color(t.muted),
         );
-    let mut surface = ui::popover_surface(t, "usage-popover", "Uso de proveedores", 13.0)
-        .w(332.0)
-        .padding(8.0)
-        .child(head);
+    let mut surface =
+        ui::popover_surface(t, "usage-popover", texts::PROVIDER_USAGE.get(t.lang), 13.0)
+            .w(332.0)
+            .padding(8.0)
+            .child(head);
     for (provider, usage) in usage(s) {
         surface = surface.child(
             row()
@@ -227,16 +233,16 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                                         .color(t.text),
                                 )
                                 .child(
-                                    text(format!("{}% usado", usage.used_pct))
+                                    text(texts::used(t.lang, usage.used_pct))
                                         .font(mono(10.0, 400.0, 14.5, -0.02))
                                         .color(t.text_2),
                                 ),
                         )
                         .child(
                             text(format!(
-                                "Ventana {}{}",
-                                usage.window,
-                                reset_note(usage, now)
+                                "{}{}",
+                                texts::window(t.lang, &usage.window),
+                                reset_note(t.lang, usage, now)
                             ))
                             .font(sans(10.5, 400.0, 14.2, 0.0))
                             .color(t.muted),

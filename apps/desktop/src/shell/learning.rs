@@ -1,8 +1,9 @@
+use mh_i18n::{Units, ago};
 use mh_protocol::UnixMs;
 use mh_protocol::learning::{Entry, EntryStatus, Store};
 use rune::{Cursor, El, Tx, col, row, text};
 
-use super::time::ago;
+use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{self, CloseSize, mono, sans};
@@ -12,14 +13,6 @@ const VISIBLE_ENTRIES: usize = 3;
 
 pub fn visible(s: &AppState) -> bool {
     s.shell.learning_open || !s.client.state().learning.active_tasks.is_empty()
-}
-
-fn tasks_suffix(count: usize) -> String {
-    match count {
-        0 => String::new(),
-        1 => " · 1 tarea".into(),
-        _ => format!(" · {count} tareas"),
-    }
 }
 
 fn toggle(s: &mut AppState, tx: &mut Tx) {
@@ -32,15 +25,13 @@ fn toggle(s: &mut AppState, tx: &mut Tx) {
 pub fn indicator(s: &AppState, t: &Tokens) -> El {
     let state = s.client.state();
     let open = s.shell.learning_open;
-    let tasks = tasks_suffix(state.learning.active_tasks.len());
+    let tasks = state.learning.active_tasks.len();
     let model = state.learning.model.clone();
     row()
         .key(INDICATOR)
         .role("button")
-        .label(format!(
-            "Aprendiendo en segundo plano{tasks} · {model} · abrir memorias y wiki"
-        ))
-        .help("Ver qué está aprendiendo")
+        .label(texts::open_learning(t.lang, tasks, &model))
+        .help(texts::LEARNING_ABOUT.get(t.lang))
         .expanded(open)
         .self_start()
         .h(24.0)
@@ -63,7 +54,7 @@ pub fn indicator(s: &AppState, t: &Tokens) -> El {
         .child(crate::avatar::chief(&state.settings.chief.avatar, 17.0))
         .child(ui::dot(t.blue, 5.0).outline(2.0, 0.0, t.blue.alpha(0.18)))
         .child(
-            text(format!("Aprendiendo{tasks}"))
+            text(texts::learning(t.lang, tasks))
                 .font(sans(11.0, 600.0, 14.0, -0.002))
                 .color(if open { t.text } else { t.text_2 })
                 .group_color(t.text)
@@ -95,24 +86,33 @@ pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
         .min_h(22.0)
         .px(2.0)
         .child(
-            text("Aprendiendo")
+            text(texts::LEARNING.get(t.lang))
                 .font(sans(12.0, 600.0, 17.4, -0.004))
                 .color(t.text),
         )
         .child(
             row()
                 .role("tablist")
-                .label("Memorias y wiki")
+                .label(texts::MEMORIES_AND_WIKI.get(t.lang))
                 .ml(2.0)
                 .gap(1.0)
                 .grow(1.0)
-                .child(tab(Store::Memorias, "learning-memorias", "Memorias"))
-                .child(tab(Store::Wiki, "learning-wiki", "Wiki")),
+                .child(tab(
+                    Store::Memorias,
+                    "learning-memorias",
+                    texts::MEMORIES.get(t.lang),
+                ))
+                .child(tab(Store::Wiki, "learning-wiki", texts::WIKI.get(t.lang))),
         )
         .child(
-            ui::close_button(t, "learning-close", "Cerrar aprendizajes", CloseSize::Xs)
-                .help("Cerrar")
-                .on_press(close),
+            ui::close_button(
+                t,
+                "learning-close",
+                texts::CLOSE_LEARNING.get(t.lang),
+                CloseSize::Xs,
+            )
+            .help(texts::CLOSE.get(t.lang))
+            .on_press(close),
         );
     let mut entries: Vec<&Entry> = s
         .client
@@ -126,7 +126,7 @@ pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
     let mut list = col();
     if entries.is_empty() {
         list = list.child(
-            text("Sin aprendizajes todavía.")
+            text(texts::NOTHING_LEARNED.get(t.lang))
                 .font(sans(11.0, 400.0, 16.0, 0.0))
                 .color(t.muted)
                 .px(4.0)
@@ -139,7 +139,7 @@ pub fn popover(s: &AppState, t: &Tokens, now: UnixMs) -> El {
         }
         list = list.child(item(s, t, entry, now));
     }
-    let surface = ui::floating(t, "learning-popover", "Aprendiendo", 12.0)
+    let surface = ui::floating(t, "learning-popover", texts::LEARNING.get(t.lang), 12.0)
         .shadow(12.0, 32.0, t.shadow_soft)
         .shadow(2.0, 6.0, t.shadow_contact)
         .w(404.0)
@@ -162,8 +162,8 @@ fn close(s: &mut AppState, _: &mut Tx) {
 fn item(s: &AppState, t: &Tokens, entry: &Entry, now: UnixMs) -> El {
     let agents = &s.client.state().agents.agents;
     let when = match entry.status {
-        EntryStatus::Saved => ago(entry.at, now),
-        EntryStatus::Reviewing => "en revisión".into(),
+        EntryStatus::Saved => ago(t.lang, Units::Short, entry.at, now),
+        EntryStatus::Reviewing => texts::REVIEWING.get(t.lang).into(),
     };
     let source = match entry
         .agent

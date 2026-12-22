@@ -1,6 +1,7 @@
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, text};
 
 use super::composer::{self, COMPOSER, COMPOSER_BOX};
+use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{self, icons, mono, sans};
@@ -131,14 +132,14 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
     let mut list = col()
         .key("picker-list")
         .role("listbox")
-        .label("Carpetas")
+        .label(texts::FOLDERS.get(t.lang))
         .mt(6.0)
         .gap(1.0)
         .max_h(204.0)
         .scroll(ScrollSpec::default());
     if found.is_empty() {
         list = list.child(
-            text("Sin coincidencias")
+            text(texts::NO_MATCHES.get(t.lang))
                 .font(sans(11.5, 400.0, 32.0, 0.0))
                 .color(t.muted)
                 .px(9.0),
@@ -165,12 +166,12 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
         t,
         "picker-search",
         &picker.search,
-        "Buscar proyecto...",
+        texts::SEARCH_PROJECT.get(t.lang),
         32.0,
         |s: &mut AppState| &mut s.shell.picker.get_or_insert_default().search,
     )
     .on_key_preview(on_key);
-    let surface = ui::popover_surface(t, "picker", "Asignar proyecto", 13.0)
+    let surface = ui::popover_surface(t, "picker", texts::ASSIGN_PROJECT.get(t.lang), 13.0)
         .w(312.0)
         .padding(7.0)
         .child(search)

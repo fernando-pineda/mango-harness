@@ -1,3 +1,4 @@
+use mh_i18n::{Lang, Text};
 use mh_protocol::learning::{Entry, EntryStatus, State, Store};
 
 use crate::NOW_MS;
@@ -10,8 +11,8 @@ struct Lesson {
     minutes_ago: i64,
     status: EntryStatus,
     category: &'static str,
-    memory: &'static str,
-    wiki: &'static str,
+    memory: Text,
+    wiki: Text,
 }
 
 const LESSONS: [Lesson; 3] = [
@@ -21,8 +22,14 @@ const LESSONS: [Lesson; 3] = [
         minutes_ago: 1,
         status: EntryStatus::Saved,
         category: "Error evitado",
-        memory: "Evitar overflow horizontal en CTA móvil a 390px",
-        wiki: "Checkout móvil 390px: evitar overflow horizontal del CTA",
+        memory: Text::new(
+            "Avoid horizontal overflow in the mobile CTA at 390px",
+            "Evitar overflow horizontal en CTA móvil a 390px",
+        ),
+        wiki: Text::new(
+            "Mobile checkout at 390px: avoid horizontal overflow of the CTA",
+            "Checkout móvil 390px: evitar overflow horizontal del CTA",
+        ),
     },
     Lesson {
         folder: "aspire-api",
@@ -30,8 +37,14 @@ const LESSONS: [Lesson; 3] = [
         minutes_ago: 3,
         status: EntryStatus::Saved,
         category: "Error evitado",
-        memory: "Usar onConflictDoNothing en webhooks repetidos",
-        wiki: "Webhooks idempotentes con onConflictDoNothing",
+        memory: Text::new(
+            "Use onConflictDoNothing for repeated webhooks",
+            "Usar onConflictDoNothing en webhooks repetidos",
+        ),
+        wiki: Text::new(
+            "Idempotent webhooks with onConflictDoNothing",
+            "Webhooks idempotentes con onConflictDoNothing",
+        ),
     },
     Lesson {
         folder: "shield",
@@ -39,12 +52,18 @@ const LESSONS: [Lesson; 3] = [
         minutes_ago: 4,
         status: EntryStatus::Reviewing,
         category: "Lección",
-        memory: "Agregar política DELETE para admin en RLS",
-        wiki: "Migraciones RLS: política DELETE para admin",
+        memory: Text::new(
+            "Add a DELETE policy for admin in RLS",
+            "Agregar política DELETE para admin en RLS",
+        ),
+        wiki: Text::new(
+            "RLS migrations: DELETE policy for admin",
+            "Migraciones RLS: política DELETE para admin",
+        ),
     },
 ];
 
-fn entry(lesson: &Lesson, store: Store) -> Entry {
+fn entry(lang: Lang, lesson: &Lesson, store: Store) -> Entry {
     let (prefix, category, text) = match store {
         Store::Memorias => ("mem", lesson.category, lesson.memory),
         Store::Wiki => ("wiki", "Lección", lesson.wiki),
@@ -54,21 +73,21 @@ fn entry(lesson: &Lesson, store: Store) -> Entry {
         store,
         folder: lesson.folder.into(),
         category: category.into(),
-        text: text.into(),
+        text: text.get(lang).into(),
         agent: Some(lesson.agent.into()),
         at: NOW_MS - lesson.minutes_ago * MINUTE_MS,
         status: lesson.status,
     }
 }
 
-pub fn demo() -> State {
+pub fn demo(lang: Lang) -> State {
     State {
         active_tasks: Vec::new(),
         provider: "google".into(),
         model: "gemini-3-flash".into(),
         entries: [Store::Memorias, Store::Wiki]
             .into_iter()
-            .flat_map(|store| LESSONS.iter().map(move |lesson| entry(lesson, store)))
+            .flat_map(|store| LESSONS.iter().map(move |lesson| entry(lang, lesson, store)))
             .collect(),
     }
 }

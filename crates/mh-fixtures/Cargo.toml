@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mh-i18n.workspace = true
 mh-protocol.workspace = true
 
 [lints]

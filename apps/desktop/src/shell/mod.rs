@@ -4,7 +4,8 @@ mod draft;
 mod learning;
 mod picker;
 mod recording;
-pub mod time;
+pub mod texts;
+mod time;
 mod topbar;
 
 #[cfg(test)]

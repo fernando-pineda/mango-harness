@@ -93,7 +93,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn demo() -> Self {
-        Self::with(mh_fixtures::demo())
+        Self::demo_in(Lang::default())
+    }
+
+    pub fn demo_in(lang: Lang) -> Self {
+        Self::with(mh_fixtures::demo_in(lang))
     }
 
     pub fn live() -> Self {
@@ -235,7 +239,10 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
         Err(error) => {
             s.retry_at = clock + CONFIG_RETRY_SECS;
             tx.wake_at(s.retry_at);
-            let notice = Some(format!("No se pudo leer la configuración: {error}"));
+            let notice = Some(shell::texts::unreadable_config(
+                s.lang(),
+                &error.to_string(),
+            ));
             let changed = s.startup_notice != notice;
             s.startup_notice = notice;
             changed
@@ -262,12 +269,12 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at(CONNECT_GRACE_SECS);
         return false;
     }
-    s.startup_notice = Some("Conectando con el daemon...".into());
+    s.startup_notice = Some(shell::texts::CONNECTING.get(s.lang()).into());
     true
 }
 
 pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
-    s.notify(format!("No se pudo completar: {}", failure.error), tx);
+    s.notify(shell::texts::failed(s.lang(), &failure.error), tx);
     settings::restore(s, &failure.command);
     panel::restore(s, &failure.command);
     journeys::restore(s, &failure.command);
@@ -375,7 +382,7 @@ mod tests {
         });
         let mut rt = crate::app_with(state).headless_runtime((400.0, 300.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let notice = "No se pudo leer la configuración: HOME is not set";
+        let notice = "The configuration could not be read: HOME is not set";
         assert_eq!(rt.state.startup_notice.as_deref(), Some(notice));
         rt.frame(1.0);
         assert_eq!(TRIES.get(), 1);
