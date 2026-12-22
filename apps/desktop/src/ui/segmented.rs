@@ -1,15 +1,14 @@
-use rune::{Cursor, Curve, Easing, El, GridTrack, Icon, el, icon, row, text};
+use rune::{Cursor, El, GridTrack, Icon, el, icon, row, text};
 
+use super::button::SLIDE;
 use super::{body_medium, body_regular, shadowed};
 use crate::theme::Tokens;
-
-const SLIDE: Curve = Curve::tween(0.2, Easing::EASE);
 
 pub fn segmented_control(
     t: &Tokens,
     key: &str,
     label: impl Into<String>,
-    selected: usize,
+    selected: impl Into<Option<usize>>,
     segments: Vec<El>,
 ) -> El {
     let thumb = shadowed(
@@ -31,7 +30,7 @@ pub fn segmented_control(
         .padding(4.0)
         .radius(10.0)
         .fill(t.board.segmented_control_background)
-        .child(thumb.grid_place(selected, 1, 0, 1))
+        .children(selected.into().map(|at| thumb.grid_place(at, 1, 0, 1)))
         .children(
             segments
                 .into_iter()
@@ -44,7 +43,7 @@ pub fn segment(
     t: &Tokens,
     key: impl Into<String>,
     label: impl Into<String>,
-    glyph: &'static Icon,
+    glyph: impl Into<Option<&'static Icon>>,
     selected: bool,
 ) -> El {
     let b = t.board;
@@ -69,13 +68,13 @@ pub fn segment(
         .focusable(true)
         .focus_selected(selected)
         .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .child(
+        .children(glyph.into().map(|glyph| {
             icon(glyph, 16.0)
                 .color(ink)
                 .group_color(b.text_primary)
                 .group_motion(SLIDE, SLIDE)
-                .a11y_hidden(),
-        )
+                .a11y_hidden()
+        }))
         .child(
             text(label)
                 .font(font)

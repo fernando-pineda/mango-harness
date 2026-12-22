@@ -8,6 +8,7 @@ const ACTIVE_FACE_INSET: f32 = 1.0;
 const STANDARD: Easing = Easing::cubic(0.4, 0.0, 0.2, 1.0);
 const BUTTON_COLOR: Curve = Curve::tween(0.15, Easing::EASE);
 pub(super) const COLOR: Curve = Curve::tween(0.15, STANDARD);
+pub(super) const SLIDE: Curve = Curve::tween(0.2, STANDARD);
 const PRESS_DOWN: Curve = Curve::tween(0.22, STANDARD);
 const PRESS_UP: Curve = Curve::tween(0.42, STANDARD);
 

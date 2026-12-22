@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 
+mod breadcrumb;
 mod button;
 mod chip;
 mod composer;
@@ -7,7 +8,9 @@ mod drawer;
 mod field;
 pub mod gallery;
 pub mod icons;
+mod kbd;
 mod menu;
+mod modal;
 mod popover;
 mod segmented;
 mod select;
@@ -28,8 +31,11 @@ mod field_tests;
 #[cfg(test)]
 mod overlay_tests;
 #[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
 mod tests;
 
+pub use breadcrumb::{breadcrumb, breadcrumb_current, breadcrumb_link};
 pub use button::{
     Button, ButtonKind, ButtonSize, CloseSize, LinkButton, LinkKind, close_button, icon_button,
     shadowed, text_button,
@@ -42,7 +48,12 @@ pub use field::{
     FieldSize, area_box, field_box, field_label, input, search_field, secret_field, text_area,
     text_field,
 };
+pub use kbd::kbd;
 pub use menu::{MenuItem, menu_divider, menu_item, menu_label};
+pub use modal::{
+    MODAL_RADIUS, modal, modal_backdrop, modal_header, modal_page, modal_rail, modal_title,
+    rail_item, rail_row,
+};
 pub use popover::{
     MENU_GAP, POPOVER_GAP, POPOVERS, attach, dismissable, floating, menu, popover, popover_surface,
 };
@@ -51,8 +62,8 @@ pub use select::Select;
 pub use skeleton::{skeleton, skeleton_circle, skeleton_text};
 pub use status_dot::{DotTone, status_dot};
 pub use surface::{dot, hairline, scrim, tooltip_look, vline};
-pub use switch::switch;
-pub use tabs::tab;
+pub use switch::{locked_switch, switch};
+pub use tabs::{tab, tab_list, underline_tab};
 pub use text::*;
 use toast::toast_sample;
 pub use toast::{Toast, ToastStatus, Toasts};

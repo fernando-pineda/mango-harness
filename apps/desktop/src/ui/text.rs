@@ -21,6 +21,7 @@ macro_rules! type_scale {
 type_scale! {
     title_1_medium = 24.0 / 34.0, 0.0, 500.0;
     title_2_medium = 20.0 / 26.0, 0.0, 500.0;
+    title_3_medium = 18.0 / 26.0, 0.0, 500.0;
     headline_medium = 16.0 / 22.0, 0.0, 500.0;
     body_regular = 14.0 / 20.0, 0.0, 400.0;
     body_medium = 14.0 / 20.0, 0.0, 500.0;

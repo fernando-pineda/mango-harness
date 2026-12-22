@@ -13,7 +13,7 @@ use super::login::LIFETIME;
 use super::login::tests::{authorization, closes, expect_on_a_free_port, visit, woken_by};
 use super::servers::log_in;
 use super::{NAV, mobile, open, poll, texts};
-use crate::app::{self, AppState, SettingsSection};
+use crate::app::{self, AppState, JourneysView, SettingsSection};
 
 const STEP: f32 = 1.0 / 60.0;
 
@@ -102,6 +102,78 @@ fn closes_with_its_button_escape_and_the_scrim() {
 }
 
 #[test]
+fn one_click_on_journeys_closes_settings_and_opens_them() {
+    let mut rt = at(SettingsSection::Rules);
+    click(&mut rt, "topbar-journeys");
+    assert_eq!(rt.state.nav.settings, None);
+    assert_eq!(rt.state.nav.journeys, Some(JourneysView::List));
+}
+
+#[test]
+fn journeys_under_settings_come_back_with_their_button() {
+    let mut rt = at(SettingsSection::General);
+    rt.state.nav.journeys = Some(JourneysView::List);
+    rt.invalidate();
+    rt.frame(STEP.into());
+    click(&mut rt, "topbar-journeys");
+    assert_eq!(rt.state.nav.settings, None);
+    assert_eq!(rt.state.nav.journeys, Some(JourneysView::List));
+}
+
+#[test]
+fn every_control_stays_inside_a_small_window() {
+    let sections = NAV.map(|(section, ..)| (section, None));
+    let tools = (SettingsSection::Connectors, Some("slack".to_string()));
+    for (section, tools_of) in sections.into_iter().chain([tools]) {
+        for lang in Lang::ALL {
+            let mut state = AppState::demo_in(lang);
+            open(&mut state, section);
+            state.settings.tools_of = tools_of.clone();
+            let mut rt = Runtime::new(state, app::view, (980.0, 640.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let shown = rt.elements();
+            let window = shown.iter().find(|e| e.key.as_deref() == Some("settings"));
+            let [left, _, width, _] = window.unwrap().rect;
+            let controls = shown
+                .iter()
+                .filter(|e| e.focusable && e.path.contains("/settings/"));
+            for control in controls {
+                let [x, _, w, _] = control.rect;
+                let fits = x >= left && x + w <= left + width;
+                assert!(
+                    fits,
+                    "{section:?} {lang:?} {:?} {:?}",
+                    control.key, control.rect
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tab_stays_in_settings_and_escape_closes_a_menu_first() {
+    let mut rt = at(SettingsSection::Chief);
+    for _ in 0..80 {
+        press(&mut rt, Key::Tab);
+        let shown = rt.elements();
+        let focused = shown.iter().find(|e| e.focused).unwrap();
+        assert!(focused.path.contains("/settings/"), "{}", focused.path);
+    }
+    click(&mut rt, "chief-provider");
+    assert!(rt.find("chief-provider-menu").is_some());
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.settings.open_popover, None);
+    assert_eq!(rt.state.nav.settings, Some(SettingsSection::Chief));
+}
+
+#[test]
+fn what_settings_covers_stays_out_of_reach() {
+    let rt = at(SettingsSection::General);
+    let names = rt.accessibility_json().to_string();
+    assert!(names.contains("topbar-journeys") && !names.contains("chat-messages"));
+}
+
+#[test]
 fn escape_leaves_nested_views_before_closing() {
     let mut rt = at(SettingsSection::Connectors);
     click(&mut rt, "manage-slack");
@@ -180,7 +252,7 @@ fn popover(s: &AppState, cx: &mut Cx<AppState>, pairing: &Pairing) -> El {
     let anchor = el().key("mobile-code").size(80.0, 26.0);
     col()
         .child(anchor)
-        .child(mobile::popover(s, cx, &s.tokens(), pairing))
+        .child(mobile::code(s, cx, &s.tokens(), pairing))
 }
 
 #[test]
@@ -865,6 +937,26 @@ fn servers_added_together_are_answered_one_by_one() {
     upsert(&mut rt, beta);
     assert!(shows(&rt, "12 servers"));
     assert!(!shows(&rt, "Connecting"));
+}
+
+#[test]
+fn an_error_leaves_the_add_buttons_free() {
+    for size in [(1440.0, 900.0), (980.0, 640.0)] {
+        for lang in Lang::ALL {
+            let mut state = AppState::demo_in(lang);
+            open(&mut state, SettingsSection::Connectors);
+            let mut rt = Runtime::new(state, app::view, size, Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.update(|s, tx| s.notify_error("The server did not answer. ".repeat(3), tx));
+            for _ in 0..30 {
+                rt.frame(STEP.into());
+            }
+            click(&mut rt, "connector-add");
+            press(&mut rt, Key::Text("uvx postgres-mcp".into()));
+            click(&mut rt, "server-submit");
+            assert_eq!(sent(&rt).len(), 1, "{size:?} {lang:?}");
+        }
+    }
 }
 
 #[test]

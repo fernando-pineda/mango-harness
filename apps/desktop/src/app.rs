@@ -10,6 +10,7 @@ use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
 
 use crate::{journeys, live, panel, settings, shell, theme, ui};
 
+pub const BELOW_TOPBAR: &str = "below-topbar";
 const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
@@ -321,12 +322,18 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .fill(t.canvas)
-        .pt(theme::TOPBAR_H)
         .child(shell::topbar(s, cx).paint_order(1))
-        .child(body)
-        .child(panel::overlays(s, cx))
-        .child(journeys::view(s, cx))
-        .child(settings::view(s, cx))
+        .child(
+            col()
+                .key(BELOW_TOPBAR)
+                .w_full()
+                .h_full()
+                .pt(theme::TOPBAR_H)
+                .child(body)
+                .child(panel::overlays(s, cx))
+                .child(journeys::view(s, cx))
+                .child(settings::view(s, cx)),
+        )
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .overlay_target(ui::POPOVERS)
