@@ -1230,6 +1230,7 @@ dependencies = [
  "mh-connectors",
  "mh-core",
  "mh-curator",
+ "mh-fixtures",
  "mh-journeys",
  "mh-protocol",
  "mh-runtime",

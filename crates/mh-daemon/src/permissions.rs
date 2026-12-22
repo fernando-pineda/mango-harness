@@ -1,10 +1,10 @@
 use axum::Extension;
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mh_core::Sender;
-use mh_protocol::{AgentId, Command, agents, browser};
+use mh_protocol::{AgentId, Command, agents, journeys, learning};
 use percent_encoding::percent_decode_str;
 
 use crate::auth::Caller;
@@ -14,10 +14,13 @@ pub const PAIRING: &str = "agents cannot pair a phone";
 const SETTINGS: &str = "agents cannot change settings";
 const CONNECTORS: &str = "agents cannot change connectors";
 const PROVIDERS: &str = "agents cannot refresh providers";
-const CONTROL: &str = "only the owner takes or releases control of a browser";
+const BROWSER: &str = "agents cannot send browser commands";
+const FORGET: &str = "only the owner and the Chief delete what was learned";
+const REMOVE_JOURNEY: &str = "only the owner and the Chief delete a journey";
 const CHAT: &str = "only the owner and the Chief use the chat";
 const DECISION: &str = "only the owner and the Chief decide on an agent's work";
 const OTHER_AGENT: &str = "an agent only reports its own work";
+const OTHER_PARENT: &str = "an agent only dispatches agents under itself";
 
 pub async fn limit_agents(
     Extension(caller): Extension<Caller>,
@@ -25,19 +28,21 @@ pub async fn limit_agents(
     next: Next,
 ) -> Response {
     match caller {
-        Caller::Agent { id, .. } if !may_open(&id, request.uri().path()) => {
+        Caller::Agent { id, .. } if !may_open(&id, request.method(), request.uri().path()) => {
             (StatusCode::FORBIDDEN, "agents cannot open this path").into_response()
         }
         _ => next.run(request).await,
     }
 }
 
-fn may_open(agent: &str, path: &str) -> bool {
+fn may_open(agent: &str, method: &Method, path: &str) -> bool {
     match path.split('/').collect::<Vec<_>>()[..] {
         ["", "v1", "ws"] => true,
         ["", "v1", "browser", owner, "mcp"] => {
             percent_decode_str(owner).eq(agent.as_bytes().iter().copied())
         }
+        ["", "v1", "journeys", _] => method == Method::PUT,
+        ["", "v1", "journeys", _, _] => method == Method::GET,
         _ => false,
     }
 }
@@ -51,22 +56,27 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
         Command::Settings(_) => Some(SETTINGS),
         Command::Connectors(_) => Some(CONNECTORS),
         Command::Providers(_) => Some(PROVIDERS),
-        Command::Browser(command) => match command {
-            browser::Command::TakeControl { .. } | browser::Command::ReleaseControl { .. } => {
-                Some(CONTROL)
-            }
-            browser::Command::Navigate { .. } | browser::Command::Close { .. } => None,
-        },
+        Command::Browser(_) => Some(BROWSER),
         Command::Chat(_) => (!is_chief).then_some(CHAT),
-        Command::Agents(command) if !is_chief => refusal_to_deployed(sender, command),
-        Command::Agents(_) | Command::Learning(_) | Command::Journeys(_) => None,
+        Command::Learning(learning::Command::Forget { .. }) => (!is_chief).then_some(FORGET),
+        Command::Journeys(command) => match command {
+            journeys::Command::Remove { .. } => (!is_chief).then_some(REMOVE_JOURNEY),
+            journeys::Command::AddComment { .. }
+            | journeys::Command::Reply { .. }
+            | journeys::Command::Resolve { .. }
+            | journeys::Command::Reopen { .. } => None,
+        },
+        Command::Agents(_) if is_chief => None,
+        Command::Agents(command) => refusal_to_deployed(sender, command),
     }
 }
 
 fn refusal_to_deployed(sender: &AgentId, command: &agents::Command) -> Option<&'static str> {
     use agents::Command;
     let reported = match command {
-        Command::Dispatch { .. } => return None,
+        Command::Dispatch { parent, .. } => {
+            return (parent.as_ref() != Some(sender)).then_some(OTHER_PARENT);
+        }
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
         | Command::Stop { .. }
@@ -83,8 +93,8 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::middleware::from_fn;
-    use axum::routing::get;
-    use mh_protocol::{chat, connectors, journeys, learning, providers, settings};
+    use axum::routing::{any, get};
+    use mh_protocol::{browser, chat, connectors, providers, settings};
     use tower::ServiceExt;
 
     use super::*;
@@ -99,25 +109,36 @@ mod tests {
 
     fn shared() -> Vec<Command> {
         vec![
-            to_agents(agents::Command::Dispatch {
-                project: "kinal-web".into(),
-                task: "fix the login".into(),
-                provider: None,
-                parent: None,
+            Command::Journeys(journeys::Command::AddComment {
+                journey: "login".into(),
+                screen: "form".into(),
+                pin_x: 0.5,
+                pin_y: 0.5,
+                body: "smaller".into(),
             }),
-            Command::Browser(browser::Command::Navigate {
-                agent: "nico".into(),
-                action: browser::Navigation::Reload,
+            Command::Journeys(journeys::Command::Reply {
+                journey: "login".into(),
+                comment: "c1".into(),
+                body: "done".into(),
             }),
-            Command::Browser(browser::Command::Close {
-                agent: "nico".into(),
-            }),
-            Command::Learning(learning::Command::Forget { id: "note".into() }),
             Command::Journeys(journeys::Command::Resolve {
                 journey: "login".into(),
                 comment: "c1".into(),
             }),
+            Command::Journeys(journeys::Command::Reopen {
+                journey: "login".into(),
+                comment: "c1".into(),
+            }),
         ]
+    }
+
+    fn dispatch(parent: Option<&str>) -> Command {
+        to_agents(agents::Command::Dispatch {
+            project: "kinal-web".into(),
+            task: "fix the login".into(),
+            provider: None,
+            parent: parent.map(Into::into),
+        })
     }
 
     fn owner_only() -> Vec<Command> {
@@ -132,6 +153,13 @@ mod tests {
                 agent: "nico".into(),
             }),
             Command::Browser(browser::Command::ReleaseControl {
+                agent: "nico".into(),
+            }),
+            Command::Browser(browser::Command::Navigate {
+                agent: "nico".into(),
+                action: browser::Navigation::Reload,
+            }),
+            Command::Browser(browser::Command::Close {
                 agent: "nico".into(),
             }),
         ]
@@ -156,6 +184,10 @@ mod tests {
                 reply_to: None,
             }),
             Command::Chat(chat::Command::Stop),
+            Command::Learning(learning::Command::Forget { id: "note".into() }),
+            Command::Journeys(journeys::Command::Remove {
+                journey: "login".into(),
+            }),
         ]
     }
 
@@ -198,16 +230,23 @@ mod tests {
     }
 
     async fn status(caller: &Caller, path: &str) -> StatusCode {
+        asked(caller, &Method::GET, path).await
+    }
+
+    async fn asked(caller: &Caller, method: &Method, path: &str) -> StatusCode {
         let open = || async { StatusCode::OK };
         let routes = Router::new()
             .route("/v1/ws", get(open))
             .route("/v1/update/bundle.json", get(open))
-            .route("/v1/journeys/{journey}", get(open))
+            .route("/v1/journeys", any(open))
+            .route("/v1/journeys/{journey}", any(open))
+            .route("/v1/journeys/{journey}/{file}", any(open))
             .route("/v1/agents/{agent}/evidence/{file}", get(open))
             .route("/v1/browser/{agent}/{*rest}", get(open))
             .layer(from_fn(limit_agents))
             .layer(Extension(caller.clone()));
-        let request = Request::get(path).body(Body::empty()).unwrap();
+        let request = Request::builder().method(method).uri(path);
+        let request = request.body(Body::empty()).unwrap();
         routes.oneshot(request).await.unwrap().status()
     }
 
@@ -283,5 +322,35 @@ mod tests {
         assert_eq!(refused(&nico, &decisions()), decisions().len());
         assert_eq!(refused(&nico, &reports("nico")), 0);
         assert_eq!(refused(&nico, &reports("lara")), reports("lara").len());
+    }
+
+    #[test]
+    fn a_deployed_agent_only_dispatches_under_itself() {
+        let anyone = [None, Some("chief"), Some("lara"), Some("Nico")].map(dispatch);
+        assert_eq!(refused(&agent("nico"), &anyone), anyone.len());
+        assert_eq!(refused(&agent("nico"), &[dispatch(Some("nico"))]), 0);
+        assert_eq!(refused(&agent(CHIEF), &anyone), 0);
+    }
+
+    #[tokio::test]
+    async fn an_agent_publishes_a_journey_and_reads_its_captures() {
+        let nico = Caller::Agent {
+            id: "nico".into(),
+            grant: 0,
+        };
+        for (method, path, answer) in [
+            (Method::PUT, "/v1/journeys/login", StatusCode::OK),
+            (Method::GET, "/v1/journeys/login/a.png", StatusCode::OK),
+            (Method::GET, "/v1/journeys/login", StatusCode::FORBIDDEN),
+            (Method::DELETE, "/v1/journeys/login", StatusCode::FORBIDDEN),
+            (
+                Method::PUT,
+                "/v1/journeys/login/a.png",
+                StatusCode::FORBIDDEN,
+            ),
+            (Method::PUT, "/v1/journeys", StatusCode::FORBIDDEN),
+        ] {
+            assert_eq!(asked(&nico, &method, path).await, answer, "{method} {path}");
+        }
     }
 }
