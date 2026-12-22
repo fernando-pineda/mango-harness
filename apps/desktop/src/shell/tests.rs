@@ -551,7 +551,11 @@ fn the_more_menu_survives_crossing_another_message() {
     assert!(shown(&rt, "msg-more") && !shown(&rt, "msg-m3-more"));
     rt.click(composer::COMPOSER);
     rt.frame(FRAME);
-    assert!(rt.state.shell.more.is_none() && rt.state.shell.active_message.is_none());
+    assert!(
+        rt.state.shell.more.is_none()
+            && rt.state.shell.hovered_message.is_none()
+            && rt.state.shell.focused_message.is_none()
+    );
 }
 
 #[test]
@@ -1213,4 +1217,86 @@ fn chat_renders_image_video_and_file_attachments_and_opens_lightbox() {
     press(&mut rt, Key::Escape);
     rt.frame(FRAME);
     assert!(!shown(&rt, "attachment-lightbox"));
+}
+
+#[test]
+fn copying_works_on_scrolled_and_error_only_messages() {
+    let mut rt = demo(|s| {
+        s.frozen_now = None;
+        s.edit_offline(|w| {
+            for i in 10..22 {
+                w.chat.messages.push(Message {
+                    id: format!("m{i}"),
+                    role: if i % 2 == 0 {
+                        mh_protocol::chat::Role::Owner
+                    } else {
+                        mh_protocol::chat::Role::Chief
+                    },
+                    text: format!(
+                        "Message number {i} with enough text to wrap across lines in the chat stream."
+                    ),
+                    at: 1_700_000_000_000 + i * 1000,
+                    routed: Vec::new(),
+                    reply_to: None,
+                    audio: None,
+                    error: None,
+                    attachments: Vec::new(),
+                });
+            }
+            w.chat.messages.push(Message {
+                id: "m-err".into(),
+                role: mh_protocol::chat::Role::Chief,
+                text: String::new(),
+                at: 1_700_000_030_000,
+                routed: Vec::new(),
+                reply_to: None,
+                audio: None,
+                error: Some("the turn ended when the Slack safety rules rejected shell".into()),
+                attachments: Vec::new(),
+            });
+        });
+    });
+    rt.frame(FRAME);
+    rt.click(composer::COMPOSER);
+    rt.frame(FRAME);
+
+    let (mx, my) = rt.find("msg-m20").expect("msg-m20");
+    rt.pointer_move(mx, my);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "msg-m20-copy"));
+    let [x, y, _w, h] = element(&rt, "msg-m20-copy").rect;
+    assert!(
+        h >= 24.0,
+        "action hit target should span row height, got {h}"
+    );
+    rt.pointer_move(x + 4.0, y + h / 2.0);
+    rt.frame(FRAME);
+    rt.pointer_down(x + 4.0, y + h / 2.0);
+    rt.frame(FRAME);
+    rt.pointer_up(x + 4.0, y + h / 2.0);
+    rt.frame(FRAME);
+    assert_eq!(
+        rt.take_copy_request().as_deref(),
+        Some("Message number 20 with enough text to wrap across lines in the chat stream.")
+    );
+    assert_eq!(
+        rt.state.toasts.last().map(|t| t.text.as_str()),
+        Some("Copied")
+    );
+
+    let (ex, ey) = rt.find("msg-m-err").expect("msg-m-err");
+    rt.pointer_move(ex, ey);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "msg-m-err-copy"));
+    let [cx, cy, cw, ch] = element(&rt, "msg-m-err-copy").rect;
+    rt.pointer_move(cx + cw / 2.0, cy + ch / 2.0);
+    rt.frame(FRAME);
+    rt.pointer_down(cx + cw / 2.0, cy + ch / 2.0);
+    rt.frame(FRAME);
+    rt.pointer_up(cx + cw / 2.0, cy + ch / 2.0);
+    rt.frame(FRAME);
+    assert_eq!(
+        rt.take_copy_request().as_deref(),
+        Some("the turn ended when the Slack safety rules rejected shell")
+    );
 }

@@ -38,7 +38,8 @@ pub struct ShellState {
     returned_audio: Vec<recording::Recording>,
     reply_to: Option<MessageId>,
     editing: Option<chat::Editing>,
-    active_message: Option<MessageId>,
+    hovered_message: Option<MessageId>,
+    focused_message: Option<MessageId>,
     pinned_actions: Vec<MessageId>,
     more: Option<MessageId>,
     usage: Option<String>,
@@ -64,7 +65,8 @@ impl Default for ShellState {
             returned_audio: Vec::new(),
             reply_to: None,
             editing: None,
-            active_message: None,
+            hovered_message: None,
+            focused_message: None,
             pinned_actions: Vec::new(),
             more: None,
             usage: None,
@@ -79,19 +81,43 @@ impl Default for ShellState {
 }
 
 impl ShellState {
-    fn touch_message(&mut self, id: &MessageId, inside: bool) {
-        if self.more.is_some() {
-            return;
-        }
+    fn hover_message(&mut self, id: &MessageId, inside: bool) {
         if inside {
-            self.active_message = Some(id.clone());
-        } else if self.active_message.as_ref() == Some(id) {
-            self.active_message = None;
+            self.hovered_message = Some(id.clone());
+        } else if self.hovered_message.as_ref() == Some(id) {
+            self.hovered_message = None;
         }
     }
 
+    fn focus_message(&mut self, id: &MessageId, inside: bool) {
+        if inside {
+            self.focused_message = Some(id.clone());
+        } else if self.focused_message.as_ref() == Some(id) {
+            self.focused_message = None;
+        }
+    }
+
+    fn message_active(&self, id: &MessageId) -> bool {
+        if let Some(more) = &self.more {
+            return more == id || self.pinned_actions.contains(id);
+        }
+        self.hovered_message.as_ref() == Some(id)
+            || self.focused_message.as_ref() == Some(id)
+            || self.pinned_actions.contains(id)
+    }
+
     fn close_more(&mut self, keep_actions: bool) {
-        self.active_message = self.more.take().filter(|_| keep_actions);
+        let closed = self.more.take();
+        if !keep_actions {
+            if self.hovered_message == closed {
+                self.hovered_message = None;
+            }
+            if self.focused_message == closed {
+                self.focused_message = None;
+            }
+        } else if let Some(id) = closed {
+            self.focused_message = Some(id);
+        }
     }
 }
 

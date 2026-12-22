@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
@@ -171,9 +172,11 @@ pub(crate) enum Step<'a> {
         text: &'a str,
         notice: bool,
     },
+    Thinking,
     Acted,
     Tool {
         kind: &'a str,
+        activity: Option<ChiefActivity>,
     },
     ToolFailed {
         text: String,
@@ -558,12 +561,23 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
             notice: update["messageId"].is_null()
                 && update["content"]["text"].as_str()?.starts_with(NOTICE),
         }),
+        "agent_thought_chunk" => Some(Step::Thinking),
         "tool_call_update" if update["status"] == "failed" => Some(Step::ToolFailed {
             text: failure(update),
         }),
         "tool_call" => Some(Step::Tool {
             kind: update["kind"].as_str().unwrap_or("other"),
+            activity: describe_tool(update),
         }),
+        "tool_call_update"
+            if !matches!(update["status"].as_str(), Some("completed" | "failed")) =>
+        {
+            let activity = describe_tool(update)?;
+            Some(Step::Tool {
+                kind: update["kind"].as_str().unwrap_or("other"),
+                activity: Some(activity),
+            })
+        }
         "plan" => {
             let entries = update["entries"].as_array()?;
             let count = |status: &str| entries.iter().filter(|e| e["status"] == status).count();
@@ -592,6 +606,293 @@ fn failure(update: &Value) -> String {
     };
     let tool = tool_name(update).unwrap_or_else(|| "tool".to_owned());
     truncate(&format!("{tool}: {}", output.trim()), FAILURE_CHARS)
+}
+
+fn describe_tool(update: &Value) -> Option<ChiefActivity> {
+    let kind = update["kind"].as_str().unwrap_or("");
+    let name = tool_name(update);
+    let lower = name.as_deref().unwrap_or("").to_ascii_lowercase();
+    let own = lower.rsplit("__").next().unwrap_or(&lower);
+    let raw = &update["rawInput"];
+
+    let file = extract_file(update, raw);
+    let command = ["command", "CommandLine", "Input"]
+        .iter()
+        .find_map(|key| raw[key].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if kind == "edit"
+        || kind == "delete"
+        || kind == "move"
+        || matches!(
+            own,
+            "edit"
+                | "write"
+                | "edit_file"
+                | "write_file"
+                | "replace_file_content"
+                | "multi_replace_file_content"
+                | "apply_patch"
+                | "patch"
+                | "notebook_edit"
+                | "delete_file"
+        )
+    {
+        return Some(ChiefActivity {
+            kind: ActivityKind::Editing,
+            target: file,
+        });
+    }
+
+    if kind == "read"
+        || matches!(
+            own,
+            "read" | "read_file" | "view_file" | "view_file_outline" | "list_dir" | "read_resource"
+        )
+    {
+        return Some(ChiefActivity {
+            kind: ActivityKind::Reading,
+            target: file,
+        });
+    }
+
+    if kind == "search"
+        || matches!(
+            own,
+            "grep"
+                | "glob"
+                | "search"
+                | "grep_search"
+                | "find_by_name"
+                | "websearch"
+                | "web_search"
+                | "search_web"
+        )
+    {
+        let query = ["pattern", "query", "Query", "Pattern", "glob"]
+            .iter()
+            .find_map(|key| raw[key].as_str())
+            .and_then(|q| short_target(q, 30));
+        return Some(ChiefActivity {
+            kind: ActivityKind::Searching,
+            target: query,
+        });
+    }
+
+    if kind == "fetch"
+        || matches!(
+            own,
+            "webfetch" | "web_fetch" | "browser_open" | "browser_snapshot" | "browser_act"
+        )
+    {
+        let host = raw["url"]
+            .as_str()
+            .or_else(|| raw["Url"].as_str())
+            .and_then(url_host);
+        return Some(ChiefActivity {
+            kind: ActivityKind::Browsing,
+            target: host,
+        });
+    }
+
+    if matches!(own, "subagent" | "agent" | "task" | "invoke_subagent") {
+        let target = ["project", "description", "role", "Role"]
+            .iter()
+            .find_map(|key| raw[key].as_str())
+            .and_then(|s| short_target(s, 30));
+        return Some(ChiefActivity {
+            kind: ActivityKind::Delegating,
+            target,
+        });
+    }
+
+    if kind == "think" {
+        return Some(ChiefActivity {
+            kind: ActivityKind::Thinking,
+            target: None,
+        });
+    }
+
+    if kind == "execute" || matches!(own, "shell" | "bash" | "run_command" | "execute") {
+        return Some(match command {
+            Some(cmd) => command_activity(cmd),
+            None => ChiefActivity {
+                kind: ActivityKind::Running,
+                target: None,
+            },
+        });
+    }
+
+    if own.starts_with("read")
+        || own.starts_with("get")
+        || own.starts_with("list")
+        || own.starts_with("inspect")
+    {
+        return Some(ChiefActivity {
+            kind: ActivityKind::Reading,
+            target: file,
+        });
+    }
+
+    if own.starts_with("search") || own.starts_with("find") {
+        return Some(ChiefActivity {
+            kind: ActivityKind::Searching,
+            target: None,
+        });
+    }
+
+    None
+}
+
+fn extract_file(update: &Value, raw: &Value) -> Option<String> {
+    let from_raw = [
+        "path",
+        "file_path",
+        "filePath",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "file",
+    ]
+    .iter()
+    .find_map(|key| raw[key].as_str())
+    .and_then(file_basename);
+    if from_raw.is_some() {
+        return from_raw;
+    }
+    let from_locations = update["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|loc| loc["path"].as_str().and_then(file_basename));
+    if from_locations.is_some() {
+        return from_locations;
+    }
+    let title = update["title"].as_str()?;
+    let trimmed = title.trim();
+    if trimmed.contains('/') || trimmed.contains('.') {
+        let last = trimmed.split_whitespace().last()?;
+        return file_basename(last);
+    }
+    None
+}
+
+fn file_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|ch| matches!(ch, '"' | '\'' | '`'));
+    if trimmed.is_empty() || matches!(trimmed, "." | ".." | "/" | "/tmp" | "~") {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    let name = path.file_name()?.to_str()?;
+    if name.is_empty() || matches!(name, "tmp" | "home" | "Users") {
+        return None;
+    }
+    short_target(name, 34)
+}
+
+fn url_host(raw: &str) -> Option<String> {
+    let rest = raw
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| raw.trim().strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#', ':']).next()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    short_target(host, 30)
+}
+
+fn command_activity(cmd: &str) -> ChiefActivity {
+    let first_line = cmd.lines().find(|l| !l.trim().is_empty()).unwrap_or(cmd);
+    let first_seg = first_line
+        .split([';', '|', '&'])
+        .next()
+        .unwrap_or(first_line)
+        .trim();
+    let mut words = first_seg
+        .split_whitespace()
+        .skip_while(|w| w.contains('=') && !w.starts_with('-'));
+    let Some(program) = words.next() else {
+        return ChiefActivity {
+            kind: ActivityKind::Running,
+            target: None,
+        };
+    };
+    let bin = program.rsplit('/').next().unwrap_or(program);
+    let args: Vec<&str> = words.collect();
+
+    if bin == "mh" && args.first().copied() == Some("dispatch") {
+        let proj = args
+            .iter()
+            .skip(1)
+            .find(|w| !w.starts_with('-'))
+            .map(|w| w.trim_matches(|c| matches!(c, '\'' | '"')))
+            .and_then(|w| short_target(w, 28));
+        return ChiefActivity {
+            kind: ActivityKind::Delegating,
+            target: proj,
+        };
+    }
+
+    if matches!(bin, "cat" | "head" | "tail" | "sed" | "less" | "bat") {
+        let file = args
+            .iter()
+            .rev()
+            .find(|w| !w.starts_with('-') && !w.chars().all(|c| c.is_ascii_digit()))
+            .and_then(|w| file_basename(w));
+        return ChiefActivity {
+            kind: ActivityKind::Reading,
+            target: file,
+        };
+    }
+
+    if matches!(bin, "rg" | "grep" | "ag" | "fd" | "find") {
+        let query = args
+            .iter()
+            .find(|w| !w.starts_with('-') && **w != ".")
+            .map(|w| w.trim_matches(|c| matches!(c, '\'' | '"')))
+            .and_then(|w| short_target(w, 26));
+        return ChiefActivity {
+            kind: ActivityKind::Searching,
+            target: query,
+        };
+    }
+
+    if bin == "ls" {
+        return ChiefActivity {
+            kind: ActivityKind::Reading,
+            target: None,
+        };
+    }
+
+    let label = match (bin, args.first().copied()) {
+        (
+            "git" | "cargo" | "npm" | "pnpm" | "yarn" | "bun" | "gh" | "mh" | "docker" | "kubectl",
+            Some(sub),
+        ) if !sub.starts_with('-') => short_target(&format!("{bin} {sub}"), 28),
+        _ => short_target(bin, 28),
+    };
+    ChiefActivity {
+        kind: ActivityKind::Running,
+        target: label,
+    }
+}
+
+fn short_target(raw: &str, max_chars: usize) -> Option<String> {
+    let line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let count = collapsed.chars().count();
+    if count <= max_chars {
+        return Some(collapsed);
+    }
+    let mut out: String = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    out.push('…');
+    Some(out)
 }
 
 fn subagent_state(state: &Value) -> SubagentState {
@@ -1088,5 +1389,93 @@ mod tests {
         assert_eq!(efforts.pick("medium"), None);
         assert_eq!(efforts.pick(""), None);
         assert_eq!(efforts.pick("unknown"), None);
+    }
+
+    #[test]
+    fn tool_updates_describe_live_chief_activity() {
+        let from_update = |update: Value| {
+            let params = json!({ "sessionId": "s1", "update": update });
+            match step("s1", &params) {
+                Some(Step::Tool { activity, .. }) => activity,
+                Some(Step::Thinking) => Some(ChiefActivity {
+                    kind: ActivityKind::Thinking,
+                    target: None,
+                }),
+                other => panic!("unexpected step: {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            from_update(
+                json!({ "sessionUpdate": "agent_thought_chunk", "content": { "text": "hmm" } })
+            ),
+            Some(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            })
+        );
+        assert_eq!(
+            from_update(json!({
+                "sessionUpdate": "tool_call",
+                "name": "read",
+                "kind": "read",
+                "rawInput": { "path": "/home/fernando/project/instructions.md" }
+            })),
+            Some(ChiefActivity {
+                kind: ActivityKind::Reading,
+                target: Some("instructions.md".into()),
+            })
+        );
+        assert_eq!(
+            from_update(json!({
+                "sessionUpdate": "tool_call",
+                "name": "Edit",
+                "kind": "edit",
+                "locations": [{ "path": "/repo/docs/instructions.md" }],
+                "rawInput": {}
+            })),
+            Some(ChiefActivity {
+                kind: ActivityKind::Editing,
+                target: Some("instructions.md".into()),
+            })
+        );
+        assert_eq!(
+            from_update(json!({
+                "sessionUpdate": "tool_call_update",
+                "status": "in_progress",
+                "name": "shell",
+                "kind": "execute",
+                "rawInput": { "command": "mh dispatch '#paradigm' 'check instructions'" }
+            })),
+            Some(ChiefActivity {
+                kind: ActivityKind::Delegating,
+                target: Some("#paradigm".into()),
+            })
+        );
+        assert_eq!(
+            from_update(json!({
+                "sessionUpdate": "tool_call_update",
+                "status": "in_progress",
+                "name": "shell",
+                "kind": "execute",
+                "rawInput": { "command": "rg -n 'ChiefBusy' crates/" }
+            })),
+            Some(ChiefActivity {
+                kind: ActivityKind::Searching,
+                target: Some("ChiefBusy".into()),
+            })
+        );
+        assert_eq!(
+            from_update(json!({
+                "sessionUpdate": "tool_call",
+                "name": "webfetch",
+                "kind": "fetch",
+                "rawInput": { "url": "https://www.github.com/fernando-pineda/mango-harness" }
+            })),
+            Some(ChiefActivity {
+                kind: ActivityKind::Browsing,
+                target: Some("github.com".into()),
+            })
+        );
     }
 }

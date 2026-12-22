@@ -1,5 +1,6 @@
 use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
+use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use mh_protocol::learning::Category;
 
 use crate::keep_awake::{KeepAwakeIssue, KeepAwakeStatus};
@@ -199,10 +200,47 @@ pub fn unsaved_draft(lang: Lang, error: &str) -> String {
     }
 }
 
-pub fn working(lang: Lang, name: &str) -> String {
-    match lang {
-        En => format!("{name} is working"),
-        Es => format!("{name} está trabajando"),
+pub fn working(lang: Lang, name: &str, activity: Option<&ChiefActivity>) -> String {
+    let Some(activity) = activity else {
+        return match lang {
+            En => format!("{name} is working"),
+            Es => format!("{name} está trabajando"),
+        };
+    };
+    let target = activity
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match (lang, activity.kind, target) {
+        (En, ActivityKind::Thinking, _) => format!("{name} is thinking"),
+        (Es, ActivityKind::Thinking, _) => format!("{name} está pensando"),
+        (En, ActivityKind::Reading, Some(t)) => format!("{name} is reading {t}"),
+        (Es, ActivityKind::Reading, Some(t)) => format!("{name} está leyendo {t}"),
+        (En, ActivityKind::Reading, None) => format!("{name} is reading files"),
+        (Es, ActivityKind::Reading, None) => format!("{name} está leyendo archivos"),
+        (En, ActivityKind::Editing, Some(t)) => format!("{name} is editing {t}"),
+        (Es, ActivityKind::Editing, Some(t)) => format!("{name} está editando {t}"),
+        (En, ActivityKind::Editing, None) => format!("{name} is editing files"),
+        (Es, ActivityKind::Editing, None) => format!("{name} está editando archivos"),
+        (En, ActivityKind::Searching, Some(t)) => format!("{name} is searching for {t}"),
+        (Es, ActivityKind::Searching, Some(t)) => format!("{name} está buscando {t}"),
+        (En, ActivityKind::Searching, None) => format!("{name} is searching files"),
+        (Es, ActivityKind::Searching, None) => format!("{name} está buscando archivos"),
+        (En, ActivityKind::Running, Some(t)) => format!("{name} is running {t}"),
+        (Es, ActivityKind::Running, Some(t)) => format!("{name} está ejecutando {t}"),
+        (En, ActivityKind::Running, None) => format!("{name} is running a command"),
+        (Es, ActivityKind::Running, None) => format!("{name} está ejecutando un comando"),
+        (En, ActivityKind::Browsing, Some(t)) => format!("{name} is checking {t}"),
+        (Es, ActivityKind::Browsing, Some(t)) => format!("{name} está consultando {t}"),
+        (En, ActivityKind::Browsing, None) => format!("{name} is browsing the web"),
+        (Es, ActivityKind::Browsing, None) => format!("{name} está consultando la web"),
+        (En, ActivityKind::Delegating, Some(t)) => format!("{name} is delegating to {t}"),
+        (Es, ActivityKind::Delegating, Some(t)) => format!("{name} está delegando en {t}"),
+        (En, ActivityKind::Delegating, None) => format!("{name} is delegating a task"),
+        (Es, ActivityKind::Delegating, None) => format!("{name} está delegando una tarea"),
+        (En, ActivityKind::Replying, _) => format!("{name} is replying"),
+        (Es, ActivityKind::Replying, _) => format!("{name} está respondiendo"),
     }
 }
 

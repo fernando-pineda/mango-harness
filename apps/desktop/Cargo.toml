@@ -17,7 +17,7 @@ mh-h264.workspace = true
 mh-i18n.workspace = true
 mh-protocol.workspace = true
 qrcodegen = "1.8"
-rune.workspace = true
+rune = { workspace = true, features = ["native-file-dialog", "audio-decode", "ogg-audio", "avif", "heif", "jxl", "exr", "svg-text", "jpeg-encode", "woff2"] }
 rune-kit-core = { workspace = true, features = ["markdown"] }
 rune-markdown.workspace = true
 serde.workspace = true

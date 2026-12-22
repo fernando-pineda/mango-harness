@@ -1,3 +1,4 @@
+use mh_protocol::chat::ChiefActivity;
 use rune::{Anim, Curve, El, Transition, Tx, col, el, row, text};
 
 use super::texts;
@@ -24,15 +25,20 @@ pub struct Working {
     pub shown_at: Option<f64>,
     pub elapsed: f64,
     pub step: u64,
+    pub last_activity: Option<ChiefActivity>,
 }
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
-    let busy = s.client.state().chat.chief_busy && !s.disconnected();
+    let chat = &s.client.state().chat;
+    let busy = chat.chief_busy && !s.disconnected();
+    let activity = chat.chief_activity.clone();
     let working = &mut s.shell.working;
     let was_shown = working.shown;
     let old_step = working.step;
     let old_tenths = (working.elapsed * 10.0) as u64;
+    let activity_changed = working.last_activity != activity;
     if busy {
+        working.last_activity = activity;
         let now = tx.clock();
         let since = *working.since.get_or_insert(now);
         let due = since + PATIENCE_SECS;
@@ -51,7 +57,10 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         *working = Working::default();
     }
     let new_tenths = (working.elapsed * 10.0) as u64;
-    working.shown != was_shown || working.step != old_step || new_tenths != old_tenths
+    working.shown != was_shown
+        || working.step != old_step
+        || new_tenths != old_tenths
+        || (working.shown && activity_changed)
 }
 
 fn dot_opacities(step: u64, animated: bool) -> [f32; 9] {
@@ -107,7 +116,12 @@ fn shimmer_color(t: &Tokens, elapsed: f64, animated: bool) -> rune::Color {
 }
 
 pub fn line(s: &AppState, t: &Tokens) -> El {
-    let label = texts::working(t.lang, &s.client.state().settings.chief.name);
+    let state = s.client.state();
+    let label = texts::working(
+        t.lang,
+        &state.settings.chief.name,
+        state.chat.chief_activity.as_ref(),
+    );
     let working = &s.shell.working;
     let animated = working.since.is_some_and(f64::is_finite) && s.frozen_now.is_none();
     let opacities = dot_opacities(working.step, animated);

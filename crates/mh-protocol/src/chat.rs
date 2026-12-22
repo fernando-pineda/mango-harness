@@ -60,10 +60,32 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Thinking,
+    Reading,
+    Editing,
+    Searching,
+    Running,
+    Browsing,
+    Delegating,
+    Replying,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChiefActivity {
+    pub kind: ActivityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub messages: Vec<Message>,
     pub chief_busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chief_activity: Option<ChiefActivity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,6 +120,7 @@ pub enum Event {
     TextAppended { id: MessageId, text: String },
     MessageRemoved { id: MessageId },
     ChiefBusy(bool),
+    ChiefActivity(Option<ChiefActivity>),
 }
 
 impl State {
@@ -113,7 +136,13 @@ impl State {
                 }
             }
             Event::MessageRemoved { id } => self.messages.retain(|m| &m.id != id),
-            Event::ChiefBusy(b) => self.chief_busy = *b,
+            Event::ChiefBusy(b) => {
+                self.chief_busy = *b;
+                if !*b {
+                    self.chief_activity = None;
+                }
+            }
+            Event::ChiefActivity(activity) => self.chief_activity = activity.clone(),
         }
     }
 }
@@ -194,5 +223,26 @@ mod tests {
         state.apply(&Event::MessageRemoved { id: "a".to_owned() });
         let shown: Vec<_> = state.messages.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(shown, ["edited", "c"]);
+    }
+
+    #[test]
+    fn chief_activity_updates_and_clears_when_idle() {
+        let mut state = State::default();
+        state.apply(&Event::ChiefBusy(true));
+        let editing = ChiefActivity {
+            kind: ActivityKind::Editing,
+            target: Some("instructions.md".into()),
+        };
+        state.apply(&Event::ChiefActivity(Some(editing.clone())));
+        assert_eq!(state.chief_activity, Some(editing));
+        state.apply(&Event::ChiefBusy(false));
+        assert!(state.chief_activity.is_none());
+
+        let old: State = serde_json::from_value(serde_json::json!({
+            "messages": [],
+            "chief_busy": true,
+        }))
+        .unwrap();
+        assert!(old.chief_busy && old.chief_activity.is_none());
     }
 }

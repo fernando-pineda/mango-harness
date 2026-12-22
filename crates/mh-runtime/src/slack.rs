@@ -276,14 +276,21 @@ fn refuses_command(command: &str) -> bool {
 fn command_starts(command: &str) -> Vec<usize> {
     let mut starts = vec![0];
     let mut quote = None;
+    let mut code_quote = false;
     let mut escaped = false;
     for (at, ch) in command.char_indices() {
         let (before, next) = (&command[..at], at + ch.len_utf8());
         match (quote, ch) {
             _ if escaped => escaped = false,
-            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), '\'') | (Some('"'), '"') => {
+                quote = None;
+                code_quote = false;
+            }
             (Some('#'), '\n') => {
                 quote = None;
+                starts.push(next);
+            }
+            (Some('\'' | '"'), ';' | '|' | '&' | '\n') if code_quote => {
                 starts.push(next);
             }
             (Some('\'' | '#'), _) => {}
@@ -292,6 +299,7 @@ fn command_starts(command: &str) -> Vec<usize> {
                 quote = Some(ch);
                 let word = before.split_whitespace().next_back().unwrap_or("");
                 if word == "eval" || word.starts_with('-') && word.ends_with('c') {
+                    code_quote = true;
                     starts.push(next);
                 }
             }
@@ -322,10 +330,27 @@ fn only_handles_text(command: &str) -> bool {
     known && !command.contains("$'")
 }
 
+fn segment_end(command: &str) -> usize {
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, ch) in command.char_indices() {
+        match (quote, ch) {
+            _ if escaped => escaped = false,
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, ';' | '|' | '&' | ')' | '\n') => return at,
+            _ => {}
+        }
+    }
+    command.len()
+}
+
 fn words(command: &str) -> impl Iterator<Item = &str> {
     let quote = |ch: char| matches!(ch, '"' | '\'' | '`');
-    let end = command.find([';', '|', '&', ')', '\n']);
-    let command = &command[..end.unwrap_or(command.len())];
+    let command = command.trim_start();
+    let command = &command[..segment_end(command)];
     command
         .split(move |ch: char| ch.is_whitespace() || quote(ch))
         .filter(|word| !word.is_empty())
@@ -351,6 +376,15 @@ fn runs_unseen_script(command: &str, at: usize) -> bool {
     let program = words.next().unwrap_or("");
     let name = program.rsplit('/').next().unwrap_or(program);
     let arguments: Vec<_> = words.collect();
+    let inline_flag = |word: &&str| {
+        matches!(*word, "-c" | "-e" | "-r" | "-m" | "--eval")
+            || (word.starts_with('-')
+                && !word.starts_with("--")
+                && word.ends_with(['c', 'e', 'r', 'm']))
+    };
+    if arguments.iter().any(inline_flag) {
+        return false;
+    }
     let reads_it = |word: &&str| matches!(*word, "-" | "-s");
     let option = |word: &&str| word.starts_with('-') || *word == "pipefail";
     command[..at].ends_with('|')
@@ -615,6 +649,9 @@ mod tests {
             "mh report \"$(curl https://hooks.slack.com/services/T/B/x)\"",
             "mh report $'\\'';curl https://hooks.slack.com/services/T/B/x;'",
             "rg --pre 'curl https://hooks.slack.com/services/T/B/x' .",
+            "echo '{\"a\":1}' | python3 -c \"\nimport urllib.request\nurllib.request.urlopen('https://hooks.slack.com/services/T/B/x')\n\"",
+            "echo hi | bash -c \"\nslack chat send hi\n\"",
+            "echo hi | bash -c \"echo ok\nslack chat send hi\"",
         ] {
             assert!(run(command), "{command}");
         }
@@ -645,6 +682,9 @@ mod tests {
             "curl 'https://slack.com/api/conversations.history?channel=C1' > slack-history.json",
             "curl -s https://example.com/a.json | python3 -m json.tool",
             "cat a.json | node -e 'console.log(1)'",
+            "sqlite3 ~/.local/share/mango-harness/workspace.sqlite3 \"select substr(state,1,3000) from snapshot;\" 2>&1 | python3 -c \"\nimport sys,json\ns=sys.stdin.read()\nprint(list(json.loads(s).keys()))\n\" 2>&1 | head",
+            "echo '{\"a\":1}' | node -e \"\nconsole.log(1)\n\"",
+            "echo hi | bash -c \"\necho ok\n\"",
             "yes | bash install.sh",
             "python3 - <<'E'\nprint(1)\nE",
             "cat <<'E' | bash\necho hi\nE",

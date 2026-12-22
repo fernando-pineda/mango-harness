@@ -204,13 +204,12 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             texts::message_from(t.lang, chief, &ui::plain(&content))
         }
     };
-    let shown = s.shell.active_message.as_ref() == Some(&message.id)
-        || s.shell.pinned_actions.contains(&message.id);
+    let shown = s.shell.message_active(&message.id);
     let mut item = list_item(t, format!("msg-{id}"), label)
         .on_focus_within_change(move |s: &mut AppState, inside, _| {
-            s.shell.touch_message(&focused, inside);
+            s.shell.focus_message(&focused, inside);
         })
-        .on_hover_change(move |s: &mut AppState, inside, _| s.shell.touch_message(&id, inside));
+        .on_hover_change(move |s: &mut AppState, inside, _| s.shell.hover_message(&id, inside));
     if let Some(editing) = s.shell.editing.as_ref().filter(|e| e.id == message.id) {
         return item.items_end().child(editor(t, editing));
     }
@@ -352,12 +351,21 @@ fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
 }
 
 fn plain_text(lang: Lang, message: &Message) -> String {
+    let error = message
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
     match &message.audio {
         Some(audio) => audio
             .transcript
             .clone()
             .unwrap_or_else(|| texts::VOICE.get(lang).into()),
-        None if !message.text.is_empty() => message.text.clone(),
+        None if !message.text.is_empty() => match error {
+            Some(err) => format!("{}\n\n{err}", message.text),
+            None => message.text.clone(),
+        },
+        None if error.is_some() => error.unwrap_or_default().to_owned(),
         None if !message.attachments.is_empty() => message
             .attachments
             .iter()
@@ -366,6 +374,18 @@ fn plain_text(lang: Lang, message: &Message) -> String {
             .join(", "),
         None => String::new(),
     }
+}
+
+fn copy_text(s: &mut AppState, text: String, tx: &mut Tx) {
+    if text.is_empty() {
+        return;
+    }
+    tx.copy_then(text, |s: &mut AppState, result, tx| {
+        if let Err(rune::CopyError::Failed(error)) = result {
+            s.notify_error(texts::failed(s.lang(), &error), tx);
+        }
+    });
+    s.notify(texts::COPIED.get(s.lang()), tx);
 }
 
 fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
@@ -381,12 +401,10 @@ fn actions(s: &AppState, t: &Tokens, message: &Message) -> El {
         .px(6.0)
         .center_y()
         .gap(12.0)
-        .child(action(t, id, "copy", texts::COPY, &icons::COPY).on_press(
-            move |s: &mut AppState, tx: &mut Tx| {
-                tx.copy(copied.clone());
-                s.notify(texts::COPIED.get(s.lang()), tx);
-            },
-        ));
+        .child(
+            action(t, id, "copy", texts::COPY, &icons::COPY)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| copy_text(s, copied.clone(), tx)),
+        );
     if message.role == Role::Owner && message.audio.is_none() {
         let editing = message.clone();
         group = group.child(action(t, id, "edit", texts::EDIT, &icons::EDIT).on_press(
@@ -455,9 +473,8 @@ fn more_menu(t: &Tokens, trigger: &str, content: String) -> El {
     let menu = ui::menu(t, "msg-more", texts::MORE.get(t.lang))
         .child(item("msg-more-quote", texts::COPY_QUOTE).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
-                tx.copy(quoted(&quote));
                 s.shell.close_more(true);
-                s.notify(texts::COPIED.get(s.lang()), tx);
+                copy_text(s, quoted(&quote), tx);
             },
         ))
         .child(item("msg-more-reuse", texts::REUSE).on_press(
@@ -487,6 +504,8 @@ fn action(t: &Tokens, id: &str, name: &str, label: Text, glyph: &'static Icon) -
         .size(ButtonSize::Xs)
         .leading_icon(glyph)
         .build(t)
+        .h(24.0)
+        .px(4.0)
 }
 
 fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El {

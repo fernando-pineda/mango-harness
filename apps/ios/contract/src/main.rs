@@ -246,6 +246,10 @@ fn chat_events() -> Vec<Event> {
     use chat::Event as E;
     [
         E::ChiefBusy(true),
+        E::ChiefActivity(Some(chat::ChiefActivity {
+            kind: chat::ActivityKind::Editing,
+            target: Some(s("instructions.md")),
+        })),
         E::MessageUpserted(bare_message("m1")),
         E::MessageUpserted(message("m2", chat::Role::Chief)),
         E::TextAppended {

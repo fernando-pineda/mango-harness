@@ -1086,7 +1086,7 @@ impl Worker {
                 }
             }
             _ if stop.has_changed().unwrap_or(true) => {}
-            Step::Tool { kind } if starts_work(kind) => {
+            Step::Tool { kind, .. } if starts_work(kind) => {
                 runtime.advance(&desk, Status::Running, None);
             }
             Step::Plan {

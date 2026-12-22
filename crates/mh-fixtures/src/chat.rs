@@ -79,5 +79,6 @@ pub fn demo(lang: Lang) -> State {
             ),
         ],
         chief_busy: false,
+        chief_activity: None,
     }
 }

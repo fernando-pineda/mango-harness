@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mh_core::Sender;
-use mh_protocol::chat::{Audio, Command, Event, Message, Role, State};
+use mh_protocol::chat::{ActivityKind, Audio, ChiefActivity, Command, Event, Message, Role, State};
 use mh_protocol::{AgentId, MessageId, UnixMs};
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -484,13 +484,32 @@ impl Runtime {
             .map_or(conversation.provider(), |(need, _)| &need.provider);
         let provider = provider.to_owned();
         let mut compacted = false;
+        let mut last_activity: Option<ChiefActivity> = None;
+        let mut set_activity = |activity: ChiefActivity| {
+            if last_activity.as_ref() != Some(&activity) {
+                last_activity = Some(activity.clone());
+                self.emit_chat(Event::ChiefActivity(Some(activity)));
+            }
+        };
         let mut on = |step: Step<'_>| match step {
             Step::Text { text, .. } => {
+                set_activity(ChiefActivity {
+                    kind: ActivityKind::Replying,
+                    target: None,
+                });
                 if std::mem::take(&mut cut_short) {
                     self.write(epoch, "\n\n");
                 }
                 self.write(epoch, text);
             }
+            Step::Thinking => set_activity(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            }),
+            Step::Tool {
+                activity: Some(activity),
+                ..
+            } => set_activity(activity),
             Step::Said(_) => self.said(epoch),
             Step::Compacted => compacted = true,
             Step::Quota(status) => self.observe_quota(&provider, status),
@@ -627,6 +646,7 @@ mod tests {
         let chat = State {
             messages: vec![quoted],
             chief_busy: false,
+            chief_activity: None,
         };
         let dir = std::path::Path::new("/tmp/mh-test");
         assert_eq!(

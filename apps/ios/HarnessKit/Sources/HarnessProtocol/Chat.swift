@@ -33,9 +33,19 @@ public enum Chat {
         @Default public var attachments: [Attachment]
     }
 
+    public enum ActivityKind: String, Model {
+        case thinking, reading, editing, searching, running, browsing, delegating, replying
+    }
+
+    public struct ChiefActivity: Model {
+        public var kind: ActivityKind
+        public var target: String?
+    }
+
     public struct State: Model, DefaultValue {
         @Default public var messages: [Message]
         @Default public var chiefBusy: Bool
+        public var chiefActivity: ChiefActivity?
 
         public static let defaultValue = State()
     }
@@ -75,6 +85,7 @@ public enum Chat {
         case textAppended(id: String, text: String)
         case messageRemoved(id: String)
         case chiefBusy(Bool)
+        case chiefActivity(ChiefActivity?)
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
@@ -84,6 +95,7 @@ public enum Chat {
                 self = .textAppended(id: try tagged.field("id"), text: try tagged.field("text"))
             case "message_removed": self = .messageRemoved(id: try tagged.field("id"))
             case "chief_busy": self = .chiefBusy(try tagged.data())
+            case "chief_activity": self = .chiefActivity(try tagged.data())
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -96,7 +108,12 @@ extension Chat.State {
         case .messageUpserted(let message): messages.upsert(message)
         case .textAppended(let id, let text): messages.update(id) { $0.text += text }
         case .messageRemoved(let id): messages.remove(id)
-        case .chiefBusy(let busy): chiefBusy = busy
+        case .chiefBusy(let busy):
+            chiefBusy = busy
+            if !busy {
+                chiefActivity = nil
+            }
+        case .chiefActivity(let activity): chiefActivity = activity
         }
     }
 }

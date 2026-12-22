@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use mh_client::{Client, Config, Endpoint};
 use mh_i18n::Lang;
+use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use mh_protocol::envelope::{BUILD, ClientKind};
 use mh_protocol::{PROTOCOL_VERSION, ServerMsg};
 use rune::{Env, Runtime};
@@ -160,4 +161,49 @@ fn a_lost_link_takes_the_place_of_the_line() {
     assert!(rt.state.link_lost && !shown(&rt, LINE) && shown(&rt, OFFLINE));
     assert_eq!(element(&rt, "chat-scroll").rect[3], chat);
     assert_eq!(element(&rt, LEARNING).rect, learning);
+}
+
+#[test]
+fn the_line_describes_live_chief_activity_in_both_languages() {
+    let mut rt = demo(scenes::chief_working);
+    rt.frame(FRAME);
+    assert!(rt.find_by_role("status", "Chief is working").is_ok());
+
+    let set_activity = |rt: &mut Runtime<AppState>, kind: ActivityKind, target: Option<&str>| {
+        let target = target.map(str::to_owned);
+        rt.update(move |s, _| {
+            s.edit_offline(|w| {
+                w.chat.chief_activity = Some(ChiefActivity { kind, target });
+            });
+        });
+        rt.frame(FRAME);
+    };
+
+    set_activity(&mut rt, ActivityKind::Reading, None);
+    assert!(rt.find_by_role("status", "Chief is reading files").is_ok());
+
+    set_activity(&mut rt, ActivityKind::Editing, Some("instructions.md"));
+    assert!(
+        rt.find_by_role("status", "Chief is editing instructions.md")
+            .is_ok()
+    );
+
+    set_activity(&mut rt, ActivityKind::Running, Some("cargo test"));
+    assert!(
+        rt.find_by_role("status", "Chief is running cargo test")
+            .is_ok()
+    );
+
+    rt.update(|s, _| s.edit_offline(|w| w.settings.general.language = Lang::Es.code().into()));
+    rt.frame(FRAME);
+    assert!(
+        rt.find_by_role("status", "Chief está ejecutando cargo test")
+            .is_ok()
+    );
+
+    set_activity(&mut rt, ActivityKind::Editing, Some("instructions.md"));
+    assert!(
+        rt.find_by_role("status", "Chief está editando instructions.md")
+            .is_ok()
+    );
 }
