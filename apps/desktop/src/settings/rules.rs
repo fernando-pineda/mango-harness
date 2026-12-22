@@ -5,6 +5,7 @@ use super::drafts::{self, Field};
 use super::parts::{
     area, card, card_title, code, field, field_name, head, help, input, line, note, primary, toggle,
 };
+use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{icons, sans};
@@ -14,15 +15,16 @@ const THRESHOLDS: [u8; 5] = [70, 75, 80, 85, 90];
 pub fn view(s: &AppState, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
     let rules = &settings.rules;
-    let save =
-        primary(t, "rules-save", "Guardar cambios").on_press(|s: &mut AppState, tx: &mut Tx| {
-            drafts::save(s, drafts::RULES, "Cambios guardados", tx);
-        });
+    let save = primary(t, "rules-save", texts::SAVE.get(t.lang)).on_press(
+        |s: &mut AppState, tx: &mut Tx| {
+            drafts::save(s, drafts::RULES, texts::SAVED, tx);
+        },
+    );
     col()
         .child(head(
             t,
-            "Reglas y skill",
-            "Reglas de trabajo y skill principal que acompañan al Chief.",
+            texts::RULES.get(t.lang),
+            texts::RULES_ABOUT.get(t.lang),
             Some(save),
         ))
         .child(
@@ -58,22 +60,23 @@ fn work_rules(s: &AppState, t: &Tokens) -> El {
                 .items_baseline()
                 .justify_between()
                 .gap(12.0)
-                .child(field_name(t, "Reglas de trabajo"))
-                .child(line("Texto plano", sans(10.0, 400.0, 14.5, 0.0), t.muted)),
+                .child(field_name(t, texts::WORK_RULES.get(t.lang)))
+                .child(line(
+                    texts::PLAIN_TEXT.get(t.lang),
+                    sans(10.0, 400.0, 14.5, 0.0),
+                    t.muted,
+                )),
         )
         .child(area(
             s,
             t,
             Field::RulesText,
             "rules-text",
-            "Reglas de trabajo",
+            texts::WORK_RULES.get(t.lang),
             code(),
             310.0,
         ))
-        .child(help(
-            "Se aplican como contexto base del Chief en todas las conversaciones.",
-            t,
-        ))
+        .child(help(texts::WORK_RULES_ABOUT.get(t.lang), t))
 }
 
 fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
@@ -81,63 +84,53 @@ fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
         .center_y()
         .gap(7.0)
         .child(icon(&icons::FILE, 13.0).color(t.muted).a11y_hidden())
-        .child(card_title(t, "Skill principal"));
+        .child(card_title(t, texts::SKILL.get(t.lang)));
     let control = toggle(
         t,
         "skill-toggle",
-        "Skill principal activa",
+        texts::SKILL_TOGGLE.get(t.lang),
         rules.skill_enabled,
         |s| update(s, |rules| rules.skill_enabled = !rules.skill_enabled),
     );
     let state = if rules.skill_enabled {
-        "Activa"
+        texts::ON.get(t.lang)
     } else {
-        "Inactiva"
+        texts::OFF.get(t.lang)
     };
     card(title, control)
         .child(field(
             t,
-            "Ruta de la skill",
+            texts::SKILL_PATH.get(t.lang),
             input(
                 s,
                 t,
                 Field::SkillPath,
                 "skill-path",
-                "Ruta de la skill",
+                texts::SKILL_PATH.get(t.lang),
                 true,
             ),
         ))
-        .child(note(
-            format!(
-                "{state} · solo contexto y ruta de la skill; no modifica harnesses de proveedores."
-            ),
-            16.5,
-            t,
-        ))
+        .child(note(texts::skill_note(t.lang, state), 16.5, t))
 }
 
 fn compaction(t: &Tokens, rules: &Rules) -> El {
     let control = toggle(
         t,
         "compact-toggle",
-        "Auto-compactación",
+        texts::COMPACTION.get(t.lang),
         rules.auto_compact,
         |s| update(s, |rules| rules.auto_compact = !rules.auto_compact),
     );
     let mut chips = row()
         .role("radiogroup")
-        .label("Umbral de auto-compactación")
+        .label(texts::COMPACTION_THRESHOLD.get(t.lang))
         .gap(5.0);
     for pct in THRESHOLDS {
         chips = chips.child(threshold(t, pct, rules.compact_threshold_pct == pct));
     }
-    card(card_title(t, "Auto-compactación"), control)
-        .child(note(
-            "Compacta el contexto automáticamente cuando llega al umbral. Heredado de Mango ADE.",
-            16.5,
-            t,
-        ))
-        .child(field(t, "Umbral de contexto", chips))
+    card(card_title(t, texts::COMPACTION.get(t.lang)), control)
+        .child(note(texts::COMPACTION_ABOUT.get(t.lang), 16.5, t))
+        .child(field(t, texts::CONTEXT_THRESHOLD.get(t.lang), chips))
 }
 
 fn threshold(t: &Tokens, pct: u8, active: bool) -> El {
@@ -176,9 +169,5 @@ fn context_note(t: &Tokens) -> El {
         .pl(11.0)
         .border_sides([0.0, 0.0, 0.0, 2.0], t.line_strong)
         .border_layout()
-        .child(note(
-            "Único contexto que recibe Chief por debajo; el daemon solo comunica y persiste sesiones.",
-            17.6,
-            t,
-        ))
+        .child(note(texts::CONTEXT_ABOUT.get(t.lang), 17.6, t))
 }

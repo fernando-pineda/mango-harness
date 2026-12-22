@@ -1,4 +1,5 @@
 use mh_client::Pairing;
+use mh_i18n::{Units, ago};
 use mh_protocol::UnixMs;
 use mh_protocol::settings::{Command, Device};
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -6,10 +7,10 @@ use rune::{Align, Color, Cx, El, Shape, Side, Tx, canvas, col, el};
 
 use super::drafts;
 use super::parts::{card_title, help, item, value};
+use super::texts;
 use crate::app::AppState;
-use crate::shell::time::ago;
 use crate::theme::Tokens;
-use crate::ui::{Button, ButtonKind, POPOVERS, dismissable, icons, popover_surface};
+use crate::ui::{Button, ButtonKind, ButtonSize, POPOVERS, dismissable, icons, popover_surface};
 
 const TRIGGER: &str = "mobile-code";
 const RENEWAL_GAP_MS: i64 = 60_000;
@@ -31,9 +32,9 @@ fn toggle(s: &mut AppState, tx: &mut Tx) {
 
 pub fn connect(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let open = s.settings.open_popover == Some(TRIGGER);
-    let mut trigger = Button::new(TRIGGER, "Mostrar código")
-        .kind(ButtonKind::Outline)
-        .small()
+    let mut trigger = Button::new(TRIGGER, texts::SHOW_CODE.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
         .build(t)
         .expanded(open)
         .on_press(toggle);
@@ -42,28 +43,28 @@ pub fn connect(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     }
     item(
         t,
-        "Conectar móvil",
-        Some("Escanea el código desde la app en tu teléfono".into()),
+        texts::PHONE.get(t.lang),
+        Some(texts::PHONE_ABOUT.get(t.lang).into()),
         trigger,
     )
 }
 
 pub fn device(t: &Tokens, device: &Device, now: UnixMs) -> El {
     let id = device.id.clone();
-    let revoke = Button::new(format!("revoke-{id}"), "Revocar")
-        .kind(ButtonKind::Outline)
-        .small()
+    let revoke = Button::new(format!("revoke-{id}"), texts::REVOKE.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
         .build(t)
-        .label(format!("Revocar {}", device.name))
+        .label(texts::revoke(t.lang, &device.name))
         .on_press(move |s: &mut AppState| {
             drafts::send(s, Command::RevokeDevice { id: id.clone() });
         });
-    let paired = format!("Vinculado {}", ago(device.paired_at, now));
+    let paired = texts::paired(t.lang, &ago(t.lang, Units::Short, device.paired_at, now));
     item(t, &device.name, Some(paired), revoke)
 }
 
 pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> El {
-    let surface = popover_surface(t, "mobile-popover", "Conectar móvil", 13.0)
+    let surface = popover_surface(t, "mobile-popover", texts::PHONE.get(t.lang), 13.0)
         .padding(10.0)
         .gap(6.0)
         .items_center();
@@ -71,7 +72,7 @@ pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -
         Pairing::None | Pairing::Requested => surface.child(
             el().size(WAITING_SIDE, WAITING_SIDE)
                 .center()
-                .child(value(t, "Generando el código...")),
+                .child(value(t, texts::MAKING_CODE.get(t.lang))),
         ),
         Pairing::Ready { link, expires_at } => {
             let gap_ends = s.settings.code_asked_at.saturating_add(RENEWAL_GAP_MS);
@@ -80,7 +81,7 @@ pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -
             let renewal = (s.now_ms(cx) >= renew_at)
                 .then(|| el().key("mobile-renew").a11y_hidden().on_mount(request));
             surface
-                .children(qr(link))
+                .children(qr(t, link))
                 .child(copy(t, link.clone()))
                 .children(renewal)
         }
@@ -93,21 +94,21 @@ pub fn popover(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -
 }
 
 fn copy(t: &Tokens, link: String) -> El {
-    Button::new("mobile-copy", "Copiar enlace")
-        .kind(ButtonKind::Ghost)
-        .small()
-        .icon(&icons::COPY_FIELD, 13.0)
+    Button::new("mobile-copy", texts::COPY_LINK.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::COPY)
         .build(t)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             tx.copy(link.clone());
-            s.notify("Enlace copiado", tx);
+            s.notify(texts::LINK_COPIED.get(s.lang()), tx);
         })
 }
 
 fn refused(t: &Tokens, reason: &str) -> El {
-    let retry = Button::new("mobile-retry", "Reintentar")
-        .kind(ButtonKind::Outline)
-        .small()
+    let retry = Button::new("mobile-retry", texts::RETRY.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
         .build(t)
         .self_start()
         .on_press(request);
@@ -115,12 +116,12 @@ fn refused(t: &Tokens, reason: &str) -> El {
         .w(240.0)
         .padding(4.0)
         .gap(6.0)
-        .child(card_title(t, "No se pudo crear el código"))
+        .child(card_title(t, texts::NO_CODE.get(t.lang)))
         .child(help(reason, t))
         .child(retry)
 }
 
-fn qr(link: &str) -> Option<El> {
+fn qr(t: &Tokens, link: &str) -> Option<El> {
     let code = QrCode::encode_text(link, QrCodeEcc::Medium).ok()?;
     let modules = 0..code.size();
     let mut shape = Shape::new();
@@ -135,7 +136,7 @@ fn qr(link: &str) -> Option<El> {
         canvas(shape)
             .key("mobile-qr")
             .role("img")
-            .label("Código QR para conectar el teléfono")
+            .label(texts::QR.get(t.lang))
             .size(side, side)
             .radius(8.0)
             .fill(Color::WHITE),

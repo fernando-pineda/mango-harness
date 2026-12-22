@@ -5,29 +5,29 @@ use mh_protocol::settings::{
 };
 
 const WORK_RULES: &str = "\
-# Reglas de trabajo
+# Work rules
 
-- Habla en español claro y breve; confirma el despacho sin interrumpir con resultados.
-- No muestres diffs, capturas ni resultados en el chat.
-- Slack: solo borradores; nunca envíes mensajes.
-- Pide aprobación del owner antes de mergear o aplicar migraciones.
-- Usa #carpeta para asignar trabajo a un proyecto.";
+- Answer in the language the owner writes in, clearly and briefly. Confirm the dispatch without interrupting with results.
+- Do not show diffs, screenshots or results in the chat.
+- Slack: drafts only, never send messages.
+- Ask the owner for approval before you merge or apply migrations.
+- Use #folder to assign work to a project.";
 
 const CHIEF_INSTRUCTIONS: &str = "\
-Eres el Chief de Mango Harness. Recibes mis mensajes, enrutas tareas a los agentes y respondes en el chat sin interrumpir con resultados.
+You are the Chief of Mango Harness. You receive my messages, route tasks to the agents and answer in the chat without interrupting with results.
 
-- Habla en español claro y breve.
-- No muestres diffs, capturas ni resultados en el chat.
-- Usa #carpeta para asignar trabajo a un proyecto.
-- Respeta las instrucciones de cada proyecto.";
+- Answer in the language I write in, clearly and briefly.
+- Do not show diffs, screenshots or results in the chat.
+- Use #folder to assign work to a project.
+- Follow the instructions of each project.";
 
 const PROVIDERS: [&str; 4] = ["anthropic", "google", "openai", "fireworks"];
 
 const SHORTCUTS: [(&str, &str); 4] = [
-    ("Abrir el selector de proyecto en el composer", "#"),
-    ("Enviar mensaje o insertar el proyecto activo", "Enter"),
-    ("Cerrar menús, drawers, browser o Settings", "Esc"),
-    ("Grabar y enviar un mensaje de audio", "Mic"),
+    ("project_picker", "#"),
+    ("send", "Enter"),
+    ("close", "Esc"),
+    ("record_audio", "Mic"),
 ];
 
 pub fn settings() -> State {

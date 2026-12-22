@@ -154,10 +154,10 @@ const PROVIDERS: [(&str, &str); 4] = [
 ];
 
 const SHORTCUTS: [(&str, &str); 4] = [
-    ("Abrir el selector de proyecto en el composer", "#"),
-    ("Enviar mensaje o insertar el proyecto activo", "Enter"),
-    ("Cerrar menús, drawers, browser o Settings", "Esc"),
-    ("Grabar y enviar un mensaje de audio", "Mic"),
+    ("project_picker", "#"),
+    ("send", "Enter"),
+    ("close", "Esc"),
+    ("record_audio", "Mic"),
 ];
 
 const HOUR_MS: i64 = 3_600_000;

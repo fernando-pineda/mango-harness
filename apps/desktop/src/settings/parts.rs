@@ -3,7 +3,7 @@ use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use super::drafts::{self, Field};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{Button, Select, mono, sans, switch, text_area, text_field};
+use crate::ui::{Button, ButtonSize, Select, mono, sans, switch, text_area, text_field};
 
 pub fn line(value: impl Into<String>, style: TextStyle, color: Color) -> El {
     text(value.into()).font(style).color(color)
@@ -31,7 +31,7 @@ pub fn head(t: &Tokens, title: &str, subtitle: &str, action: Option<El>) -> El {
 }
 
 pub fn primary(t: &Tokens, key: &str, label: &str) -> El {
-    Button::new(key, label).large().build(t)
+    Button::new(key, label).size(ButtonSize::Small).build(t)
 }
 
 pub fn list(t: &Tokens, rows: impl IntoIterator<Item = El>) -> El {

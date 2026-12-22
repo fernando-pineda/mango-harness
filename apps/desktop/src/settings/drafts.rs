@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
+use mh_i18n::Text;
 use mh_protocol::Command;
 use mh_protocol::settings::{self, Project};
 use rune::{TextEdit, Tx};
 
+use super::texts;
 use crate::app::AppState;
 
-pub const NEW_PROJECT: &str = "nuevo-proyecto-";
+pub const NEW_PROJECT: &str = "new-project-";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
@@ -20,13 +22,13 @@ pub enum Field {
 }
 
 impl Field {
-    fn problem(self, text: &str) -> Option<&'static str> {
+    fn problem(self, text: &str) -> Option<Text> {
         let blank = text.trim().is_empty();
         match self {
-            Self::ChiefName | Self::ProjectName if blank => Some("Escribe un nombre"),
-            Self::SkillPath if blank => Some("Escribe la ruta de la skill"),
+            Self::ChiefName | Self::ProjectName if blank => Some(texts::NEEDS_NAME),
+            Self::SkillPath if blank => Some(texts::NEEDS_SKILL_PATH),
             Self::ProjectPath if !text.starts_with('/') && !text.starts_with("~/") => {
-                Some("La ruta debe empezar con / o ~/")
+                Some(texts::NEEDS_FULL_PATH)
             }
             _ => None,
         }
@@ -113,16 +115,16 @@ pub fn try_commit(s: &mut AppState, fields: &[Field], tx: &mut Tx) -> bool {
         field.problem(&draft.edit.text)
     });
     if let Some(problem) = problem {
-        s.notify(problem, tx);
+        s.notify(problem.get(s.lang()), tx);
         return false;
     }
     commit(s);
     true
 }
 
-pub fn save(s: &mut AppState, fields: &[Field], done: &str, tx: &mut Tx) {
+pub fn save(s: &mut AppState, fields: &[Field], done: Text, tx: &mut Tx) {
     if try_commit(s, fields, tx) {
-        s.notify(done, tx);
+        s.notify(done.get(s.lang()), tx);
     }
 }
 

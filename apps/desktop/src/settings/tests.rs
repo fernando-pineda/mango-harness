@@ -12,7 +12,7 @@ use super::drafts::{Field, commit, edit, edit_mut};
 use super::login::LIFETIME;
 use super::login::tests::{authorization, closes, expect_on_a_free_port, visit, woken_by};
 use super::servers::log_in;
-use super::{NAV, mobile, open, poll};
+use super::{NAV, mobile, open, poll, texts};
 use crate::app::{self, AppState, SettingsSection};
 
 const STEP: f32 = 1.0 / 60.0;
@@ -72,7 +72,12 @@ fn tool(rt: &Runtime<AppState>, server: &str, name: &str) -> bool {
 #[test]
 fn sidebar_reaches_every_section_without_clashing_keys_or_internal_names() {
     let mut rt = at(SettingsSection::General);
-    for (section, id, _, _) in NAV {
+    let pages = Lang::ALL
+        .into_iter()
+        .flat_map(|lang| NAV.map(|nav| (lang, nav)));
+    for (lang, (section, id, _, _)) in pages {
+        click(&mut rt, "settings-nav-general");
+        click(&mut rt, &format!("language-{}", lang.code()));
         click(&mut rt, &format!("settings-nav-{id}"));
         assert_eq!(rt.state.nav.settings, Some(section));
         assert!(rt.duplicate_keys().is_empty(), "{id}");
@@ -127,15 +132,16 @@ fn theme_choice_is_sent() {
 }
 
 #[test]
-fn the_language_comes_from_the_synced_settings() {
+fn the_language_applies_at_once() {
     let mut rt = at(SettingsSection::General);
-    for (code, lang) in [("es", Lang::Es), ("en", Lang::En), ("", Lang::En)] {
-        receive(&mut rt, |state| {
-            state.settings.general.language = code.into();
-        });
-        assert_eq!(rt.state.tokens().lang, lang);
-        assert!(shows(&rt, lang.name()), "{code}");
-    }
+    assert!(shows(&rt, "Theme") && shows(&rt, "Paired 12d ago"));
+    click(&mut rt, "language-es");
+    assert_eq!(settings(&rt).general.language, "es");
+    assert!(shows(&rt, "Tema") && shows(&rt, "Vinculado hace 12d"));
+    assert!(!shows(&rt, "Theme"));
+    click(&mut rt, "language-en");
+    assert!(shows(&rt, "Theme"));
+    assert_eq!(sent(&rt).len(), 2);
 }
 
 #[test]
@@ -212,8 +218,8 @@ fn an_expired_code_is_asked_again_at_most_once_a_minute() {
 #[test]
 fn revoking_a_phone_removes_only_that_phone() {
     let mut rt = at(SettingsSection::General);
-    assert!(shows(&rt, "Vinculado hace 12d"));
-    assert!(rt.find_by_role("button", "Revocar iPhone de Fer").is_ok());
+    assert!(shows(&rt, "Paired 12d ago"));
+    assert!(rt.find_by_role("button", "Revoke iPhone de Fer").is_ok());
     click(&mut rt, "revoke-iphone");
     let revoke = settings::Command::RevokeDevice {
         id: "iphone".into(),
@@ -297,7 +303,7 @@ fn project_edits_are_saved_and_a_bad_path_is_refused() {
     replace(&mut rt, Field::ProjectPath, "shield");
     click(&mut rt, "project-save");
     assert!(sent(&rt).is_empty());
-    assert!(shows(&rt, "La ruta debe empezar con / o ~/"));
+    assert!(shows(&rt, "The path must start with / or ~/"));
 
     replace(&mut rt, Field::ProjectPath, "~/src/shield");
     click(&mut rt, "project-save");
@@ -312,7 +318,7 @@ fn project_edits_are_saved_and_a_bad_path_is_refused() {
 fn a_new_project_takes_the_name_of_its_folder() {
     let mut rt = at(SettingsSection::Projects);
     click(&mut rt, "project-add");
-    assert!(rt.find("project-nuevo-proyecto-11").is_some());
+    assert!(rt.find("project-new-project-11").is_some());
     replace(&mut rt, Field::ProjectPath, "~/code/tienda/");
     click(&mut rt, "project-save");
     let settings = settings(&rt).clone();
@@ -335,14 +341,14 @@ fn rules_switches_and_threshold_are_sent() {
 #[test]
 fn connectors_filter_by_text_and_by_state() {
     let mut rt = at(SettingsSection::Connectors);
-    assert!(shows(&rt, "10 servidores"));
+    assert!(shows(&rt, "10 servers"));
     click(&mut rt, "connectors-active");
-    assert!(shows(&rt, "4 servidores"));
+    assert!(shows(&rt, "4 servers"));
     click(&mut rt, "connector-search");
     press(&mut rt, Key::Text("slack_read".into()));
-    assert!(shows(&rt, "1 servidor"));
+    assert!(shows(&rt, "1 server"));
     press(&mut rt, Key::Text("zzz".into()));
-    assert!(shows(&rt, "Sin servidores que coincidan"));
+    assert!(shows(&rt, "No servers match"));
 }
 
 #[test]
@@ -353,7 +359,7 @@ fn the_endpoint_is_copied() {
         rt.take_copy_request().as_deref(),
         Some("http://127.0.0.1:8080/mcp")
     );
-    assert!(shows(&rt, "Endpoint copiado"));
+    assert!(shows(&rt, "Endpoint copied"));
 }
 
 fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState)) {
@@ -379,8 +385,8 @@ fn connecting_a_server_opens_the_vendor_page_once() {
     };
     receive(&mut rt, needs_permission);
     assert_eq!(rt.take_url_requests(), ["https://linear.example/authorize"]);
-    assert!(shows(&rt, "Autorizar"));
-    assert!(shows(&rt, "Autoriza el acceso en tu navegador"));
+    assert!(shows(&rt, "Authorize"));
+    assert!(shows(&rt, "Authorize access in your browser"));
 
     click(&mut rt, "manage-slack");
     click(&mut rt, "connector-back");
@@ -411,8 +417,8 @@ fn adding_a_server_needs_a_target() {
             target: "https://mcp.example.com/mcp".into(),
         })]
     );
-    assert!(shows(&rt, "11 servidores"));
-    assert!(shows(&rt, "Conectando"));
+    assert!(shows(&rt, "11 servers"));
+    assert!(shows(&rt, "Connecting"));
 
     receive(&mut rt, |state| {
         let mut added = state.connectors.servers[0].clone();
@@ -420,8 +426,8 @@ fn adding_a_server_needs_a_target() {
         added.endpoint = "mcp.example.com/mcp".into();
         state.connectors.servers.push(added);
     });
-    assert!(shows(&rt, "11 servidores"));
-    assert!(!shows(&rt, "Conectando"));
+    assert!(shows(&rt, "11 servers"));
+    assert!(!shows(&rt, "Connecting"));
 }
 
 #[test]
@@ -440,6 +446,10 @@ fn slack_can_draft_but_never_send() {
     assert!(!tool(&rt, "slack", "slack_read_channel"));
     click(&mut rt, "tool-slack_read_channel");
     assert!(tool(&rt, "slack", "slack_read_channel"));
+    assert!(shows(&rt, "Blocked at the gateway"));
+    click(&mut rt, "connector-back");
+    assert!(shows(&rt, "3 allowed · 2 blocked") && shows(&rt, "2 tools"));
+    click(&mut rt, "manage-slack");
 
     click(&mut rt, "server-exposed");
     assert!(!servers(&rt)[0].exposed);
@@ -452,7 +462,7 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
     receive(&mut rt, |state| {
         state.connectors.servers[2].connected = false;
     });
-    assert!(shows(&rt, "Conectando"));
+    assert!(shows(&rt, "Connecting"));
 
     let failure = Failure {
         command: Command::Connectors(connectors::Command::Connect {
@@ -463,8 +473,8 @@ fn a_rejected_change_shows_a_toast_and_stops_waiting() {
     rt.update(|s, tx| app::report_failure(s, failure, tx));
     rt.frame(STEP.into());
     assert!(shows(&rt, "No se pudo completar: Linear no responde"));
-    assert!(!shows(&rt, "Conectando"));
-    assert!(rt.find_by_role("button", "Conectar Linear").is_ok());
+    assert!(!shows(&rt, "Connecting"));
+    assert!(rt.find_by_role("button", "Connect Linear").is_ok());
 }
 
 fn reject(rt: &mut Runtime<AppState>, command: Command) {
@@ -487,7 +497,7 @@ fn a_rejected_change_gives_the_typed_text_back() {
     reject(&mut rt, added);
     assert_eq!(rt.state.settings.server_target.text, "npx un-servidor");
     assert!(rt.find("server-form").is_some());
-    assert!(shows(&rt, "10 servidores"));
+    assert!(shows(&rt, "10 servers"));
 
     let mut rules = settings(&rt).rules.clone();
     rules.text = "Reglas largas".into();
@@ -506,7 +516,7 @@ fn a_folder_the_daemon_would_refuse_does_not_rename_the_project() {
     replace(&mut rt, Field::ProjectPath, "~/code/diseño");
     click(&mut rt, "project-save");
     let project = &settings(&rt).projects[10];
-    assert_eq!(project.id, "nuevo-proyecto-11");
+    assert_eq!(project.id, "new-project-11");
     assert_eq!(project.path, "~/code/diseño");
 }
 
@@ -541,7 +551,7 @@ fn a_blank_name_is_not_reported_as_saved() {
     let mut rt = at(SettingsSection::Chief);
     replace(&mut rt, Field::ChiefName, "  ");
     click(&mut rt, "chief-save");
-    assert!(shows(&rt, "Escribe un nombre"));
+    assert!(shows(&rt, "Enter a name"));
     assert!(sent(&rt).is_empty());
 }
 
@@ -556,7 +566,7 @@ fn a_connected_server_is_no_longer_awaited() {
         linear.authorization_url = Some("https://linear.example/authorize".into());
     });
     assert!(rt.take_url_requests().is_empty());
-    assert!(rt.find_by_role("button", "Autorizar Linear").is_ok());
+    assert!(rt.find_by_role("button", "Authorize Linear").is_ok());
 }
 
 #[test]
@@ -566,7 +576,7 @@ fn adding_a_server_leaves_the_catalog_cards_alone() {
     click(&mut rt, "server-target");
     press(&mut rt, Key::Text("uvx postgres-mcp".into()));
     click(&mut rt, "server-submit");
-    assert!(rt.find_by_role("button", "Conectar Postgres").is_ok());
+    assert!(rt.find_by_role("button", "Connect Postgres").is_ok());
 }
 
 #[test]
@@ -588,7 +598,7 @@ fn nothing_can_be_edited_before_the_first_snapshot() {
     let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.find("compact-80").is_none());
-    assert!(shows(&rt, "Sin conexión con el daemon."));
+    assert!(shows(&rt, "No connection to the daemon."));
 }
 
 fn awaits_a_vendor(rt: &mut Runtime<AppState>) -> u16 {
@@ -631,7 +641,7 @@ fn a_busy_port_stops_the_login_only_when_the_daemon_is_elsewhere() {
     let mut rt = at(SettingsSection::Connectors);
     rt.update(|s, tx| log_in(s, &url, true, tx));
     rt.frame(STEP.into());
-    let busy = format!("El puerto {port} está ocupado en esta computadora");
+    let busy = format!("Port {port} is in use on this computer");
     assert!(shows(&rt, &busy));
     assert!(rt.take_url_requests().is_empty());
 
@@ -640,4 +650,36 @@ fn a_busy_port_stops_the_login_only_when_the_daemon_is_elsewhere() {
     rt.frame(STEP.into());
     assert!(!shows(&rt, &busy));
     assert_eq!(rt.take_url_requests(), [url]);
+}
+
+#[test]
+fn amounts_agree_with_their_noun_in_both_languages() {
+    let both = |text: fn(Lang, usize) -> String, count| Lang::ALL.map(|lang| text(lang, count));
+    assert_eq!(both(texts::folders, 1), ["1 folder", "1 carpeta"]);
+    assert_eq!(both(texts::folders, 2), ["2 folders", "2 carpetas"]);
+    assert_eq!(both(texts::sites, 1), ["1 site", "1 sitio"]);
+    assert_eq!(both(texts::sites, 0), ["0 sites", "0 sitios"]);
+    assert_eq!(both(texts::servers, 1), ["1 server", "1 servidor"]);
+    assert_eq!(both(texts::servers, 2), ["2 servers", "2 servidores"]);
+    assert_eq!(both(texts::tools, 1), ["1 tool", "1 herramienta"]);
+    assert_eq!(both(texts::tools, 2), ["2 tools", "2 herramientas"]);
+
+    let policy = |allowed, blocked| texts::policy(Lang::Es, allowed, blocked);
+    assert_eq!(policy(1, 2), "1 permitida · 2 bloqueadas");
+    assert_eq!(policy(2, 1), "2 permitidas · 1 bloqueada");
+
+    let names = |names: &[&str]| Lang::ALL.map(|lang| texts::site_names(lang, names));
+    assert_eq!(names(&["a.mx", "b.mx"]), ["a.mx and b.mx.", "a.mx y b.mx."]);
+    assert_eq!(
+        names(&["a.mx", "b.mx", "c.mx"]),
+        ["a.mx, b.mx and 1 more.", "a.mx, b.mx y 1 más."]
+    );
+}
+
+#[test]
+fn every_shortcut_has_a_name() {
+    let rt = at(SettingsSection::Shortcuts);
+    for shortcut in &settings(&rt).shortcuts {
+        assert!(!shows(&rt, &shortcut.action), "{}", shortcut.action);
+    }
 }

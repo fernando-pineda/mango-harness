@@ -1,16 +1,15 @@
+use mh_i18n::Lang;
 use mh_protocol::connectors::{CUSTOM_SERVER, Command, Server, Tool, Transport};
 use rune::{Cursor, El, GridTrack, TextEdit, Tx, col, el, icon, row, spacer};
 
 use super::parts::{head, line, note, toggle};
-use super::{brands, login};
+use super::{brands, login, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    Button, ButtonKind, dot, icons, mono, sans, search_field, switch, tab, text_button, text_field,
+    Button, ButtonKind, ButtonSize, LinkButton, LinkKind, dot, icons, mono, sans, search_field,
+    switch, tab, text_field,
 };
-
-const SEARCH: &str = "Buscar servidor o herramienta...";
-const TARGET: &str = "URL remota o comando stdio";
 
 pub fn view(s: &AppState, t: &Tokens) -> El {
     let state = &s.client.state().connectors;
@@ -25,13 +24,13 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
         .iter()
         .chain(&added)
         .filter(|x| x.connected || !s.settings.only_connected)
-        .filter(|x| haystack(x).contains(&needle))
+        .filter(|x| haystack(t.lang, x).contains(&needle))
         .collect();
     let mut page = col()
         .child(head(
             t,
-            "Conectores",
-            "MCPJungle · un solo endpoint global compartido por todos los agentes",
+            texts::CONNECTORS.get(t.lang),
+            texts::CONNECTORS_ABOUT.get(t.lang),
             Some(endpoint(t, &state.gateway_url)),
         ))
         .child(toolbar(s, t, shown.len()))
@@ -106,10 +105,6 @@ fn authorizations(s: &AppState) -> impl Iterator<Item = El> {
     })
 }
 
-fn counted(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 fn send(s: &mut AppState, command: Command) {
     s.client.send(mh_protocol::Command::Connectors(command));
 }
@@ -132,7 +127,9 @@ fn added(s: &AppState) -> Vec<Server> {
         };
         (!servers.iter().any(|x| awaited.is(x))).then(|| Server {
             id: format!("added-{target}"),
-            name: name.clone().unwrap_or_else(|| "Custom MCP".into()),
+            name: name
+                .clone()
+                .unwrap_or_else(|| texts::CUSTOM_NAME.get(s.lang()).into()),
             endpoint: target.clone(),
             transport: Transport::Remote,
             connected: false,
@@ -164,27 +161,56 @@ fn authorize(s: &mut AppState, url: &str, tx: &mut Tx) {
 }
 
 pub fn log_in(s: &mut AppState, url: &str, remote: bool, tx: &mut Tx) {
-    const FAILED: &str = "No se pudo abrir el navegador";
-    if let Err(unavailable) = s.settings.logins.expect(url, login::LIFETIME)
+    let lang = s.lang();
+    if let Err(unavailable) = s.settings.logins.expect(url, login::LIFETIME, lang)
         && remote
     {
-        s.notify(unavailable.to_string(), tx);
+        s.notify(unavailable.text(lang), tx);
         return;
     }
-    let opened = tx.open_url_redacted_then(url, |s: &mut AppState, result, tx| {
+    let failed = texts::NO_BROWSER.get(lang);
+    let opened = tx.open_url_redacted_then(url, move |s: &mut AppState, result, tx| {
         if result.is_err() {
-            s.notify(FAILED, tx);
+            s.notify(failed, tx);
         }
     });
     if opened.is_err() {
-        s.notify(FAILED, tx);
+        s.notify(failed, tx);
     }
 }
 
-fn haystack(server: &Server) -> String {
-    let mut text = format!("{} {} {}", server.name, server.endpoint, server.summary);
+fn summary(lang: Lang, server: &Server) -> String {
+    let total = server.tools.len();
+    let allowed = server.tools.iter().filter(|t| t.enabled).count();
+    match total - allowed {
+        _ if server.id == CUSTOM_SERVER => texts::CUSTOM_ABOUT.get(lang).into(),
+        _ if total == 0 => String::new(),
+        0 => texts::tools(lang, total),
+        blocked => texts::policy(lang, allowed, blocked),
+    }
+}
+
+fn endpoint_of(lang: Lang, server: &Server) -> &str {
+    if server.id == CUSTOM_SERVER {
+        texts::CUSTOM_ENDPOINT.get(lang)
+    } else {
+        &server.endpoint
+    }
+}
+
+fn describe(lang: Lang, tool: &Tool) -> &str {
+    if tool.blocked {
+        texts::BLOCKED.get(lang)
+    } else {
+        &tool.description
+    }
+}
+
+fn haystack(lang: Lang, server: &Server) -> String {
+    let (endpoint, summary) = (endpoint_of(lang, server), summary(lang, server));
+    let mut text = format!("{} {endpoint} {summary}", server.name);
     for tool in &server.tools {
-        text.push_str(&format!(" {} {}", tool.name, tool.description));
+        text.push_str(&format!(" {} {}", tool.name, describe(lang, tool)));
     }
     text.to_lowercase()
 }
@@ -194,8 +220,8 @@ fn endpoint(t: &Tokens, url: &str) -> El {
     row()
         .key("mcp-endpoint")
         .role("button")
-        .label("Copiar endpoint MCPJungle")
-        .help("Copiar endpoint")
+        .label(texts::COPY_GATEWAY.get(t.lang))
+        .help(texts::COPY_ENDPOINT.get(t.lang))
         .h(30.0)
         .pl(11.0)
         .pr(9.0)
@@ -214,10 +240,10 @@ fn endpoint(t: &Tokens, url: &str) -> El {
                 .group_color(t.text)
                 .a11y_hidden(),
         )
-        .child(icon(&icons::COPY_FIELD, 13.0).color(t.muted).a11y_hidden())
+        .child(icon(&icons::COPY, 13.0).color(t.muted).a11y_hidden())
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             tx.copy(copied.clone());
-            s.notify("Endpoint copiado", tx);
+            s.notify(texts::ENDPOINT_COPIED.get(s.lang()), tx);
         })
 }
 
@@ -237,23 +263,30 @@ fn toolbar(s: &AppState, t: &Tokens, shown: usize) -> El {
             t,
             "connector-search",
             &s.settings.query,
-            SEARCH,
+            texts::SEARCH.get(t.lang),
             32.0,
             |s: &mut AppState| &mut s.settings.query,
         )))
         .child(
             row()
                 .role("tablist")
-                .label("Filtrar servidores")
+                .label(texts::FILTER.get(t.lang))
                 .gap(2.0)
-                .child(filter("connectors-active", "Activos", true))
-                .child(filter("connectors-all", "Todos", false)),
+                .child(filter(
+                    "connectors-active",
+                    texts::FILTER_ACTIVE.get(t.lang),
+                    true,
+                ))
+                .child(filter(
+                    "connectors-all",
+                    texts::FILTER_ALL.get(t.lang),
+                    false,
+                )),
         )
         .child(
-            Button::new("connector-add", "+ Agregar servidor")
-                .kind(ButtonKind::Outline)
-                .large()
-                .padding(11.0)
+            Button::new("connector-add", texts::NEW_SERVER.get(t.lang))
+                .kind(ButtonKind::Secondary)
+                .size(ButtonSize::Small)
                 .build(t)
                 .on_press(|s: &mut AppState, tx: &mut Tx| {
                     if s.settings.add_server {
@@ -265,7 +298,7 @@ fn toolbar(s: &AppState, t: &Tokens, shown: usize) -> El {
         )
         .child(spacer())
         .child(line(
-            counted(shown, "servidor", "servidores"),
+            texts::servers(t.lang, shown),
             mono(10.0, 400.0, 14.5, -0.02),
             t.muted,
         ))
@@ -280,7 +313,7 @@ fn add_form(s: &AppState, t: &Tokens) -> El {
     row()
         .key("server-form")
         .role("form")
-        .label("Agregar servidor")
+        .label(texts::ADD_SERVER.get(t.lang))
         .mt(10.0)
         .center_y()
         .gap(8.0)
@@ -289,8 +322,8 @@ fn add_form(s: &AppState, t: &Tokens) -> El {
                 t,
                 "server-name",
                 &s.settings.server_name,
-                "Nombre del servidor",
-                "Nombre (opcional)",
+                texts::SERVER_NAME.get(t.lang),
+                texts::OPTIONAL_NAME.get(t.lang),
                 false,
                 |s: &mut AppState| &mut s.settings.server_name,
             )
@@ -303,8 +336,8 @@ fn add_form(s: &AppState, t: &Tokens) -> El {
                     t,
                     "server-target",
                     &s.settings.server_target,
-                    TARGET,
-                    TARGET,
+                    texts::TARGET.get(t.lang),
+                    texts::TARGET.get(t.lang),
                     true,
                     |s: &mut AppState| &mut s.settings.server_target,
                 )
@@ -312,16 +345,15 @@ fn add_form(s: &AppState, t: &Tokens) -> El {
             ),
         )
         .child(
-            Button::new("server-cancel", "Cancelar")
-                .kind(ButtonKind::Outline)
-                .large()
-                .padding(10.0)
+            Button::new("server-cancel", texts::CANCEL.get(t.lang))
+                .kind(ButtonKind::Secondary)
+                .size(ButtonSize::Small)
                 .build(t)
                 .on_press(|s: &mut AppState| s.settings.add_server = false),
         )
         .child(
-            Button::new("server-submit", "Agregar")
-                .large()
+            Button::new("server-submit", texts::ADD.get(t.lang))
+                .size(ButtonSize::Small)
                 .build(t)
                 .on_press(submit),
         )
@@ -340,10 +372,7 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
     s.settings.query = Default::default();
     s.settings.server_name = Default::default();
     s.settings.server_target = Default::default();
-    s.notify(
-        format!("Conectando {}", name.as_deref().unwrap_or("servidor")),
-        tx,
-    );
+    s.notify(texts::connecting(s.lang(), name.as_deref()), tx);
     request(s, Command::AddServer { name, target });
 }
 
@@ -353,13 +382,15 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
     let name = server.name.clone();
     let connect = |label: &str| {
         Button::new(format!("connect-{id}"), label)
-            .kind(ButtonKind::Outline)
-            .small()
-            .padding(11.0)
+            .kind(ButtonKind::Secondary)
+            .size(ButtonSize::Xs)
     };
     let action = if server.connected {
-        text_button(t, format!("manage-{id}"), "Gestionar", 11.0)
-            .label(format!("Gestionar {name}"))
+        LinkButton::new(format!("manage-{id}"), texts::MANAGE.get(t.lang))
+            .kind(LinkKind::Secondary)
+            .size(ButtonSize::Xs)
+            .build(t)
+            .label(texts::manage(t.lang, &name))
             .h(26.0)
             .px(6.0)
             .center()
@@ -368,29 +399,29 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                 s.settings.tools_of = Some(id.clone());
             })
     } else if let Some(url) = server.authorization_url.clone() {
-        connect("Autorizar")
+        connect(texts::AUTHORIZE.get(t.lang))
             .build(t)
-            .label(format!("Autorizar {name}"))
+            .label(texts::authorize(t.lang, &name))
             .on_press(move |s: &mut AppState, tx: &mut Tx| authorize(s, &url, tx))
     } else if waiting {
-        connect("Conectar").disabled(true).build(t)
+        connect(texts::CONNECT.get(t.lang)).disabled(true).build(t)
     } else {
-        connect("Conectar")
+        connect(texts::CONNECT.get(t.lang))
             .build(t)
-            .label(format!("Conectar {name}"))
+            .label(texts::connect(t.lang, &name))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if id == CUSTOM_SERVER {
                     open_form(s, tx);
                 } else {
-                    s.notify(format!("Conectando {name}"), tx);
+                    s.notify(texts::connecting(s.lang(), Some(&name)), tx);
                     request(s, Command::Connect { server: id.clone() });
                 }
             })
     };
     let detail = match (server.connected, &server.authorization_url) {
-        (false, Some(_)) => "Autoriza el acceso en tu navegador",
-        (false, None) if waiting => "Conectando",
-        _ => &server.summary,
+        (false, Some(_)) => texts::AUTHORIZE_ABOUT.get(t.lang).into(),
+        (false, None) if waiting => texts::CONNECTING.get(t.lang).into(),
+        _ => summary(t.lang, server),
     };
     let mut status = row().min_h(22.0).center_y().gap(8.0);
     if server.connected {
@@ -399,7 +430,11 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(dot(t.green, 5.0))
-                .child(line("Activo", sans(11.0, 500.0, 16.0, 0.0), t.green)),
+                .child(line(
+                    texts::ACTIVE.get(t.lang),
+                    sans(11.0, 500.0, 16.0, 0.0),
+                    t.green,
+                )),
         );
     }
     col()
@@ -426,8 +461,12 @@ fn server(s: &AppState, t: &Tokens, server: &Server) -> El {
                             line(&server.name, sans(12.5, 600.0, 16.0, -0.006), t.text).truncate(),
                         )
                         .child(
-                            line(&server.endpoint, mono(9.8, 400.0, 14.0, -0.02), t.muted)
-                                .truncate(),
+                            line(
+                                endpoint_of(t.lang, server),
+                                mono(9.8, 400.0, 14.0, -0.02),
+                                t.muted,
+                            )
+                            .truncate(),
                         ),
                 )
                 .child(action),
@@ -448,12 +487,12 @@ fn empty(t: &Tokens) -> El {
         .gap(4.0)
         .items_center()
         .child(line(
-            "Sin servidores que coincidan",
+            texts::NO_MATCH.get(t.lang),
             sans(12.5, 600.0, 18.1, 0.0),
             t.text,
         ))
         .child(line(
-            "Prueba con otro nombre o cambia el filtro.",
+            texts::NO_MATCH_ABOUT.get(t.lang),
             sans(12.0, 400.0, 17.4, 0.0),
             t.muted,
         ))
@@ -464,7 +503,7 @@ fn tools(t: &Tokens, server: &Server) -> El {
     let back = row()
         .key("connector-back")
         .role("button")
-        .label("Conectores")
+        .label(texts::CONNECTORS.get(t.lang))
         .h(28.0)
         .pl(4.0)
         .pr(7.0)
@@ -477,15 +516,19 @@ fn tools(t: &Tokens, server: &Server) -> El {
         .focusable(true)
         .focus_ring(2.0, 0.0, t.blue)
         .child(
-            icon(&icons::BACK_SMALL, 13.0)
+            icon(&icons::BACK, 13.0)
                 .color(t.text_2)
                 .group_color(t.text)
                 .a11y_hidden(),
         )
         .child(
-            line("Conectores", sans(11.5, 500.0, 16.7, 0.0), t.text_2)
-                .group_color(t.text)
-                .a11y_hidden(),
+            line(
+                texts::CONNECTORS.get(t.lang),
+                sans(11.5, 500.0, 16.7, 0.0),
+                t.text_2,
+            )
+            .group_color(t.text)
+            .a11y_hidden(),
         )
         .on_press(|s: &mut AppState| s.settings.tools_of = None);
     let global = el()
@@ -494,7 +537,11 @@ fn tools(t: &Tokens, server: &Server) -> El {
         .center()
         .radius(6.0)
         .fill(t.chip)
-        .child(line("Global", sans(10.0, 600.0, 14.5, 0.0), t.text_2));
+        .child(line(
+            texts::GLOBAL.get(t.lang),
+            sans(10.0, 600.0, 14.5, 0.0),
+            t.text_2,
+        ));
     let (id, exposed) = (server.id.clone(), server.exposed);
     let exposure = row()
         .mt(14.0)
@@ -509,22 +556,28 @@ fn tools(t: &Tokens, server: &Server) -> El {
             col()
                 .min_w(0.0)
                 .gap(3.0)
-                .child(line(EXPOSED, sans(12.5, 600.0, 18.1, 0.0), t.text))
-                .child(note(
-                    "MCPJungle expone las herramientas permitidas de este servidor a todos los agentes del workspace.",
-                    16.5,
-                    t,
-                )),
+                .child(line(
+                    texts::EXPOSED.get(t.lang),
+                    sans(12.5, 600.0, 18.1, 0.0),
+                    t.text,
+                ))
+                .child(note(texts::EXPOSED_ABOUT.get(t.lang), 16.5, t)),
         )
-        .child(toggle(t, "server-exposed", EXPOSED, exposed, move |s| {
-            send(
-                s,
-                Command::SetExposed {
-                    server: id.clone(),
-                    exposed: !exposed,
-                },
-            );
-        }));
+        .child(toggle(
+            t,
+            "server-exposed",
+            texts::EXPOSED.get(t.lang),
+            exposed,
+            move |s| {
+                send(
+                    s,
+                    Command::SetExposed {
+                        server: id.clone(),
+                        exposed: !exposed,
+                    },
+                );
+            },
+        ));
     let mut list = col()
         .mt(6.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line_soft)
@@ -551,26 +604,28 @@ fn tools(t: &Tokens, server: &Server) -> El {
                 .child(global),
         )
         .child(exposure)
-        .child(line("HERRAMIENTAS", sans(9.5, 600.0, 13.8, 0.09), t.muted).mt(18.0))
+        .child(
+            line(
+                texts::TOOLS.get(t.lang),
+                sans(9.5, 600.0, 13.8, 0.09),
+                t.muted,
+            )
+            .mt(18.0),
+        )
         .child(list)
 }
 
-const EXPOSED: &str = "Expuesto a todos los agentes";
-
 fn tool(t: &Tokens, server: &str, tool: &Tool) -> El {
-    let name = format!("Permitir {}", tool.name);
+    let name = texts::allow(t.lang, &tool.name);
     let key = format!("tool-{}", tool.name);
     let mut main =
         col()
             .min_w(0.0)
             .gap(3.0)
             .child(line(&tool.name, mono(11.5, 600.0, 16.0, -0.02), t.text));
-    if !tool.description.is_empty() {
-        main = main.child(line(
-            &tool.description,
-            sans(11.0, 400.0, 15.0, 0.0),
-            t.muted,
-        ));
+    let description = describe(t.lang, tool);
+    if !description.is_empty() {
+        main = main.child(line(description, sans(11.0, 400.0, 15.0, 0.0), t.muted));
     }
     let control = if tool.blocked {
         switch(t, key, name, false)

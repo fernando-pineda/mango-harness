@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
-use mh_protocol::settings::{Command, Theme};
+use mh_i18n::{Lang, time_until};
+use mh_protocol::settings::{Command, General, Theme};
 use rune::{Color, Cursor, Cx, El, col, el, row};
 
 use super::parts::{head, item, line, list, value};
-use super::{drafts, mobile};
+use super::{drafts, mobile, texts};
 use crate::app::AppState;
-use crate::shell::time::resets_in;
 use crate::theme::Tokens;
 use crate::ui::{dot, mono, sans};
 
@@ -16,7 +16,7 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         .center_y()
         .gap(6.0)
         .child(dot(t.green, 5.0))
-        .child(value(t, "Siempre activo"));
+        .child(value(t, texts::ALWAYS_ON.get(t.lang)));
     let devices = settings
         .devices
         .iter()
@@ -24,8 +24,8 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     col()
         .child(head(
             t,
-            "General",
-            "Apariencia, actualización y sincronización de Mango Harness.",
+            texts::GENERAL.get(t.lang),
+            texts::GENERAL_ABOUT.get(t.lang),
             None,
         ))
         .child(list(
@@ -33,30 +33,27 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
             [
                 item(
                     t,
-                    "Tema",
-                    Some("Cambia entre oscuro y claro.".into()),
-                    themes(s, t, settings.general.theme),
+                    texts::THEME.get(t.lang),
+                    Some(texts::THEME_ABOUT.get(t.lang).into()),
+                    themes(s, t),
                 ),
                 item(
                     t,
-                    "Auto-update",
-                    Some(
-                        "Actualiza cliente y daemon juntos · sin notificaciones · sin mismatch"
-                            .into(),
-                    ),
+                    texts::UPDATES.get(t.lang),
+                    Some(texts::UPDATES_ABOUT.get(t.lang).into()),
                     active,
                 ),
                 item(
                     t,
-                    "Sincronización",
-                    Some("VPS, Mac y otros dispositivos ven siempre el mismo estado".into()),
-                    value(t, "Workspace continuo"),
+                    texts::SYNC.get(t.lang),
+                    Some(texts::SYNC_ABOUT.get(t.lang).into()),
+                    value(t, texts::ONE_WORKSPACE.get(t.lang)),
                 ),
                 item(
                     t,
-                    "Idioma",
-                    Some("Idioma de la interfaz.".into()),
-                    value(t, t.lang.name()),
+                    texts::LANGUAGE.get(t.lang),
+                    Some(texts::LANGUAGE_ABOUT.get(t.lang).into()),
+                    languages(s, t),
                 ),
                 mobile::connect(s, cx, t),
             ]
@@ -65,16 +62,48 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         ))
 }
 
-fn themes(s: &AppState, t: &Tokens, current: Theme) -> El {
+fn themes(s: &AppState, t: &Tokens) -> El {
+    choices(
+        s,
+        t,
+        ("theme", texts::THEME.get(t.lang)),
+        [
+            (Theme::Dark, "dark", texts::DARK.get(t.lang)),
+            (Theme::Light, "light", texts::LIGHT.get(t.lang)),
+        ],
+        s.client.state().settings.general.theme,
+        |general, theme| general.theme = theme,
+    )
+}
+
+fn languages(s: &AppState, t: &Tokens) -> El {
+    choices(
+        s,
+        t,
+        ("language", texts::LANGUAGE.get(t.lang)),
+        Lang::ALL.map(|lang| (lang, lang.code(), lang.name())),
+        t.lang,
+        |general, lang| general.language = lang.code().into(),
+    )
+}
+
+fn choices<T: Copy + PartialEq + 'static>(
+    s: &AppState,
+    t: &Tokens,
+    (group, label): (&str, &str),
+    options: [(T, &str, &str); 2],
+    current: T,
+    set: fn(&mut General, T),
+) -> El {
     let (raised, shade) = if s.dark() {
         (t.canvas, Color::BLACK.alpha(0.12))
     } else {
         (Color::WHITE, Color::srgb(0x141419).alpha(0.08))
     };
-    let choice = |theme: Theme, id: &str, name: &str| {
-        let active = theme == current;
+    let options = options.map(|(option, id, name)| {
+        let active = option == current;
         let mut choice = el()
-            .key(format!("theme-{id}"))
+            .key(format!("{group}-{id}"))
             .role("radio")
             .label(name)
             .checked(active)
@@ -97,23 +126,22 @@ fn themes(s: &AppState, t: &Tokens, current: Theme) -> El {
             )
             .on_press(move |s: &mut AppState| {
                 let mut general = s.client.state().settings.general.clone();
-                general.theme = theme;
+                set(&mut general, option);
                 drafts::send(s, Command::SetGeneral(general));
             });
         if active {
             choice = choice.fill(raised).shadow(1.0, 2.0, shade);
         }
         choice
-    };
+    });
     row()
         .role("radiogroup")
-        .label("Tema")
+        .label(label)
         .gap(2.0)
         .padding(3.0)
         .radius(9.0)
         .fill(t.search_bg)
-        .child(choice(Theme::Dark, "dark", "Oscuro"))
-        .child(choice(Theme::Light, "light", "Claro"))
+        .children(options)
 }
 
 pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
@@ -121,23 +149,25 @@ pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let rows = s.client.state().providers.providers.iter().map(|provider| {
         let (detail, used) = match &provider.usage {
             Some(usage) => {
-                let reset = usage
-                    .resets_at
-                    .map(|at| format!(" · reinicia en {}", resets_in(at, now)));
-                (
-                    format!("Ventana {}{}", usage.window, reset.unwrap_or_default()),
-                    format!("{}% usado", usage.used_pct),
-                )
+                let mut detail = texts::window(t.lang, &usage.window);
+                if let Some(at) = usage.resets_at {
+                    let left = time_until(t.lang, at, now);
+                    detail = format!("{detail} · {}", texts::resets_in(t.lang, &left));
+                }
+                (detail, texts::used(t.lang, usage.used_pct))
             }
-            None => ("Sin datos de consumo".into(), "Sin datos".into()),
+            None => (
+                texts::NO_USAGE.get(t.lang).into(),
+                texts::NO_DATA.get(t.lang).into(),
+            ),
         };
         item(t, &provider.id, Some(detail), value(t, used))
     });
     col()
         .child(head(
             t,
-            "Proveedores",
-            "Consumo por proveedor en la ventana actual.",
+            texts::PROVIDERS.get(t.lang),
+            texts::PROVIDERS_ABOUT.get(t.lang),
             None,
         ))
         .child(list(t, rows))
@@ -153,11 +183,12 @@ pub fn browser(s: &AppState, t: &Tokens) -> El {
         .iter()
         .filter_map(|session| host(&session.url))
         .collect();
+    let sites = Vec::from_iter(sites);
     col()
         .child(head(
             t,
-            "Sesión browser",
-            "Una sola sesión para todos los agentes.",
+            texts::BROWSER.get(t.lang),
+            texts::BROWSER_ABOUT.get(t.lang),
             None,
         ))
         .child(list(
@@ -165,27 +196,28 @@ pub fn browser(s: &AppState, t: &Tokens) -> El {
             [
                 item(
                     t,
-                    "Sesión compartida",
-                    Some("Cookies y sesiones persistentes entre agentes.".into()),
-                    value(t, if shared { "Activa" } else { "Inactiva" }),
-                ),
-                item(
-                    t,
-                    "Sitios con sesión",
-                    Some(site_names(&sites)),
+                    texts::SHARED_SESSION.get(t.lang),
+                    Some(texts::SHARED_SESSION_ABOUT.get(t.lang).into()),
                     value(
                         t,
-                        match sites.len() {
-                            1 => "1 sitio".into(),
-                            n => format!("{n} sitios"),
+                        if shared {
+                            texts::ON.get(t.lang)
+                        } else {
+                            texts::OFF.get(t.lang)
                         },
                     ),
                 ),
                 item(
                     t,
-                    "Control",
-                    Some("Toma el control desde cualquier ventana de browser.".into()),
-                    value(t, "Take control"),
+                    texts::SITES.get(t.lang),
+                    Some(texts::site_names(t.lang, &sites)),
+                    value(t, texts::sites(t.lang, sites.len())),
+                ),
+                item(
+                    t,
+                    texts::CONTROL.get(t.lang),
+                    Some(texts::CONTROL_ABOUT.get(t.lang).into()),
+                    value(t, texts::TAKE_CONTROL.get(t.lang)),
                 ),
             ],
         ))
@@ -194,15 +226,6 @@ pub fn browser(s: &AppState, t: &Tokens) -> El {
 fn host(url: &str) -> Option<&str> {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty())
-}
-
-fn site_names(sites: &BTreeSet<&str>) -> String {
-    let shown: Vec<&str> = sites.iter().copied().take(2).collect();
-    match sites.len() {
-        0 => "Ningún agente tiene un sitio abierto.".into(),
-        1 | 2 => format!("{}.", shown.join(" y ")),
-        n => format!("{} y {} más.", shown.join(", "), n - 2),
-    }
 }
 
 pub fn shortcuts(s: &AppState, t: &Tokens) -> El {
@@ -215,13 +238,14 @@ pub fn shortcuts(s: &AppState, t: &Tokens) -> El {
             .radius(4.0)
             .fill(t.chip)
             .child(line(&shortcut.keys, mono(9.5, 400.0, 11.4, 0.0), t.text_2));
-        item(t, &shortcut.action, None, keys)
+        let action = texts::shortcut(&shortcut.action).map(|x| x.get(t.lang));
+        item(t, action.unwrap_or(&shortcut.action), None, keys)
     });
     col()
         .child(head(
             t,
-            "Atajos",
-            "Los gestos que más usas en Mango Harness.",
+            texts::SHORTCUTS.get(t.lang),
+            texts::SHORTCUTS_ABOUT.get(t.lang),
             None,
         ))
         .child(list(t, rows))

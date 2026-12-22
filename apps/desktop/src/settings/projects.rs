@@ -3,18 +3,13 @@ use rune::{Color, Cursor, El, Tx, col, icon, row};
 
 use super::drafts::{self, Field, NEW_PROJECT};
 use super::parts::{area, code, field, head, help, input, line, primary, two_columns};
+use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{icons, mono, sans};
 
-const TEMPLATE: &str = "\
-# Nuevo proyecto
-
-- Describe aquí las convenciones de PR, pruebas y comunicación.
-- Slack: solo borradores.";
-
 pub fn view(s: &AppState, t: &Tokens) -> El {
-    let add = primary(t, "project-add", "+ Añadir proyecto").on_press(add);
+    let add = primary(t, "project-add", texts::ADD_PROJECT.get(t.lang)).on_press(add);
     let selected = drafts::project(s);
     let mut body = row().mt(14.0).items_start().gap(28.0).child(folders(
         s,
@@ -27,8 +22,8 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
     col()
         .child(head(
             t,
-            "Proyectos",
-            "Carpetas registradas e instrucciones en texto plano para cada equipo.",
+            texts::PROJECTS.get(t.lang),
+            texts::PROJECTS_ABOUT.get(t.lang),
             Some(add),
         ))
         .child(body)
@@ -46,12 +41,13 @@ fn add(s: &mut AppState, tx: &mut Tx) {
             .unwrap_or_default()
     };
     s.settings.project = Some(id.clone());
+    let lang = s.lang();
     drafts::send(
         s,
         Command::UpsertProject(Project {
-            name: "Nuevo proyecto".into(),
+            name: texts::NEW_PROJECT.get(lang).into(),
             path: format!("~/code/{id}"),
-            instructions: TEMPLATE.into(),
+            instructions: texts::PROJECT_TEMPLATE.get(lang).into(),
             id,
         }),
     );
@@ -59,14 +55,14 @@ fn add(s: &mut AppState, tx: &mut Tx) {
 }
 
 fn save(s: &mut AppState, tx: &mut Tx) {
-    drafts::save(s, drafts::PROJECT, "Instrucciones guardadas", tx);
+    drafts::save(s, drafts::PROJECT, texts::INSTRUCTIONS_SAVED, tx);
 }
 
 fn folders(s: &AppState, t: &Tokens, selected: Option<&str>) -> El {
     let settings = &s.client.state().settings;
     let mut list = col()
         .role("listbox")
-        .label("Proyectos registrados")
+        .label(texts::PROJECT_LIST.get(t.lang))
         .gap(1.0);
     for project in &settings.projects {
         list = list.child(folder(s, t, project, selected == Some(&project.id)));
@@ -80,12 +76,12 @@ fn folders(s: &AppState, t: &Tokens, selected: Option<&str>) -> El {
                 .center_y()
                 .justify_between()
                 .child(line(
-                    "CARPETAS REGISTRADAS",
+                    texts::FOLDERS.get(t.lang),
                     sans(10.0, 600.0, 14.5, 0.085),
                     t.muted,
                 ))
                 .child(line(
-                    format!("{} carpetas", settings.projects.len()),
+                    texts::folders(t.lang, settings.projects.len()),
                     mono(9.5, 400.0, 13.8, -0.02),
                     t.muted,
                 )),
@@ -139,45 +135,56 @@ fn folder(s: &AppState, t: &Tokens, project: &Project, active: bool) -> El {
 }
 
 fn editor(s: &AppState, t: &Tokens, id: &str) -> El {
-    let name = input(s, t, Field::ProjectName, "project-name", "Nombre", false);
-    let path = input(s, t, Field::ProjectPath, "project-path", "Ruta", true);
+    let name = input(
+        s,
+        t,
+        Field::ProjectName,
+        "project-name",
+        texts::NAME.get(t.lang),
+        false,
+    );
+    let path = input(
+        s,
+        t,
+        Field::ProjectPath,
+        "project-path",
+        texts::PATH.get(t.lang),
+        true,
+    );
     let instructions = area(
         s,
         t,
         Field::ProjectInstructions,
         "project-instructions",
-        "Instrucciones del proyecto",
+        texts::PROJECT_INSTRUCTIONS.get(t.lang),
         code(),
         329.6,
     );
     col()
         .key(format!("project-editor-{id}"))
         .role("group")
-        .label("Editar proyecto")
+        .label(texts::EDIT_PROJECT.get(t.lang))
         .grow(1.0)
         .min_w(0.0)
         .gap(12.0)
         .child(two_columns(
-            field(t, "Nombre", name),
-            field(t, "Ruta", path),
+            field(t, texts::NAME.get(t.lang), name),
+            field(t, texts::PATH.get(t.lang), path),
             190.0,
             12.0,
         ))
         .child(
-            field(t, "Instrucciones del proyecto", instructions).child(help(
-                "Texto plano · se aplica a todos los agentes del proyecto.",
-                t,
-            )),
+            field(t, texts::PROJECT_INSTRUCTIONS.get(t.lang), instructions)
+                .child(help(texts::PROJECT_INSTRUCTIONS_ABOUT.get(t.lang), t)),
         )
         .child(
             row()
                 .center_y()
                 .justify_between()
                 .gap(14.0)
-                .child(help(
-                    "Los cambios se guardan directo en la carpeta del proyecto.",
-                    t,
-                ))
-                .child(primary(t, "project-save", "Guardar instrucciones").on_press(save)),
+                .child(help(texts::PROJECT_SAVE_ABOUT.get(t.lang), t))
+                .child(
+                    primary(t, "project-save", texts::SAVE_INSTRUCTIONS.get(t.lang)).on_press(save),
+                ),
         )
 }
