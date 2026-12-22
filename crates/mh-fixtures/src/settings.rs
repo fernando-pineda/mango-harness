@@ -154,10 +154,10 @@ const PROVIDERS: [(&str, &str); 4] = [
 ];
 
 const SHORTCUTS: [(&str, &str); 4] = [
-    ("pick_project", "#"),
+    ("project_picker", "#"),
     ("send", "Enter"),
     ("close", "Esc"),
-    ("record", "Mic"),
+    ("record_audio", "Mic"),
 ];
 
 const HOUR_MS: i64 = 3_600_000;

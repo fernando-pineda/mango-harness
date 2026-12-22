@@ -285,7 +285,7 @@ pub const SHORTCUTS_ABOUT: Text = Text::new(
 
 pub fn shortcut(id: &str) -> Option<Text> {
     Some(match id {
-        "pick_project" => Text::new(
+        "project_picker" => Text::new(
             "Open the project picker in the composer",
             "Abrir el selector de proyecto en el composer",
         ),
@@ -297,7 +297,7 @@ pub fn shortcut(id: &str) -> Option<Text> {
             "Close menus, drawers, the browser or Settings",
             "Cerrar menús, drawers, browser o Settings",
         ),
-        "record" => Text::new(
+        "record_audio" => Text::new(
             "Record and send a voice message",
             "Grabar y enviar un mensaje de audio",
         ),
