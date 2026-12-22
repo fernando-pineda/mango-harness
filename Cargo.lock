@@ -1285,6 +1285,7 @@ dependencies = [
  "mh-core",
  "mh-daemon",
  "mh-fixtures",
+ "mh-i18n",
  "mh-protocol",
  "mh-runtime",
  "mh-store",

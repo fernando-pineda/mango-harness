@@ -19,7 +19,8 @@ agent's name in `author` and sets `by_agent`; the id `chief` takes the Chief's n
 `Owner` both stay empty, and each client shows its own word. An agent that is no longer in the
 workspace cannot write.
 
-A text has 1 to 10,000 characters.
+A text has 1 to 10,000 characters. A refused command answers in the app's language when the owner sent
+it, and in English when an agent did.
 
 Every change sends `JourneyUpserted` with the whole journey and sets its `updated_at`.
 

@@ -8,8 +8,9 @@ publish.workspace = true
 [dependencies]
 axum = { workspace = true, features = ["multipart"] }
 crc32fast = "1"
-getrandom = { version = "0.3", features = ["std"] }
+getrandom = "0.3"
 mh-core.workspace = true
+mh-i18n.workspace = true
 mh-protocol.workspace = true
 mh-update.workspace = true
 serde.workspace = true
