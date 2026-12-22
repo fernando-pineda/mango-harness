@@ -5,7 +5,7 @@ use rune::{Color, El, Shadow, Tx, auto_grow, col, el, icon, row, spacer, text, t
 use super::{actions, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, sans};
+use crate::ui::{icons, sans};
 
 pub const NOTE_KEY: &str = "request-note";
 pub const SEND_KEY: &str = "request-send";
@@ -134,45 +134,28 @@ fn bar(t: &Tokens, agent: &Agent, held: Option<(Text, Color)>) -> El {
         .child(text(hint).font(sans(10.5, 400.0, 15.2, 0.0)).color(ink))
         .child(
             row()
-                .gap(5.0)
-                .center_y()
+                .key(SEND_KEY)
+                .role("button")
+                .label(send.clone())
+                .help(send)
+                .size(30.0, 30.0)
+                .center()
+                .radius(15.0)
+                .fill(t.blue_btn)
+                .hover_brightness(1.08)
+                .press_scale(0.95)
+                .cursor(rune::Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(2.0, 2.0, t.blue)
+                .opacity(if off { 0.5 } else { 1.0 })
+                .disabled(off)
                 .child(
-                    ui::icon_button(
-                        t,
-                        "request-mic",
-                        texts::SEND_AUDIO.get(t.lang),
-                        &icons::MIC,
-                        16.0,
-                        28.0,
-                    )
-                    .radius(14.0)
-                    .disabled(true),
+                    icon(&icons::SEND, 16.0)
+                        .color(t.blue_btn_text)
+                        .a11y_hidden(),
                 )
-                .child(
-                    row()
-                        .key(SEND_KEY)
-                        .role("button")
-                        .label(send.clone())
-                        .help(send)
-                        .size(30.0, 30.0)
-                        .center()
-                        .radius(15.0)
-                        .fill(t.blue_btn)
-                        .hover_brightness(1.08)
-                        .press_scale(0.95)
-                        .cursor(rune::Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(2.0, 2.0, t.blue)
-                        .opacity(if off { 0.5 } else { 1.0 })
-                        .disabled(off)
-                        .child(
-                            icon(&icons::SEND, 16.0)
-                                .color(t.blue_btn_text)
-                                .a11y_hidden(),
-                        )
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            actions::send_request(s, sending.clone(), &name, tx);
-                        }),
-                ),
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    actions::send_request(s, sending.clone(), &name, tx);
+                }),
         )
 }

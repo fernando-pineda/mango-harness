@@ -247,6 +247,7 @@ fn board(t: &Tokens, s: &AppState, journey: &Journey, stage: &Stage, size: (f32,
             el().key("journey-canvas")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .scroll_xy()
+                .scroll_mouse_drag(true)
                 .child(
                     row()
                         .min_w(size.0)

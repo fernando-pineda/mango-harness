@@ -202,6 +202,12 @@ fn address(t: &Tokens, url: &str) -> El {
         .into_iter()
         .zip([t.muted, t.text, t.muted])
         .map(|(part, ink)| text(part.to_string()).font(style).color(ink));
+    let padlock = url.starts_with("https://").then(|| {
+        icon(&icons::LOCK, 14.0)
+            .key("browser-secure")
+            .color(t.muted)
+            .a11y_hidden()
+    });
     row()
         .key("browser-url")
         .label(texts::address(t.lang, url))
@@ -217,8 +223,8 @@ fn address(t: &Tokens, url: &str) -> El {
         .border(1.0, t.composer_border)
         .border_layout()
         .clip_rounded(0.0)
-        .child(icon(&icons::LOCK, 14.0).color(t.muted).a11y_hidden())
-        .child(row().children(parts))
+        .children(padlock)
+        .child(row().key("browser-address").children(parts))
 }
 
 fn shared_session(t: &Tokens) -> El {

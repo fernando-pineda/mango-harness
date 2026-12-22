@@ -15,7 +15,7 @@ use rune::{Env, Key};
 
 use super::filter::StatusFilter;
 use super::testing::{Harness, WINDOW};
-use super::{drawer, forget_confirmed, list, request, scenes};
+use super::{diff, drawer, forget_confirmed, list, request, scenes};
 use crate::app::{self, AppState, Drawer, JourneysView};
 use crate::shell;
 use crate::theme::TOPBAR_H;
@@ -424,6 +424,25 @@ fn a_gate_without_files_is_not_called_a_migration() {
 }
 
 #[test]
+fn dragging_a_diff_shows_the_rest_of_its_long_lines() {
+    let mut path = String::new();
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            if let Some(Inspector::Gate(gate)) = &mut agent(&mut state.agents, "nori").inspector {
+                gate.files[0].lines[0].text = "a long line ".repeat(20);
+                path.clone_from(&gate.files[0].path);
+            }
+        });
+    });
+    ui.click(&list::row_key("nori"));
+    let lines = diff::lines_key(&path);
+    assert_eq!(ui.scrolled(&lines), 0.0);
+    ui.drag_left(700.0, 320.0, 200.0);
+    assert!(ui.scrolled(&lines) > 150.0);
+    assert_eq!(inspected(&ui), Some("nori"));
+}
+
+#[test]
 fn a_cut_gate_diff_says_so() {
     let mut ui = opened("nori");
     assert!(!ui.labels().contains("Truncated diff"));
@@ -594,6 +613,16 @@ fn only_the_owner_in_control_navigates() {
         })
     });
     assert_eq!(ui.sent(), sent);
+}
+
+#[test]
+fn only_a_secure_page_shows_the_padlock() {
+    let mut ui = Harness::new(scenes::browser_fullscreen);
+    assert!(ui.shows("browser-secure"));
+    let mut session = ui.state().client.state().browser.sessions[0].clone();
+    session.url = "http://127.0.0.1:5173/".into();
+    ui.receive(&Event::Browser(BrowserEvent::SessionUpserted(session)));
+    assert!(!ui.shows("browser-secure"));
 }
 
 #[test]

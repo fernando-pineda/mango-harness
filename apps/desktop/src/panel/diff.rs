@@ -33,6 +33,10 @@ pub fn hidden_lines(file: &FileDiff) -> u32 {
     (file.additions + file.deletions).saturating_sub(shown)
 }
 
+pub fn lines_key(path: &str) -> String {
+    format!("diff-lines-{path}")
+}
+
 pub fn file(t: &Tokens, file: &FileDiff, dark: bool) -> El {
     memo(format!("diff-{}", file.path), version(file, dark), || {
         build(t, file, dark)
@@ -76,11 +80,16 @@ fn build(t: &Tokens, file: &FileDiff, dark: bool) -> El {
                 .child(stat(t, file.additions, file.deletions, 10.0, 6.0)),
         )
         .child(
-            el().pt(4.0).pb(5.0).scroll_x().child(
-                col()
-                    .min_w_frac(1.0)
-                    .children(file.lines.iter().map(|l| line(t, l))),
-            ),
+            el().key(lines_key(&file.path))
+                .pt(4.0)
+                .pb(5.0)
+                .scroll_x()
+                .scroll_mouse_drag(true)
+                .child(
+                    col()
+                        .min_w_frac(1.0)
+                        .children(file.lines.iter().map(|l| line(t, l))),
+                ),
         )
 }
 
