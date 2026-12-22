@@ -41,6 +41,12 @@ Sign in with each CLI on its own. The runtime never reads or stores provider cre
 An empty model uses the CLI's default. A model the provider does not offer is skipped with a log
 line. For reviews the runtime then takes a light one from the models the provider reports.
 
+`claude-agent-acp` brings its own Claude CLI. An `anthropic` session runs the `claude` in the login
+shell's `PATH` instead when it is the same version or newer, so the newest models work. The runtime
+sets `CLAUDE_CODE_EXECUTABLE` for that, unless the owner's shell already does. A `claude` that is a
+script is not used, because it could add flags of its own. The provider's `default_model` goes in
+`ANTHROPIC_CUSTOM_MODEL_OPTION`, so the CLI offers it even when its list does not.
+
 ## Permissions
 
 Deployed agents and the Chief work unattended, so each permission request is allowed once. Slack is
@@ -133,7 +139,10 @@ The gateway applies the same policy to every connector behind it.
 ## Deployed agents
 
 Each one works in `worktrees/<folder>/<agent>` on a new branch `mh/<title>-<id>`. The branch starts
-from the remote's default branch, fetched first, or from the current commit when there is no remote. The first line of the task is its title. A name is never shared by two
+from the remote's default branch, fetched first, or from the current commit when there is no remote.
+In a repository without any commit there is nothing to branch from, so the agent works in the project
+folder itself, on its current branch, and `Dismiss` leaves the folder as it is. Agents that work there at
+the same time share it. The first line of the task is its title. A name is never shared by two
 agents in the panel, and neither is an avatar while one is free. Its shape is one of `AGENT_SHAPES`
 in `mh-protocol`, the list every client draws. Subagents of the provider show nested under their agent.
 
@@ -219,7 +228,8 @@ Each provider session starts with its own token in `MANGO_HARNESS_TOKEN`, from
 `Hub::issue_agent_token`, and with the daemon's address in `MANGO_HARNESS_URL`. The id is `chief`, the
 agent's own, or a new `oneshot-…` for a review or a transcription. The same token goes in the header
 of its browser tools. The connectors gateway takes no token from a session. The daemon knows who is
-calling from the token; `MH_AGENT` only tells `mh` its own id.
+calling from the token; `MH_AGENT` only tells `mh` its own id. The state an agent receives leaves out
+the login page of a connector (`authorization_url`), so only the owner can finish or cancel a login.
 
 The token is revoked when the session ends: stopped, dismissed, failed, compacted, idle or closed by
 its CLI. The next session gets another one.

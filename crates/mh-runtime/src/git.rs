@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -29,7 +30,7 @@ pub(crate) struct Worktree {
     pub upstream: Option<String>,
 }
 
-async fn run(
+pub(crate) async fn run(
     program: &str,
     args: &[&str],
     cwd: &Path,
@@ -62,6 +63,20 @@ async fn git(args: &[&str], cwd: &Path, env: Env<'_>) -> Result<String, String> 
 
 pub(crate) async fn is_repository(repo: &Path, env: Env<'_>) -> bool {
     git(&["rev-parse", "--git-dir"], repo, env).await.is_ok()
+}
+
+pub(crate) async fn has_no_commits(repo: &Path, env: Env<'_>) -> bool {
+    let found = git(&["rev-list", "--all", "--max-count=1"], repo, env).await;
+    found.is_ok_and(|commit| commit.is_empty())
+}
+
+pub(crate) async fn in_place(repo: &Path, env: Env<'_>) -> Result<Worktree, String> {
+    let found = with_all_staged(&["write-tree"], repo, env).await?;
+    Ok(Worktree {
+        path: repo.to_owned(),
+        base: found.trim().to_owned(),
+        upstream: None,
+    })
 }
 
 pub(crate) async fn add_worktree(
@@ -176,22 +191,34 @@ pub(crate) async fn diff(
     paths: &[String],
     env: Env<'_>,
 ) -> Result<Vec<FileDiff>, String> {
+    let mut args = DIFF.to_vec();
+    args.extend(["--cached", base, "--"]);
+    args.extend(paths.iter().map(String::as_str));
+    let text = with_all_staged(&args, worktree, env).await?;
+    Ok(parse_diff(&text))
+}
+
+async fn with_all_staged(args: &[&str], worktree: &Path, env: Env<'_>) -> Result<String, String> {
     let index = git(&["rev-parse", "--git-path", "index"], worktree, env).await?;
     let index = worktree.join(index.trim());
     let staged = index.with_extension(format!("mh-{}", crate::random()));
-    std::fs::copy(&index, &staged).map_err(|error| error.to_string())?;
+    unless_missing(std::fs::copy(&index, &staged).map(drop))?;
     let mut scratch = env.to_vec();
     scratch.push(("GIT_INDEX_FILE".to_owned(), staged.display().to_string()));
     let result = async {
         git(&["add", "--all"], worktree, &scratch).await?;
-        let mut args = DIFF.to_vec();
-        args.extend(["--cached", base, "--"]);
-        args.extend(paths.iter().map(String::as_str));
-        git(&args, worktree, &scratch).await
+        git(args, worktree, &scratch).await
     }
     .await;
-    std::fs::remove_file(&staged).map_err(|error| error.to_string())?;
-    result.map(|text| parse_diff(&text))
+    unless_missing(std::fs::remove_file(&staged))?;
+    result
+}
+
+fn unless_missing(done: std::io::Result<()>) -> Result<(), String> {
+    match done {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {

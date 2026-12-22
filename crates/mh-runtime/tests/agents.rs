@@ -760,6 +760,71 @@ async fn dismiss_removes_a_clean_worktree_and_keeps_one_with_unsaved_work() {
 }
 
 #[tokio::test]
+async fn a_repository_without_commits_is_worked_on_in_its_own_folder_and_never_removed() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = folder.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "--quiet", "--initial-branch=main"]);
+    git(
+        &main,
+        &["worktree", "add", "--quiet", "--orphan", "../shop"],
+    );
+    let shop = folder.path().join("shop");
+    std::fs::write(shop.join("notes.md"), "mine\n").unwrap();
+    let path = shop.display().to_string();
+    let world = World::with("resume", options(), |state| {
+        state.settings.projects[0].path = path.clone();
+    })
+    .await;
+    let agent = world.dispatch("!say Listo.").await;
+    world.agent(&agent.id, Status::Done).await;
+    assert_eq!(world.requests("session/new")[0]["cwd"], path);
+
+    let open = |paths: &[&str]| {
+        Command::OpenGate(Box::new(GateRequest {
+            agent: agent.id.clone(),
+            title: "Primer archivo".to_owned(),
+            summary: String::new(),
+            facts: Vec::new(),
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        }))
+    };
+    let untouched = world.agents(open(&["notes.md"])).await.unwrap_err();
+    assert!(
+        untouched.to_string().contains("have no changes"),
+        "{untouched}"
+    );
+    for committed in [false, true] {
+        std::fs::write(shop.join("index.html"), "hola\n").unwrap();
+        if committed {
+            git(&shop, &["add", "."]);
+            git(&shop, &["commit", "--quiet", "-m", "first"]);
+        }
+        world.agents(open(&[])).await.unwrap();
+        let gate = world.agent(&agent.id, Status::Gate).await;
+        let Some(Inspector::Gate(gate)) = gate.inspector else {
+            panic!("no gate: {:?}", gate.inspector);
+        };
+        assert_eq!((gate.files.len(), gate.files[0].additions), (1, 1));
+    }
+
+    let later = world.dispatch("!say Listo.").await;
+    world.agent(&later.id, Status::Done).await;
+    let own = world.data().join("worktrees/shield").join(&later.id);
+    assert!(own.join("index.html").is_file());
+    for agent in [agent.id, later.id] {
+        world.agents(Command::Dismiss { agent }).await.unwrap();
+    }
+    world
+        .until("the worktree to be removed", |_| {
+            (!own.exists()).then_some(())
+        })
+        .await;
+    world.stop().await;
+    assert!(shop.join("index.html").is_file());
+}
+
+#[tokio::test]
 async fn a_folder_without_git_fails_with_the_reason() {
     let plain = tempfile::tempdir().unwrap();
     let path = plain.path().display().to_string();

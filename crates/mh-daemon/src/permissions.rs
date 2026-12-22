@@ -4,7 +4,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mh_core::Sender;
-use mh_protocol::{AgentId, Command, agents, journeys, learning};
+use mh_protocol::{AgentId, Command, Event, ServerMsg, agents, connectors, journeys, learning};
 use percent_encoding::percent_decode_str;
 
 use crate::auth::Caller;
@@ -45,6 +45,20 @@ fn may_open(agent: &str, method: &Method, path: &str) -> bool {
         ["", "v1", "journeys", _] => method == Method::PUT,
         ["", "v1", "journeys", _, _] => method == Method::GET,
         _ => false,
+    }
+}
+
+pub fn hide_logins(message: &mut ServerMsg) {
+    let servers = match message {
+        ServerMsg::Snapshot { state, .. } => state.connectors.servers.as_mut_slice(),
+        ServerMsg::Event {
+            event: Event::Connectors(connectors::Event::ServerUpserted(server)),
+            ..
+        } => std::slice::from_mut(server),
+        _ => &mut [],
+    };
+    for server in servers {
+        server.authorization_url = None;
     }
 }
 
@@ -97,7 +111,7 @@ mod tests {
     use axum::body::Body;
     use axum::middleware::from_fn;
     use axum::routing::{any, get};
-    use mh_protocol::{browser, chat, connectors, providers, push, settings};
+    use mh_protocol::{browser, chat, providers, push, settings};
     use tower::ServiceExt;
 
     use super::*;

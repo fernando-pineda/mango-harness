@@ -228,7 +228,13 @@ impl Conversation {
         let setup = Setup {
             launch: self
                 .host
-                .launch(&need.provider, &pass, need.cwd.clone(), Permissions::Allow)
+                .launch(
+                    &need.provider,
+                    &need.model,
+                    &pass,
+                    need.cwd.clone(),
+                    Permissions::Allow,
+                )
                 .await?,
             system: &need.system,
             model: Wish::Model(&need.model),

@@ -15,6 +15,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::CHIEF;
 use crate::acp::Launch;
+use crate::claude::{CUSTOM_MODEL, Claude, EXECUTABLE};
 use crate::error::ProviderError;
 use crate::rules::{Cli, Permissions, Rules, Start, Tested};
 
@@ -151,6 +152,7 @@ pub(crate) struct Host {
     pub ctx: Ctx,
     pub options: Options,
     env: OnceCell<Vec<(String, String)>>,
+    claude: Claude,
     stopping: CancellationToken,
     tasks: TaskTracker,
 }
@@ -174,6 +176,7 @@ impl Host {
             ctx,
             options,
             env: OnceCell::new(),
+            claude: Claude::default(),
             stopping: CancellationToken::new(),
             tasks: TaskTracker::new(),
         }
@@ -226,6 +229,7 @@ impl Host {
     pub(crate) async fn launch(
         &self,
         provider: &str,
+        model: &str,
         pass: &Pass,
         cwd: PathBuf,
         permissions: Permissions,
@@ -233,6 +237,12 @@ impl Host {
         let mut command = self.command(provider).await?;
         let (kind, tested) = tested(provider)?;
         let mut env = self.launch_env(kind, pass).await;
+        if tested.cli == Cli::Claude {
+            let known = self.env().await;
+            let installed = self.claude.installed(&command, &cwd, known).await;
+            env.extend(installed.map(|cli| (EXECUTABLE.to_owned(), cli.display().to_string())));
+            env.extend((!model.is_empty()).then(|| (CUSTOM_MODEL.to_owned(), model.to_owned())));
+        }
         let mut start = Start {
             command: &mut command,
             env: &mut env,
@@ -328,7 +338,7 @@ impl Host {
     }
 }
 
-fn path_of(env: &[(String, String)]) -> &str {
+pub(crate) fn path_of(env: &[(String, String)]) -> &str {
     env.iter()
         .rfind(|(key, _)| key == "PATH")
         .map_or("", |(_, value)| value)

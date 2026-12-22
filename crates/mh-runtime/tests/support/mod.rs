@@ -24,6 +24,7 @@ pub const LIMIT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(20);
 pub const GATEWAY: &str = "http://127.0.0.1:8080/mcp";
 pub const OWNER_TOKEN: &str = "token-of-the-owner";
+pub const NO_CLAUDE: &str = "/no/real/claude/in/tests";
 pub const PNG: &[u8] = &[
     0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 1,
     0x86, 0, 0, 3, 0x4c, 8, 6, 0, 0, 0,
@@ -32,6 +33,8 @@ const OWN_SETUP: &[&str] = &[
     "FIREWORKS_API_KEY",
     "XDG_CONFIG_HOME",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_EXECUTABLE",
+    "ANTHROPIC_",
     "OPENCODE_",
 ];
 const CLIS: [(&str, &str); 4] = [
@@ -120,7 +123,10 @@ pub fn options() -> Options {
         env: Some(
             std::env::vars()
                 .filter(|(key, _)| !OWN_SETUP.iter().any(|own| key.starts_with(own)))
-                .chain([("MANGO_HARNESS_TOKEN".to_owned(), OWNER_TOKEN.to_owned())])
+                .chain([
+                    ("MANGO_HARNESS_TOKEN".to_owned(), OWNER_TOKEN.to_owned()),
+                    ("CLAUDE_CODE_EXECUTABLE".to_owned(), NO_CLAUDE.to_owned()),
+                ])
                 .collect(),
         ),
         daemon: Some("http://127.0.0.1:4871".to_owned()),

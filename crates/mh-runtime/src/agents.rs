@@ -743,7 +743,7 @@ impl Worker {
         let papers = lock(&self.desk).papers.clone();
         let runtime = self.runtime.clone();
         drop(self);
-        if let Some(worktree) = papers.worktree {
+        if let Some(worktree) = papers.worktree.filter(|path| *path != papers.repo) {
             let env = runtime.host.env().await;
             if let Err(error) = git::remove_worktree(&papers.repo, &worktree, env).await {
                 tracing::warn!(%error, worktree = %worktree.display(), "a dismissed worktree stays on disk");
@@ -787,7 +787,11 @@ impl Worker {
             tracing::warn!(repo = %repo.display(), "a project folder is not a Git repository");
             return Err(ProviderError::NoRepository);
         }
-        let made = git::add_worktree(&repo, &path, &branch, env).await;
+        let made = if git::has_no_commits(&repo, env).await {
+            git::in_place(&repo, env).await
+        } else {
+            git::add_worktree(&repo, &path, &branch, env).await
+        };
         let made = made.map_err(|error| {
             tracing::error!(%error, agent = agent.id, "cannot make a worktree");
             ProviderError::NoWorktree

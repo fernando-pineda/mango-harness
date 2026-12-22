@@ -229,13 +229,16 @@ impl Session {
     }
 
     async fn forward(&mut self, update: Update) -> anyhow::Result<()> {
-        let message = match update {
+        let mut message = match update {
             Update::Snapshot { seq, state } => ServerMsg::Snapshot { seq, state },
             Update::Event(event) => ServerMsg::Event {
                 seq: event.0,
                 event: event.1.clone(),
             },
         };
+        if matches!(self.caller, Caller::Agent { .. }) {
+            permissions::hide_logins(&mut message);
+        }
         self.peer.send(&message).await
     }
 }

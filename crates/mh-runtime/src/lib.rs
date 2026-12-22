@@ -1,6 +1,7 @@
 mod acp;
 mod agents;
 mod chief;
+mod claude;
 mod context;
 mod conversation;
 mod error;

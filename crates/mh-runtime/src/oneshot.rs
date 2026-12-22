@@ -48,8 +48,10 @@ impl OneShots {
         let cwd =
             scratch(&host.ctx.data_dir, "scratch").map_err(because(ProviderError::NotSaved))?;
         let pass = host.pass(&unique("oneshot"))?;
+        let own = host.default_model(provider);
+        let launch = host.launch(provider, &own, &pass, cwd, Permissions::Deny);
         let session = Session::open(Setup {
-            launch: host.launch(provider, &pass, cwd, Permissions::Deny).await?,
+            launch: launch.await?,
             system: "",
             model,
             servers: Vec::new(),
