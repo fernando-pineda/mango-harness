@@ -41,6 +41,12 @@ pub const WELCOME_ABOUT: Text = Text::new(
     "Talk to Mango Harness or assign a task to any of your projects. The team appears on the right without interrupting the conversation.",
     "Habla con Mango Harness o asigna una tarea a cualquiera de tus proyectos. El equipo aparece a la derecha sin interrumpir la conversación.",
 );
+pub const FIRST_STEP: Text = Text::new(
+    "The first step is to add the folder of a project. Then talk to Mango Harness here, or type # to give it a task.",
+    "El primer paso es añadir la carpeta de un proyecto. Después habla aquí con Mango Harness, o escribe # para darle una tarea.",
+);
+pub const ADD_PROJECT: Text = Text::new("Add a project", "Añadir un proyecto");
+pub const NO_PROJECTS: Text = Text::new("No projects yet", "Aún no hay proyectos");
 pub const ASSIGNS: Text = Text::new(
     "assigns directly to a folder",
     "asigna directo a una carpeta",
@@ -144,6 +150,13 @@ pub fn unsaved_draft(lang: Lang, error: &str) -> String {
     match lang {
         En => format!("The draft could not be saved: {error}"),
         Es => format!("No se pudo guardar el borrador: {error}"),
+    }
+}
+
+pub fn working(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("{name} is working"),
+        Es => format!("{name} está trabajando"),
     }
 }
 

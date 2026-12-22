@@ -4,7 +4,8 @@ use rune::{
 
 use super::composer::{COMPOSER, COMPOSER_BOX};
 use super::texts;
-use crate::app::AppState;
+use crate::app::{AppState, SettingsSection};
+use crate::settings;
 use crate::theme::Tokens;
 use crate::ui::{self, icons};
 
@@ -12,6 +13,7 @@ const OPENERS: [char; 5] = ['(', '[', '{', '"', '\''];
 const PICKER: &str = "picker";
 const SEARCH: &str = "picker-search";
 const LIST: &str = "picker-list";
+const ADD_ROW: &str = "picker-add-project";
 const LIST_H: f32 = 204.0;
 
 #[derive(Default)]
@@ -81,6 +83,20 @@ pub fn items(s: &AppState) -> Vec<String> {
     found
 }
 
+fn has_folders(s: &AppState) -> bool {
+    !suggestions(s, "").is_empty()
+}
+
+pub fn add_project(s: &mut AppState) {
+    let edit = &mut s.shell.composer;
+    if let Some((start, _)) = query_at(edit).filter(|(_, query)| query.is_empty()) {
+        edit.set_selection(start, edit.focus);
+        edit.insert("");
+    }
+    s.shell.picker = None;
+    settings::open(s, SettingsSection::Projects);
+}
+
 pub fn refresh(s: &mut AppState) {
     let found = query_at(&s.shell.composer);
     let start = found.as_ref().map(|(start, _)| *start);
@@ -88,9 +104,13 @@ pub fn refresh(s: &mut AppState) {
         s.shell.dismissed_query = None;
     }
     let is_dismissed = s.shell.dismissed_query.is_some();
+    let has_answer = |query: &String| {
+        let first_step = s.ready && query.is_empty();
+        first_step || !suggestions(s, query).is_empty()
+    };
     let query = found
         .map(|(_, query)| query)
-        .filter(|query| !is_dismissed && !suggestions(s, query).is_empty());
+        .filter(|query| !is_dismissed && has_answer(query));
     s.shell.picker = match (query, s.shell.picker.take()) {
         (None, _) => None,
         (Some(query), Some(picker)) if picker.query == query => Some(picker),
@@ -148,6 +168,9 @@ fn row_key(folder: &str) -> String {
 
 pub fn lit_row(s: &AppState) -> String {
     let index = s.shell.picker.as_ref().map(|picker| picker.index);
+    if index.is_some() && !has_folders(s) {
+        return ADD_ROW.into();
+    }
     let folder = index.and_then(|index| items(s).into_iter().nth(index));
     folder.map(|folder| row_key(&folder)).unwrap_or_default()
 }
@@ -183,11 +206,11 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             dismiss(s);
             tx.focus(COMPOSER, false);
         }
-        Key::Enter | Key::Tab if !ev.mods.shift => {
-            if let Some(folder) = found.get(picker.index) {
-                choose(s, folder, tx);
-            }
-        }
+        Key::Enter | Key::Tab if !ev.mods.shift => match found.get(index) {
+            Some(folder) => choose(s, folder, tx),
+            None if !has_folders(s) => add_project(s),
+            None => {}
+        },
         _ => {
             light_first(picker, tx);
             return false;
@@ -224,16 +247,40 @@ fn search(s: &AppState, t: &Tokens) -> El {
         )
 }
 
-pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
-    let b = t.board;
-    let found = items(s);
-    let mut list = col()
+fn list(t: &Tokens) -> El {
+    col()
         .key(LIST)
         .role("listbox")
         .label(texts::FOLDERS.get(t.lang))
         .gap(2.0)
         .max_h(LIST_H)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+}
+
+fn first_project(t: &Tokens) -> El {
+    let label = texts::ADD_PROJECT.get(t.lang);
+    let add = ui::menu_item(t, ADD_ROW, label, true)
+        .child(
+            icon(&icons::PLUS, 16.0)
+                .color(t.board.foreground_icon_secondary)
+                .a11y_hidden(),
+        )
+        .child(
+            text(label)
+                .font(ui::body_medium())
+                .color(t.board.text_primary)
+                .a11y_hidden(),
+        )
+        .focusable(false)
+        .on_pointer_move_any(|_, tx| tx.live_only())
+        .on_press(add_project);
+    list(t).child(add)
+}
+
+fn folders(s: &AppState, t: &Tokens, picker: &Picker) -> El {
+    let b = t.board;
+    let found = items(s);
+    let mut list = list(t);
     if found.is_empty() {
         list = list.child(
             text(texts::NO_MATCHES.get(t.lang))
@@ -270,12 +317,20 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
                 .on_press(move |s: &mut AppState, tx: &mut Tx| choose(s, &chosen, tx)),
         );
     }
+    list
+}
+
+pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
     let surface = ui::menu(t, PICKER, texts::ASSIGN_PROJECT.get(t.lang))
         .role("dialog")
         .w(312.0)
-        .on_focus_within_change(follow_focus)
-        .child(search(s, t))
-        .child(list);
+        .on_focus_within_change(follow_focus);
+    let surface = if has_folders(s) {
+        surface.child(search(s, t)).child(folders(s, t, picker))
+    } else {
+        let title = ui::menu_label(t, texts::NO_PROJECTS.get(t.lang));
+        surface.child(title).child(first_project(t))
+    };
     let surface = ui::attach(
         surface,
         COMPOSER_BOX,

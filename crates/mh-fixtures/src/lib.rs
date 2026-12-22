@@ -40,6 +40,12 @@ pub fn empty() -> WorkspaceState {
     }
 }
 
+pub fn first_start() -> WorkspaceState {
+    let mut state = empty();
+    state.settings.projects.clear();
+    state
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

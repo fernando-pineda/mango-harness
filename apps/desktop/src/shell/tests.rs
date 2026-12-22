@@ -16,7 +16,9 @@ use super::chat::Editing;
 use super::{composer, recording, scenes, texts};
 use crate::app::{AppState, Drawer};
 
+mod first_steps;
 mod popovers;
+mod working;
 
 const FRAME: f64 = 1.0 / 60.0;
 

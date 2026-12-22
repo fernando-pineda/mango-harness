@@ -8,7 +8,7 @@ use rune::{
 };
 
 use super::composer::{self, COMPOSER};
-use super::{texts, time};
+use super::{picker, texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
@@ -86,7 +86,7 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     let total = messages.len() + waiting.len();
     if total == 0 {
         return if s.ready {
-            welcome(&t)
+            welcome(s, &t)
         } else {
             starting(&t, s.startup_notice.as_deref())
         };
@@ -577,7 +577,29 @@ fn starting(t: &Tokens, notice: Option<&str>) -> El {
         }))
 }
 
-fn welcome(t: &Tokens) -> El {
+fn welcome(s: &AppState, t: &Tokens) -> El {
+    let project = s.client.state().settings.projects.first();
+    let about = if project.is_some() {
+        texts::WELCOME_ABOUT
+    } else {
+        texts::FIRST_STEP
+    };
+    let start = match project {
+        Some(project) => row()
+            .center_y()
+            .gap(8.0)
+            .child(ui::chip(t, format!("#{}", project.id), ChipColor::Neutral))
+            .child(
+                text(texts::ASSIGNS.get(t.lang))
+                    .font(sans(11.5, 400.0, 16.7, 0.0))
+                    .color(t.muted),
+            ),
+        None => Button::new("welcome-add-project", texts::ADD_PROJECT.get(t.lang))
+            .size(ButtonSize::Small)
+            .leading_icon(&icons::PLUS)
+            .build(t)
+            .on_press(picker::add_project),
+    };
     let art = AgentAvatar {
         shape: "beto".into(),
         color: String::new(),
@@ -598,7 +620,7 @@ fn welcome(t: &Tokens) -> El {
                 .color(t.text),
         )
         .child(
-            text(texts::WELCOME_ABOUT.get(t.lang))
+            text(about.get(t.lang))
                 .font(sans(13.5, 400.0, 22.275, 0.0))
                 .color(t.muted)
                 .mt(10.0)
@@ -606,16 +628,5 @@ fn welcome(t: &Tokens) -> El {
                 .wrap()
                 .align(Align::Center),
         )
-        .child(
-            row()
-                .mt(18.0)
-                .center_y()
-                .gap(8.0)
-                .child(ui::chip(t, "#kinal-web", ChipColor::Neutral))
-                .child(
-                    text(texts::ASSIGNS.get(t.lang))
-                        .font(sans(11.5, 400.0, 16.7, 0.0))
-                        .color(t.muted),
-                ),
-        )
+        .child(start.mt(18.0))
 }
