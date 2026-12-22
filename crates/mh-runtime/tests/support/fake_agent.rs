@@ -216,6 +216,8 @@ impl Fake {
                     "agent": std::env::var("MH_AGENT").unwrap_or_default(),
                     "token": std::env::var("MANGO_HARNESS_TOKEN").ok(),
                     "daemon": std::env::var("MANGO_HARNESS_URL").unwrap_or_default(),
+                    "claude": std::env::var("CLAUDE_CODE_EXECUTABLE").ok(),
+                    "custom_model": std::env::var("ANTHROPIC_CUSTOM_MODEL_OPTION").ok(),
                 },
             }));
         }
@@ -455,6 +457,15 @@ impl Fake {
 fn main() {
     let mut args = std::env::args();
     let program = PathBuf::from(args.next().expect("a program has a name"));
+    if std::env::args().any(|arg| arg == "--version") {
+        let is_adapter = program.ends_with("claude-agent-acp");
+        assert_eq!(std::env::args().any(|arg| arg == "--cli"), is_adapter);
+        let token = std::env::var("MANGO_HARNESS_TOKEN");
+        assert!(token.is_err(), "a version query received a token");
+        let version = std::fs::read_to_string(program.with_extension("version"));
+        println!("{} (Claude Code)", version.expect("the test writes it"));
+        return;
+    }
     let cli = match program.file_name().and_then(|name| name.to_str()) {
         Some("claude-agent-acp") => Cli::Claude,
         Some("agy") => Cli::Antigravity,

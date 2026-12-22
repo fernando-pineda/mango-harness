@@ -36,6 +36,10 @@ impl Office {
         let tools = Path::new(MH).parent().unwrap().display();
         let env = vec![
             ("PATH".to_owned(), format!("{tools}:{path}")),
+            (
+                "CLAUDE_CODE_EXECUTABLE".to_owned(),
+                "/no/real/claude/in/tests".to_owned(),
+            ),
             ("HOME".to_owned(), dir.path().display().to_string()),
         ];
         let mut config = Config {

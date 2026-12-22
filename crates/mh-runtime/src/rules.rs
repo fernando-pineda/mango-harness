@@ -118,7 +118,7 @@ fn cannot(reason: impl std::fmt::Display) -> ProviderError {
     ProviderError::NoRules
 }
 
-fn version(text: &str) -> Option<[u64; 3]> {
+pub(crate) fn version(text: &str) -> Option<[u64; 3]> {
     let mut parts = text.split(['.', '-', '+']).map(|part| part.parse().ok());
     Some([parts.next()??, parts.next()??, parts.next()??])
 }

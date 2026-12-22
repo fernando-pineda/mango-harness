@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use common::*;
 use mh_protocol::envelope::ClientKind;
-use mh_protocol::{ClientMsg, Command, Event, ServerMsg, agents, journeys, learning, settings};
+use mh_protocol::{
+    ClientMsg, Command, Event, ServerMsg, WorkspaceState, agents, connectors, journeys, learning,
+    settings,
+};
 
 async fn answer(wire: &mut Wire, id: u64) -> Option<String> {
     loop {
@@ -87,6 +90,51 @@ async fn an_agent_is_refused_what_only_the_owner_does() {
         assert_eq!(is_ours, name == "chief");
     }
     assert_eq!(hub.snapshot().settings, before);
+    drop(hub);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_sees_the_login_page_of_a_connector() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let hub = daemon.hub();
+    let token = hub.issue_agent_token("nico").unwrap();
+    let mut server = mh_fixtures::demo().connectors.servers.remove(0);
+    server.id = "vendor".into();
+    server.authorization_url = Some("https://vendor.test/authorize?state=secret".into());
+    let page = server.authorization_url.clone();
+    let upserted = Event::Connectors(connectors::Event::ServerUpserted(server));
+    let shown = |state: &WorkspaceState| {
+        let mut servers = state.connectors.servers.iter();
+        let vendor = servers.find(|server| server.id == "vendor").unwrap();
+        vendor.authorization_url.clone()
+    };
+    hub.emit(upserted.clone());
+    for (endpoint, seen) in [
+        (endpoint(daemon.addr(), &token), None),
+        (daemon.endpoint(), page),
+    ] {
+        let mut first = Wire::hello(endpoint.clone(), None).await;
+        let (seq, mut state) = first.snapshot().await;
+        assert_eq!(shown(&state), seen);
+        hub.emit(upserted.clone());
+        let mut again = Wire::hello(endpoint, Some(seq)).await;
+        for wire in [&mut first, &mut again] {
+            let event = loop {
+                match wire.next().await {
+                    Some(ServerMsg::Event { event, .. }) => {
+                        if let Event::Connectors(connectors::Event::ServerUpserted(_)) = event {
+                            break event;
+                        }
+                    }
+                    other => panic!("expected the event of the connector, got {other:?}"),
+                }
+            };
+            state.apply(&event);
+            assert_eq!(shown(&state), seen);
+        }
+    }
     drop(hub);
     daemon.stop().await.unwrap();
 }
