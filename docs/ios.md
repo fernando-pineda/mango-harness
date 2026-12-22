@@ -14,6 +14,7 @@ daemon: same state, same commands, no data of its own beyond a cache and the mes
 | `HarnessKit/Sources/HarnessLive` | Browser stream: framing, decoder, zoom, input |
 | `apps/ios/MangoHarness` | The app, SwiftUI. One folder per area: `Chat`, `Agents`, `Browser`, `Journeys`, `Settings`, `Pairing` |
 | `apps/ios/contract` | Rust program that writes the contract JSON from the real serde types |
+| `apps/ios/release` | Archives, checks, signs and packages a build. See `docs/testflight.md` |
 
 No third-party dependencies.
 
