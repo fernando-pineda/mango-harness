@@ -6,6 +6,7 @@ pub mod policy;
 mod relay;
 mod store;
 mod target;
+mod texts;
 
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use mh_core::{BoxFuture, Ctx, Domain, DomainError};
+use mh_i18n::{Lang, Text};
 use mh_protocol::Event;
 use mh_protocol::connectors::{self, CUSTOM_SERVER, Command, GatewayStatus};
 use tokio::sync::{Notify, OwnedMutexGuard, watch};
@@ -37,7 +39,6 @@ const LISTEN_ENV: &str = "MANGO_HARNESS_GATEWAY_ADDR";
 const BINARY_ENV: &str = "MANGO_HARNESS_MCPJUNGLE";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const LOGIN_EXPIRED: &str = "el inicio de sesión venció; vuelve a conectar";
 const RESTART_DELAY: Duration = Duration::from_millis(250);
 const MAX_RESTART_DOUBLINGS: u32 = 7;
 const STABLE_RUN: Duration = Duration::from_secs(60);
@@ -124,9 +125,9 @@ impl Domain for Service {
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async move {
-            if let Err(e) = self.inner.load().await {
+            if let Err(problem) = self.inner.load().await {
                 self.inner.door_blocked();
-                return Err(e);
+                return Err(DomainError::Invalid(problem.get(Lang::En).into()));
             }
             let mut tasks = lock(&self.tasks);
             tasks.spawn(door::serve(self.inner.clone()));
@@ -150,7 +151,7 @@ enum Phase {
     Idle,
     Starting,
     Ready(Jungle),
-    Down(String),
+    Down(Text),
 }
 
 #[derive(Clone, Copy)]
@@ -197,6 +198,10 @@ struct Inner {
 }
 
 impl Inner {
+    fn refused(&self, problem: Text) -> DomainError {
+        DomainError::Invalid(problem.get(self.ctx.hub.lang()).into())
+    }
+
     async fn handle(&self, command: Command) -> Result<(), DomainError> {
         let server = server_of(&command).map(str::to_owned);
         let result = self.execute(command).await;
@@ -205,15 +210,14 @@ impl Inner {
         {
             self.emit(connectors::Event::ServerUpserted(record.view()));
         }
-        result
+        result.map_err(|problem| self.refused(problem))
     }
 
-    async fn execute(&self, command: Command) -> Result<(), DomainError> {
+    async fn execute(&self, command: Command) -> Result<(), Text> {
         match command {
             Command::Connect { server, .. } => self.connect(&server).await,
             Command::CompleteAuthorization { callback_url } => {
-                let url = Url::parse(&callback_url)
-                    .map_err(|_| DomainError::Invalid("la URL de retorno no es válida".into()))?;
+                let url = Url::parse(&callback_url).map_err(|_| texts::BAD_CALLBACK)?;
                 let value = |key| {
                     url.query_pairs()
                         .find_map(|(k, v)| (k == key).then(|| v.into_owned()))
@@ -242,8 +246,9 @@ impl Inner {
         }
     }
 
-    async fn load(&self) -> Result<(), DomainError> {
-        let loaded = self.store.load().map_err(internal)?;
+    async fn load(&self) -> Result<(), Text> {
+        let loaded = self.store.load();
+        let loaded = loaded.map_err(|e| failed(texts::NOT_READ, e))?;
         self.wanted
             .send_replace(loaded.iter().any(|r| r.connected || r.restore));
         let published = self.ctx.hub.snapshot().connectors;
@@ -270,7 +275,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn connect(&self, server: &str) -> Result<(), DomainError> {
+    async fn connect(&self, server: &str) -> Result<(), Text> {
         let _operation = self.begin(server).await?;
         let record = find(&self.records.lock().await, server)?.clone();
         if record.connected {
@@ -279,7 +284,7 @@ impl Inner {
         self.register(record).await
     }
 
-    async fn add_server(&self, name: Option<String>, target: &str) -> Result<(), DomainError> {
+    async fn add_server(&self, name: Option<String>, target: &str) -> Result<(), Text> {
         let target = Target::parse(target)?;
         let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         let (id, _operation) = self.reserve_id(name.as_deref()).await;
@@ -287,17 +292,16 @@ impl Inner {
         self.register(Record::new(&id, &name, Some(target))).await
     }
 
-    async fn register(&self, mut record: Record) -> Result<(), DomainError> {
-        let target = record.target.clone().ok_or_else(|| {
-            DomainError::Invalid("agrega la URL remota o el comando del servidor".into())
-        })?;
+    async fn register(&self, mut record: Record) -> Result<(), Text> {
+        let target = record.target.clone().ok_or(texts::NO_TARGET)?;
         let api = self.api().await?;
         let credentials = self.credentials(&record.id)?;
         record.relay = match &target {
             Target::Remote { url } if credentials.bearer_token.is_none() => {
-                relay::discover(&self.vendors, url)
-                    .await
-                    .map_err(|e| failed(unreachable(&record.name), e.without_url()))?
+                relay::discover(&self.vendors, url).await.map_err(|e| {
+                    let detail = format!("{}: {}", record.id, e.without_url());
+                    failed(texts::UNREACHABLE, detail)
+                })?
             }
             _ => None,
         };
@@ -321,19 +325,19 @@ impl Inner {
         &self,
         record: &Record,
         result: Result<T, jungle::Error>,
-    ) -> Result<T, DomainError> {
+    ) -> Result<T, Text> {
         if let Err(jungle::Error::Transport(e)) = &result {
             if e.is_timeout()
                 && let Err(e) = self.stop_restoring(&record.id).await
             {
-                tracing::warn!("{}: {e}", record.id);
+                tracing::warn!("{}: {}", record.id, e.get(Lang::En));
             }
             self.relaunch.notify_waiters();
         }
-        result.map_err(|e| self.explain(record, &e))
+        result.map_err(|e| explain(record, &e))
     }
 
-    async fn stop_restoring(&self, server: &str) -> Result<(), DomainError> {
+    async fn stop_restoring(&self, server: &str) -> Result<(), Text> {
         let mut records = self.records.lock().await;
         let mut next = records.clone();
         for record in next.iter_mut().filter(|r| r.id == server) {
@@ -347,11 +351,14 @@ impl Inner {
         record: Record,
         session: String,
         url: Url,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), Text> {
         let state = url
             .query_pairs()
             .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
-            .ok_or_else(|| DomainError::Internal(format!("{}: OAuth sin state", record.name)))?;
+            .ok_or_else(|| {
+                let detail = format!("{}: its login page has no state", record.id);
+                failed(texts::UNREACHABLE, detail)
+            })?;
         let server = record.id.clone();
         {
             let mut pending = lock(&self.pending);
@@ -379,11 +386,11 @@ impl Inner {
         &self,
         code: Option<String>,
         state: Option<String>,
-    ) -> Result<String, DomainError> {
+    ) -> Result<String, Text> {
         let pending = state
             .as_ref()
             .and_then(|s| lock(&self.pending).remove(s))
-            .ok_or_else(|| internal(LOGIN_EXPIRED))?;
+            .ok_or(texts::LOGIN_EXPIRED)?;
         let _operation = self.begin(&pending.server).await?;
         let record = find(&self.records.lock().await, &pending.server)?.clone();
         let name = record.name.clone();
@@ -392,9 +399,7 @@ impl Inner {
                 self.exchange(&record, &pending.session, &code, &state)
                     .await
             }
-            _ => Err(internal(format!(
-                "{name}: no se autorizó el acceso; vuelve a conectar"
-            ))),
+            _ => Err(texts::LOGIN_DENIED),
         };
         if result.is_err() {
             self.close_login(&pending.server).await?;
@@ -402,7 +407,7 @@ impl Inner {
         result.map(|()| name)
     }
 
-    async fn close_login(&self, server: &str) -> Result<(), DomainError> {
+    async fn close_login(&self, server: &str) -> Result<(), Text> {
         let mut records = self.records.lock().await;
         let mut next = records.clone();
         find_mut(&mut next, server)?.authorization_url = None;
@@ -433,10 +438,10 @@ impl Inner {
             if lock(&self.pending).values().any(expired) {
                 self.close_login(server).await?;
             }
-            Ok::<_, DomainError>(())
+            Ok::<_, Text>(())
         };
         if let Err(e) = closed.await {
-            tracing::warn!("{server}: {e}");
+            tracing::warn!("{server}: {}", e.get(Lang::En));
         }
         lock(&self.pending).retain(|_, p| !expired(p));
     }
@@ -447,14 +452,14 @@ impl Inner {
         session: &str,
         code: &str,
         state: &str,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), Text> {
         let api = self.api().await?;
         let completed = api.complete_authorization(session, code, state).await;
         self.registered(record, completed).await?;
         self.finish(&api, record.clone()).await
     }
 
-    async fn finish(&self, api: &Jungle, record: Record) -> Result<(), DomainError> {
+    async fn finish(&self, api: &Jungle, record: Record) -> Result<(), Text> {
         let mut records = self.records.lock().await;
         let mut next = records.clone();
         let id = record.id.clone();
@@ -466,7 +471,7 @@ impl Inner {
         self.publish(api, &id, &mut records, next).await
     }
 
-    async fn disconnect(&self, server: &str) -> Result<(), DomainError> {
+    async fn disconnect(&self, server: &str) -> Result<(), Text> {
         let _operation = self.begin(server).await?;
         let api = self.api_if_connected(server).await?;
         lock(&self.pending).retain(|_, p| p.server != server);
@@ -490,8 +495,8 @@ impl Inner {
     async fn change(
         &self,
         server: &str,
-        edit: impl FnOnce(&mut Record) -> Result<(), DomainError>,
-    ) -> Result<(), DomainError> {
+        edit: impl FnOnce(&mut Record) -> Result<(), Text>,
+    ) -> Result<(), Text> {
         let _operation = self.begin(server).await?;
         let api = self.api_if_connected(server).await?;
         let mut records = self.records.lock().await;
@@ -509,7 +514,7 @@ impl Inner {
         server: &str,
         records: &mut Vec<Record>,
         next: Vec<Record>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), Text> {
         let token = self.agent_token();
         let before = granted(records).contains(&server);
         let after = granted(&next).contains(&server);
@@ -540,7 +545,7 @@ impl Inner {
                 if after != before {
                     self.grant(api, records).await?;
                 }
-                Ok::<_, DomainError>(())
+                Ok::<_, Text>(())
             };
             if restored.await.is_err() {
                 *lock(&self.agent_token) = token;
@@ -552,7 +557,7 @@ impl Inner {
         published
     }
 
-    async fn reconcile(&self, api: &Jungle) -> Result<Vec<String>, DomainError> {
+    async fn reconcile(&self, api: &Jungle) -> Result<Vec<String>, Text> {
         for client in api.clients().await? {
             api.delete_client(&client).await?;
         }
@@ -585,7 +590,7 @@ impl Inner {
         Ok(missing)
     }
 
-    async fn grant(&self, api: &Jungle, records: &[Record]) -> Result<(), DomainError> {
+    async fn grant(&self, api: &Jungle, records: &[Record]) -> Result<(), Text> {
         let grant = self.grants.fetch_add(1, Ordering::Relaxed);
         let client = |grant: u64| format!("agents-{grant}");
         let token = api.create_client(&client(grant), &granted(records)).await?;
@@ -598,10 +603,10 @@ impl Inner {
         Ok(())
     }
 
-    fn commit(&self, records: &mut Vec<Record>, next: Vec<Record>) -> Result<(), DomainError> {
+    fn commit(&self, records: &mut Vec<Record>, next: Vec<Record>) -> Result<(), Text> {
         self.store
             .save(&next)
-            .map_err(|e| failed("no se pudo guardar connectors.json", e))?;
+            .map_err(|e| failed(texts::NOT_SAVED, e))?;
         *lock(&self.committed) = next.as_slice().into();
         let previous = std::mem::replace(records, next);
         for record in &previous {
@@ -619,7 +624,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn begin(&self, server: &str) -> Result<Operation, DomainError> {
+    async fn begin(&self, server: &str) -> Result<Operation, Text> {
         find(&self.records.lock().await, server)?;
         let operation = lock(&self.operations)
             .entry(server.to_owned())
@@ -640,7 +645,7 @@ impl Inner {
             .expect("candidates never run out")
     }
 
-    async fn api_if_connected(&self, server: &str) -> Result<Option<Jungle>, DomainError> {
+    async fn api_if_connected(&self, server: &str) -> Result<Option<Jungle>, Text> {
         let connected = find(&self.records.lock().await, server)?.connected;
         Ok(match connected {
             true => Some(self.api().await?),
@@ -657,7 +662,7 @@ impl Inner {
         let slack = record.is_some_and(Record::is_slack);
         Some(match policy::rule(tool, slack) {
             Rule::Blocked => policy::BLOCKED_REASON.into(),
-            Rule::On | Rule::Off => format!("{tool}: herramienta no disponible"),
+            Rule::On | Rule::Off => format!("{tool}: tool not available"),
         })
     }
 
@@ -719,73 +724,39 @@ impl Inner {
         }
     }
 
-    fn credentials(&self, server: &str) -> Result<Credentials, DomainError> {
-        let path = self.credentials_path();
+    fn credentials(&self, server: &str) -> Result<Credentials, Text> {
+        let path = self.dir.join("credentials.json");
+        let damaged = |detail: String| {
+            let detail = format!("{}: {detail}", path.display());
+            failed(texts::BAD_CREDENTIALS, detail)
+        };
         let bytes = match fs::read(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Credentials::default()),
-            bytes => bytes.map_err(|e| failed(format!("no se pudo leer {}", path.display()), e))?,
+            bytes => bytes.map_err(|e| damaged(e.to_string()))?,
         };
-        let mut all: BTreeMap<String, Credentials> =
-            serde_json::from_slice(&bytes).map_err(|e| {
-                let (path, line, column) = (path.display(), e.line(), e.column());
-                DomainError::Invalid(format!("{path}: línea {line}, columna {column}"))
-            })?;
+        let all: Result<BTreeMap<String, Credentials>, _> = serde_json::from_slice(&bytes);
+        let mut all =
+            all.map_err(|e| damaged(format!("line {}, column {}", e.line(), e.column())))?;
         Ok(all.remove(server).unwrap_or_default())
     }
 
-    fn credentials_path(&self) -> PathBuf {
-        self.dir.join("credentials.json")
-    }
-
-    fn explain(&self, record: &Record, error: &jungle::Error) -> DomainError {
-        let timed_out = matches!(error, jungle::Error::Transport(e) if e.is_timeout());
-        let mut error = error.to_string();
-        if let Some(Target::Remote { url }) = &record.target {
-            error = target::hide_url(&error, url, &record.endpoint);
-        }
-        let name = &record.name;
-        tracing::warn!("{name}: {error}");
-        DomainError::Internal(match &record.target {
-            _ if error.contains("exchange OAuth authorization code") => {
-                format!("{name} rechazó el inicio de sesión; vuelve a conectar")
-            }
-            _ if error.contains("OAuth session expired")
-                || error.contains("OAuth session not found") =>
-            {
-                format!("{name}: {LOGIN_EXPIRED}")
-            }
-            _ if error.contains("dynamic client registration") => format!(
-                "{name} pide un cliente OAuth propio; agrega \"{}\" en {}",
-                record.id,
-                self.credentials_path().display()
-            ),
-            Some(Target::Stdio { command, .. }) if error.contains("executable file not found") => {
-                format!("{name}: falta el comando {command} en el PATH del daemon")
-            }
-            Some(Target::Stdio { command, .. }) if error.contains("no such file or directory") => {
-                format!("{name}: no existe el comando {command}")
-            }
-            _ if timed_out => format!("{name} no respondió a tiempo"),
-            _ => unreachable(name),
-        })
-    }
-
-    async fn api(&self) -> Result<Jungle, DomainError> {
+    async fn api(&self) -> Result<Jungle, Text> {
         self.wanted.send_replace(true);
         let mut phase = self.phase.subscribe();
         let settled = async {
             loop {
                 match &*phase.borrow_and_update() {
                     Phase::Ready(api) => return Ok(api.clone()),
-                    Phase::Down(reason) => return Err(internal(reason)),
+                    Phase::Down(problem) => return Err(*problem),
                     Phase::Idle | Phase::Starting => {}
                 }
-                phase.changed().await.map_err(internal)?;
+                let changed = phase.changed().await;
+                changed.map_err(|_| texts::GATEWAY_SILENT)?;
             }
         };
         timeout(READY_TIMEOUT, settled)
             .await
-            .map_err(|_| internal("el gateway no respondió"))?
+            .map_err(|_| texts::GATEWAY_SILENT)?
     }
 
     async fn stopped(&self) {
@@ -870,8 +841,8 @@ async fn keep_running(inner: &Inner, process: &mut Option<Process>) {
         let reason = match run(inner, process).await {
             Ok(reason) => reason,
             Err(e) => {
-                inner.set_phase(Phase::Down(e.to_string()));
-                e.to_string()
+                inner.set_phase(Phase::Down(e));
+                e.get(Lang::En).into()
             }
         };
         *process = None;
@@ -885,15 +856,15 @@ async fn keep_running(inner: &Inner, process: &mut Option<Process>) {
     }
 }
 
-async fn run(inner: &Inner, slot: &mut Option<Process>) -> Result<String, DomainError> {
+async fn run(inner: &Inner, slot: &mut Option<Process>) -> Result<String, Text> {
     let launched = Process::launch(&inner.options.binary, &inner.dir, &inner.gateway).await;
-    let process = slot.insert(launched.map_err(|e| failed(e.to_string(), format!("{e:?}")))?);
+    let process = slot.insert(launched?);
     let missing = inner.reconcile(&process.api).await?;
     inner.set_phase(Phase::Ready(process.api.clone()));
     let restore = async {
         for id in missing {
             if let Err(e) = inner.connect(&id).await {
-                tracing::warn!("{id}: {e}");
+                tracing::warn!("{id}: {}", e.get(Lang::En));
             }
         }
         std::future::pending::<String>().await
@@ -901,7 +872,7 @@ async fn run(inner: &Inner, slot: &mut Option<Process>) -> Result<String, Domain
     let reason = tokio::select! {
         reason = process.until_unhealthy() => reason,
         reason = restore => reason,
-        () = inner.relaunch.notified() => "un registro quedó sin respuesta".into(),
+        () = inner.relaunch.notified() => "a registration got no answer".into(),
         never = inner.expire_logins() => match never {},
     };
     inner.set_phase(Phase::Starting);
@@ -913,19 +884,19 @@ fn granted(records: &[Record]) -> Vec<&str> {
     exposed.map(|r| r.id.as_str()).collect()
 }
 
-async fn discover(api: &Jungle, record: &mut Record) -> Result<(), DomainError> {
+async fn discover(api: &Jungle, record: &mut Record) -> Result<(), Text> {
     let tools = api.tools(&record.id).await?;
     record.discovered(tools.into_iter().map(|t| (t.name, t.description)));
     Ok(())
 }
 
-async fn open_without_tools(api: &Jungle, server: &str) -> Result<(), DomainError> {
+async fn open_without_tools(api: &Jungle, server: &str) -> Result<(), Text> {
     api.set_server(server, true).await?;
     api.disable_server_tools(server).await?;
     Ok(())
 }
 
-async fn apply_tools(api: &Jungle, record: &Record) -> Result<(), DomainError> {
+async fn apply_tools(api: &Jungle, record: &Record) -> Result<(), Text> {
     if !record.exposed {
         api.set_server(&record.id, false).await?;
         return Ok(());
@@ -965,18 +936,18 @@ fn candidate_ids(name: Option<&str>) -> impl Iterator<Item = String> {
     std::iter::once(base.clone()).chain((1..).map(move |n: u32| format!("{base}-{n}")))
 }
 
-fn find<'a>(records: &'a [Record], server: &str) -> Result<&'a Record, DomainError> {
+fn find<'a>(records: &'a [Record], server: &str) -> Result<&'a Record, Text> {
     records
         .iter()
         .find(|r| r.id == server)
-        .ok_or_else(|| DomainError::NotFound(server.to_owned()))
+        .ok_or(texts::NO_SERVER)
 }
 
-fn find_mut<'a>(records: &'a mut [Record], server: &str) -> Result<&'a mut Record, DomainError> {
+fn find_mut<'a>(records: &'a mut [Record], server: &str) -> Result<&'a mut Record, Text> {
     records
         .iter_mut()
         .find(|r| r.id == server)
-        .ok_or_else(|| DomainError::NotFound(server.to_owned()))
+        .ok_or(texts::NO_SERVER)
 }
 
 fn upsert(records: &mut Vec<Record>, record: Record) -> &mut Record {
@@ -1001,18 +972,34 @@ fn loopback_client() -> reqwest::Client {
         .expect("a client without custom certificates always builds")
 }
 
-fn unreachable(name: &str) -> String {
-    format!("{name}: no se pudo conectar; revisa el registro del daemon")
+fn explain(record: &Record, error: &jungle::Error) -> Text {
+    let timed_out = matches!(error, jungle::Error::Transport(e) if e.is_timeout());
+    let mut detail = error.to_string();
+    if let Some(Target::Remote { url }) = &record.target {
+        detail = target::hide_url(&detail, url, &record.endpoint);
+    }
+    let says = |texts: &[&str]| texts.iter().any(|text| detail.contains(text));
+    let problem = if says(&["exchange OAuth authorization code"]) {
+        texts::LOGIN_REJECTED
+    } else if says(&["OAuth session expired", "OAuth session not found"]) {
+        texts::LOGIN_EXPIRED
+    } else if says(&["dynamic client registration"]) {
+        texts::NEEDS_CLIENT
+    } else if matches!(record.target, Some(Target::Stdio { .. }))
+        && says(&["executable file not found", "no such file or directory"])
+    {
+        texts::NO_COMMAND
+    } else if timed_out {
+        texts::TIMED_OUT
+    } else {
+        texts::UNREACHABLE
+    };
+    failed(problem, format!("{}: {detail}", record.id))
 }
 
-fn failed(summary: impl Into<String>, detail: impl std::fmt::Display) -> DomainError {
-    let summary = summary.into();
-    tracing::warn!("{summary}: {detail}");
-    DomainError::Internal(summary)
-}
-
-fn internal(error: impl std::fmt::Display) -> DomainError {
-    DomainError::Internal(error.to_string())
+fn failed(problem: Text, detail: impl std::fmt::Display) -> Text {
+    tracing::warn!("{}: {detail}", problem.get(Lang::En));
+    problem
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

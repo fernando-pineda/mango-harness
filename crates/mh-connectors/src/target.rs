@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use mh_core::DomainError;
+use mh_i18n::Text;
 use mh_protocol::connectors::Transport;
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+use crate::texts;
 
 const TOKEN_LENGTH: usize = 20;
 const RUNNERS: [&str; 6] = ["npx", "uvx", "bunx", "node", "python", "python3"];
@@ -23,7 +25,7 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn parse(input: &str) -> Result<Self, DomainError> {
+    pub fn parse(input: &str) -> Result<Self, Text> {
         let input = input.trim();
         if input.starts_with("http://") || input.starts_with("https://") {
             return remote(input);
@@ -33,16 +35,14 @@ impl Target {
         }
         let mut env = BTreeMap::new();
         let mut words = shell_words::split(input)
-            .map_err(|_| DomainError::Invalid("el comando tiene comillas sin cerrar".into()))?
+            .map_err(|_| texts::OPEN_QUOTES)?
             .into_iter()
             .peekable();
         while let Some((key, value)) = words.peek().and_then(|w| assignment(w)) {
             env.insert(key, value);
             words.next();
         }
-        let command = words
-            .next()
-            .ok_or_else(|| DomainError::Invalid("falta la URL remota o el comando stdio".into()))?;
+        let command = words.next().ok_or(texts::NO_TARGET)?;
         Ok(Self::Stdio {
             command,
             args: words.collect(),
@@ -111,9 +111,8 @@ pub fn hide_url(text: &str, url: &Url, endpoint: &str) -> String {
         .collect()
 }
 
-fn remote(input: &str) -> Result<Target, DomainError> {
-    let url =
-        Url::parse(input).map_err(|_| DomainError::Invalid("la URL remota no es válida".into()))?;
+fn remote(input: &str) -> Result<Target, Text> {
+    let url = Url::parse(input).map_err(|_| texts::BAD_URL)?;
     Ok(Target::Remote { url })
 }
 
@@ -199,8 +198,14 @@ mod tests {
 
     #[test]
     fn empty_or_unbalanced_input_is_rejected() {
-        for input in ["", "  ", "KEY=value", "server 'open"] {
-            assert!(matches!(Target::parse(input), Err(DomainError::Invalid(_))));
+        for (input, problem) in [
+            ("", texts::NO_TARGET),
+            ("  ", texts::NO_TARGET),
+            ("KEY=value", texts::NO_TARGET),
+            ("server 'open", texts::OPEN_QUOTES),
+            ("https://", texts::BAD_URL),
+        ] {
+            assert_eq!(Target::parse(input), Err(problem), "{input}");
         }
     }
 }

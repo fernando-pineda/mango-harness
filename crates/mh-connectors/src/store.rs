@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use mh_core::DomainError;
+use mh_i18n::Text;
 use mh_protocol::connectors::{Server, Tool, Transport};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,7 @@ use crate::catalog;
 use crate::policy::{self, Rule};
 use crate::relay::Relay;
 use crate::target::Target;
+use crate::texts;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -78,17 +79,11 @@ impl Record {
         }
     }
 
-    pub fn set_tool(&mut self, tool: &str, enabled: bool) -> Result<(), DomainError> {
-        let tool = self
-            .tools
-            .iter_mut()
-            .find(|t| t.name == tool)
-            .ok_or_else(|| DomainError::NotFound(tool.to_owned()))?;
+    pub fn set_tool(&mut self, tool: &str, enabled: bool) -> Result<(), Text> {
+        let mut tools = self.tools.iter_mut();
+        let tool = tools.find(|t| t.name == tool).ok_or(texts::NO_TOOL)?;
         if enabled && tool.blocked {
-            return Err(DomainError::Invalid(format!(
-                "{} está bloqueada en el gateway y no se puede activar",
-                tool.name
-            )));
+            return Err(texts::TOOL_BLOCKED);
         }
         tool.enabled = enabled;
         self.toggles.insert(tool.name.clone(), enabled);
@@ -148,7 +143,7 @@ impl Store {
         let saved: Vec<Record> = match fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
                 let (path, line, column) = (self.path.display(), e.line(), e.column());
-                io::Error::other(format!("{path}: línea {line}, columna {column}"))
+                io::Error::other(format!("{path}: line {line}, column {column}"))
             })?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),

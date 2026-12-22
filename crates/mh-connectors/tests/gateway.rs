@@ -11,6 +11,7 @@ use mh_connectors::Options;
 use mh_core::{Domain, DomainError, Hub};
 use mh_protocol::Event;
 use mh_protocol::connectors::{self, Command, GatewayStatus, State};
+use mh_protocol::settings;
 use reqwest::{Client, StatusCode, header};
 use support::{Agent, Harness, mcpjungle, next_event, options, vendor};
 use url::Url;
@@ -139,11 +140,11 @@ async fn a_slack_server_only_offers_reads_and_drafts() {
     assert_eq!(agent.tools().await, in_messenger(&everything));
     for tool in SLACK_SENDS {
         let refused = agent.call(&format!("messenger__{tool}")).await;
-        assert_eq!(refused.unwrap_err(), "Bloqueada en gateway", "{tool}");
+        assert_eq!(refused.unwrap_err(), "blocked at the gateway", "{tool}");
     }
     for tool in SLACK_CHANGES {
         let refused = agent.call(&format!("messenger__{tool}")).await;
-        assert!(refused.unwrap_err().contains("no disponible"), "{tool}");
+        assert!(refused.unwrap_err().contains("not available"), "{tool}");
     }
     assert_eq!(harness.calls(), [""; 0]);
 
@@ -311,10 +312,8 @@ async fn errors_never_show_the_secrets_of_a_url() {
             credentials: Default::default(),
         };
         let error = harness.send(add).await.unwrap_err().to_string();
-        assert!(
-            error.starts_with(name) && !error.contains("secret"),
-            "{error}"
-        );
+        let expected = "could not connect to the server; check the daemon's log";
+        assert_eq!(error, expected);
     }
 
     harness.write("credentials.json", r#"{"slack":"secret"}"#);
@@ -323,8 +322,24 @@ async fn errors_never_show_the_secrets_of_a_url() {
         credentials: Default::default(),
     };
     let error = harness.send(connect).await.unwrap_err().to_string();
-    assert!(error.contains("credentials.json: línea 1"), "{error}");
-    assert!(!error.contains("secret"), "{error}");
+    let expected = "credentials.json could not be read; check the daemon's log";
+    assert_eq!(error, expected);
+}
+
+#[tokio::test]
+async fn errors_follow_the_language_of_the_settings() {
+    let harness = Harness::start().await;
+    let mut general = harness.hub.snapshot().settings.general;
+    general.language = "es".into();
+    harness
+        .hub
+        .emit(Event::Settings(settings::Event::General(general)));
+    let hide = Command::SetExposed {
+        server: "nobody".into(),
+        exposed: false,
+    };
+    let error = harness.send(hide).await.unwrap_err().to_string();
+    assert_eq!(error, "no existe ese servidor");
 }
 
 #[tokio::test]
@@ -487,7 +502,8 @@ async fn oauth_opens_the_vendor_page_and_finishes_on_the_callback() {
     callback.set_host(Some("127.0.0.1")).unwrap();
     let page = reqwest::get(callback).await.unwrap();
     assert_eq!(page.status(), StatusCode::OK);
-    assert!(page.text().await.unwrap().starts_with("Vendor conectado"));
+    let page = page.text().await.unwrap();
+    assert_eq!(page, "Vendor is connected. You can close this tab.");
 
     let server = harness.server("vendor");
     assert!(server.connected && server.authorization_url.is_none());
@@ -579,7 +595,7 @@ async fn a_vendor_with_misplaced_metadata_connects_through_the_relay() {
         .await
         .unwrap();
     let refused = send.text().await.unwrap();
-    assert!(refused.contains("Bloqueada en gateway"), "{refused}");
+    assert!(refused.contains("blocked at the gateway"), "{refused}");
     assert_eq!(*remote.calls.lock().unwrap(), ["list_issues"]);
 }
 
@@ -630,19 +646,19 @@ async fn a_failed_login_is_closed_with_a_clear_error() {
     let query = format!("error=access_denied&error_description=No&state={state}");
     denied.set_query(Some(&query));
     let error = harness.send(complete(denied)).await.unwrap_err();
-    let expected = "Vendor: no se autorizó el acceso; vuelve a conectar";
+    let expected = "access was not authorized; connect again";
     assert_eq!(error.to_string(), expected);
     assert_eq!(login(), None);
 
     harness.send(connect()).await.unwrap();
     let refused = callback(&login().unwrap(), "refused");
     let error = harness.send(complete(refused.clone())).await.unwrap_err();
-    let expected = "Vendor rechazó el inicio de sesión; vuelve a conectar";
+    let expected = "the server rejected the login; connect again";
     assert_eq!(error.to_string(), expected);
     assert_eq!(login(), None);
 
     let error = harness.send(complete(refused)).await.unwrap_err();
-    let expected = "el inicio de sesión venció; vuelve a conectar";
+    let expected = "the login expired; connect again";
     assert_eq!(error.to_string(), expected);
 }
 
@@ -673,7 +689,7 @@ async fn an_abandoned_login_expires() {
         .await;
     let late = complete(callback(&login.unwrap(), "granted"));
     let error = harness.send(late).await.unwrap_err();
-    assert!(error.to_string().contains("venció"), "{error}");
+    assert!(error.to_string().contains("expired"), "{error}");
     assert!(!harness.server("vendor").connected);
 }
 
@@ -708,7 +724,8 @@ async fn a_failed_server_is_reported_and_not_kept() {
         credentials: Default::default(),
     };
     let error = harness.send(add).await.unwrap_err().to_string();
-    assert!(error.contains("/nonexistent/mcp-server"), "{error}");
+    let expected = "the server's command is not installed on the daemon's computer";
+    assert_eq!(error, expected);
     assert_eq!(harness.state().servers.len(), 10);
 
     let connect = Command::Connect {
@@ -716,10 +733,7 @@ async fn a_failed_server_is_reported_and_not_kept() {
         credentials: Default::default(),
     };
     let error = harness.send(connect).await.unwrap_err().to_string();
-    assert_eq!(
-        error,
-        "Gmail: falta el comando gmail-mcp en el PATH del daemon"
-    );
+    assert_eq!(error, expected);
 }
 
 #[tokio::test]
@@ -736,7 +750,8 @@ async fn a_missing_binary_reports_the_gateway_down() {
     };
     let mut events = harness.hub.subscribe();
     let error = harness.send(connect).await.unwrap_err().to_string();
-    assert!(error.contains("/nonexistent/mcpjungle"), "{error}");
+    let expected = "the gateway could not be started; check the daemon's log";
+    assert_eq!(error, expected);
     assert_eq!(harness.state().status, GatewayStatus::Down);
     let restored = Event::Connectors(connectors::Event::ServerUpserted(harness.server("linear")));
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| e.1 == restored));

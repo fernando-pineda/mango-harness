@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mh_core::DomainError;
+use mh_i18n::Text;
 use reqwest::{Client, Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::failed;
+use crate::texts;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(90);
@@ -18,7 +19,7 @@ const REGISTER_TIMEOUT: Duration = Duration::from_secs(90);
 pub enum Error {
     #[error("{message}")]
     Api { status: StatusCode, message: String },
-    #[error("MCPJungle no respondió: {0}")]
+    #[error("MCPJungle did not answer: {0}")]
     Transport(#[from] reqwest::Error),
 }
 
@@ -32,9 +33,9 @@ impl Error {
     }
 }
 
-impl From<Error> for DomainError {
+impl From<Error> for Text {
     fn from(error: Error) -> Self {
-        failed("el gateway no pudo aplicar el cambio", error)
+        failed(texts::GATEWAY_REFUSED, error)
     }
 }
 

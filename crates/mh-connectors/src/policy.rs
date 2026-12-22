@@ -1,4 +1,4 @@
-pub const BLOCKED_REASON: &str = "Bloqueada en gateway";
+pub const BLOCKED_REASON: &str = "blocked at the gateway";
 
 const DRAFT_TOOL: &str = "slack_send_message_draft";
 const SENDING: [&str; 7] = [
