@@ -19,6 +19,8 @@ const WRITE_EVERY: f64 = 1.0;
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Draft {
     text: String,
+    #[serde(default)]
+    tokens: Vec<(usize, usize)>,
     reply_to: Option<MessageId>,
     edit: Option<Edit>,
     #[serde(default)]
@@ -35,6 +37,12 @@ impl Draft {
     fn of(s: &AppState) -> Self {
         Self {
             text: s.shell.composer.text.clone(),
+            tokens: s
+                .shell
+                .composer
+                .pills()
+                .map(|(range, _)| (range.start, range.end))
+                .collect(),
             reply_to: s.shell.reply_to.clone(),
             edit: s.shell.editing.as_ref().map(|editing| Edit {
                 id: editing.id.clone(),
@@ -42,6 +50,21 @@ impl Draft {
             }),
             requests: panel::requests(s),
         }
+    }
+
+    fn composer(&self) -> TextEdit {
+        let mut edit = TextEdit::new(self.text.clone());
+        for &(start, end) in &self.tokens {
+            if let Some(token) = self.text.get(start..end) {
+                edit.replace_with_pill(start..end, token.trim_start_matches('#'), token);
+            }
+        }
+        if edit.text != self.text {
+            edit = TextEdit::new(self.text.clone());
+        }
+        edit.set_caret(self.text.len());
+        edit.clear_history();
+        edit
     }
 
     fn finishes_part_of(&self, saved: &Self) -> bool {
@@ -67,10 +90,8 @@ pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
     let path = folder.join("draft.json");
     match read::<Draft>(&path) {
         Ok(draft) => {
-            let text = composer::joined(&draft.text, &s.shell.composer.text);
-            let end = text.len();
-            s.shell.composer = TextEdit::new(text);
-            s.shell.composer.set_caret(end);
+            let returned = std::mem::replace(&mut s.shell.composer, draft.composer());
+            composer::add_below(&mut s.shell.composer, &returned.text);
             s.shell.reply_to = s.shell.reply_to.take().or(draft.reply_to.clone());
             if let Some(edit) = draft.edit.as_ref().filter(|_| s.shell.editing.is_none()) {
                 s.shell.editing = Some(Editing::new(edit.id.clone(), edit.text.clone()));
@@ -253,6 +274,42 @@ mod tests {
         fs::write(dir.path().join("draft.json"), saved).unwrap();
         let rt = drafting(dir.path());
         assert_eq!(rt.state.shell.composer.text, "hola");
+    }
+
+    #[test]
+    fn a_chosen_folder_is_still_one_piece_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = drafting(dir.path());
+        type_in(&mut rt, "revisa ");
+        rt.update(|s, _| {
+            let edit = &mut s.shell.composer;
+            edit.insert_pill("kinal-web", "#kinal-web");
+        });
+        rt.request_quit(QuitReason::User);
+
+        let rt = drafting(dir.path());
+        let composer = &rt.state.shell.composer;
+        assert_eq!(composer.text, "revisa #kinal-web");
+        let tokens: Vec<_> = composer.pills().collect();
+        assert_eq!(tokens, [(7..17, "kinal-web")]);
+        assert!(!composer.has_history());
+    }
+
+    #[test]
+    fn a_draft_keeps_its_text_without_tokens_or_with_wrong_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        for tokens in [
+            "",
+            r#","tokens":[[0,10],[5,10]]"#,
+            r#","tokens":[[8,99],[9,2]]"#,
+        ] {
+            let saved = format!(r##"{{"text":"#kinal-web hoy","reply_to":null{tokens}}}"##);
+            fs::write(dir.path().join("draft.json"), saved).unwrap();
+            let rt = drafting(dir.path());
+            assert_eq!(rt.state.shell.composer.text, "#kinal-web hoy", "{tokens}");
+            assert_eq!(rt.state.shell.composer.pills().count(), 0, "{tokens}");
+            assert!(rt.state.toast.is_none());
+        }
     }
 
     #[test]

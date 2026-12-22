@@ -1,10 +1,12 @@
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, text};
 
-use super::composer::{self, COMPOSER, COMPOSER_BOX};
+use super::composer::{COMPOSER, COMPOSER_BOX};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, mono, sans};
+use crate::ui::{self, FieldSize, icons, mono, sans};
+
+const OPENERS: [char; 5] = ['(', '[', '{', '"', '\''];
 
 #[derive(Default)]
 pub struct Picker {
@@ -13,23 +15,19 @@ pub struct Picker {
     pub index: usize,
 }
 
-pub fn query_of(text: &str) -> Option<String> {
-    let trimmed = text.strip_suffix(char::is_whitespace).unwrap_or(text);
-    let start = trimmed
-        .rfind(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
-        .filter(|at| trimmed[*at..].starts_with('#'))?;
-    let query = trimmed[start + 1..].trim_end_matches('.');
-    Some(query.to_ascii_lowercase())
-}
-
-pub fn replace_query(before: &str, folder: &str) -> String {
-    let kept = before.rfind('#').map_or(before, |at| &before[..at]);
-    format!("{kept}#{folder} ")
-}
-
-fn before_caret(s: &AppState) -> &str {
-    let edit = &s.shell.composer;
-    &edit.text[..edit.focus]
+fn query_at(edit: &TextEdit) -> Option<(usize, String)> {
+    let before = &edit.text[..edit.focus];
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let start = before.rfind(|c| !is_word(c))?;
+    let query = before[start..].strip_prefix('#')?;
+    let is_apart = before[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || OPENERS.contains(&c));
+    let in_token = edit.pills().any(|(range, _)| range.contains(&start));
+    let is_open = !query.ends_with('.') && edit.anchor == edit.focus;
+    let matches = is_apart && !in_token && is_open;
+    matches.then(|| (start, query.to_lowercase()))
 }
 
 fn rank(folder: &str, query: &str) -> Option<u8> {
@@ -79,7 +77,15 @@ pub fn items(s: &AppState) -> Vec<String> {
 }
 
 pub fn refresh(s: &mut AppState) {
-    let query = query_of(before_caret(s)).filter(|q| !suggestions(s, q).is_empty());
+    let found = query_at(&s.shell.composer);
+    let start = found.as_ref().map(|(start, _)| *start);
+    if s.shell.dismissed_query != start {
+        s.shell.dismissed_query = None;
+    }
+    let is_dismissed = s.shell.dismissed_query.is_some();
+    let query = found
+        .map(|(_, query)| query)
+        .filter(|query| !is_dismissed && !suggestions(s, query).is_empty());
     s.shell.picker = match (query, s.shell.picker.take()) {
         (None, _) => None,
         (Some(query), Some(picker)) if picker.query == query => Some(picker),
@@ -90,14 +96,38 @@ pub fn refresh(s: &mut AppState) {
     };
 }
 
-fn choose(s: &mut AppState, folder: &str, tx: &mut Tx) {
-    let head = replace_query(before_caret(s), folder);
-    let tail = s.shell.composer.text[s.shell.composer.focus..]
-        .trim_start()
-        .to_string();
-    composer::set_text(s, format!("{head}{tail}"), tx);
-    s.shell.composer.set_caret(head.len());
+pub fn follow_caret(s: &mut AppState) {
+    if s.shell.picker.is_some() {
+        refresh(s);
+    }
+}
+
+pub fn reopen(s: &mut AppState) {
+    s.shell.dismissed_query = None;
+    refresh(s);
+}
+
+fn dismiss(s: &mut AppState) {
+    s.shell.dismissed_query = query_at(&s.shell.composer).map(|(start, _)| start);
     s.shell.picker = None;
+}
+
+fn choose(s: &mut AppState, folder: &str, tx: &mut Tx) {
+    s.shell.picker = None;
+    tx.focus(COMPOSER, false);
+    let edit = &mut s.shell.composer;
+    let Some((start, _)) = query_at(edit) else {
+        return;
+    };
+    let caret = edit.focus;
+    edit.undo_group(|edit| {
+        edit.replace_with_pill(start..caret, folder, &format!("#{folder}"));
+        if edit.text[edit.focus..].starts_with(' ') {
+            edit.set_caret(edit.focus + 1);
+        } else {
+            edit.insert(" ");
+        }
+    });
 }
 
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -111,10 +141,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => picker.index = (picker.index + 1) % count,
         Key::Up => picker.index = (picker.index + count - 1) % count,
         Key::Escape => {
-            s.shell.picker = None;
+            dismiss(s);
             tx.focus(COMPOSER, false);
         }
-        Key::Enter if !ev.mods.shift => {
+        Key::Enter | Key::Tab if !ev.mods.shift => {
             if let Some(folder) = found.get(picker.index) {
                 choose(s, folder, tx);
             }
@@ -167,7 +197,7 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
         "picker-search",
         &picker.search,
         texts::SEARCH_PROJECT.get(t.lang),
-        32.0,
+        FieldSize::Small,
         |s: &mut AppState| &mut s.shell.picker.get_or_insert_default().search,
     )
     .on_key_preview(on_key);
@@ -176,13 +206,11 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
         .padding(7.0)
         .child(search)
         .child(list);
-    ui::dismissable(surface, COMPOSER_BOX, |s: &mut AppState, _| {
-        s.shell.picker = None;
-    })
-    .focus_return(COMPOSER)
-    .pin(Some(0.0), None, None, None)
-    .bottom_frac(1.0)
-    .mb(8.0)
+    ui::dismissable(surface, COMPOSER_BOX, |s: &mut AppState, _| dismiss(s))
+        .focus_return(COMPOSER)
+        .pin(Some(0.0), None, None, None)
+        .bottom_frac(1.0)
+        .mb(8.0)
 }
 
 #[cfg(test)]
@@ -190,29 +218,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_query_is_the_trailing_hash_token() {
+    fn the_query_is_the_hash_word_at_the_caret() {
         for (text, query) in [
-            ("#", Some("")),
-            ("#kinal-web ", Some("kinal-web")),
-            ("revisa #Kin", Some("kin")),
+            ("#", Some((0, ""))),
+            ("revisa #Kin", Some((7, "kin"))),
+            ("revisa (#kin", Some((8, "kin"))),
+            ("#my_app", Some((0, "my_app"))),
+            ("#site.v2", Some((0, "site.v2"))),
+            ("#kinal-web ", None),
+            ("revisa #kinal-web.", None),
             ("#kinal-web arregla", None),
+            ("tarea#12", None),
             ("sin proyecto", None),
             ("@kinal", None),
-            ("#my_app", Some("my_app")),
-            ("#site.v2", Some("site.v2")),
-            ("#site.", Some("site")),
-            ("revisa #kinal-web.", Some("kinal-web")),
         ] {
-            assert_eq!(query_of(text).as_deref(), query, "{text:?}");
+            let mut edit = TextEdit::new(text);
+            edit.set_caret(text.len());
+            let found = query_at(&edit);
+            let found = found
+                .as_ref()
+                .map(|(start, query)| (*start, query.as_str()));
+            assert_eq!(found, query, "{text:?}");
         }
-    }
-
-    #[test]
-    fn choosing_replaces_only_the_token() {
-        assert_eq!(
-            replace_query("revisa #kin", "kinal-web"),
-            "revisa #kinal-web "
-        );
     }
 
     #[test]

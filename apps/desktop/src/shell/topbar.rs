@@ -6,7 +6,7 @@ use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
 use crate::settings;
 use crate::theme::{TOPBAR_H, Tokens};
-use crate::ui::{self, icons, mono, sans};
+use crate::ui::{self, RingSize, icons, sans};
 
 const HALOS: &str = "usage-halos";
 
@@ -23,14 +23,14 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
                 .label(texts::usage_of(t.lang, &title))
                 .help(title)
                 .expanded(s.shell.usage.is_some())
-                .size(26.0, 26.0)
+                .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
-                .hover(t.hover)
+                .radius(14.0)
+                .hover(t.board.background_primary_hover)
                 .cursor(rune::Cursor::Pointer)
                 .focusable(true)
-                .focus_ring(2.0, 2.0, t.blue)
-                .child(ui::usage_ring(&t, id, used, 22.0, 7.5))
+                .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                .child(ui::usage_ring(&t, id, used, RingSize::Md))
                 .on_press(move |s: &mut AppState| {
                     s.shell.usage = match s.shell.usage {
                         Some(_) => None,
@@ -188,54 +188,54 @@ fn window_controls(t: &Tokens) -> El {
 }
 
 fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
-    let head = row()
-        .center_y()
-        .justify_between()
-        .pt(5.0)
-        .px(8.0)
-        .pb(7.0)
+    let b = t.board;
+    let line = || row().items_baseline().justify_between().gap(12.0);
+    let head = line()
         .child(
             text(texts::USAGE.get(t.lang))
-                .font(sans(9.5, 600.0, 13.8, 0.09))
-                .color(t.muted),
+                .font(ui::body_medium())
+                .color(b.text_secondary),
         )
         .child(
             text(texts::CURRENT_WINDOW.get(t.lang))
-                .font(sans(10.5, 400.0, 15.2, 0.0))
-                .color(t.muted),
+                .font(ui::body_regular())
+                .color(b.text_tertiary),
         );
     let mut surface =
-        ui::popover_surface(t, "usage-popover", texts::PROVIDER_USAGE.get(t.lang), 13.0)
+        ui::popover_surface(t, "usage-popover", texts::PROVIDER_USAGE.get(t.lang), 16.0)
             .w(332.0)
-            .padding(8.0)
+            .px(16.0)
+            .pt(14.0)
+            .pb(16.0)
+            .gap(12.0)
             .child(head);
     for (provider, usage) in usage(s) {
         surface = surface.child(
             row()
                 .key(format!("usage-row-{}", provider.id))
                 .center_y()
-                .gap(10.0)
-                .h(46.0)
-                .px(8.0)
-                .child(ui::usage_ring(t, &provider.id, usage.used_pct, 30.0, 9.0))
+                .gap(12.0)
+                .child(ui::usage_ring(
+                    t,
+                    &provider.id,
+                    usage.used_pct,
+                    RingSize::Lg,
+                ))
                 .child(
                     rune::col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(2.0)
                         .child(
-                            row()
-                                .items_baseline()
-                                .justify_between()
+                            line()
                                 .child(
                                     text(provider.id.clone())
-                                        .font(sans(12.0, 500.0, 17.4, 0.0))
-                                        .color(t.text),
+                                        .font(ui::body_medium())
+                                        .color(b.text_primary),
                                 )
                                 .child(
                                     text(used(t.lang, usage.used_pct))
-                                        .font(mono(10.0, 400.0, 14.5, -0.02))
-                                        .color(t.text_2),
+                                        .font(ui::body_medium())
+                                        .color(b.text_primary),
                                 ),
                         )
                         .child(
@@ -244,8 +244,9 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                                 window(t.lang, &usage.window),
                                 reset_note(t.lang, usage, now)
                             ))
-                            .font(sans(10.5, 400.0, 14.2, 0.0))
-                            .color(t.muted),
+                            .font(ui::body_regular())
+                            .color(b.text_tertiary)
+                            .truncate(),
                         ),
                 ),
         );

@@ -85,7 +85,7 @@ fn press_key(rt: &mut Runtime<u32>, key: Key) {
 #[test]
 fn controls_measure_the_same_as_in_a_browser() {
     let mut state = AppState::demo();
-    gallery::scene(&mut state);
+    gallery::buttons_scene(&mut state);
     let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let elements = rt.elements();

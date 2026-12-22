@@ -14,7 +14,7 @@ use super::texts;
 use super::time::elapsed;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{Button, ButtonKind, ButtonSize, icons, mono, sans};
+use crate::ui::{Button, ButtonKind, ButtonSize, body_2_medium, body_2_regular, icons};
 
 const SAMPLE_RATE: u32 = 16_000;
 const MAX_SECS: u64 = 300;
@@ -254,7 +254,8 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
         .role("status")
         .label(title)
         .w_full()
-        .h(28.0)
+        .h(24.0)
+        .px(6.0)
         .center_y()
         .gap(9.0)
         .child(
@@ -267,13 +268,13 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
         .child(
             text(elapsed(recording.seconds()))
                 .key("rec-time")
-                .font(mono(11.5, 500.0, 20.0, -0.025))
-                .color(t.text),
+                .font(body_2_medium().mono())
+                .color(t.board.text_primary),
         )
         .child(
             text(title)
-                .font(sans(11.5, 400.0, 20.0, 0.002))
-                .color(t.text_2),
+                .font(body_2_regular())
+                .color(t.board.text_secondary),
         )
         .child(wave)
 }
@@ -281,13 +282,14 @@ pub fn strip(t: &Tokens, recording: &Recording) -> El {
 pub fn footer(t: &Tokens) -> El {
     row()
         .w_full()
-        .h(32.0)
+        .h(36.0)
+        .pl(6.0)
         .center_y()
         .justify_between()
         .child(
             text(texts::SENT_AS_AUDIO.get(t.lang))
-                .font(sans(11.0, 400.0, 16.0, 0.006))
-                .color(t.muted),
+                .font(body_2_regular())
+                .color(t.board.text_secondary),
         )
         .child(
             row()

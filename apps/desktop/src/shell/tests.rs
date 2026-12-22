@@ -109,6 +109,98 @@ fn arrows_choose_in_the_picker_and_enter_does_not_send() {
     assert_eq!(rt.state.shell.composer.text, "#kinal-web ");
 }
 
+fn tokens_in(rt: &Runtime<AppState>) -> Vec<String> {
+    let composer = &rt.state.shell.composer;
+    composer.pills().map(|(_, id)| id.to_string()).collect()
+}
+
+#[test]
+fn a_chosen_folder_is_one_piece_and_is_sent_as_text() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "#kinal-w");
+    press(&mut rt, Key::Tab);
+    assert_eq!(tokens_in(&rt), ["kinal-web"]);
+    assert!(!shown(&rt, "picker"));
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.shell.composer.text, "#kinal-web");
+    assert!(!shown(&rt, "picker"));
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.shell.composer.text, "");
+
+    type_in(&mut rt, composer::COMPOSER, "#kinal-w");
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Text("arregla el login".into()));
+    press(&mut rt, Key::Enter);
+    let text = "#kinal-web arregla el login".into();
+    assert_eq!(
+        sent(&rt),
+        [Command::Send {
+            text,
+            reply_to: None
+        }]
+    );
+}
+
+#[test]
+fn chosen_folders_stay_when_other_text_is_added() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "#shield");
+    press(&mut rt, Key::Enter);
+    rt.click("composer-add");
+    assert!(shown(&rt, "picker"));
+    press(&mut rt, Key::Escape);
+    rt.update(|s, _| super::restore(s, rejected("antes")));
+    rt.frame(FRAME);
+    assert_eq!(rt.state.shell.composer.text, "antes\n#shield #");
+    assert_eq!(tokens_in(&rt), ["shield"]);
+}
+
+#[test]
+fn choosing_a_folder_is_undone_in_one_step() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "revisa #kinal-w");
+    press(&mut rt, Key::Enter);
+    rt.update(|s, _| s.shell.composer.undo());
+    assert_eq!(rt.state.shell.composer.text, "revisa #kinal-w");
+}
+
+#[test]
+fn the_picker_closes_when_the_caret_leaves_the_word() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "revisa #kin");
+    assert!(shown(&rt, "picker"));
+    press(&mut rt, Key::Home);
+    assert!(!shown(&rt, "picker"));
+}
+
+#[test]
+fn a_message_that_comes_back_does_not_move_the_caret() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "nuevo");
+    rt.state.shell.composer.set_caret(0);
+    super::restore(&mut rt.state, rejected("anterior"));
+    press(&mut rt, Key::Text("lo ".into()));
+    assert_eq!(rt.state.shell.composer.text, "anterior\nlo nuevo");
+}
+
+#[test]
+fn a_dismissed_picker_stays_closed_until_another_word_starts() {
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "#kin");
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Text("a".into()));
+    assert!(!shown(&rt, "picker"));
+    press(&mut rt, Key::Text(" #sh".into()));
+    assert!(shown(&rt, "pick-shield"));
+
+    let mut rt = demo(|_| {});
+    type_in(&mut rt, composer::COMPOSER, "#kin");
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Text("#kin".into()));
+    assert!(shown(&rt, "pick-kinal-web"));
+}
+
 #[test]
 fn the_picker_closes_with_escape_and_outside_press() {
     let mut rt = demo(|_| {});

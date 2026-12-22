@@ -53,7 +53,8 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-add-connector" => settings::scenes::settings_add_connector,
     "settings-browser-session" => settings::scenes::settings_browser_session,
     "settings-shortcuts" => settings::scenes::settings_shortcuts,
-    "ui-gallery" => ui::gallery::scene,
+    "ui-gallery" => ui::gallery::buttons_scene,
+    "ui-gallery-fields" => ui::gallery::fields_scene,
 };
 
 #[cfg(test)]

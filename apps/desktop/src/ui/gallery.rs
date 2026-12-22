@@ -1,27 +1,68 @@
-use rune::{El, col, el, row, text};
+use std::collections::BTreeMap;
+
+use rune::{El, TextEdit, col, el, row, text};
 
 use super::*;
 use crate::app::AppState;
 use crate::theme::Tokens;
 
+const FIELDS: [(&str, &str); 7] = [
+    ("field-empty", ""),
+    ("field-filled", "Kinal web"),
+    ("field-mono", "~/Documents/kinal-web"),
+    ("area", "Revisa el login en 390px"),
+    ("search-medium-filled", "kinal"),
+    ("search-small-filled", "kinal"),
+    ("search-small-empty", ""),
+];
 const SIZES: [(&str, ButtonSize); 3] = [
     ("medium", ButtonSize::Medium),
     ("small", ButtonSize::Small),
     ("xs", ButtonSize::Xs),
 ];
 
-pub fn scene(s: &mut AppState) {
-    s.gallery = true;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Buttons,
+    Fields,
 }
 
-pub fn view(t: &Tokens) -> El {
-    row()
+#[derive(Default)]
+pub struct Gallery {
+    pub page: Option<Page>,
+    pub edits: BTreeMap<&'static str, TextEdit>,
+}
+
+pub fn buttons_scene(s: &mut AppState) {
+    s.gallery.page = Some(Page::Buttons);
+}
+
+pub fn fields_scene(s: &mut AppState) {
+    s.gallery.page = Some(Page::Fields);
+    s.gallery.edits = FIELDS
+        .map(|(key, content)| (key, TextEdit::new(content)))
+        .into();
+    let mut message = TextEdit::new("Revisa #kinal-web hoy");
+    message.replace_with_pill(7..17, "kinal-web", "#kinal-web");
+    s.gallery.edits.insert("token-input", message);
+}
+
+pub fn view(s: &AppState, t: &Tokens, page: Page) -> El {
+    let sheet = row()
         .w_full()
         .h_full()
         .fill(t.board.background_full)
         .padding(32.0)
         .gap(40.0)
-        .items_start()
+        .items_start();
+    match page {
+        Page::Buttons => buttons_page(t, sheet),
+        Page::Fields => fields_page(s, t, sheet),
+    }
+}
+
+fn buttons_page(t: &Tokens, sheet: El) -> El {
+    sheet
         .child(section(t, "Button", buttons(t)))
         .child(
             col()
@@ -31,6 +72,125 @@ pub fn view(t: &Tokens) -> El {
                 .child(section(t, "Shadows", vec![shadows(t)])),
         )
         .child(section(t, "Type scale", type_scale(t)))
+}
+
+fn access(key: &'static str) -> impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit {
+    move |s| s.gallery.edits.entry(key).or_default()
+}
+
+fn fields_page(s: &AppState, t: &Tokens, sheet: El) -> El {
+    let edit = |key: &'static str| s.gallery.edits.get(key).cloned().unwrap_or_default();
+    let field = |key: &'static str, monospace: bool| {
+        text_field(
+            t,
+            key,
+            &edit(key),
+            key,
+            "Escribe aquí",
+            monospace,
+            access(key),
+        )
+    };
+    let search = |key: &'static str, size: FieldSize| {
+        search_field(t, key, &edit(key), "Buscar proyecto", size, access(key))
+    };
+    let area = text_area(
+        t,
+        "area",
+        &edit("area"),
+        "area",
+        body_regular(),
+        96.0,
+        access("area"),
+    );
+    let label = field_label(t, "Nombre").key("field-label");
+    let draft = edit("token-input");
+    let message = input(t, &draft, body_regular(), "message", "")
+        .key("token-input")
+        .single_line()
+        .on_edit(access("token-input"));
+    let message = with_tokens(t, message, &draft);
+    let colors = [
+        ("chip-neutral", ChipColor::Neutral),
+        ("chip-lime", ChipColor::Lime),
+        ("chip-yellow", ChipColor::Yellow),
+        ("chip-rose", ChipColor::Rose),
+        ("chip-blue", ChipColor::Blue),
+    ];
+    let chips = colors.map(|(key, color)| chip(t, "#kinal-web", color).key(key));
+    let link = chip_button(t, "chip-button", "#kinal-web", false).child(
+        text("#kinal-web")
+            .font(caption_1_medium())
+            .color(t.board.text_secondary),
+    );
+    let rings = |size: RingSize, name: &str| {
+        row().gap(12.0).children(
+            [
+                ("anthropic", 68),
+                ("google", 42),
+                ("openai", 100),
+                ("fireworks", 0),
+            ]
+            .map(|(provider, used)| {
+                usage_ring(t, provider, used, size).key(format!("ring-{name}-{provider}"))
+            }),
+        )
+    };
+    let column = || col().w(320.0).gap(32.0);
+    let controls = row()
+        .gap(8.0)
+        .center_y()
+        .child(composer_add(t, "composer-add", "Agregar"))
+        .child(composer_mic(t, "composer-mic", "Voz"))
+        .child(composer_send(t, "composer-send", "Enviar", false))
+        .child(composer_send(t, "composer-send-disabled", "Enviar", true));
+    sheet
+        .child(
+            column()
+                .child(section(
+                    t,
+                    "Input",
+                    vec![
+                        label,
+                        field("field-empty", false),
+                        field("field-filled", false),
+                        field("field-mono", true),
+                    ],
+                ))
+                .child(section(t, "Textarea", vec![area])),
+        )
+        .child(
+            column()
+                .child(section(
+                    t,
+                    "Search Field",
+                    vec![
+                        search("search-medium-empty", FieldSize::Medium),
+                        search("search-medium-filled", FieldSize::Medium),
+                        search("search-small-empty", FieldSize::Small),
+                        search("search-small-filled", FieldSize::Small),
+                    ],
+                ))
+                .child(section(
+                    t,
+                    "Chip",
+                    vec![row().gap(8.0).flex_wrap().children(chips).child(link)],
+                )),
+        )
+        .child(
+            column()
+                .child(section(
+                    t,
+                    "Composer Panel",
+                    vec![composer_card(t).key("composer-card").h(64.0), controls],
+                ))
+                .child(section(t, "Token Input", vec![message]))
+                .child(section(
+                    t,
+                    "Progress ring",
+                    vec![rings(RingSize::Md, "md"), rings(RingSize::Lg, "lg")],
+                )),
+        )
 }
 
 fn section(t: &Tokens, title: &str, rows: Vec<El>) -> El {

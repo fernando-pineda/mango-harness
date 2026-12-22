@@ -3,8 +3,8 @@ use mh_protocol::agents::{Agent, AgentAvatar};
 use mh_protocol::chat::{Audio, Command, Message, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{
-    Align, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el,
-    icon, row, text, text_input,
+    Align, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, icon, row,
+    text,
 };
 
 use super::composer::{self, COMPOSER};
@@ -12,7 +12,9 @@ use super::{texts, time};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::theme::Tokens;
-use crate::ui::{self, Button, ButtonKind, ButtonSize, LinkButton, LinkKind, icons, mono, sans};
+use crate::ui::{
+    self, Button, ButtonKind, ButtonSize, ChipColor, LinkButton, LinkKind, icons, mono, sans,
+};
 
 pub const COLUMN_W: f32 = 724.0;
 const CONTENT_W: f32 = 652.0;
@@ -412,8 +414,8 @@ fn more_menu(t: &Tokens, trigger: &str, content: String) -> El {
                 .role("menuitem")
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.shell.close_more();
-                    let draft = composer::joined(&s.shell.composer.text, &content);
-                    composer::set_text(s, draft, tx);
+                    composer::add_below(&mut s.shell.composer, &content);
+                    tx.focus(COMPOSER, false);
                 }),
         );
     ui::dismissable(menu, trigger, |s: &mut AppState, _| s.shell.close_more()).anchored(
@@ -461,41 +463,26 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
         let open = Drawer::Inspector(agent.id.clone());
         let active = s.nav.drawer.as_ref() == Some(&open);
         chips = chips.child(
-            row()
-                .key(format!("route-{}-{}", message.id, agent.id))
-                .role("button")
-                .label(texts::open_agent(t.lang, &agent.name, &agent.folder))
-                .h(24.0)
-                .pl(6.0)
-                .pr(9.0)
-                .gap(5.0)
-                .center_y()
-                .radius(7.0)
-                .border(1.0, if active { t.line_strong } else { t.line })
-                .fill(if active {
-                    t.selected
-                } else {
-                    rune::Color::TRANSPARENT
-                })
-                .hover(t.hover)
-                .hover_border(t.line_strong)
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .focus_ring(2.0, 2.0, t.blue)
-                .child(avatar::agent(&agent.avatar, 16.0))
-                .child(
-                    text(agent.name.clone())
-                        .font(sans(11.0, 600.0, 16.0, -0.004))
-                        .color(t.text)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text(format!("#{}", agent.folder))
-                        .font(mono(9.5, 400.0, 14.0, -0.025))
-                        .color(t.muted)
-                        .a11y_hidden(),
-                )
-                .on_press(move |s: &mut AppState| s.nav.drawer = Some(open.clone())),
+            ui::chip_button(
+                t,
+                format!("route-{}-{}", message.id, agent.id),
+                texts::open_agent(t.lang, &agent.name, &agent.folder),
+                active,
+            )
+            .child(avatar::agent(&agent.avatar, 16.0))
+            .child(
+                text(agent.name.clone())
+                    .font(ui::caption_1_medium())
+                    .color(t.board.text_primary)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(format!("#{}", agent.folder))
+                    .font(ui::caption_1_medium())
+                    .color(t.board.text_secondary)
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut AppState| s.nav.drawer = Some(open.clone())),
         );
     }
     row()
@@ -509,35 +496,24 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
 }
 
 fn editor(t: &Tokens, editing: &Editing) -> El {
+    let label = texts::EDIT_MESSAGE.get(t.lang);
+    let input = ui::input(t, &editing.draft, ui::body_regular(), label, "")
+        .key("msg-edit-input")
+        .wrap_anywhere()
+        .w_full()
+        .on_edit_opt(|s: &mut AppState| s.shell.editing.as_mut().map(|e| &mut e.draft))
+        .on_submit(save_edit)
+        .on_input_key(|s: &mut AppState, ev: &KeyEvent, _: &mut Tx| {
+            let cancel = ev.key == Key::Escape;
+            if cancel {
+                s.shell.editing = None;
+            }
+            cancel
+        });
     col()
         .w_full()
         .max_w(560.0)
-        .pt(10.0)
-        .px(12.0)
-        .pb(8.0)
-        .corners([14.0, 14.0, 5.0, 14.0])
-        .fill(t.bubble)
-        .child(auto_grow(
-            text_input(&editing.draft, sans(13.5, 400.0, 21.06, 0.001))
-                .key("msg-edit-input")
-                .wrap_anywhere()
-                .label(texts::EDIT_MESSAGE.get(t.lang))
-                .color(t.text)
-                .caret_color(t.blue)
-                .selection_color(t.blue.alpha(0.28))
-                .w_full()
-                .on_edit_opt(|s: &mut AppState| s.shell.editing.as_mut().map(|e| &mut e.draft))
-                .on_submit(save_edit)
-                .on_input_key(|s: &mut AppState, ev: &KeyEvent, _: &mut Tx| {
-                    let cancel = ev.key == Key::Escape;
-                    if cancel {
-                        s.shell.editing = None;
-                    }
-                    cancel
-                }),
-            2,
-            6,
-        ))
+        .child(ui::area_box(t, auto_grow(input, 2, 6)))
         .child(
             row()
                 .mt(8.0)
@@ -625,13 +601,7 @@ fn welcome(t: &Tokens) -> El {
                 .mt(18.0)
                 .center_y()
                 .gap(8.0)
-                .child(
-                    el().px(7.0).py(3.0).radius(5.0).fill(t.chip).child(
-                        text("#kinal-web")
-                            .font(mono(10.5, 400.0, 15.2, 0.0))
-                            .color(t.text_2),
-                    ),
-                )
+                .child(ui::chip(t, "#kinal-web", ChipColor::Neutral))
                 .child(
                     text(texts::ASSIGNS.get(t.lang))
                         .font(sans(11.5, 400.0, 16.7, 0.0))

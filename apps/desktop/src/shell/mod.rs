@@ -28,6 +28,7 @@ pub struct ShellState {
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
     picker: Option<picker::Picker>,
+    dismissed_query: Option<usize>,
     recording: Option<recording::Recording>,
     returned_audio: Vec<recording::Recording>,
     reply_to: Option<MessageId>,
@@ -48,6 +49,7 @@ impl Default for ShellState {
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
             picker: None,
+            dismissed_query: None,
             recording: None,
             returned_audio: Vec::new(),
             reply_to: None,
@@ -113,8 +115,7 @@ pub fn restore(s: &mut AppState, command: Command) {
     use mh_protocol::chat::Command as Chat;
     match command {
         Command::Chat(Chat::Send { text, reply_to }) => {
-            let draft = composer::joined(&text, &s.shell.composer.text);
-            s.shell.composer.replace_text_recorded(draft);
+            composer::add_above(&mut s.shell.composer, &text);
             s.shell.reply_to = s.shell.reply_to.take().or(reply_to);
         }
         Command::Chat(Chat::Edit { id, text }) if s.shell.editing.is_none() => {
@@ -151,7 +152,7 @@ pub mod scenes {
     pub fn main_chat(_s: &mut AppState) {}
 
     pub fn composer_dispatch(s: &mut AppState) {
-        let text = "#kinal-web ";
+        let text = "#kinal-web";
         s.shell.composer = TextEdit::new(text);
         s.shell.composer.set_caret(text.len());
         s.shell.pinned_actions = vec!["m1".into(), "m2".into()];
