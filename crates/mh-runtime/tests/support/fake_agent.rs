@@ -502,7 +502,11 @@ impl Fake {
                 "tasks" => {
                     let tasks: Vec<_> = rest
                         .split_whitespace()
-                        .map(|id| json!({ "task_id": id, "ambient": id == "ambient" }))
+                        .map(|id| {
+                            let agent = id.starts_with(char::is_uppercase);
+                            let kind = if agent { "local_agent" } else { "local_bash" };
+                            json!({ "task_id": id, "task_type": kind, "ambient": id == "ambient" })
+                        })
                         .collect();
                     self.own(
                         &session,

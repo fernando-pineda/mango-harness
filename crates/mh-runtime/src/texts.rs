@@ -4,6 +4,10 @@ use mh_i18n::Text;
 use crate::error::{Early, ProviderError, Refusal};
 
 pub const STOPPED: Text = Text::new("Stopped", "Detenido");
+pub const CUT_ANSWER: Text = Text::new(
+    "_This answer was cut here, at 20,000 characters._",
+    "_Esta respuesta se cortó aquí, a los 20,000 caracteres._",
+);
 pub const INTERRUPTED: Text = Text::new("Interrupted", "Interrumpido");
 pub const PROVIDER_FAILED: Text = Text::new(
     "the provider returned an error",
@@ -46,6 +50,10 @@ pub fn refusal(refusal: &Refusal) -> Text {
         Refusal::OlderGate => Text::new(
             "that decision is not for the gate that is open now",
             "esa decisión no es para el gate que está abierto ahora",
+        ),
+        Refusal::OpenGate => Text::new(
+            "that agent is waiting for a decision on its gate",
+            "ese agente espera una decisión sobre su gate",
         ),
         Refusal::ClosedGate => {
             Text::new("that gate is no longer open", "ese gate ya no está abierto")
@@ -334,7 +342,7 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 25] = [
+    const REFUSALS: [Refusal; 26] = [
         Refusal::NoAgent,
         Refusal::NoFolder,
         Refusal::FolderWithAt,
@@ -347,6 +355,7 @@ mod tests {
         Refusal::BadVoice,
         Refusal::OnlyOwnerWrites,
         Refusal::OlderGate,
+        Refusal::OpenGate,
         Refusal::ClosedGate,
         Refusal::NothingToReview,
         Refusal::OwnerSilent,

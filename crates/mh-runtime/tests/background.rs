@@ -6,6 +6,7 @@ use mh_core::Hub;
 use mh_protocol::agents::{Agent, Command, Event as AgentEvent, GateRequest, Inspector, Status};
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{Event as AnyEvent, chat};
+use mh_runtime::Options;
 use support::{World, alive, options};
 
 const TWO_SUBAGENTS: &str = "!busy
@@ -44,10 +45,43 @@ const A_COMMAND: &str = "!busy
 !result
 !idle";
 
+const A_SERVER: &str = "!busy
+!tasks server
+!say The site is ready.
+!result
+!answer
+!idle
+!until later
+!busy
+!say The server restarted.
+!result
+!idle";
+
+fn impatient() -> Options {
+    Options {
+        command_wait: Duration::from_millis(50),
+        idle_stop: Duration::ZERO,
+        ..options()
+    }
+}
+
+fn provider(world: &World, key: &str) -> String {
+    let session = world.record(key)["session"].as_str().unwrap().to_owned();
+    session.split('-').next().unwrap().to_owned()
+}
+
 fn note(agent: &Agent) -> &str {
     match &agent.inspector {
         Some(Inspector::Task { note, .. }) => note,
         other => panic!("no note in {other:?}"),
+    }
+}
+
+fn follow_up(agent: &Agent, note: &str) -> Command {
+    Command::RequestChanges {
+        agent: agent.id.clone(),
+        gate: None,
+        note: note.to_owned(),
     }
 }
 
@@ -257,14 +291,123 @@ async fn background_work_that_never_ends_fails_with_its_reason() {
     let mut options = options();
     options.background_timeout = Duration::from_secs(1);
     let world = World::with("resume", options, |_| {}).await;
-    let agent = world.dispatch(A_COMMAND).await;
+    let agent = world.dispatch(TWO_SUBAGENTS).await;
     let failed = world.agent(&agent.id, Status::Failed).await;
     assert_eq!(note(&failed), "the work left in the background never ended");
-    assert!(
-        world
-            .transcript(&agent.id)
-            .contains(&"The build started.".to_owned())
-    );
+    assert_eq!(failed.answer, "Both subagents are running.");
+}
+
+#[tokio::test]
+async fn a_forgotten_server_ends_the_task_and_stays_alive() {
+    let world = World::with("resume", impatient(), |_| {}).await;
+    let agent = world.dispatch(A_SERVER).await;
+    let done = world.agent(&agent.id, Status::Done).await;
+    assert_eq!(done.answer, "The site is ready.");
+    assert!(alive(&provider(&world, &agent.id)));
+
+    world
+        .agents(follow_up(&agent, "Cambia el título."))
+        .await
+        .unwrap();
+    said(&world, &agent.id, "got: Cambia el título.").await;
+    world.agent(&agent.id, Status::Done).await;
+
+    world.reach("later");
+    world
+        .until("the turn of its own", |state| {
+            let agent = &state.agents.agents[0];
+            let ended = agent.status == Status::Done;
+            (ended && agent.answer == "The server restarted.").then_some(())
+        })
+        .await;
+    assert_eq!(world.requests("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn the_process_of_a_forgotten_server_closes_in_silence() {
+    let options = Options {
+        background_timeout: Duration::from_secs(1),
+        ..impatient()
+    };
+    let world = World::with("resume", options, |_| {}).await;
+    let agent = world.dispatch(A_SERVER).await;
+    let done = world.agent(&agent.id, Status::Done).await;
+    world.gone(&provider(&world, &agent.id)).await;
+    assert_eq!(world.state().agents.agents, [done]);
+
+    world
+        .agents(follow_up(&agent, "¿Sigue arriba?"))
+        .await
+        .unwrap();
+    said(&world, &agent.id, "¿Sigue arriba?").await;
+    world.agent(&agent.id, Status::Done).await;
+    let told = world.prompts().pop().unwrap();
+    assert!(told.contains("were stopped before they ended"), "{told}");
+}
+
+#[tokio::test]
+async fn a_forgotten_command_that_ends_in_silence_changes_nothing() {
+    let options = Options {
+        idle_stop: Duration::from_secs(600),
+        ..impatient()
+    };
+    let world = World::with("resume", options, |_| {}).await;
+    let task = "!busy\n!tasks build\n!say Ready.\n!result\n!answer\n!idle\n!until built\n!tasks";
+    let agent = world.dispatch(task).await;
+    let done = world.agent(&agent.id, Status::Done).await;
+    assert_eq!(world.record(&agent.id)["background"], true);
+    let mut events = world.hub.subscribe();
+    world.reach("built");
+    world
+        .until("the command to end", |_| {
+            (world.record(&agent.id)["background"] == false).then_some(())
+        })
+        .await;
+    assert!(events.try_recv().is_err());
+    assert_eq!(world.state().agents.agents, [done]);
+}
+
+#[tokio::test]
+async fn only_a_command_stops_counting_and_never_a_subagent() {
+    let options = Options {
+        command_wait: Duration::ZERO,
+        ..options()
+    };
+    let world = World::with("resume", options, |_| {}).await;
+    let mut events = world.hub.subscribe();
+    let task = TWO_SUBAGENTS.replace("!tasks A B", "!tasks A B server");
+    let task = task.replace("!tasks B\n", "!tasks B server\n");
+    let task = task.replacen("!answer", "!answer\n!idle", 1);
+    let task = task.replace("!until a", "!until a\n!busy");
+    let agent = world.dispatch(&task).await;
+    for (point, line) in [
+        ("a", "Both subagents are running."),
+        ("b", "A reported."),
+        ("closing", "A reported."),
+    ] {
+        said(&world, &agent.id, line).await;
+        world.reach(point);
+    }
+    let done = world.agent(&agent.id, Status::Done).await;
+    assert_eq!(done.answer, "The review is in revision.md.");
+    while let Ok(event) = events.try_recv() {
+        if let AnyEvent::Agents(AgentEvent::AgentUpserted(seen)) = &event.1
+            && (&seen.id, seen.status) == (&agent.id, Status::Done)
+        {
+            assert_eq!(seen.answer, "The review is in revision.md.");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_forgotten_server_does_not_keep_the_chief_busy() {
+    let world = World::with("resume", impatient(), |_| {}).await;
+    assert_eq!(world.ask(A_SERVER).await.text, "The site is ready.");
+    assert_eq!(world.ask("hola").await.text, "got: hola");
+    world.reach("later");
+    chief_says(&world, "The server restarted.").await;
+    world.idle().await;
+    assert_eq!(world.requests("initialize").len(), 1);
 }
 
 #[tokio::test]
@@ -280,12 +423,17 @@ async fn a_failure_in_the_last_turn_of_its_own_is_not_a_finished_task() {
 }
 
 #[tokio::test]
-async fn a_provider_that_dies_with_work_in_the_background_is_not_done() {
+async fn a_provider_that_dies_cuts_a_subagent_but_not_an_answer() {
     let world = World::new("resume").await;
-    let task = "!busy\n!tasks a\n!say Working.\n!result\n!answer\n!idle\n!crash";
+    let task = "!busy\n!tasks A\n!say Working.\n!result\n!answer\n!idle\n!crash";
     let agent = world.dispatch(task).await;
     let failed = world.agent(&agent.id, Status::Failed).await;
     assert_eq!(note(&failed), "the provider stopped before it finished");
+    let agent = world
+        .dispatch(&task.replace("!tasks A", "!tasks server"))
+        .await;
+    let done = world.agent(&agent.id, Status::Done).await;
+    assert_eq!(done.answer, "Working.");
 }
 
 #[tokio::test]

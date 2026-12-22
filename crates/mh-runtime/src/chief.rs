@@ -358,9 +358,14 @@ impl Runtime {
                         Some(ask) => ask,
                         None => return,
                     },
-                    () = conversation.rest() => Ask::Listen {
-                        epoch: *self.chief.stop.borrow(),
-                    },
+                    () = conversation.rest() => {
+                        if !conversation.at_work() {
+                            continue;
+                        }
+                        Ask::Listen {
+                            epoch: *self.chief.stop.borrow(),
+                        }
+                    }
                 }
             };
             if !inbox.is_empty() {

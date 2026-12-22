@@ -39,6 +39,7 @@ pub struct Options {
     pub compact_min_messages: usize,
     pub turn_idle_timeout: Duration,
     pub background_timeout: Duration,
+    pub command_wait: Duration,
     pub follow_up_wait: Duration,
     pub open_timeout: Duration,
     pub voice_timeout: Duration,
@@ -59,6 +60,7 @@ impl Default for Options {
             compact_min_messages: 4,
             turn_idle_timeout: Duration::from_secs(30 * 60),
             background_timeout: Duration::from_secs(2 * 60 * 60),
+            command_wait: Duration::from_secs(10 * 60),
             follow_up_wait: Duration::from_secs(5),
             open_timeout: Duration::from_secs(2 * 60),
             voice_timeout: Duration::from_secs(2 * 60),
@@ -440,13 +442,6 @@ fn parse_env(stdout: &[u8]) -> Option<Vec<(String, String)>> {
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
     (!vars.is_empty()).then_some(vars)
-}
-
-pub(crate) fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest),
-        _ => PathBuf::from(path),
-    }
 }
 
 #[cfg(test)]

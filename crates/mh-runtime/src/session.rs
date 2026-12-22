@@ -49,14 +49,36 @@ pub(crate) struct Session {
 struct Activity {
     working: bool,
     speaking: bool,
-    tasks: usize,
+    tasks: Vec<Task>,
     left: Option<Instant>,
     failure: Option<String>,
 }
 
+#[derive(Debug)]
+struct Task {
+    id: String,
+    command: bool,
+    set_aside: bool,
+}
+
 impl Activity {
     fn is_over(&self) -> bool {
-        !self.working && self.tasks == 0 && self.left.is_none()
+        !self.working && !self.waits() && self.left.is_none()
+    }
+
+    fn waits(&self) -> bool {
+        self.tasks.iter().any(|task| !task.set_aside)
+    }
+
+    fn waits_only_for_commands(&self) -> bool {
+        let mut awaited = self.tasks.iter().filter(|task| !task.set_aside);
+        !self.working && self.waits() && awaited.all(|task| task.command)
+    }
+
+    fn set_aside(&mut self) {
+        for task in &mut self.tasks {
+            task.set_aside = true;
+        }
     }
 
     fn take(&mut self, message: &Value) -> Option<Step<'static>> {
@@ -70,14 +92,23 @@ impl Activity {
                 std::mem::take(&mut self.speaking).then_some(Step::Answered)
             }
             ("system", Some("background_tasks_changed")) => {
-                let tasks = message["tasks"].as_array()?;
-                let before = self.tasks;
-                self.tasks = tasks.iter().filter(|task| task["ambient"] != true).count();
-                if self.tasks == 0 && before > 0 && !self.working {
+                let tasks = message["tasks"].as_array()?.iter();
+                let waited = self.waits();
+                let before = std::mem::take(&mut self.tasks);
+                let task = |task: &Value| {
+                    let id = task["task_id"].as_str().unwrap_or_default().to_owned();
+                    Task {
+                        command: task["task_type"] == "local_bash",
+                        set_aside: before.iter().any(|old| old.set_aside && old.id == id),
+                        id,
+                    }
+                };
+                self.tasks = tasks.filter(|t| t["ambient"] != true).map(task).collect();
+                if waited && !self.waits() && !self.working {
                     self.left = Some(Instant::now());
                 }
-                let alive = self.tasks > 0;
-                (alive != (before > 0)).then_some(Step::Background(alive))
+                let alive = !self.tasks.is_empty();
+                (alive == before.is_empty()).then_some(Step::Background(alive))
             }
             ("result", _) if message["is_error"] == true => {
                 if message["origin"]["kind"] != "human" {
@@ -306,10 +337,18 @@ impl Session {
         !self.activity.is_over()
     }
 
+    pub(crate) fn keeps_commands(&self) -> bool {
+        !self.activity.tasks.is_empty()
+    }
+
     pub(crate) async fn wakes(&mut self) -> bool {
+        let kept = self.keeps_commands();
         while let Some(notice) = self.notices.recv().await {
             if notice.method == OWN_MESSAGE {
                 self.take(&notice, &mut |_| {});
+                if kept && !self.keeps_commands() {
+                    return true;
+                }
                 continue;
             }
             let speaks = step(&self.id, &notice.params).is_some_and(|step| step.is_own_work());
@@ -341,10 +380,12 @@ impl Session {
                     None => Ok(End::Done),
                 };
             }
-            let (limit, early) = match self.activity.tasks {
+            let only_commands = prompt.is_none() && self.activity.waits_only_for_commands();
+            let (limit, early) = match self.activity.waits() {
                 _ if cancelled => (CANCEL_GRACE, Early::Cancelled),
-                0 => (options.turn_idle_timeout, Early::Silent),
-                _ => (options.background_timeout, Early::Background),
+                _ if only_commands => (options.command_wait, Early::Background),
+                true => (options.background_timeout, Early::Background),
+                false => (options.turn_idle_timeout, Early::Silent),
             };
             let deadline = last_sign + limit;
             let follow_up = self.activity.left.map(|left| left + options.follow_up_wait);
@@ -379,7 +420,10 @@ impl Session {
                     }
                 }
                 () = self.connection.closed(), if prompt.is_none() => {
-                    return Err(ProviderError::Stopped);
+                    if !only_commands {
+                        return Err(ProviderError::Stopped);
+                    }
+                    self.activity.set_aside();
                 }
                 () = news.notified(), if prompt.is_none() && !self.activity.speaking => {
                     return Ok(End::Open);
@@ -391,7 +435,10 @@ impl Session {
                     if cancelled {
                         return Ok(End::Cancelled);
                     }
-                    return Err(ProviderError::EndedEarly(early));
+                    if !only_commands {
+                        return Err(ProviderError::EndedEarly(early));
+                    }
+                    self.activity.set_aside();
                 }
             }
         }

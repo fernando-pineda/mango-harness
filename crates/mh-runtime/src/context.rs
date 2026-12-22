@@ -1,9 +1,8 @@
-use mh_core::Sender;
+use mh_core::{Sender, under_home};
 use mh_protocol::settings::{Project, State as Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProviderError;
-use crate::host::expand_home;
 
 pub const SKILL: &str = include_str!("../../../skill/chief/SKILL.md");
 
@@ -67,7 +66,7 @@ fn skill_text(path: &str) -> Result<String, ProviderError> {
     if path.trim().is_empty() {
         return Ok(SKILL.to_owned());
     }
-    match std::fs::read_to_string(expand_home(path.trim())) {
+    match std::fs::read_to_string(under_home(path.trim())) {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             tracing::info!(path, "no skill file there; the bundled one is used");

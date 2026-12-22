@@ -35,6 +35,7 @@ tracing.workspace = true
 mh-curator.workspace = true
 mh-store.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

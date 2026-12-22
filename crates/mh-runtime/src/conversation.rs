@@ -42,6 +42,8 @@ pub(crate) struct Turn {
 struct Heard {
     failures: Vec<String>,
     reply: String,
+    last: usize,
+    fresh: bool,
     closing: String,
 }
 
@@ -56,9 +58,10 @@ impl Heard {
             thread.push(line(Speaker::Failure, text))?;
         }
         let reply = std::mem::take(&mut self.reply);
+        let last = std::mem::take(&mut self.last);
         if !reply.trim().is_empty() {
-            thread.push(line(Speaker::Agent, reply.clone()))?;
-            self.closing = reply;
+            reply[last..].clone_into(&mut self.closing);
+            thread.push(line(Speaker::Agent, reply))?;
         }
         thread.record.delivered = thread.lines.len();
         thread.save()
@@ -174,7 +177,10 @@ impl Conversation {
         let mut observe = |step: Step<'_>| {
             match &step {
                 Step::Rejected { tool } => rejected = Some(tool.clone()),
-                Step::Tool { .. } => rejected = None,
+                Step::Tool { .. } => {
+                    rejected = None;
+                    heard.fresh = true;
+                }
                 Step::Text { message: id, text } => {
                     rejected = None;
                     let changed = message.as_deref() != *id;
@@ -186,6 +192,11 @@ impl Conversation {
                         });
                     }
                     message = id.map(str::to_owned);
+                    heard.fresh |= changed;
+                    if heard.fresh && !text.trim().is_empty() {
+                        heard.fresh = false;
+                        heard.last = heard.reply.len();
+                    }
                     heard.reply.push_str(text);
                 }
                 Step::ToolFailed { text } if heard.failures.len() < MAX_FAILURES => {
@@ -215,6 +226,7 @@ impl Conversation {
             .finish(prompt, options, stop, news, &mut observe)
             .await;
         let (compacted, usage) = (live.session.compacted, live.session.context);
+        let kept_commands = live.session.keeps_commands();
         kept.and_then(|()| heard.store(&mut self.thread))
             .map_err(stored)?;
         let end = match (end, rejected) {
@@ -223,7 +235,7 @@ impl Conversation {
             }
             (end, _) => end?,
         };
-        if end != End::Open {
+        if end != End::Open && !kept_commands {
             self.compact_if_full(compacted, usage)?;
         }
         Ok(Turn {
@@ -232,16 +244,21 @@ impl Conversation {
         })
     }
 
+    pub(crate) fn keep(&mut self, input: Input) -> Result<(), ProviderError> {
+        if let Input::Say { id, speaker, text } = input {
+            let line = Line { id, speaker, text };
+            self.thread.push(line).map_err(stored)?;
+        }
+        Ok(())
+    }
+
     async fn send(
         &mut self,
         need: Need,
         input: Input,
         stop: &mut watch::Receiver<u64>,
     ) -> Result<Option<Response>, ProviderError> {
-        if let Input::Say { id, speaker, text } = input {
-            let line = Line { id, speaker, text };
-            self.thread.push(line).map_err(stored)?;
-        }
+        self.keep(input)?;
         self.thread.save().map_err(stored)?;
 
         let known_system = self.thread.record.system.clone();
@@ -370,6 +387,14 @@ impl Conversation {
     }
 
     pub(crate) async fn rest(&mut self) {
+        let live = self.live.as_ref();
+        if live.is_some_and(|live| live.session.keeps_commands()) {
+            let limit = self.idle_since + self.host.options.background_timeout;
+            if self.wakes_before(limit).await {
+                return;
+            }
+            self.live = None;
+        }
         let stop = self.idle_since + self.host.options.idle_stop;
         let compact = self.idle_since + self.host.options.compact_after;
         if stop < compact {
@@ -395,6 +420,11 @@ impl Conversation {
                 () = sleep_until(until) => return false,
                 woke = live.session.wakes() => {
                     if woke {
+                        self.idle_since = Instant::now();
+                        self.thread.record.background &= live.session.keeps_commands();
+                        if let Err(error) = self.thread.save() {
+                            tracing::error!(%error, key = self.key, "cannot store what goes on");
+                        }
                         return true;
                     }
                     self.live = None;

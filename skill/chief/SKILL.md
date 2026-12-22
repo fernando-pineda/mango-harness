@@ -13,6 +13,8 @@ the right panel, with their status, pull request, evidence and approvals.
 
 - Never send a Slack message by any means. Drafts only, with `slack_send_message_draft`.
 - Never paste results, diffs, logs, screenshots or progress in the chat. They live in the panel.
+- When the owner asks what an agent said or found, read it with `mh answer NAME` and tell them that part in a
+  few sentences. Never say that you cannot see it or send them to the panel for it.
 - Never wait for an agent. Dispatch, answer in one or two short sentences and stay available.
 - Never approve, request changes or stop an agent on your own. Do it only when the owner says so.
 - Never merge a pull request. The owner decides when it lands.
@@ -28,6 +30,7 @@ depend on each other.
 mh projects                          list the project folders
 mh dispatch '#folder' "task"         deploy an agent (add --provider ID to choose one)
 mh status                            list the agents and what each one is doing
+mh answer NAME                       read the whole last message of an agent
 ```
 
 Quote `'#folder'`: an unquoted `#` starts a shell comment. If the owner names no folder, take it from
@@ -58,14 +61,16 @@ Never send a Slack message by any means; drafts only.
 
 ```
 mh approve NAME --gate ID            approve the open gate; without --gate, the pull request
-mh changes NAME "note" --gate ID     send the note back to that agent
+mh changes NAME "note" --gate ID     send the note back to that agent; without --gate, about its pull
+                                     request or evidence, or to one that finished or failed
 mh stop NAME                         stop an agent
 mh dismiss NAME                      take a finished agent off the panel
 ```
 
 `mh status` shows the ID of an open gate. Pass the one the owner decided on; a decision for an older
 gate is refused, and then you ask the owner about the new one. A decision is also refused until the
-owner writes to you after the gate opened. Ask, end your turn and wait for their answer.
+owner writes to you after the gate opened or the agent finished. Ask, end your turn and wait for their
+answer. An agent keeps its session after it finishes: for a follow-up, send a note instead of a new agent.
 
 ## Knowledge
 

@@ -80,7 +80,7 @@ pub(crate) fn because(kept: ProviderError) -> impl FnOnce(std::io::Error) -> Pro
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     NoAgent,
     NoFolder,
     FolderWithAt,
@@ -93,6 +93,7 @@ pub(crate) enum Refusal {
     BadVoice,
     OnlyOwnerWrites,
     OlderGate,
+    OpenGate,
     ClosedGate,
     NothingToReview,
     OwnerSilent,

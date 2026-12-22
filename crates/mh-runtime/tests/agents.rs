@@ -2,15 +2,17 @@ mod support;
 
 use std::collections::HashSet;
 use std::fs::Permissions;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use mh_core::Hub;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Command, Event, EvidenceRequest, GateRequest, Inspector, LineKind, ShotFile,
-    Status,
+    AGENT_SHAPES, Agent, Command, Event, EvidenceRequest, GateRequest, Inspector, LineKind,
+    ShotFile, Status,
 };
 use mh_protocol::{Event as AnyEvent, WorkspaceState};
-use mh_runtime::Options;
+use mh_runtime::{Options, Told};
 use support::{PNG, World, gated, git, options};
 
 #[tokio::test]
@@ -275,38 +277,294 @@ async fn a_decision_on_an_older_gate_is_refused_and_the_newer_one_stays_open() {
     assert_eq!(world.prompts().len(), prompts);
 }
 
-#[tokio::test]
-async fn a_decision_without_a_gate_is_only_for_a_pull_request_or_evidence() {
-    let world = World::new("resume").await;
-    let agent = world.dispatch("!say Listo.").await;
-    world.agent(&agent.id, Status::Done).await;
-    let approve = Command::ApproveGate {
-        agent: agent.id.clone(),
+fn approve(agent: &str) -> Command {
+    Command::ApproveGate {
+        agent: agent.to_owned(),
         gate: None,
-    };
-    let change = Command::RequestChanges {
-        agent: agent.id.clone(),
-        gate: None,
-        note: "Prueba a 390px.".to_owned(),
-    };
-    for refused in [approve.clone(), change.clone()] {
-        assert!(world.agents(refused).await.is_err());
     }
+}
+
+fn write(agent: &str, note: &str) -> Command {
+    Command::RequestChanges {
+        agent: agent.to_owned(),
+        gate: None,
+        note: note.to_owned(),
+    }
+}
+
+async fn answered(world: &World, answer: &str) -> Agent {
     world
-        .agents(Command::AttachEvidence(evidence(&world, &agent.id)))
+        .until(answer, |state| {
+            let agent = &state.agents.agents[0];
+            (agent.status == Status::Done && agent.answer == answer).then(|| agent.clone())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn an_agent_that_ended_takes_a_note_in_its_session_and_only_a_result_is_approved() {
+    let world = World::new("resume").await;
+    let id = world.dispatch("!say ¿Bajo el precio?\n!wait").await.id;
+    world
+        .until("the agent to work", |_| {
+            (!world.prompts().is_empty()).then_some(())
+        })
+        .await;
+    let early = world.agents(write(&id, "Sí.")).await.unwrap_err();
+    assert_eq!(early.to_string(), "that agent has nothing to review");
+    world
+        .agents(Command::Stop { agent: id.clone() })
         .await
         .unwrap();
-    for (accepted, prompt) in [
-        (change, "Prueba a 390px."),
-        (approve, "Approved: Checkout. You can continue."),
-    ] {
-        world.agents(accepted).await.unwrap();
-        world
-            .until("the note to arrive", |_| {
-                (world.prompts().last().map(String::as_str) == Some(prompt)).then_some(())
-            })
-            .await;
+    world.agent(&id, Status::Failed).await;
+
+    for (note, answer) in [("Sí.", "got: Sí."), ("Y el IVA.", "got: Y el IVA.")] {
+        let silent = world.agents_as_the_chief(write(&id, note)).await;
+        assert!(silent.unwrap_err().to_string().contains("has not written"));
+        assert!(world.agents(approve(&id)).await.is_err());
+        world.agents(write(&id, note)).await.unwrap();
+        answered(&world, answer).await;
+        assert_eq!(world.prompts().pop().unwrap(), note);
     }
+    world.ask("dile que gracias").await;
+    let thanks = world.agents_as_the_chief(write(&id, "Gracias.")).await;
+    thanks.unwrap();
+    answered(&world, "got: Gracias.").await;
+    assert_eq!(world.requests("session/new").len(), 2);
+}
+
+fn told(world: &World, note: &str) -> usize {
+    let prompts = world.prompts();
+    prompts.iter().filter(|prompt| *prompt == note).count()
+}
+
+#[tokio::test]
+async fn a_told_note_grows_while_it_waits_and_arrives_once() {
+    let world = World::new("resume").await;
+    let id = world.dispatch("!until go\n!say Listo.").await.id;
+    world
+        .until("the agent to work", |_| {
+            (!world.prompts().is_empty()).then_some(())
+        })
+        .await;
+    let tell = |text| world.runtime.tell(&id, "journey-1", text);
+    assert_eq!(tell("uno").unwrap(), Told::Waiting);
+    assert_eq!(tell("uno y dos").unwrap(), Told::Waiting);
+    world.reach("go");
+    answered(&world, "got: uno y dos").await;
+    assert_eq!(tell("uno, dos y tres").unwrap(), Told::Settled);
+
+    let world = world.restart(|_| {}).await;
+    let tell = |note, text| world.runtime.tell(&id, note, text);
+    assert_eq!(tell("journey-1", "uno y dos").unwrap(), Told::Settled);
+    assert_eq!(tell("journey-2", "tres").unwrap(), Told::Waiting);
+    answered(&world, "got: tres").await;
+    assert_eq!(world.prompts().len(), 3);
+    assert_eq!(world.requests("session/new").len(), 1);
+}
+
+#[tokio::test]
+async fn a_told_note_that_waits_survives_a_restart_but_not_a_stop() {
+    let world = World::new("resume").await;
+    let id = world.dispatch("!run true\n!wait").await.id;
+    world.agent(&id, Status::Running).await;
+    let tell = |text| world.runtime.tell(&id, "journey-1", text);
+    assert_eq!(tell("uno").unwrap(), Told::Waiting);
+
+    let world = world.restart(|_| {}).await;
+    let tell = |note, text| world.runtime.tell(&id, note, text);
+    answered(&world, "got: uno").await;
+    assert_eq!(tell("journey-1", "uno").unwrap(), Told::Settled);
+    assert_eq!(told(&world, "uno"), 1);
+
+    assert_eq!(tell("journey-2", "!wait").unwrap(), Told::Waiting);
+    world
+        .until("the second note", |_| {
+            (told(&world, "!wait") == 1).then_some(())
+        })
+        .await;
+    assert_eq!(tell("journey-3", "tres").unwrap(), Told::Waiting);
+    world
+        .agents(Command::Stop { agent: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(tell("journey-3", "tres").unwrap(), Told::Settled);
+    world.agent(&id, Status::Failed).await;
+}
+
+#[tokio::test]
+async fn a_told_note_never_decides_a_gate() {
+    let world = World::new("resume").await;
+    let agent = gated(&world).await;
+    let refused = |agent: &str, text| {
+        let refusal = world.runtime.tell(agent, "journey-1", text).unwrap_err();
+        format!("{refusal:?}")
+    };
+    assert_eq!(refused(&agent.id, "uno"), "OpenGate");
+    assert_eq!(refused(&agent.id, " "), "EmptyNote");
+    assert_eq!(refused("nobody", "uno"), "NoAgent");
+    assert_eq!(
+        world.agent(&agent.id, Status::Gate).await.gate_id(),
+        agent.gate_id()
+    );
+}
+
+async fn gate_while_notes_wait(world: &World, notes: &[&str]) -> Agent {
+    let id = world.dispatch("!until go\n!say Espero.").await.id;
+    world
+        .until("the agent to work", |_| {
+            (!world.prompts().is_empty()).then_some(())
+        })
+        .await;
+    for note in notes {
+        let told = world.runtime.tell(&id, &format!("journey-{note}"), note);
+        assert_eq!(told.unwrap(), Told::Waiting);
+    }
+    open_gate(world, &id).await;
+    let mut events = world.hub.subscribe();
+    world.reach("go");
+    let mut said_and_settled = 0;
+    while said_and_settled < 2 {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
+        if let AnyEvent::Agents(Event::AgentUpserted(agent)) = &event.unwrap().unwrap().1 {
+            said_and_settled += usize::from(agent.answer == "Espero.");
+        }
+    }
+    assert_eq!(world.transcript(&id).len(), 2);
+    world.agent(&id, Status::Gate).await
+}
+
+async fn at_rest() {
+    let (rested, rest) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if rest.recv_timeout(Duration::from_secs(10)).is_err() {
+            let _ = std::io::stderr().write_all(b"something keeps running\n");
+            std::process::exit(101);
+        }
+    });
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    rested.send(()).unwrap();
+}
+
+#[tokio::test]
+async fn a_note_that_waits_never_passes_for_the_decision_on_a_gate() {
+    let world = World::new("resume").await;
+    let agent = gate_while_notes_wait(&world, &["se ve bien, sigue"]).await;
+    let gate = agent.gate_id();
+    let id = agent.id;
+    world
+        .agents(Command::ApproveGate {
+            agent: id.clone(),
+            gate,
+        })
+        .await
+        .unwrap();
+    answered(&world, "got: se ve bien, sigue").await;
+    assert_eq!(world.prompts()[1..], [APPROVED, "se ve bien, sigue"]);
+}
+
+#[tokio::test]
+async fn requested_changes_go_ahead_of_the_notes_that_wait() {
+    let world = World::new("resume").await;
+    let agent = gate_while_notes_wait(&world, &["se ve bien, sigue"]).await;
+    let change = "Falta el respaldo.";
+    world
+        .agents(Command::RequestChanges {
+            agent: agent.id.clone(),
+            gate: agent.gate_id(),
+            note: change.to_owned(),
+        })
+        .await
+        .unwrap();
+    answered(&world, "got: se ve bien, sigue").await;
+    assert_eq!(world.prompts()[1..], [change, "se ve bien, sigue"]);
+}
+
+#[tokio::test]
+async fn notes_wait_at_rest_while_a_gate_is_open_also_after_a_restart() {
+    let world = World::new("resume").await;
+    let agent = gate_while_notes_wait(&world, &["uno", "dos"]).await;
+    let world = world.restart(|_| {}).await;
+    at_rest().await;
+    assert_eq!(world.transcript(&agent.id).len(), 2);
+    assert_eq!(world.state().agents.agents[0].status, Status::Gate);
+    world
+        .agents(Command::ApproveGate {
+            agent: agent.id.clone(),
+            gate: agent.gate_id(),
+        })
+        .await
+        .unwrap();
+    answered(&world, "got: dos").await;
+    assert_eq!(world.prompts()[1..], [APPROVED, "uno", "dos"]);
+}
+
+#[tokio::test]
+async fn an_agent_cut_with_its_gate_open_waits_for_the_decision() {
+    let world = World::new("resume").await;
+    let id = world.dispatch("!run true\n!wait").await.id;
+    world.agent(&id, Status::Running).await;
+    open_gate(&world, &id).await;
+    let world = world
+        .restart(|state| state.agents.agents[0].status = Status::Running)
+        .await;
+    world.agent(&id, Status::Gate).await;
+    at_rest().await;
+    assert_eq!(world.transcript(&id).len(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_lasts_until_a_new_note_or_a_new_result() {
+    let world = World::new("resume").await;
+    let id = world.dispatch("!say Listo.").await.id;
+    answered(&world, "Listo.").await;
+    let shown = || world.agents(Command::AttachEvidence(evidence(&world, &id)));
+    let approved = || world.state().agents.agents[0].approved;
+
+    shown().await.unwrap();
+    assert!(!approved());
+    world.agents(approve(&id)).await.unwrap();
+    assert!(approved());
+    let done = answered(&world, "got: Approved: Checkout. You can continue.").await;
+    assert!(done.approved);
+
+    let world = world.restart(|_| {}).await;
+    let approved = || world.state().agents.agents[0].approved;
+    assert!(approved());
+    world.agents(write(&id, "Prueba a 390px.")).await.unwrap();
+    assert!(!approved());
+    answered(&world, "got: Prueba a 390px.").await;
+
+    world.agents(approve(&id)).await.unwrap();
+    assert!(approved());
+    let again = Command::AttachEvidence(evidence(&world, &id));
+    world.agents(again).await.unwrap();
+    assert!(!approved());
+}
+
+#[tokio::test]
+async fn the_whole_last_message_shows_next_to_the_evidence_and_after_a_restart() {
+    let world = World::new("resume").await;
+    let long = "`GET /../server.js` sale de `public/`. ".repeat(40);
+    let long = long.trim();
+    let task = format!("!say Voy a leer server.js.\n!run true\n!say {long}");
+    let id = world.dispatch(&task).await.id;
+    let done = answered(&world, long).await;
+    let line = world.transcript(&id).pop().unwrap();
+    assert_eq!(line, format!("Voy a leer server.js.{long}"));
+    let Some(Inspector::Task { note }) = done.inspector else {
+        panic!("no note");
+    };
+    assert_eq!(note.chars().count(), 603);
+    world
+        .agents(Command::AttachEvidence(evidence(&world, &id)))
+        .await
+        .unwrap();
+    let world = world.restart(|_| {}).await;
+    let shown = answered(&world, long).await;
+    assert!(matches!(shown.inspector, Some(Inspector::Visual(_))));
 }
 
 #[tokio::test]
@@ -367,6 +625,19 @@ async fn a_gate_opened_while_working_stays_open_when_the_turn_ends() {
     assert_eq!((noted.status, noted.finished_at), (Status::Gate, None));
 }
 
+async fn open_gate(world: &World, agent: &str) {
+    world
+        .agents(Command::OpenGate(Box::new(GateRequest {
+            agent: agent.to_owned(),
+            title: "Borrar tabla".to_owned(),
+            summary: String::new(),
+            facts: Vec::new(),
+            paths: Vec::new(),
+        })))
+        .await
+        .unwrap();
+}
+
 async fn decided_mid_turn(world: &World) -> (String, std::path::PathBuf) {
     let flag = world.dir.path().join("go");
     let task = format!(
@@ -375,16 +646,7 @@ async fn decided_mid_turn(world: &World) -> (String, std::path::PathBuf) {
     );
     let agent = world.dispatch(&task).await;
     world.agent(&agent.id, Status::Running).await;
-    world
-        .agents(Command::OpenGate(Box::new(GateRequest {
-            agent: agent.id.clone(),
-            title: "Borrar tabla".to_owned(),
-            summary: String::new(),
-            facts: Vec::new(),
-            paths: Vec::new(),
-        })))
-        .await
-        .unwrap();
+    open_gate(world, &agent.id).await;
     let gate = world.agent(&agent.id, Status::Gate).await.gate_id();
     world
         .agents(Command::ApproveGate {
@@ -630,7 +892,7 @@ async fn a_pull_request_shows_its_diff_and_its_checks_keep_updating_after_a_rest
     };
     checks("");
     let mut quick = with_program(bin.path(), "gh", &format!("cat '{}'", reply.display()));
-    quick.checks_every = std::time::Duration::from_millis(50);
+    quick.checks_every = Duration::from_millis(50);
 
     let world = World::with("resume", quick, |_| {}).await;
     let commit = "git add . && git -c user.name=T -c user.email=t@example.com commit -qm x";
@@ -644,6 +906,8 @@ async fn a_pull_request_shows_its_diff_and_its_checks_keep_updating_after_a_rest
     assert_eq!(pr.files.len(), 1);
     assert_eq!(pr.files[0].path, "saludo.txt");
 
+    world.agents(approve(&agent.id)).await.unwrap();
+    answered(&world, "got: Approved: PR #219. You can continue.").await;
     let world = world.restart(|_| {}).await;
     checks("SUCCESS");
     world
@@ -654,6 +918,11 @@ async fn a_pull_request_shows_its_diff_and_its_checks_keep_updating_after_a_rest
             }
         })
         .await;
+    assert!(world.state().agents.agents[0].approved);
+
+    world.script(&format!("!run echo más > otro.txt && {commit}\n!say Otro."));
+    world.agents(approve(&agent.id)).await.unwrap();
+    assert!(!answered(&world, "Otro.").await.approved);
 }
 
 fn evidence(world: &World, agent: &str) -> Box<EvidenceRequest> {
@@ -751,7 +1020,7 @@ async fn dismiss_removes_a_clean_worktree_and_keeps_one_with_unsaved_work() {
     let trees = world.data().join("worktrees/shield");
     tokio::time::timeout(support::LIMIT, async {
         while trees.join(&clean.id).exists() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -839,4 +1108,45 @@ async fn a_folder_without_git_fails_with_the_reason() {
         failed.inspector,
         Some(Inspector::Task { note }) if note.contains("is not a Git repository")
     ));
+
+    git(plain.path(), &["init", "--quiet"]);
+    git(
+        plain.path(),
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    );
+    world
+        .agents(write(&agent.id, "Ya es un repo."))
+        .await
+        .unwrap();
+    world.agent(&agent.id, Status::Done).await;
+    let told = world.prompts().pop().unwrap();
+    assert!(
+        told.contains("Owner: x") && told.ends_with("Ya es un repo."),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_while_the_pull_request_is_read_also_ends_a_forgotten_server() {
+    let bin = tempfile::tempdir().unwrap();
+    let script = format!(
+        "touch '{0}/reading'; while [ ! -f '{0}/go' ]; do sleep 0.02; done",
+        bin.path().display()
+    );
+    let options = Options {
+        command_wait: Duration::ZERO,
+        ..with_program(bin.path(), "gh", &script)
+    };
+    let world = World::with("resume", options, |_| {}).await;
+    let task = "!busy\n!tasks server\n!say Listo.\n!result\n!answer\n!idle\n!until never";
+    let id = world.dispatch(task).await.id;
+    exists(&world, bin.path().join("reading")).await;
+    let session = world.record(&id)["session"].as_str().unwrap().to_owned();
+    world
+        .agents(Command::Stop { agent: id.clone() })
+        .await
+        .unwrap();
+    std::fs::write(bin.path().join("go"), "").unwrap();
+    world.gone(session.split('-').next().unwrap()).await;
+    assert_eq!(world.state().agents.agents[0].status, Status::Failed);
 }

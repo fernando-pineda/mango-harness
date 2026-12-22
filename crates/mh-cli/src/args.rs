@@ -50,7 +50,7 @@ pub enum Verb {
         #[arg(long)]
         gate: Option<String>,
     },
-    /// Send a note back to the agent
+    /// Send a note to an agent, for a review or after it finished
     Changes {
         agent: String,
         note: String,
@@ -58,6 +58,8 @@ pub enum Verb {
         #[arg(long)]
         gate: Option<String>,
     },
+    /// Read the whole last message of an agent
+    Answer { agent: String },
     /// Stop an agent
     Stop { agent: String },
     /// Take a finished agent off the panel

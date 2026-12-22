@@ -150,7 +150,8 @@ in `mh-protocol`, the list every client draws. Subagents of the provider show ne
 | Command | Effect |
 |---|---|
 | `OpenGate` | Status `gate`, with the real diff of the given paths. Paths without changes are refused |
-| `ApproveGate`, `RequestChanges` | Sent to the agent as its next message |
+| `ApproveGate` | Tells the agent, in its next message, what was approved |
+| `RequestChanges` | The note is the agent's next message, word for word, in the same session |
 | `RequestChangesAudio` | The same with a voice note, sent as its transcript. The command is answered after the transcript, within 2 minutes. On a failure the gate stays open |
 | `AttachPr` | Reads the branch's pull request with `gh pr view`, again every minute while checks run |
 | `AttachEvidence` | Copies PNG, JPEG or WebP files |
@@ -158,12 +159,26 @@ in `mh-protocol`, the list every client draws. Subagents of the provider show ne
 | `Dismiss` | Removes the agent and its worktree. The branch stays, and so does a worktree with uncommitted work |
 
 A decision must carry the id of the open gate. Another id, or none while a gate is open, is refused.
-`gate: null` is valid only for a pull request or evidence. A decision is saved before it is answered,
-so it survives a restart. In `mh`, a deployed agent cannot approve, request changes, stop or dismiss.
+`gate: null` approves a pull request or evidence. A note with `gate: null` is also accepted by an agent that
+finished or failed with nothing to review. A decision is saved before it is answered, so it survives a restart. In `mh`, a deployed agent cannot approve, request changes, stop or dismiss.
 
 The Chief's decision counts only when the owner has written in the chat, or edited a message, after the
-gate opened. For a pull request or evidence, after the agent finished. The daemon does not judge what
+gate opened. Without a gate, after the agent finished. The daemon does not judge what
 the owner wrote.
+
+`answer` is the last message of the agent, whole and in Markdown, also next to evidence. It stays while the agent
+works on a new note. Over 20,000 characters it is cut and says so. `mh answer` prints it for the Chief.
+
+`approved` is true once the pull request or the evidence was approved. It is false again after a new note, new
+evidence, or a pull request with another number or other files. A gate does not change it when approved.
+
+A note that waits is never given to an agent with an open gate, because its next message would pass for the
+decision. The decision on the gate goes first, then the notes in their order, also after a restart.
+
+Inside the crate, `Runtime::tell(agent, id, text)` gives an agent the owner's words the same way. While the
+note waits, the same `id` replaces its text. Once the agent has it, or a stop dropped it, the answer is `Settled`
+and nothing is sent, also after a restart. It refuses an empty note, an agent that is gone, a subagent, and an
+agent with an open gate, because a note never decides a gate.
 
 Diffs start where the branch left its target, so a rebase does not show other people's changes.
 
@@ -189,13 +204,16 @@ changes how the CLI works.
   finish it. Subagents cut by a restart are failed.
 - A command that detaches from its shell (`nohup … &`) is not in the CLI's list, so nobody waits for it.
 
-| Without any sign from the provider for | Ends as failed |
+| Without any sign from the provider for | What happens |
 |---|---|
-| 30 minutes | A turn with nothing in the background |
-| 2 hours | A turn or a wait with something alive in the background |
+| 10 minutes | An agent that answered, with only commands alive, is `done`. The Chief is no longer busy |
+| 30 minutes | A turn with nothing in the background ends as `failed` |
+| 2 hours | A turn, or a wait for a subagent, ends as `failed` |
 
-A background command writes to a file, so it gives no sign until it ends. 2 hours leaves room for a long
-build or test run and still ends a server that nobody stopped.
+A background command gives no sign until it ends, and a development server never does. After those 10 minutes
+the provider's process stays, so the server works and the usual idle limit does not count. If the command ends
+and the CLI speaks, the agent runs again. After 2 hours more the process closes and the agent stays `done`.
+`Dismiss` closes it before, and so does a new message after a change of settings.
 
 Google's CLI answers only when that work has ended. OpenCode answers before and does not report the work, so
 its tasks still end with the answer.
@@ -242,6 +260,7 @@ mh report [--progress N] ["status"]
 mh gate "title" [--summary S] [--fact F]... [--warn W]... [--path FILE]...
 mh pr
 mh evidence "title" --after FILE [--before FILE] [--summary S] [--note N]...
+mh answer NAME
 mh approve NAME [--gate ID]
 mh changes NAME "note" [--gate ID]
 mh stop NAME | dismiss NAME
