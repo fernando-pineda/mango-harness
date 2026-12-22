@@ -140,7 +140,10 @@ private struct ServerRow: View {
         HStack(spacing: 13) {
             ConnectorIcon(id: server.id)
             VStack(alignment: .leading, spacing: 0) {
-                Text(server.name).type(16, .semibold).foregroundStyle(Theme.text)
+                HStack(spacing: 4) {
+                    Text(server.name).type(16, .semibold).foregroundStyle(Theme.text)
+                    if server.added, !server.connected { options }
+                }
                 if server.connected {
                     HStack(spacing: 6) {
                         Dot(color: Theme.green)
@@ -152,7 +155,6 @@ private struct ServerRow: View {
                         (server.refused.isEmpty
                             ? Text("Needs details to connect") : Text("Refused the saved details"))
                             .type(13)
-                            .lineLimit(2)
                     }
                 } else {
                     (server.isCustom ? Text("Remote URL or stdio") : Text(server.endpoint)).mono(
@@ -162,18 +164,6 @@ private struct ServerRow: View {
             .lineLimit(1)
             .foregroundStyle(Theme.muted)
             Spacer(minLength: 0)
-            if server.added, !server.connected {
-                Menu {
-                    Button("Disconnect", role: .destructive) { isDisconnecting = true }
-                } label: {
-                    Icon("more", 18)
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 32, height: 44)
-                        .contentShape(.rect.inset(by: -6))
-                }
-                .accessibilityLabel("Options for \(server.name)")
-                .padding(.trailing, -10)
-            }
             if server.connected {
                 Button {
                     app.settingsPath.append(.connector(server.id))
@@ -202,6 +192,18 @@ private struct ServerRow: View {
         }
         .frame(minHeight: 64)
         .modifier(DisconnectQuestion(server: server, isAsking: $isDisconnecting))
+    }
+
+    private var options: some View {
+        Menu {
+            Button("Disconnect", role: .destructive) { isDisconnecting = true }
+        } label: {
+            Icon("more", 18)
+                .foregroundStyle(Theme.muted)
+                .frame(width: 36, height: 20)
+                .contentShape(.rect.inset(by: -12))
+        }
+        .accessibilityLabel("Options for \(server.name)")
     }
 
     private func connect() {
