@@ -1272,10 +1272,16 @@ dependencies = [
 name = "mh-checks"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "mh-client",
  "mh-connectors",
  "mh-fixtures",
+ "mh-h264",
+ "mh-protocol",
  "proc-macro2",
  "syn 2.0.119",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

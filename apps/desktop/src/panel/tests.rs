@@ -511,6 +511,22 @@ fn the_thumbnail_opens_the_browser_and_escape_closes_it() {
     assert!(ui.sent().is_empty());
 }
 
+#[test]
+fn the_thumbnail_follows_the_open_session() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| agent(&mut state.agents, "nico").browser_active = false);
+    });
+    let thumbnail = list::browser_key("nico");
+    ui.click(&thumbnail);
+    assert_eq!(ui.state().nav.browser.as_deref(), Some("nico"));
+    ui.escape();
+    assert!(ui.shows(&thumbnail));
+    ui.receive(&Event::Browser(BrowserEvent::SessionClosed {
+        agent: "nico".into(),
+    }));
+    assert!(!ui.shows(&thumbnail));
+}
+
 fn take() -> Command {
     Command::Browser(BrowserCommand::TakeControl {
         agent: "nico".into(),

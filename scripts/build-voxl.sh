@@ -44,6 +44,7 @@ checkout() {
 
 checkout voxl https://github.com/tembo/voxl "$VOXL_REV"
 git -C "$work/voxl" apply "$root"/crates/mh-browser/patches/voxl/*.patch
+printf '\n[workspace]\n' >>"$work/voxl/Cargo.toml"
 
 if stale x264 "$X264_REV $VOXL_REV"; then
   checkout x264 https://code.videolan.org/videolan/x264.git "$X264_REV"

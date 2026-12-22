@@ -6,10 +6,16 @@ license.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+mh-client.workspace = true
 mh-connectors.workspace = true
 mh-fixtures.workspace = true
+mh-h264.workspace = true
+mh-protocol.workspace = true
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "2.0.119", default-features = false }
+tempfile = "3"
+tokio.workspace = true
 
 [lints]
 workspace = true

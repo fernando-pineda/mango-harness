@@ -1,0 +1,16 @@
+#!/bin/sh
+exec 2>>"${0%/*}/../agent.log"
+set -eux
+browser browser_navigate "{\"url\":\"$SITE\"}"
+mh report "The draft is open"
+browser browser_wait '{"text":"Signed by","timeout_ms":50000}'
+if refusal=$(browser browser_click '{"x":10,"y":10}'); then
+  exit 1
+fi
+mh report "$refusal"
+browser browser_wait '{"control":true,"timeout_ms":50000}'
+link=$(browser browser_snapshot '{}' | sed -n 's/.*"Publish".*\[\([0-9]*\)\]$/\1/p')
+browser browser_click "{\"ref\":$link}"
+browser browser_wait '{"text":"Published by"}'
+echo "-- $(browser browser_evaluate '{"expression":"document.title"}' | jq --raw-output .)" >>policy.sql
+mh gate "Publish the policy" --path policy.sql
