@@ -86,7 +86,7 @@ render() {
     mkdir -p "$export_dir"
     git -C "$root" archive "$ref" | tar -xm -C "$export_dir"
     build "$export_dir"
-    rm "$target/debug/mango-harness"
+    rm -r "$export_dir" "$target/debug/mango-harness"
   fi
   "$work/app" --list-scenes | xargs -P "$jobs" -I{} sh -c '
     case $2 in *-light) name=$2 ;; *) name=$2-dark ;; esac
