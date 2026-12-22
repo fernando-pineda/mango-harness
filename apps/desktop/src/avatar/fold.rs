@@ -936,14 +936,23 @@ fn draw_face_into(
         out = out.fill_path(&Path::new().polygon(pts), ink);
 
         if rig.brow > 0.01 {
-            let brow_color = ink.alpha(rig.brow.clamp(0.0, 1.0));
+            let raw_alpha = rig.brow.clamp(0.0, 1.0);
+            let linear_alpha = if light_eyes {
+                raw_alpha.powf(2.2)
+            } else {
+                1.0 - (1.0 - raw_alpha).powf(2.2)
+            };
+            let brow_color = ink.alpha(linear_alpha);
             let y = -eye_size * 0.95 - 6.0 - rig.brow_lift + side * rig.brow_asymmetry * 0.5;
-            let half_t = ((eye_size * 0.2).max(2.5) * 0.5).min(3.2);
-            let samples = 8usize;
+            let xf_scale = ((xf.a.hypot(xf.b) + xf.c.hypot(xf.d)) * 0.5).max(0.2);
+            let half_t_face = ((eye_size * 0.2).max(2.5) * 0.5).min(3.2);
+            let half_t = half_t_face * xf_scale;
+            let brow_half_w = (w + 1.0).min((eye_gap * 0.5 - half_t_face - 1.5).max(w * 0.5));
+            let samples = 12usize;
             let mut center_pts = Vec::with_capacity(samples + 1);
             for i in 0..=samples {
                 let f = i as f32 / samples as f32;
-                let x = (f * 2.0 - 1.0) * (w + 1.0);
+                let x = (f * 2.0 - 1.0) * brow_half_w;
                 center_pts.push(project(
                     center + x,
                     y - side * x * rig.brow_angle - (f * PI).sin() * 1.5,

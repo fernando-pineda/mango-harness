@@ -61,3 +61,34 @@ fn agents_resolve_by_prototype_key() {
         assert_eq!(agent_of(&avatar).id, id);
     }
 }
+
+#[test]
+fn orbit_chip_brows_stay_scaled_and_separated() {
+    for eyes in Eyes::ALL {
+        let shape = super::fold::draw_chip_face(eyes, DEFAULT_HEX);
+        let fills: Vec<&Vec<[f32; 2]>> = shape
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                rune::shape::Op::Fill { points, .. } => Some(points),
+                _ => None,
+            })
+            .collect();
+        if fills.len() == 4 {
+            let left_brow = fills[1];
+            let right_brow = fills[3];
+            let left_max_x = left_brow.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            let right_min_x = right_brow.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            assert!(
+                left_max_x < right_min_x,
+                "{eyes:?} chip brows overlapped: left_max_x={left_max_x}, right_min_x={right_min_x}"
+            );
+            for pt in left_brow.iter().chain(right_brow.iter()) {
+                assert!(
+                    (0.0..=34.0).contains(&pt[0]) && (0.0..=34.0).contains(&pt[1]),
+                    "{eyes:?} chip brow escaped 34x34 viewbox: {pt:?}"
+                );
+            }
+        }
+    }
+}
