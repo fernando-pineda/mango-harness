@@ -6,8 +6,31 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum.workspace = true
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.3"
 mh-core.workspace = true
+mh-i18n.workspace = true
 mh-protocol.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = "0.29"
+tracing.workspace = true
+url = "2"
+
+[dev-dependencies]
+mh-connectors.workspace = true
+mh-daemon = { path = "../mh-daemon" }
+mh-h264.workspace = true
+mh-runtime.workspace = true
+mh-store.workspace = true
+png = "0.18"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 
 [lints]
 workspace = true
