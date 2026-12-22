@@ -1,10 +1,11 @@
 # Testing
 
-Two commands. The first one is a gate, the second one is evidence.
+Three commands. The first two are gates, the last one is evidence.
 
 | Command | Answers |
 |---|---|
 | `scripts/check.sh` | Can this change land? |
+| `scripts/journey.sh` | Does a task still get from the chat to its approval? |
 | `scripts/screens.sh` | What does this change do to each desktop screen? |
 
 ## check.sh
@@ -34,6 +35,36 @@ exception, and an exception that nothing uses fails too.
 
 The text rule looks for sentences, capitalized words and accents. It cannot tell a single lowercase
 word, such as `"ahora"`, from a key, and it skips markup (a string that starts with `<`).
+
+## journey.sh
+
+One end-to-end test, `tests/tests/journey`. It starts the real `mango-harnessd` and `mh`, with
+`mh-fake-agent` as the provider, and follows one task the way the owner does:
+
+1. The owner writes in the chat and the Chief assigns the task with `#shield`.
+2. The agent opens its browser. The daemon publishes the session that a client needs to draw it, and the
+   owner sees the page in the live video.
+3. The owner takes control and signs in on the page. The agent's click is refused meanwhile.
+4. The owner gives control back, the agent goes on and its gate opens with the diff.
+5. The daemon restarts. The chat, the settings and the gate are the same, and no closed browser is left.
+6. The owner asks for changes. The agent opens its browser again, still signed in, and asks again.
+7. The owner approves, the agent ends and the owner closes its browser.
+
+It needs Linux with Xvfb, Chrome or Chromium, `git`, `curl`, `jq` and `voxl`:
+
+```bash
+scripts/build-voxl.sh   # once, see docs/browser.md
+scripts/journey.sh
+```
+
+`MANGO_HARNESS_VOXL` and `MANGO_HARNESS_BROWSER` point to other copies. The daemon runs with a temporary
+`HOME` and data folder, and the agents' `PATH` holds only the build folder and the tools of the test, so
+no real provider CLI can start. When a step fails, the message names it and the logs of the daemon and
+the agent follow.
+
+It is not part of `check.sh`, because CI has no `voxl`. Run it after a change to the daemon, the store,
+the runtime, `mh` or the browser, and at normal priority: under `nice` on a busy machine the browser gets
+too little processor time and a step can pass its 20 s limit.
 
 ## screens.sh
 
@@ -77,10 +108,11 @@ quiet machine is faster.
 | iPhone contract | not measured | 14 s |
 
 The first build is slow because it compiles the dependencies. The 525 tests themselves add up to 27 s,
-and the rest is compiling. `screens.sh` took 71 to 170 s for two revisions, which is two builds and 104
+and the rest is compiling. The journey takes 6 to 8 s once built, and up to 42 s while other builds fill
+the machine. `screens.sh` took 71 to 170 s for two revisions, which is two builds and 104
 images.
 
 ## What is missing
 
-The end-to-end journey (the owner writes, the Chief assigns, an agent works, the gate opens) needs a
-fake provider from the runtime area, so it is not here yet.
+- The journey covers no voice message, pull request or visual evidence. Their own crates test them.
+- No test talks to a real provider. `docs/runtime.md` has the live check to repeat after a CLI update.

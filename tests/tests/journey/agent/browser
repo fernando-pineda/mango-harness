@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+server=$(jq --compact-output --arg path "/v1/browser/$MH_AGENT/" '
+  select(.method == "rules") | .params.servers[]
+  | select(.name == "browser" and (.url | contains($path)))' "${0%/*}/../fake/requests.jsonl" | tail -n 1)
+field() {
+  printf '%s' "$server" | jq --raw-output "$1"
+}
+answer=$(jq --null-input --arg tool "$1" --argjson arguments "$2" \
+  '{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: $tool, arguments: $arguments } }' |
+  curl --silent --show-error --fail-with-body --json @- \
+    --header "$(field '.headers[0] | "\(.name): \(.value)"')" "$(field .url)")
+printf '%s' "$answer" | jq --raw-output '.result.content[0].text'
+[ "$(printf '%s' "$answer" | jq .result.isError)" != true ]

@@ -1,0 +1,6 @@
+#!/bin/sh
+exec 2>>"${0%/*}/../agent.log"
+set -eux
+browser browser_navigate "{\"url\":\"$SITE/publish\"}"
+echo "-- Again, $(browser browser_evaluate '{"expression":"document.title"}' | jq --raw-output .)" >>policy.sql
+mh gate "Publish the policy again" --path policy.sql
