@@ -3,7 +3,7 @@ mod common;
 use std::net::SocketAddr;
 
 use common::*;
-use mh_client::Pairing;
+use mh_client::{Pairing, Problem};
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{ClientMsg, Command, ServerMsg, settings};
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ async fn a_daemon_no_phone_can_reach_gives_no_link() {
         desktop.client.request_pairing();
         desktop.wait_until(
             "the daemon answers",
-            |c| matches!(c.pairing(), Pairing::Failed(reason) if reason.starts_with(start)),
+            |c| matches!(c.pairing(), Pairing::Failed(Problem::Refused(reason)) if reason.starts_with(start)),
         );
     }
     daemon.stop().await.unwrap();

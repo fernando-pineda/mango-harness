@@ -1,4 +1,4 @@
-use mh_client::Failure;
+use mh_client::{Failure, Problem};
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
@@ -298,7 +298,7 @@ fn a_rejected_approval_does_not_stay_approved() {
     assert_eq!(said(&rt), ["Migration approved. Nori will apply the gate."]);
     let failure = Failure {
         command: rt.state.client.sent()[0].clone(),
-        error: "ese gate ya no está abierto".into(),
+        problem: Problem::Refused("ese gate ya no está abierto".into()),
     };
     rt.update(|s, tx| app::report_failure(s, failure, tx));
     run(&mut rt, 0.5);

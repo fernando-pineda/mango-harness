@@ -270,7 +270,9 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
-    s.notify_error(shell::texts::failed(s.lang(), &failure.error), tx);
+    let lang = s.lang();
+    let reason = failure.problem.text(lang);
+    s.notify_error(shell::texts::failed(lang, &reason), tx);
     settings::restore(s, &failure.command);
     panel::restore(s, &failure.command);
     journeys::restore(s, &failure.command);
@@ -282,11 +284,11 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let events = s.client.poll();
     settings::poll(s, &events);
     let mut changed = s.client.revision() != revision;
+    changed |= follow_startup(s, clock, tx);
     for failure in s.client.take_failures() {
         report_failure(s, failure, tx);
         changed = true;
     }
-    changed |= follow_startup(s, clock, tx);
     changed |= shell::poll(s, tx);
     changed |= panel::poll(s);
     changed |= s.toasts.poll(clock, tx);
@@ -351,6 +353,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 mod tests {
     use std::time::{Duration, SystemTime};
 
+    use mh_client::Problem;
+    use mh_protocol::{Command, providers};
     use rune::{Env, Runtime};
 
     use super::*;
@@ -403,6 +407,21 @@ mod tests {
         rt.window_focus(false);
         rt.frame(0.0);
         assert!(!rt.state.in_use());
+    }
+
+    #[test]
+    fn an_error_before_the_first_snapshot_is_in_the_last_language() {
+        let mut rt = runtime(Some(5));
+        rt.state.ready = false;
+        rt.state.shell.last_look.look.lang = Lang::Es;
+        let command = Command::Providers(providers::Command::RefreshUsage);
+        let failure = Failure {
+            command,
+            problem: Problem::Offline,
+        };
+        rt.update(|s, tx| report_failure(s, failure, tx));
+        let shown = &rt.state.toasts.last().unwrap().text;
+        assert!(shown.ends_with("no hubo conexión con el daemon"), "{shown}");
     }
 
     #[test]

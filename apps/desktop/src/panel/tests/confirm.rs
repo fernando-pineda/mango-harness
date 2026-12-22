@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use mh_client::{Client, Config, Endpoint, Failure};
+use mh_client::{Client, Config, Endpoint, Failure, Problem};
 use mh_protocol::envelope::{BUILD, ClientKind};
 use mh_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg, UnixMs};
 use serde_json::{Value, json};
@@ -219,7 +219,7 @@ fn a_note_that_ran_out_of_time_stays_and_can_be_sent_again() {
         actions::send_request(s, "nori".into(), "Nori", tx);
         let failure = Failure {
             command: request(GATE, "Falta DELETE"),
-            error: "there was no connection to the daemon".into(),
+            problem: Problem::Offline,
         };
         app::report_failure(s, failure, tx);
     });

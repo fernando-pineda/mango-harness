@@ -1,6 +1,7 @@
 use std::sync::{Arc, mpsc};
 
 use mh_client::{Client, Config, Pairing};
+use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -18,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{link}");
                 return Ok(());
             }
-            Pairing::Failed(reason) => return Err(reason.as_str().into()),
+            Pairing::Failed(problem) => return Err(problem.text(Lang::En).into()),
             Pairing::None | Pairing::Requested => {}
         }
     }

@@ -2,6 +2,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use mh_client::{Client, Config};
+use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{Command, settings};
 
@@ -44,7 +45,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("[{label} {at:>5} ms] {}", serde_json::to_string(&event)?);
         }
         for failure in client.take_failures() {
-            println!("[{label} {at:>5} ms] failed: {}", failure.error);
+            println!(
+                "[{label} {at:>5} ms] failed: {}",
+                failure.problem.text(Lang::En)
+            );
         }
         if client.online() != online {
             online = client.online();

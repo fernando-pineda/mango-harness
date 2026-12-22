@@ -1,4 +1,4 @@
-use mh_client::Failure;
+use mh_client::{Failure, Problem};
 use mh_protocol::journeys::{Command as JourneyCommand, Event as JourneyEvent};
 use mh_protocol::{Command, Event};
 use rune::{Color, Key};
@@ -90,7 +90,7 @@ fn a_rejected_reply_gives_its_text_back() {
     assert!(ui.state().journeys.drafts.is_empty());
     let failure = Failure {
         command: ui.sent()[0].clone(),
-        error: "sin conexión".into(),
+        problem: Problem::Refused("sin conexión".into()),
     };
     ui.0.update(|s, tx| app::report_failure(s, failure, tx));
     ui.0.frame(1.0);
