@@ -96,4 +96,17 @@ mod tests {
             assert_eq!(chosen(args), Lang::En, "{args:?}");
         }
     }
+
+    #[test]
+    fn desktop_enables_headless_tooling_for_release_builds() {
+        let manifest = include_str!("../Cargo.toml");
+        let rune = manifest
+            .lines()
+            .find(|line| line.trim_start().starts_with("rune ="))
+            .expect("rune dependency in apps/desktop/Cargo.toml");
+        assert!(
+            rune.contains("\"tooling\""),
+            "apps/desktop/Cargo.toml must enable rune's tooling feature so release builds handle --snap and --list-scenes headlessly"
+        );
+    }
 }
