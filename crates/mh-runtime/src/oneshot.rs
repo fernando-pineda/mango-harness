@@ -95,6 +95,7 @@ impl OneShot {
                 Some(response),
                 &self.host.options,
                 &mut stop,
+                None,
                 &Notify::new(),
                 &mut collect,
             )

@@ -43,6 +43,7 @@ pub(crate) struct Agents {
 struct Handle {
     wake: Arc<Notify>,
     stop: Arc<watch::Sender<u64>>,
+    steer: Arc<watch::Sender<u64>>,
     desk: Arc<Mutex<Desk>>,
 }
 
@@ -58,6 +59,8 @@ struct Note {
     gate: Option<String>,
     #[serde(default)]
     group: Option<String>,
+    #[serde(default)]
+    steer: bool,
     #[serde(skip)]
     taken: bool,
 }
@@ -92,6 +95,7 @@ impl Note {
             attachments: Vec::new(),
             gate: None,
             group: None,
+            steer: false,
             taken: false,
         }
     }
@@ -997,6 +1001,7 @@ impl Runtime {
         let handle = Handle {
             wake: Arc::default(),
             stop: Arc::new(watch::Sender::new(0)),
+            steer: Arc::new(watch::Sender::new(0)),
             desk: Arc::new(Mutex::new(desk)),
         };
         live.insert(id, handle.clone());
@@ -1006,6 +1011,7 @@ impl Runtime {
             wake: handle.wake.clone(),
             desk: handle.desk.clone(),
             stop: handle.stop.subscribe(),
+            steer: handle.steer.subscribe(),
             children: HashMap::new(),
         };
         self.host.spawn(worker.work(resumed));
@@ -1073,9 +1079,11 @@ impl Runtime {
         if desk.dismissed {
             return Err(Refusal::NoAgent);
         }
+        let should_steer = working(&desk.agent) && desk.papers.gate.is_none();
         let note = Note {
             attachments: attachments.clone(),
             group,
+            steer: true,
             ..Note::new(sender, text.clone())
         };
         let msg = AgentMessage {
@@ -1093,6 +1101,9 @@ impl Runtime {
         desk.agent.messages.push(msg.clone());
         let res = self.hand_over(handle, &mut desk, note, false);
         if res.is_ok() {
+            if should_steer {
+                handle.steer.send_modify(|epoch| *epoch += 1);
+            }
             self.emit_agent(Event::AgentMessageUpserted {
                 agent: agent_id,
                 message: Box::new(msg),
@@ -1351,8 +1362,14 @@ impl Runtime {
 }
 
 enum Next {
-    Turn(Option<Input>),
-    Rest { checks: bool },
+    Turn {
+        asked: Option<Input>,
+        heard: Vec<String>,
+        reply_group: Option<String>,
+    },
+    Rest {
+        checks: bool,
+    },
 }
 
 struct Worker {
@@ -1361,6 +1378,7 @@ struct Worker {
     wake: Arc<Notify>,
     desk: Arc<Mutex<Desk>>,
     stop: watch::Receiver<u64>,
+    steer: watch::Receiver<u64>,
     children: HashMap<String, Agent>,
 }
 
@@ -1378,7 +1396,11 @@ impl Worker {
         }
         while let Some(next) = self.next(&mut cut) {
             match next {
-                Next::Turn(asked) => self.turn(asked).await,
+                Next::Turn {
+                    asked,
+                    heard,
+                    reply_group,
+                } => self.turn(asked, heard, reply_group).await,
                 Next::Rest { checks } => tokio::select! {
                     () = self.wake.notified() => {}
                     () = self.conversation.rest() => {}
@@ -1419,20 +1441,62 @@ impl Worker {
             if !desk.papers.pending.is_empty() {
                 self.wake.notify_one();
             }
-            return Some(Next::Turn(Some(Input::Continue)));
+            self.steer.borrow_and_update();
+            return Some(Next::Turn {
+                asked: Some(Input::Continue),
+                heard: Vec::new(),
+                reply_group: None,
+            });
         }
         let waiting = desk.papers.deliverable();
-        if waiting.len() > 1 {
-            self.wake.notify_one();
-        }
-        if let Some(note) = waiting.first_mut() {
-            note.taken = true;
-            return Some(Next::Turn(Some(Input::Say {
-                id: note.id.clone(),
-                speaker: note.speaker,
-                text: note.text.clone(),
-                attachments: note.attachments.clone(),
-            })));
+        if !waiting.is_empty() {
+            let first_steer = waiting[0].steer && waiting[0].gate.is_none();
+            let speaker = waiting[0].speaker;
+            let reply_group = waiting[0].group.clone();
+            let take_count = if first_steer {
+                waiting
+                    .iter()
+                    .take_while(|n| {
+                        n.steer
+                            && n.gate.is_none()
+                            && n.speaker == speaker
+                            && n.group == reply_group
+                    })
+                    .count()
+                    .max(1)
+            } else {
+                1
+            };
+            let more_steer = waiting[take_count..]
+                .iter()
+                .any(|n| n.steer && n.gate.is_none());
+            if !more_steer {
+                self.steer.borrow_and_update();
+            }
+            if waiting.len() > take_count {
+                self.wake.notify_one();
+            }
+            let batch = &mut waiting[..take_count];
+            let mut ids = Vec::with_capacity(batch.len());
+            let mut texts = Vec::with_capacity(batch.len());
+            let mut attachments = Vec::new();
+            for note in batch.iter_mut() {
+                note.taken = true;
+                ids.push(note.id.clone());
+                texts.push(note.text.clone());
+                attachments.extend(note.attachments.clone());
+            }
+            let id = ids.last().cloned().unwrap_or_default();
+            return Some(Next::Turn {
+                asked: Some(Input::Say {
+                    id,
+                    speaker,
+                    text: texts.join("\n\n"),
+                    attachments,
+                }),
+                heard: ids,
+                reply_group,
+            });
         }
         if self.conversation.at_work() {
             if desk.agent.status == Status::Done {
@@ -1440,7 +1504,12 @@ impl Worker {
                 desk.agent.finished_at = None;
                 self.runtime.show(&mut desk);
             }
-            return Some(Next::Turn(None));
+            self.steer.borrow_and_update();
+            return Some(Next::Turn {
+                asked: None,
+                heard: Vec::new(),
+                reply_group: None,
+            });
         }
         Some(Next::Rest {
             checks: desk.papers.checks_pending,
@@ -1529,19 +1598,12 @@ impl Worker {
         })
     }
 
-    async fn turn(&mut self, asked: Option<Input>) {
-        let (heard, reply_group) = match &asked {
-            Some(Input::Say { id, .. }) => {
-                let grp = lock(&self.desk)
-                    .papers
-                    .pending
-                    .iter()
-                    .find(|n| &n.id == id)
-                    .and_then(|n| n.group.clone());
-                (Some(id.clone()), grp)
-            }
-            Some(Input::Continue) | None => (None, None),
-        };
+    async fn turn(
+        &mut self,
+        asked: Option<Input>,
+        heard: Vec<String>,
+        reply_group: Option<String>,
+    ) {
         let result = match asked {
             None => self.run(None).await,
             Some(input) => match self.prepare().await {
@@ -1550,8 +1612,10 @@ impl Worker {
             },
         };
         let ended = |end| matches!(&result, Ok(turn) if turn.end == end);
-        let (done, open) = (ended(End::Done), ended(End::Open));
-        if !open {
+        let (done, open, steered) = (ended(End::Done), ended(End::Open), ended(End::Steered));
+        let pre_stop = self.stop.has_changed().unwrap_or(true);
+        let interrupted_for_steer = steered || (!pre_stop && ended(End::Cancelled));
+        if !open && !interrupted_for_steer {
             let status = if done { Status::Done } else { Status::Failed };
             self.runtime
                 .release(&mut self.children, &lock(&self.desk), status);
@@ -1560,7 +1624,7 @@ impl Worker {
             self.look_for_pr().await;
         }
         let mut desk = lock(&self.desk);
-        desk.papers.settle(|note| Some(&note.id) == heard.as_ref());
+        desk.papers.settle(|note| heard.contains(&note.id));
         let agent_id = desk.agent.id.clone();
         desk.agent.activity = None;
         self.runtime.emit_agent(Event::AgentActivity {
@@ -1571,7 +1635,13 @@ impl Worker {
             return;
         }
         match result {
-            Ok(_) if open => self.runtime.show(&mut desk),
+            Ok(_) if open || interrupted_for_steer => {
+                if !desk.papers.pending.is_empty() {
+                    desk.agent.status = Status::Running;
+                    desk.agent.archived = false;
+                }
+                self.runtime.show(&mut desk);
+            }
             Ok(turn) => {
                 let trimmed = turn.text.trim().to_owned();
                 if !trimmed.is_empty() {
@@ -1742,9 +1812,17 @@ impl Worker {
             _ => {}
         };
         let mut stop = self.stop.clone();
+        let mut steer = self.steer.clone();
         let turn = self
             .conversation
-            .turn(asked, notice.as_deref(), &mut stop, &self.wake, &mut on)
+            .turn(
+                asked,
+                notice.as_deref(),
+                &mut stop,
+                Some(&mut steer),
+                &self.wake,
+                &mut on,
+            )
             .await?;
         if let Some(told) = undecided.filter(|_| turn.end != End::Cancelled) {
             lock(&self.desk).papers.forget(&told.gate);

@@ -646,11 +646,23 @@ async fn an_agent_takes_live_notes_while_working_and_only_a_result_is_approved()
             (!world.prompts().is_empty()).then_some(())
         })
         .await;
-    world.agents(write(&id, "Nota en vivo.")).await.unwrap();
     world
-        .agents_as_the_chief(write(&id, "Nota del Chief en vivo."))
+        .agents(write(&id, "Nota en vivo.\n!wait"))
         .await
         .unwrap();
+    world
+        .agents_as_the_chief(write(&id, "Nota del Chief en vivo.\n!wait"))
+        .await
+        .unwrap();
+    world
+        .until("the steered live note to start", |_| {
+            world
+                .prompts()
+                .iter()
+                .any(|p| p.contains("Nota del Chief en vivo."))
+                .then_some(())
+        })
+        .await;
     world
         .agents(Command::Stop { agent: id.clone() })
         .await
@@ -668,6 +680,46 @@ async fn an_agent_takes_live_notes_while_working_and_only_a_result_is_approved()
     thanks.unwrap();
     answered(&world, "got: Gracias.").await;
     assert_eq!(world.requests("session/new").len(), 2);
+}
+
+#[tokio::test]
+async fn a_live_message_steers_a_running_turn_immediately_without_waiting_for_it_to_end() {
+    let world = World::new("resume").await;
+    let id = world.dispatch("!say Parcial.\n!wait").await.id;
+    world
+        .until("partial text during the blocked turn", |state| {
+            let agent = state.agents.agents.iter().find(|a| a.id == id)?;
+            agent
+                .messages
+                .iter()
+                .any(|m| {
+                    m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                        && m.text.contains("Parcial.")
+                })
+                .then_some(())
+        })
+        .await;
+
+    world
+        .agents(Command::SendMessage {
+            agent: id.clone(),
+            text: "Cambia de rumbo ahora.".to_owned(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    answered(&world, "got: Cambia de rumbo ahora.").await;
+    assert_eq!(world.requests("session/new").len(), 1);
+    assert_eq!(
+        world.prompts().last().map(String::as_str),
+        Some("Cambia de rumbo ahora.")
+    );
+    let transcript = world.transcript(&id);
+    assert!(
+        transcript.iter().any(|line| line.contains("Parcial.")),
+        "partial context should be preserved across steer: {transcript:?}"
+    );
 }
 
 fn told(world: &World, note: &str) -> usize {

@@ -330,7 +330,7 @@ impl Runtime {
         let error = match result {
             Ok(End::Cancelled) => return,
             Ok(_) if live.is_some() => None,
-            Ok(End::Open) => return,
+            Ok(End::Open | End::Steered) => return,
             Ok(End::Done) if answered => return,
             Ok(End::Done) => Some(ProviderError::NoAnswer.say(lang)),
             Err(error) => Some(error.say(lang)),
@@ -516,7 +516,9 @@ impl Runtime {
             _ => {}
         };
         let news = &self.chief.news;
-        let turn = conversation.turn(asked, None, stop, news, &mut on).await?;
+        let turn = conversation
+            .turn(asked, None, stop, None, news, &mut on)
+            .await?;
         if compacts && compacted && turn.end != End::Cancelled && turn.text.is_empty() {
             self.write(epoch, texts::COMPACTED.get(self.host.ctx.hub.lang()));
         }
