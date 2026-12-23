@@ -1,10 +1,16 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use mh_protocol::agents::{Agent, Status};
 use mh_protocol::chat::ChiefActivity;
-use rune::{Anim, Curve, El, Transition, Tx, col, el, row, text};
+use rune::{
+    Anim, Color, Curve, El, Live, LiveRev, LiveText, Shape, Transition, Tx, canvas_with_live, row,
+    text,
+};
 
 use super::texts;
 use crate::app::{ActiveChat, AppState, Drawer};
-use crate::theme::Tokens;
+use crate::theme::{self, Tokens};
 use crate::ui::{self, mono};
 
 pub const LINE: &str = "chief-working";
@@ -12,6 +18,7 @@ const PATIENCE_SECS: f64 = 1.0;
 const DOTS_GRID: usize = 3;
 const DOTS_SIZE: f32 = 4.0;
 const DOTS_GAP: f32 = 2.0;
+const DOTS_SIDE: f32 = DOTS_GRID as f32 * DOTS_SIZE + (DOTS_GRID - 1) as f32 * DOTS_GAP;
 const DOTS_TICK_SECS: f64 = 0.08;
 const DOTS_TRAIL: f32 = 0.3;
 const DOTS_MIN_OPACITY: f32 = 0.12;
@@ -19,7 +26,6 @@ const DOTS_PHASE_STEP: f32 = 1.0 / 8.0;
 const DOTS_SEED: [f32; 9] = [0.55, 0.3, 0.15, 0.85, 0.55, 0.3, 1.0, 0.85, 0.55];
 const APPEAR: Curve = Curve::tween(0.15, rune::Easing::EASE);
 
-#[derive(Default)]
 pub struct Working {
     pub since: Option<f64>,
     pub shown: bool,
@@ -30,6 +36,37 @@ pub struct Working {
     pub agent_since: Option<f64>,
     pub agent_elapsed: f64,
     pub agent_step: u64,
+    chief_dots_rev: LiveRev,
+    agent_dots_rev: LiveRev,
+    chief_step_live: Rc<Cell<u64>>,
+    agent_step_live: Rc<Cell<u64>>,
+    chief_timer: LiveText,
+    chief_color: Live<Color>,
+    agent_color: Live<Color>,
+}
+
+impl Default for Working {
+    fn default() -> Self {
+        let base = theme::tokens(true).board.text_secondary;
+        Self {
+            since: None,
+            shown: false,
+            shown_at: None,
+            elapsed: 0.0,
+            step: 0,
+            last_activity: None,
+            agent_since: None,
+            agent_elapsed: 0.0,
+            agent_step: 0,
+            chief_dots_rev: LiveRev::new(),
+            agent_dots_rev: LiveRev::new(),
+            chief_step_live: Rc::new(Cell::new(0)),
+            agent_step_live: Rc::new(Cell::new(0)),
+            chief_timer: LiveText::new("0.0s"),
+            chief_color: Live::new(base),
+            agent_color: Live::new(base),
+        }
+    }
 }
 
 pub fn is_agent_working(agent: &Agent) -> bool {
@@ -78,11 +115,11 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
 }
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
-    let chat = &s.client.state().chat;
-    let busy = chat.chief_busy && !s.disconnected();
-    let activity = chat.chief_activity.clone();
+    let busy = s.client.state().chat.chief_busy && !s.disconnected();
+    let activity = s.client.state().chat.chief_activity.clone();
     let agent_busy = has_visible_working_agent(s);
     let frozen = s.frozen_now.is_some();
+    let t = theme::tokens(s.dark());
     let working = &mut s.shell.working;
     let was_shown = working.shown;
     let old_step = working.step;
@@ -104,6 +141,17 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
             if !frozen {
                 tx.wake_at(shown_at + (working.step + 1) as f64 * DOTS_TICK_SECS);
             }
+            if working.step != old_step {
+                working.chief_step_live.set(working.step);
+                working.chief_dots_rev.bump();
+                working
+                    .chief_color
+                    .snap(shimmer_color(&t, working.elapsed, !frozen));
+            }
+            let new_tenths = (working.elapsed * 10.0) as u64;
+            if new_tenths != old_tenths {
+                working.chief_timer.set(format!("{:.1}s", working.elapsed));
+            }
         }
     } else {
         working.since = None;
@@ -112,6 +160,9 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         working.elapsed = 0.0;
         working.step = 0;
         working.last_activity = None;
+        working.chief_step_live.set(0);
+        working.chief_timer.set("0.0s");
+        working.chief_color.snap(t.board.text_secondary);
     }
     if agent_busy {
         let since = *working.agent_since.get_or_insert(now);
@@ -121,18 +172,22 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
             if !frozen {
                 tx.wake_at(since + (working.agent_step + 1) as f64 * DOTS_TICK_SECS);
             }
+            if working.agent_step != old_agent_step {
+                working.agent_step_live.set(working.agent_step);
+                working.agent_dots_rev.bump();
+                working
+                    .agent_color
+                    .snap(shimmer_color(&t, working.agent_elapsed, !frozen));
+            }
         }
     } else {
         working.agent_since = None;
         working.agent_elapsed = 0.0;
         working.agent_step = 0;
+        working.agent_step_live.set(0);
+        working.agent_color.snap(t.board.text_secondary);
     }
-    let new_tenths = (working.elapsed * 10.0) as u64;
-    working.shown != was_shown
-        || working.step != old_step
-        || new_tenths != old_tenths
-        || working.agent_step != old_agent_step
-        || (working.shown && activity_changed)
+    working.shown != was_shown || (working.shown && activity_changed)
 }
 
 fn dot_opacities(step: u64, animated: bool) -> [f32; 9] {
@@ -153,25 +208,31 @@ fn dot_opacities(step: u64, animated: bool) -> [f32; 9] {
     opacities
 }
 
-fn wave_dots(t: &Tokens, opacities: [f32; 9]) -> El {
-    let tone = t.board.text_secondary;
-    let mut grid = col().gap(DOTS_GAP).a11y_hidden();
+fn draw_wave_dots(tone: Color, step: u64, animated: bool) -> Shape {
+    let opacities = dot_opacities(step, animated);
+    let mut shape = Shape::new();
     for r in 0..DOTS_GRID {
-        let mut line = row().gap(DOTS_GAP);
         for c in 0..DOTS_GRID {
+            let x = c as f32 * (DOTS_SIZE + DOTS_GAP);
+            let y = r as f32 * (DOTS_SIZE + DOTS_GAP);
             let opacity = opacities[r * DOTS_GRID + c];
-            line = line.child(
-                el().size(DOTS_SIZE, DOTS_SIZE)
-                    .radius(1.0)
-                    .fill(tone.alpha(opacity)),
-            );
+            shape = shape.rounded_rect([x, y, DOTS_SIZE, DOTS_SIZE], 1.0, tone.alpha(opacity));
         }
-        grid = grid.child(line);
     }
-    grid
+    shape
 }
 
-fn shimmer_color(t: &Tokens, elapsed: f64, animated: bool) -> rune::Color {
+fn wave_dots(t: &Tokens, rev: &LiveRev, step: &Rc<Cell<u64>>, animated: bool) -> El {
+    let tone = t.board.text_secondary;
+    let step = Rc::clone(step);
+    canvas_with_live(rev, move |_, _, _| {
+        draw_wave_dots(tone, step.get(), animated)
+    })
+    .size(DOTS_SIDE, DOTS_SIDE)
+    .a11y_hidden()
+}
+
+fn shimmer_color(t: &Tokens, elapsed: f64, animated: bool) -> Color {
     let base = t.board.text_secondary;
     if !animated {
         return base;
@@ -179,7 +240,7 @@ fn shimmer_color(t: &Tokens, elapsed: f64, animated: bool) -> rune::Color {
     let highlight = t.board.text_primary;
     let wave = 0.5 - 0.5 * ((elapsed as f32) * std::f32::consts::TAU / 1.8).cos();
     let mix = wave * 0.65;
-    rune::Color {
+    Color {
         r: base.r + (highlight.r - base.r) * mix,
         g: base.g + (highlight.g - base.g) * mix,
         b: base.b + (highlight.b - base.b) * mix,
@@ -196,12 +257,30 @@ pub fn line(s: &AppState, t: &Tokens) -> El {
     );
     let working = &s.shell.working;
     let animated = working.since.is_some_and(f64::is_finite) && s.frozen_now.is_none();
-    let opacities = dot_opacities(working.step, animated);
     let timer = format!("{:.1}s", working.elapsed);
+    let color = shimmer_color(t, working.elapsed, animated);
+    if animated {
+        working.chief_color.snap(color);
+        working.chief_timer.set_instant(timer.clone());
+    }
+    let mut status_text = text(label.clone())
+        .font(ui::body_medium())
+        .color(color)
+        .shrink()
+        .truncate()
+        .a11y_hidden();
+    let mut timer_el = text(timer)
+        .font(mono(12.0, 400.0, 16.0, 0.0))
+        .color(t.board.text_tertiary)
+        .a11y_hidden();
+    if animated {
+        status_text = status_text.live_text_color(working.chief_color.smooth_with(Anim::INSTANT));
+        timer_el = timer_el.live_text_reflow(&working.chief_timer);
+    }
     row()
         .key(LINE)
         .role("status")
-        .label(label.clone())
+        .label(label)
         .h(24.0)
         .mb(8.0)
         .pl(4.0)
@@ -211,21 +290,14 @@ pub fn line(s: &AppState, t: &Tokens) -> El {
         .min_w(0.0)
         .transition(Transition::opacity())
         .transition_motion(APPEAR, Anim::INSTANT)
-        .child(wave_dots(t, opacities))
-        .child(
-            text(label)
-                .font(ui::body_medium())
-                .color(shimmer_color(t, working.elapsed, animated))
-                .shrink()
-                .truncate()
-                .a11y_hidden(),
-        )
-        .child(
-            text(timer)
-                .font(mono(12.0, 400.0, 16.0, 0.0))
-                .color(t.board.text_tertiary)
-                .a11y_hidden(),
-        )
+        .child(wave_dots(
+            t,
+            &working.chief_dots_rev,
+            &working.chief_step_live,
+            animated,
+        ))
+        .child(status_text)
+        .child(timer_el)
 }
 
 pub fn agent_activity_row(
@@ -237,26 +309,35 @@ pub fn agent_activity_row(
 ) -> El {
     let label = texts::working(t.lang, name, activity);
     let animated = s.frozen_now.is_none() && !s.disconnected();
-    let elapsed = s.shell.working.agent_elapsed;
-    let step = s.shell.working.agent_step;
-    let opacities = dot_opacities(step, animated);
+    let working = &s.shell.working;
+    let color = shimmer_color(t, working.agent_elapsed, animated);
+    if animated {
+        working.agent_color.snap(color);
+    }
     let font = if compact {
         ui::body_2_medium()
     } else {
         ui::body_medium()
     };
+    let mut status_text = text(label)
+        .font(font)
+        .color(color)
+        .shrink()
+        .truncate()
+        .a11y_hidden();
+    if animated {
+        status_text = status_text.live_text_color(working.agent_color.smooth_with(Anim::INSTANT));
+    }
     row()
         .center_y()
         .gap(if compact { 7.0 } else { 10.0 })
         .shrink()
         .min_w(0.0)
-        .child(wave_dots(t, opacities))
-        .child(
-            text(label)
-                .font(font)
-                .color(shimmer_color(t, elapsed, animated))
-                .shrink()
-                .truncate()
-                .a11y_hidden(),
-        )
+        .child(wave_dots(
+            t,
+            &working.agent_dots_rev,
+            &working.agent_step_live,
+            animated,
+        ))
+        .child(status_text)
 }

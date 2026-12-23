@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use mh_i18n::Text;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
@@ -5,8 +7,8 @@ use mh_protocol::agents::{
 };
 use mh_protocol::chat::Attachment;
 use rune::{
-    Align, Color, Cursor, Cx, El, HasPopup, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col,
-    el, icon, row, text,
+    Align, Color, Cursor, Cx, El, GrowthSpec, HasPopup, Icon, ScrollSpec, Side, TextEdit, Tx,
+    auto_grow, col, el, icon, memo, row, text,
 };
 
 use super::{actions, list, options, texts};
@@ -284,7 +286,7 @@ impl Chat<'_> {
                     .fill(t.bubble)
                     .child(mentions::render_owner_text(s, t, line.text));
                 item.items_end()
-                    .mb(gap)
+                    .pb(gap)
                     .child(col().items_end().gap(6.0).children(media).child(bubble))
                     .children(failure(t, id, line.error, self.content_w))
                     .child(actions_slot(shown, || self.actions(id)))
@@ -296,7 +298,7 @@ impl Chat<'_> {
                 let body = (!line.text.is_empty() || writing)
                     .then(|| mentions::render_prose(s, t, line.text, writing, self.content_w));
                 item.items_start()
-                    .mb(gap)
+                    .pb(gap)
                     .child(head_line(s, t, agent, sender))
                     .children(media)
                     .children(body)
@@ -356,28 +358,13 @@ impl Chat<'_> {
 
 fn head_line(s: &AppState, t: &Tokens, agent: &Agent, sender: AgentMessageSender) -> El {
     let state = s.client.state();
-    let live = s.frozen_now.is_none() && !s.disconnected();
     let (face, name) = match sender {
         AgentMessageSender::Chief => {
             let chief = &state.settings.chief;
-            (
-                avatar::chief_live(
-                    &chief.avatar,
-                    20.0,
-                    &s.avatar_live,
-                    live && state.chat.chief_busy,
-                ),
-                chief.name.clone(),
-            )
+            (avatar::chief(&chief.avatar, 20.0), chief.name.clone())
         }
         _ => (
-            avatar::deployed_live(
-                agent,
-                &state.settings,
-                20.0,
-                &s.avatar_live,
-                live && working::is_agent_working(agent),
-            ),
+            avatar::deployed(agent, &state.settings, 20.0),
             agent.name.clone(),
         ),
     };
@@ -571,8 +558,7 @@ fn task_is_in_messages(agent: &Agent) -> bool {
         || note_repeats_answer(&agent.task, &first.text))
 }
 
-fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
-    let is_working = matches!(agent.status, Status::Planning | Status::Running);
+fn row_layout(agent: &Agent) -> (bool, bool, Option<&str>, usize) {
     let show_task = !agent.task.trim().is_empty() && !task_is_in_messages(agent);
     let show_answer = !agent.answer.trim().is_empty()
         && !agent
@@ -588,26 +574,106 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
         + agent.messages.len()
         + usize::from(show_answer)
         + usize::from(note.is_some());
-    let last_agent = if note.is_some() {
-        Some("task-note")
-    } else if show_answer {
-        Some("task-1")
+    (show_task, show_answer, note, total)
+}
+
+fn row_id_at(agent: &Agent, index: usize) -> &str {
+    let (show_task, show_answer, note, _) = row_layout(agent);
+    if show_task {
+        if index == 0 {
+            return "task-0";
+        }
+        let msg_idx = index - 1;
+        if let Some(m) = agent.messages.get(msg_idx) {
+            return &m.id;
+        }
+        if show_answer && msg_idx == agent.messages.len() {
+            return "task-1";
+        }
+        if note.is_some() {
+            return "task-note";
+        }
     } else {
-        agent
-            .messages
-            .iter()
-            .rfind(|m| m.sender == AgentMessageSender::Agent)
-            .map(|m| m.id.as_str())
-    };
-    let chat = Chat {
-        s,
-        t,
-        agent,
-        content_w,
-        working: is_working,
-        last_agent,
-    };
-    let mut list = col()
+        if let Some(m) = agent.messages.get(index) {
+            return &m.id;
+        }
+        if show_answer && index == agent.messages.len() {
+            return "task-1";
+        }
+        if note.is_some() {
+            return "task-note";
+        }
+    }
+    ""
+}
+
+fn row_hash(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    line: &Line<'_>,
+    has_next: bool,
+    writing: bool,
+    content_w: f32,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    let state = s.client.state();
+    agent.id.hash(&mut h);
+    agent.name.hash(&mut h);
+    agent.folder.hash(&mut h);
+    line.id.hash(&mut h);
+    std::mem::discriminant(&line.sender).hash(&mut h);
+    line.text.hash(&mut h);
+    line.error.hash(&mut h);
+    line.attachments.len().hash(&mut h);
+    for a in line.attachments {
+        a.id.hash(&mut h);
+        a.name.hash(&mut h);
+        a.size.hash(&mut h);
+        a.path.hash(&mut h);
+        std::mem::discriminant(&a.kind).hash(&mut h);
+    }
+    has_next.hash(&mut h);
+    writing.hash(&mut h);
+    s.panel.agent_message_active(line.id).hash(&mut h);
+    (s.panel.more.as_deref() == Some(line.id)).hash(&mut h);
+    s.dark().hash(&mut h);
+    std::mem::discriminant(&t.lang).hash(&mut h);
+    content_w.to_bits().hash(&mut h);
+    s.mentions.targets(state).version().hash(&mut h);
+    if line.sender == AgentMessageSender::Chief {
+        state.settings.chief.name.hash(&mut h);
+        state.settings.chief.avatar.shape.hash(&mut h);
+        state.settings.chief.avatar.expression.hash(&mut h);
+        state.settings.chief.avatar.color.hash(&mut h);
+    } else if line.sender == AgentMessageSender::Agent {
+        agent.profile_id.hash(&mut h);
+        agent.avatar.shape.hash(&mut h);
+        agent.avatar.color.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
+    const PREFIX: &str = "agent-msg-";
+    if id.len() + PREFIX.len() <= 64 {
+        let mut buf = [0u8; 64];
+        buf[..PREFIX.len()].copy_from_slice(PREFIX.as_bytes());
+        buf[PREFIX.len()..PREFIX.len() + id.len()].copy_from_slice(id.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..PREFIX.len() + id.len()]) {
+            emit(key);
+            return;
+        }
+    }
+    emit(&format!("{PREFIX}{id}"));
+}
+
+const EST_MSG_H: f32 = 96.0;
+
+fn conversation(_s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
+    let (show_task, show_answer, note, total) = row_layout(agent);
+    let version = (agent.id.as_str(), show_task, show_answer, note.is_some());
+    let list = col()
         .key(format!("agent-chat-messages-{}", agent.id))
         .role("list")
         .label(words::CONVERSATION.get(t.lang))
@@ -615,64 +681,90 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
         .w_full()
         .px(BODY_PX)
         .pt(16.0)
-        .pb(8.0);
-    let mut index = 0usize;
-    if show_task {
-        list = list.child(chat.item(
-            Line {
-                id: "task-0",
-                sender: AgentMessageSender::Chief,
-                text: &agent.task,
-                attachments: &[],
-                error: None,
-            },
-            index,
+        .pb(8.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_rows_key_with(
             total,
-        ));
-        index += 1;
-    }
-    for message in &agent.messages {
-        list = list.child(chat.item(
-            Line {
-                id: &message.id,
-                sender: message.sender,
-                text: &message.text,
-                attachments: &message.attachments,
-                error: message.error.as_deref(),
+            EST_MSG_H,
+            |s: &AppState, index, emit| {
+                if let Some(agent) = super::drawer::agent(s) {
+                    format_agent_row_key(row_id_at(agent, index), emit);
+                } else {
+                    emit("");
+                }
             },
-            index,
-            total,
-        ));
-        index += 1;
-    }
-    if show_answer {
-        list = list.child(chat.item(
-            Line {
-                id: "task-1",
-                sender: AgentMessageSender::Agent,
-                text: &agent.answer,
-                attachments: &[],
-                error: None,
+            move |s: &AppState, index| {
+                let Some(agent) = super::drawer::agent(s) else {
+                    return el();
+                };
+                let t = s.tokens();
+                let (show_task, show_answer, note, total) = row_layout(agent);
+                let is_working = matches!(agent.status, Status::Planning | Status::Running);
+                let last_agent = if note.is_some() {
+                    Some("task-note")
+                } else if show_answer {
+                    Some("task-1")
+                } else {
+                    agent
+                        .messages
+                        .iter()
+                        .rfind(|m| m.sender == AgentMessageSender::Agent)
+                        .map(|m| m.id.as_str())
+                };
+                let msg_idx = index.saturating_sub(usize::from(show_task));
+                let failed_note = (agent.status == Status::Failed).then_some(note).flatten();
+                let line = if show_task && index == 0 {
+                    Line {
+                        id: "task-0",
+                        sender: AgentMessageSender::Chief,
+                        text: &agent.task,
+                        attachments: &[],
+                        error: None,
+                    }
+                } else if let Some(message) = agent.messages.get(msg_idx) {
+                    Line {
+                        id: &message.id,
+                        sender: message.sender,
+                        text: &message.text,
+                        attachments: &message.attachments,
+                        error: message.error.as_deref(),
+                    }
+                } else if show_answer && msg_idx == agent.messages.len() {
+                    Line {
+                        id: "task-1",
+                        sender: AgentMessageSender::Agent,
+                        text: &agent.answer,
+                        attachments: &[],
+                        error: None,
+                    }
+                } else if let Some(note_text) = note {
+                    Line {
+                        id: "task-note",
+                        sender: AgentMessageSender::Agent,
+                        text: if failed_note.is_some() { "" } else { note_text },
+                        attachments: &[],
+                        error: failed_note,
+                    }
+                } else {
+                    return el();
+                };
+                let writing = is_working && last_agent == Some(line.id);
+                let hash = row_hash(s, &t, agent, &line, index + 1 < total, writing, content_w);
+                let memo_key = format!("agent-msg-{}", line.id);
+                memo(memo_key, hash, || {
+                    let chat = Chat {
+                        s,
+                        t: &t,
+                        agent,
+                        content_w,
+                        working: is_working,
+                        last_agent,
+                    };
+                    chat.item(line, index, total)
+                })
             },
-            index,
-            total,
-        ));
-        index += 1;
-    }
-    if let Some(note) = note {
-        let failed = agent.status == Status::Failed;
-        list = list.child(chat.item(
-            Line {
-                id: "task-note",
-                sender: AgentMessageSender::Agent,
-                text: if failed { "" } else { note },
-                attachments: &[],
-                error: failed.then_some(note),
-            },
-            index,
-            total,
-        ));
-    }
+        );
     col()
         .key("drawer-body")
         .grow(1.0)

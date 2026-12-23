@@ -52,6 +52,12 @@ struct SegmentEntry {
     segments: Rc<[Segment]>,
 }
 
+impl Targets {
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+}
+
 #[derive(Default)]
 pub struct MentionCache {
     targets: RefCell<Option<TargetsEntry>>,

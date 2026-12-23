@@ -183,9 +183,18 @@ pub fn escape_markdown_label(label: &str) -> String {
     out
 }
 
+fn contains_file_scheme(bytes: &[u8]) -> bool {
+    bytes
+        .windows(7)
+        .any(|w| w[0].eq_ignore_ascii_case(&b'f') && w.eq_ignore_ascii_case(b"file://"))
+}
+
 pub fn find_bare_file_urls(input: &str) -> Vec<(Range<usize>, FileTarget)> {
-    let mut out = Vec::new();
     let bytes = input.as_bytes();
+    if bytes.len() < 8 || !contains_file_scheme(bytes) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
     let mut at = 0usize;
     while at + 8 <= bytes.len() {
         let is_scheme = bytes[at..at + 7].eq_ignore_ascii_case(b"file://");

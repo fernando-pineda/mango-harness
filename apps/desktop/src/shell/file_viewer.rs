@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -33,8 +34,9 @@ pub struct PreparedFile {
     pub binary: bool,
     pub language: Language,
     pub lines: Vec<String>,
-    pub spans_dark: Vec<Rc<[Span]>>,
-    pub spans_light: Vec<Rc<[Span]>>,
+    tokens: Vec<Vec<syntax::Token>>,
+    spans_dark: RefCell<Vec<Option<Rc<[Span]>>>>,
+    spans_light: RefCell<Vec<Option<Rc<[Span]>>>>,
 }
 
 impl PreparedFile {
@@ -45,15 +47,8 @@ impl PreparedFile {
         } else {
             file.content.lines().map(str::to_owned).collect()
         };
+        let count = lines.len();
         let tokens = syntax::tokenize_lines(language, &lines);
-        let spans_dark = tokens
-            .iter()
-            .map(|toks| syntax::tokens_to_spans(toks, true).into())
-            .collect();
-        let spans_light = tokens
-            .iter()
-            .map(|toks| syntax::tokens_to_spans(toks, false).into())
-            .collect();
         Self {
             path: file.path,
             name: file.name,
@@ -63,9 +58,30 @@ impl PreparedFile {
             binary: file.binary,
             language,
             lines,
-            spans_dark,
-            spans_light,
+            tokens,
+            spans_dark: RefCell::new(vec![None; count]),
+            spans_light: RefCell::new(vec![None; count]),
         }
+    }
+
+    fn line_spans(&self, index: usize, dark: bool) -> Option<Rc<[Span]>> {
+        let toks = self.tokens.get(index)?;
+        if toks.is_empty() {
+            return None;
+        }
+        let cell = if dark {
+            &self.spans_dark
+        } else {
+            &self.spans_light
+        };
+        if let Some(Some(cached)) = cell.borrow().get(index) {
+            return Some(cached.clone());
+        }
+        let built: Rc<[Span]> = syntax::tokens_to_spans(toks, dark).into();
+        if let Some(slot) = cell.borrow_mut().get_mut(index) {
+            *slot = Some(built.clone());
+        }
+        Some(built)
     }
 }
 
@@ -721,11 +737,7 @@ fn code_body(
                     .target
                     .as_ref()
                     .is_some_and(|tgt| tgt.contains_line(line_no));
-                let spans = if dark {
-                    loaded.spans_dark.get(index).cloned()
-                } else {
-                    loaded.spans_light.get(index).cloned()
-                };
+                let spans = loaded.line_spans(index, dark);
                 let num_el = row()
                     .w(gw)
                     .h_full()

@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use rune::{Color, El, Tx, col, text};
@@ -145,9 +148,29 @@ fn style(t: &Tokens) -> MarkdownStyle {
     })
 }
 
+const PLAIN_CACHE_LIMIT: usize = 512;
+
+thread_local! {
+    static PLAIN_CACHE: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
 pub fn plain(source: &str) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
+    if let Some(hit) = PLAIN_CACHE.with(|cache| cache.borrow().get(source).cloned()) {
+        return hit;
+    }
     let blocks = parse_cached_with_transform(source, DIALECT, &only_listed_marks(false));
-    lines(&blocks).join("\n")
+    let out = lines(&blocks).join("\n");
+    PLAIN_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= PLAIN_CACHE_LIMIT {
+            map.clear();
+        }
+        map.insert(source.to_owned(), out.clone());
+    });
+    out
 }
 
 fn lines(blocks: &[Block]) -> Vec<String> {
@@ -401,7 +424,10 @@ fn inline_link_label_range(source: &str, range: &Range<usize>) -> Option<Range<u
     None
 }
 
-fn with_bold_closed(source: &str) -> String {
+fn with_bold_closed(source: &str) -> Cow<'_, str> {
+    if !source.contains("**") {
+        return Cow::Borrowed(source);
+    }
     let mut text = source.to_string();
     for (at, _) in source.match_indices("**") {
         let after = source[at + 2..].chars().next();
@@ -411,7 +437,7 @@ fn with_bold_closed(source: &str) -> String {
             text.replace_range(at + 2..end, SAME_SIZE_MARKS[letter.len_utf8() - 1]);
         }
     }
-    text
+    Cow::Owned(text)
 }
 
 #[derive(Default)]
