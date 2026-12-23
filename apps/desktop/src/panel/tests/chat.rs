@@ -246,47 +246,77 @@ fn only_the_last_reply_is_still_arriving_while_the_agent_works() {
     assert!(text.contains("listo **sin cerrar"), "{text}");
 }
 
+fn wheel(ui: &mut Harness, delta: f32) {
+    let [x, y, w, h] = rect(ui, "drawer-body");
+    let (px, py) = (x + w / 2.0, y + h / 2.0);
+    ui.0.pointer_move(px, py);
+    ui.0.frame(1.0 / 60.0);
+    let mut left = delta;
+    while left != 0.0 {
+        let step = left.clamp(-150.0, 150.0);
+        ui.0.wheel(px, py, step);
+        for _ in 0..6 {
+            ui.0.frame(1.0 / 60.0);
+        }
+        left -= step;
+    }
+    for _ in 0..20 {
+        ui.0.frame(1.0 / 60.0);
+    }
+    ui.0.pointer_move(50.0, 50.0);
+    for _ in 0..5 {
+        ui.0.frame(1.0 / 60.0);
+    }
+}
+
+fn many_messages(prefix: &str, count: usize) -> Vec<AgentMessage> {
+    (0..count)
+        .map(|i| {
+            let sender = if i % 2 == 0 {
+                AgentMessageSender::Owner
+            } else {
+                AgentMessageSender::Agent
+            };
+            message(
+                &format!("{prefix}-{i}"),
+                sender,
+                &format!("Message number {i} with enough text to wrap across lines."),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn the_conversation_is_anchored_to_the_bottom() {
+fn few_messages_start_at_the_top_like_the_chief_chat() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
             paco.status = Status::Done;
+            paco.task.clear();
+            paco.answer.clear();
             paco.messages = vec![message("only", AgentMessageSender::Agent, "Hola")];
         });
     });
     ui.click(&list::row_key("paco"));
     let [_, body_top, _, body_h] = rect(&ui, "drawer-body");
     let [_, msg_top, _, msg_h] = rect(&ui, "agent-msg-only");
-    let composer_top = rect(&ui, "drawer-composer")[1];
-    let msg_bottom = msg_top + msg_h;
-    assert!(
-        msg_top > body_top + body_h * 0.5,
-        "{msg_top} {body_top} {body_h}"
-    );
-    assert!(msg_bottom <= composer_top, "{msg_bottom} {composer_top}");
-    assert!(
-        composer_top - msg_bottom <= 12.0,
-        "{msg_bottom} {composer_top}"
-    );
+    let composer = rect(&ui, "drawer-composer");
+    let drawer = rect(&ui, "drawer");
+    assert!(msg_top >= body_top, "{msg_top} {body_top}");
+    assert!(msg_top - body_top <= 24.0, "{msg_top} {body_top}");
+    assert!(msg_top < body_top + body_h * 0.25);
+    assert!(msg_top + msg_h <= composer[1]);
+    assert!((composer[1] + composer[3] - (drawer[1] + drawer[3])).abs() <= 1.0);
+    assert_eq!(ui.scrolled("drawer-body"), 0.0);
 }
 
 #[test]
-fn the_conversation_keeps_the_last_message_visible_and_follows_new_ones() {
+fn the_conversation_opens_at_the_end_and_scrolls_up_like_the_chief_chat() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
             paco.status = Status::Running;
-            paco.messages = (0..24)
-                .map(|i| {
-                    let sender = if i % 2 == 0 {
-                        AgentMessageSender::Owner
-                    } else {
-                        AgentMessageSender::Agent
-                    };
-                    message(&format!("m-{i}"), sender, &format!("Message number {i}"))
-                })
-                .collect();
+            paco.messages = many_messages("m", 24);
         });
     });
     ui.click(&list::row_key("paco"));
@@ -294,17 +324,11 @@ fn the_conversation_keeps_the_last_message_visible_and_follows_new_ones() {
     let composer_top = rect(&ui, "drawer-composer")[1];
     let last = rect(&ui, "agent-msg-m-23");
     let last_bottom = last[1] + last[3];
-    let offset = ui.scrolled("drawer-body");
-    assert!(
-        offset > 0.0,
-        "offset={offset} last={last:?} first={:?} body={:?}",
-        rect(&ui, "agent-msg-m-0"),
-        rect(&ui, "drawer-body")
-    );
+    let bottom_offset = ui.scrolled("drawer-body");
+    assert!(bottom_offset > 0.0);
     assert!(last[1] >= body_top, "{} {body_top}", last[1]);
     assert!(last_bottom <= composer_top && last_bottom > composer_top - 24.0);
-    let first = rect(&ui, "agent-msg-m-0");
-    assert!(first[1] < body_top);
+    assert!(rect(&ui, "agent-msg-m-0")[1] < body_top);
 
     ui.receive(&Event::Agents(AgentEvent::AgentMessageUpserted {
         agent: "paco".into(),
@@ -313,6 +337,50 @@ fn the_conversation_keeps_the_last_message_visible_and_follows_new_ones() {
     let newest = rect(&ui, "agent-msg-m-24");
     let newest_bottom = newest[1] + newest[3];
     assert!(newest_bottom <= composer_top && newest_bottom > composer_top - 24.0);
+    let bottom_offset = ui.scrolled("drawer-body");
+
+    wheel(&mut ui, 2000.0);
+    let up = ui.scrolled("drawer-body");
+    assert!(up < bottom_offset, "up={up} bottom={bottom_offset}");
+    assert!(up < ui.0.scroll_max_f64("drawer-body").unwrap().1);
+    assert!(rect(&ui, "agent-msg-m-0")[1] >= body_top - 1.0);
+
+    ui.receive(&Event::Agents(AgentEvent::AgentMessageUpserted {
+        agent: "paco".into(),
+        message: Box::new(message("m-25", AgentMessageSender::Agent, "Still newer")),
+    }));
+    assert!(ui.scrolled("drawer-body") < ui.0.scroll_max_f64("drawer-body").unwrap().1);
+    assert!(rect(&ui, "agent-msg-m-25")[1] > composer_top);
+
+    wheel(&mut ui, -2000.0);
+    let end = rect(&ui, "agent-msg-m-25");
+    assert!(end[1] + end[3] <= composer_top && end[1] + end[3] > composer_top - 24.0);
+}
+
+#[test]
+fn switching_agents_opens_the_new_chat_at_the_end() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let paco = agent(&mut state.agents, "paco");
+            paco.status = Status::Running;
+            paco.messages = many_messages("p", 24);
+            let brisa = agent(&mut state.agents, "brisa");
+            brisa.status = Status::Running;
+            brisa.messages = many_messages("b", 24);
+        });
+    });
+    ui.click(&list::row_key("paco"));
+    wheel(&mut ui, 2000.0);
+    assert!(rect(&ui, "agent-msg-p-0")[1] >= rect(&ui, "drawer-body")[1] - 1.0);
+    ui.click(&list::row_key("brisa"));
+    assert!(ui.shows("agent-msg-b-23"));
+    let [_, body_top, _, _] = rect(&ui, "drawer-body");
+    let composer_top = rect(&ui, "drawer-composer")[1];
+    let last = rect(&ui, "agent-msg-b-23");
+    let last_bottom = last[1] + last[3];
+    assert!(ui.scrolled("drawer-body") > 0.0);
+    assert!(last_bottom <= composer_top && last_bottom > composer_top - 24.0);
+    assert!(rect(&ui, "agent-msg-b-0")[1] < body_top);
 }
 
 #[test]
