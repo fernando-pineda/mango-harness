@@ -13,7 +13,7 @@ public enum Providers {
         @Default public var windows: [UsageWindow]
     }
 
-    pub struct ProviderCommand: Model {
+    public struct ProviderCommand: Model {
         public var name: String
         @Default public var description: String
         public var inputHint: String?

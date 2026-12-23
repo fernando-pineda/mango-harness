@@ -218,7 +218,7 @@ public enum Connectors {
                 TaggedCommand(
                     "set_tool_enabled", ["server": server, "tool": tool, "enabled": enabled])
             case .upsertWatcher(let config):
-                TaggedCommand("upsert_watcher", config)
+                TaggedCommand("upsert_watcher", value: config)
             case .removeWatcher(let id):
                 TaggedCommand("remove_watcher", ["id": id])
             case .setWatcherEnabled(let id, let enabled):
