@@ -135,6 +135,7 @@ fn plan_with_io(
                     "deployed agents cannot dispatch subagents via mh dispatch; run subagents natively inside your own session"
                 );
             }
+            let task = resolve_dispatch_task(task, read_stdin)?;
             Plan::Dispatch {
                 task: task.clone(),
                 command: AnyCommand::Agents(Command::Dispatch {
@@ -476,11 +477,25 @@ fn project_plan(verb: ProjectVerb, state: &WorkspaceState) -> anyhow::Result<Pla
     }
 }
 
+fn resolve_dispatch_task(
+    task: String,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
+    if task != "-" {
+        return Ok(task);
+    }
+    let body = read_stdin()?;
+    if body.trim().is_empty() {
+        bail!("task from stdin cannot be empty");
+    }
+    Ok(body)
+}
+
 fn read_stdin_secret() -> anyhow::Result<String> {
     let mut value = String::new();
     std::io::stdin()
         .read_to_string(&mut value)
-        .context("could not read token from stdin")?;
+        .context("could not read from stdin")?;
     Ok(value)
 }
 
@@ -1276,6 +1291,45 @@ mod tests {
                 parent: Some("chief".to_owned()),
             }
         );
+    }
+
+    #[test]
+    fn a_dispatch_reads_raw_task_from_stdin_when_dash_is_passed() {
+        let cli = Cli::try_parse_from(["mh", "dispatch", "#shield", "-"]).unwrap();
+        let raw = "Run `swift test` on `ssh mac` and keep $HOME intact\n";
+        let built = plan_with_io(
+            cli.verb,
+            &state(),
+            Some("chief"),
+            0,
+            |_| None,
+            || Ok(raw.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            agents_command(built),
+            Command::Dispatch {
+                project: "shield".to_owned(),
+                task: raw.to_owned(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("chief".to_owned()),
+            }
+        );
+
+        let cli = Cli::try_parse_from(["mh", "dispatch", "#shield", "-"]).unwrap();
+        let err = plan_with_io(
+            cli.verb,
+            &state(),
+            Some("chief"),
+            0,
+            |_| None,
+            || Ok("   \n".to_owned()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("cannot be empty"), "{err}");
     }
 
     #[test]
