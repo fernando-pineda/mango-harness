@@ -115,7 +115,7 @@ private struct MarkdownBlocks: View {
                         .overlay(alignment: .bottom) {
                             Rectangle().fill(Theme.lineStrong).frame(height: 0.5)
                         }
-                        .gridColumnAlignment(swiftUI(align[column]))
+                        .gridColumnAlignment(horizontal(align[column]))
                     }
                 }
                 ForEach(rows.indices, id: \.self) { rowIndex in
@@ -128,7 +128,7 @@ private struct MarkdownBlocks: View {
                             .overlay(alignment: .top) {
                                 Rectangle().fill(Theme.lineSoft).frame(height: 0.5)
                             }
-                            .gridColumnAlignment(swiftUI(align[column]))
+                            .gridColumnAlignment(horizontal(align[column]))
                         }
                     }
                 }
@@ -148,6 +148,14 @@ private struct MarkdownBlocks: View {
     }
 
     private func swiftUI(_ align: Markdown.Alignment) -> Alignment {
+        switch align {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    private func horizontal(_ align: Markdown.Alignment) -> HorizontalAlignment {
         switch align {
         case .leading: .leading
         case .center: .center
