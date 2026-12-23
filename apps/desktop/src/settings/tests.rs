@@ -1838,3 +1838,43 @@ fn amounts_agree_with_their_noun_in_both_languages() {
     assert_eq!(policy(1, 2), "1 permitida · 2 bloqueadas");
     assert_eq!(policy(2, 1), "2 permitidas · 1 bloqueada");
 }
+
+#[test]
+fn agent_editor_footer_wraps_help_and_keeps_cancel_inside_modal() {
+    let mut rt = at(SettingsSection::Agents);
+    rt.update(|s, _| {
+        super::agents::open_new_agent(s);
+        s.settings.agent_editor.instructions = TextEdit::new(
+            "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12",
+        );
+    });
+    rt.frame(STEP.into());
+    let elements = rt.elements();
+    let page = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("settings-agent-editor-page"))
+        .expect("editor page")
+        .rect;
+    let cancel = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("agent-form-cancel"))
+        .expect("cancel button")
+        .rect;
+    let help_text = elements
+        .iter()
+        .find(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("Plain text"))
+        })
+        .expect("help text")
+        .rect;
+    assert!(
+        cancel[0] + cancel[2] <= page[0] + page[2] + 0.5,
+        "cancel {cancel:?} overflows page {page:?}"
+    );
+    assert!(
+        help_text[0] + help_text[2] <= cancel[0] - 8.0,
+        "help {help_text:?} collides with cancel {cancel:?}"
+    );
+}

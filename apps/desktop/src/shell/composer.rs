@@ -95,6 +95,10 @@ fn shows_stop(s: &AppState) -> bool {
     s.client.state().chat.chief_busy && !s.disconnected()
 }
 
+fn has_steer_draft(s: &AppState) -> bool {
+    let target = attachments::ComposerTarget::Chief;
+    !s.shell.composer.text.trim().is_empty() || !s.shell.attachments.ready(&target).is_empty()
+}
 pub fn area(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
     let mut composer = composer(s, &t);
@@ -205,13 +209,14 @@ fn toolbar(s: &AppState, t: &Tokens) -> El {
                     ui::composer_mic(t, "composer-mic", texts::SEND_AUDIO.get(t.lang))
                         .on_press(recording::start),
                 )
-                .child(if shows_stop(s) {
+                .children(shows_stop(s).then(|| {
                     ui::composer_stop(t, COMPOSER_STOP, texts::STOP.get(t.lang), false)
                         .on_press(stop)
-                } else {
+                }))
+                .children((!shows_stop(s) || has_steer_draft(s)).then(|| {
                     ui::composer_send(t, COMPOSER_SEND, texts::SEND_MESSAGE.get(t.lang), false)
                         .on_press(send)
-                }),
+                })),
         )
 }
 

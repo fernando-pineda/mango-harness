@@ -141,7 +141,14 @@ fn subagents_are_read_only_activity_rows() {
     assert!(ui.shows("agent-activity-duna"));
     assert!(!ui.shows("agent-stop-duna"));
     assert!(!ui.shows("agent-close-duna"));
-    ui.click(&list::row_key("duna"));
+    let elements = ui.0.elements();
+    let duna = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&list::row_key("duna")))
+        .expect("duna row");
+    assert_ne!(duna.role, "button");
+    let [x, y, w, h] = duna.rect;
+    ui.click_at(x + w / 2.0, y + h / 2.0);
     assert_eq!(inspected(&ui), None);
     assert!(ui.sent().is_empty());
 }
@@ -221,16 +228,20 @@ fn an_empty_panel_stays_quiet_until_the_workspace_arrives() {
 
 #[test]
 fn the_drawer_keeps_its_inset_on_every_side() {
-    let inset = crate::ui::DRAWER_INSET;
     let ui = opened("milo");
     let rect = |key: &str| {
         let mut every = ui.0.elements().into_iter();
         every.find(|e| e.key.as_deref() == Some(key)).unwrap().rect
     };
-    let [x, y, w, h] = rect("drawer-layer");
+    let [sx, sy, sw, sh] = rect("joined-surface");
     let [left, top, width, height] = rect("drawer");
-    assert!((left + width - (x + w - inset)).abs() < 0.01);
-    assert_eq!((top, height), (y + inset, h - 2.0 * inset));
+    let [px, _, pw, _] = rect("agents-pane");
+    assert!((sx + sw - (WINDOW.0 - 12.0)).abs() < 0.5);
+    assert!((sy + sh - (WINDOW.1 - 12.0)).abs() < 0.5);
+    assert!((left - sx).abs() < 0.5);
+    assert!((left + width - px).abs() < 0.5);
+    assert!((px + pw - (sx + sw)).abs() < 0.5);
+    assert!((top - sy).abs() < 0.5 && (height - sh).abs() < 0.5);
 }
 
 #[test]
@@ -273,7 +284,13 @@ fn the_drawer_closes_with_escape_its_button_and_the_scrim() {
 #[test]
 fn a_press_on_empty_drawer_space_keeps_it_open() {
     let mut ui = opened("nori");
-    ui.click_at(600.0, 700.0);
+    let [dx, dy, dw, dh] =
+        ui.0.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("drawer"))
+            .unwrap()
+            .rect;
+    ui.click_at(dx + dw * 0.5, dy + dh * 0.5);
     assert_eq!(inspected(&ui), Some("nori"));
 }
 
@@ -466,4 +483,47 @@ fn a_new_language_applies_at_once() {
         s.edit_offline(|state| state.settings.general.language = Lang::Es.code().into());
     });
     assert!(ui.labels().contains("Reglas del grupo"));
+}
+
+#[test]
+fn seamless_agent_chat_hides_header_effort_and_floats_progress_popover() {
+    let mut ui = Harness::new(scenes::seamless_agent_chat);
+    assert!(!ui.shows("drawer-effort"));
+    assert!(ui.shows("agent-composer-provider"));
+    assert!(ui.shows("agent-composer-progress"));
+    assert!(!ui.shows("agent-progress-popover"));
+    let messages_before =
+        ui.0.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("drawer-body"))
+            .unwrap()
+            .rect;
+
+    ui.click("agent-composer-progress");
+    assert!(ui.shows("agent-progress-popover"));
+    let messages_after =
+        ui.0.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("drawer-body"))
+            .unwrap()
+            .rect;
+    assert_eq!(messages_before, messages_after);
+}
+
+#[test]
+fn sidebar_progress_popover_opens_and_minimizes() {
+    let mut ui = Harness::new(scenes::seamless_home_fullscreen);
+    assert!(!ui.shows("sidebar-progress-popover"));
+    ui.click("agent-progress-milo");
+    assert!(ui.shows("sidebar-progress-popover"));
+    ui.click("progress-popover-minimize");
+    assert!(!ui.shows("sidebar-progress-popover"));
+}
+
+#[test]
+fn chief_no_task_list_shows_stop_and_steer_send_together() {
+    let ui = Harness::new(scenes::seamless_chief_no_task_list);
+    assert!(ui.shows("composer-stop"));
+    assert!(ui.shows("composer-send"));
+    assert!(ui.shows("chief-working"));
 }

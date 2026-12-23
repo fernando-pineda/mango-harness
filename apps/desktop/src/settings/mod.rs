@@ -243,7 +243,7 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
 pub mod scenes {
     use mh_protocol::connectors::Credential;
 
-    use super::open;
+    use super::{open, texts};
     use crate::app::{AppState, SettingsSection};
 
     pub fn settings_general(s: &mut AppState) {
@@ -312,5 +312,14 @@ pub mod scenes {
     pub fn settings_projects_folder(s: &mut AppState) {
         open(s, SettingsSection::Projects);
         super::projects::open_folder_browser(s);
+    }
+
+    pub fn settings_agent_editor(s: &mut AppState) {
+        let lang = s.lang();
+        open(s, SettingsSection::Agents);
+        super::agents::open_new_agent(s);
+        s.settings.agent_editor.name = rune::TextEdit::new(texts::DEMO_AGENT_NAME.get(lang));
+        s.settings.agent_editor.instructions =
+            rune::TextEdit::new(texts::DEMO_AGENT_INSTRUCTIONS.get(lang));
     }
 }

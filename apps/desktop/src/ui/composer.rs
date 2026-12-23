@@ -60,7 +60,7 @@ pub fn composer_stop(t: &Tokens, key: &str, label: &str, disabled: bool) -> El {
         .hover_fill(b.text_primary.alpha(0.85))
         .hover_motion(COLOR, COLOR)
         .child(
-            icon(&icons::STOP, GLYPH)
+            icon(&icons::STOP, 14.0)
                 .color(b.background_full)
                 .a11y_hidden(),
         );
@@ -71,7 +71,6 @@ pub fn composer_stop(t: &Tokens, key: &str, label: &str, disabled: bool) -> El {
     };
     pressable(button, key.into(), label.into(), disabled).press_group()
 }
-
 fn ghost_round(t: &Tokens, key: &str, label: &str, glyph: &'static Icon) -> El {
     let b = t.board;
     let button = el()

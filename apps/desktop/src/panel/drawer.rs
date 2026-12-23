@@ -1,5 +1,5 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
-
+use std::rc::Rc;
 use mh_i18n::Text;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
@@ -7,15 +7,16 @@ use mh_protocol::agents::{
 };
 use mh_protocol::chat::Attachment;
 use rune::{
-    Align, Color, Cursor, Cx, El, GrowthSpec, HasPopup, Icon, ScrollSpec, Side, TextEdit, Tx,
-    auto_grow, col, el, icon, memo, row, text,
+    Align, Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el,
+    icon, memo, row, spacer, text,
 };
 
-use super::{actions, list, options, texts};
+use super::{ProgressPopover, actions, agent_cards, list, options, progress, texts};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
-use crate::shell::{attachments, mentions, picker, texts as words, working};
+use crate::shell::{attachments, mentions, picker, recording, texts as words, working};
 use crate::theme::{TOPBAR_H, Tokens};
+use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, ButtonSize, CloseSize, ContextEntry, LinkButton, LinkKind, MenuItem, body_medium,
     body_regular, context_menu, icons, sans,
@@ -26,6 +27,14 @@ const WIDTH: f32 = 640.0;
 const BODY_PX: f32 = 28.0;
 const MAX_LINES: usize = 10;
 const COMPOSER_KEY: &str = "agent-chat-composer";
+const AGENT_PROVIDER_TRIGGER: &str = "agent-composer-provider";
+const AGENT_PROVIDER_MENU: &str = "agent-composer-provider-menu";
+const AGENT_MODEL_SEARCH: &str = "agent-composer-model-search";
+const AGENT_STOP_KEY: &str = "agent-composer-stop";
+const AGENT_SEND_KEY: &str = "agent-composer-send";
+const AGENT_PROGRESS_KEY: &str = "agent-composer-progress";
+const AGENT_PROGRESS_POPOVER_KEY: &str = "agent-progress-popover";
+const JOINED_RADIUS: f32 = 18.0;
 
 pub fn agent(s: &AppState) -> Option<&Agent> {
     let Drawer::Inspector(id) = s.nav.drawer.as_ref()?;
@@ -66,15 +75,87 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     layer.child(backdrop).child(drawer)
 }
 
+pub fn joined_view(s: &AppState, cx: &mut Cx<AppState>, agent: &Agent) -> El {
+    let t = s.tokens();
+    let rail_w = list::joined_rail_width(cx.window_width());
+    let joined_w = (cx.window_width() * 0.66 - 12.0 - rail_w).max(240.0);
+    let content_w = (joined_w - 2.0 * BODY_PX).max(180.0);
+    let away = rune::Effect {
+        offset: rune::Vec2::new(24.0, 0.0),
+        offset_fraction: rune::Vec2::new(1.0, 0.0),
+        ..rune::Effect::IDENTITY
+    };
+    let slide = rune::Transition {
+        insertion: away,
+        removal: away,
+        ..rune::Transition::identity()
+    };
+    let sheet_curve = rune::Curve::tween(0.3, rune::Easing::cubic(0.32, 0.72, 0.0, 1.0));
+    col()
+        .key("drawer")
+        .role("dialog")
+        .label(texts::chat(t.lang, &agent.name))
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .corners([JOINED_RADIUS, 0.0, 0.0, JOINED_RADIUS])
+        .fill(t.sheet)
+        .on_press(rune::TxHandler::any(|tx| tx.live_only()))
+        .on_escape(actions::close_drawer)
+        .transition(slide.fade_last(0.01))
+        .transition_motion(sheet_curve, sheet_curve)
+        .child(head(&t, s, agent))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .on_drop_files(attachments::attach_paths)
+                .on_paste_content(attachments::on_paste)
+                .child(conversation(s, &t, agent, content_w))
+                .child(composer(s, &t, agent)),
+        )
+}
+
 fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
+    let is_finished = matches!(agent.status, Status::Done | Status::Failed);
+    let aid_close = agent.id.clone();
+    let name_close = agent.name.clone();
+    let manual_close = is_finished.then(|| {
+        row()
+            .key("drawer-manual-close")
+            .role("button")
+            .label(texts::close_agent(t.lang, &agent.name))
+            .h(26.0)
+            .px(10.0)
+            .gap(5.0)
+            .center_y()
+            .radius(8.0)
+            .fill(t.hover)
+            .hover_fill(t.selected)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                actions::remove(s, aid_close.clone(), &name_close, tx);
+            })
+            .child(icon(&icons::CLOSE, 12.0).color(t.text_2).a11y_hidden())
+            .child(
+                text(texts::CLOSE.get(t.lang))
+                    .font(sans(12.0, 500.0, 16.0, 0.0))
+                    .color(t.text_2)
+                    .a11y_hidden(),
+            )
+    });
     row()
         .h(54.0)
-        .pl(28.0)
+        .pl(24.0)
         .pr(18.0)
         .gap(12.0)
         .center_y()
         .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line_soft)
         .child(
             row()
                 .gap(10.0)
@@ -82,7 +163,7 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 .child(avatar::deployed_live(
                     agent,
                     &s.client.state().settings,
-                    32.0,
+                    30.0,
                     &s.avatar_live,
                     s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
                 ))
@@ -97,101 +178,13 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(effort_trigger(t, s, agent))
+                .children(manual_close)
                 .children(options::button(t, s, agent))
                 .child(
                     ui::close_button(t, CLOSE_KEY, texts::CLOSE_CHAT.get(t.lang), CloseSize::Sm)
                         .on_press(actions::close_drawer),
                 ),
         )
-}
-
-fn effort_trigger(t: &Tokens, s: &AppState, agent: &Agent) -> El {
-    let b = t.board;
-    let current = agent
-        .effort
-        .as_deref()
-        .filter(|e| !e.is_empty())
-        .or_else(|| {
-            let chief = &s.client.state().settings.chief.effort;
-            (!chief.is_empty()).then_some(chief.as_str())
-        })
-        .unwrap_or("high");
-    let effort_title = texts::EFFORT.get(t.lang);
-    let shown = ui::effort_label(t.lang, current);
-    let open = s.panel.effort_open;
-    let trigger_key = "drawer-effort";
-    let mut trigger = row()
-        .key(trigger_key)
-        .role("button")
-        .label(format!("{effort_title}: {shown}"))
-        .help(effort_title)
-        .has_popup(HasPopup::Menu)
-        .expanded(open)
-        .h(28.0)
-        .pl(8.0)
-        .pr(6.0)
-        .gap(4.0)
-        .center_y()
-        .radius(8.0)
-        .fill(if open {
-            b.background_primary_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(b.background_primary_hover)
-        .border(1.0, b.border_button_default)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .child(ui::provider_icon(t, &agent.provider, 12.0))
-        .child(
-            text(shown)
-                .font(ui::body_2_medium())
-                .color(b.text_secondary)
-                .a11y_hidden(),
-        )
-        .child(
-            icon(&icons::CHEVRON_DOWN_SMALL, 14.0)
-                .color(b.foreground_icon_secondary)
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut AppState| s.panel.effort_open = !s.panel.effort_open);
-    if open {
-        let reported = s
-            .client
-            .state()
-            .providers
-            .providers
-            .iter()
-            .find(|p| p.id == agent.provider)
-            .map(|p| p.efforts.as_slice())
-            .unwrap_or(&[]);
-        let levels = ui::effort_levels(reported);
-        let agent_id = agent.id.clone();
-        let panel = ui::popover(t, "drawer-effort-menu", effort_title)
-            .w(248.0)
-            .padding(6.0)
-            .child(ui::effort_slider(
-                t,
-                "drawer-effort-step",
-                &levels,
-                current,
-                220.0,
-                move |s: &mut AppState, effort: String| {
-                    s.client.send(Workspace::Agents(AgentCommand::SetEffort {
-                        agent: agent_id.clone(),
-                        effort,
-                    }));
-                },
-            ));
-        let panel = ui::attach(panel, trigger_key, Side::Bottom, Align::End, ui::MENU_GAP);
-        let panel = ui::dismissable(panel, trigger_key, |s: &mut AppState, _| {
-            s.panel.effort_open = false;
-        });
-        trigger = trigger.portal(ui::POPOVERS, panel);
-    }
-    trigger
 }
 
 struct Line<'a> {
@@ -670,9 +663,17 @@ fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
 
 const EST_MSG_H: f32 = 96.0;
 
-fn conversation(_s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
+fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
     let (show_task, show_answer, note, total) = row_layout(agent);
     let version = (agent.id.as_str(), show_task, show_answer, note.is_some());
+    let cards = agent_cards::cards_for(s, agent);
+    let cards_el = (!cards.is_empty()).then(|| {
+        let mut card_col = col().w_full().px(BODY_PX).gap(4.0).pb(8.0);
+        for card in &cards {
+            card_col = card_col.child(agent_cards::view(s, t, card));
+        }
+        card_col
+    });
     let list = col()
         .key(format!("agent-chat-messages-{}", agent.id))
         .role("list")
@@ -772,6 +773,7 @@ fn conversation(_s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El 
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
+        .children(cards_el)
         .child(list)
 }
 
@@ -798,14 +800,152 @@ fn send_agent_chat(s: &mut AppState, agent_id: String, tx: &mut Tx) {
     tx.scroll_to_bottom("drawer-body");
 }
 
+fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
+    let state = s.client.state();
+    let provider_id = ui::canonical_provider_id(&agent.provider);
+    let selected_model = agent.model.as_deref().unwrap_or("");
+    let selected_effort = agent
+        .effort
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .or_else(|| {
+            let chief = &state.settings.chief.effort;
+            (!chief.is_empty()).then_some(chief.as_str())
+        })
+        .unwrap_or("high");
+    let aid_effort = agent.id.clone();
+    provider_picker::build(PickerSpec {
+        state,
+        t,
+        labels: PickerLabels {
+            trigger_title: texts::PROVIDER_AND_EFFORT.get(t.lang),
+            provider: texts::PROVIDER.get(t.lang),
+            model: texts::MODEL.get(t.lang),
+            own_model: texts::OWN_MODEL.get(t.lang),
+            search_models: texts::SEARCH_MODELS.get(t.lang),
+            clear_search: texts::CLEAR_SEARCH.get(t.lang),
+            no_matching_models: texts::NO_MATCHING_MODELS.get(t.lang),
+        },
+        trigger_key: AGENT_PROVIDER_TRIGGER,
+        menu_key: AGENT_PROVIDER_MENU,
+        search_key: AGENT_MODEL_SEARCH,
+        item_prefix: "agent-composer",
+        style: TriggerStyle::Compact,
+        side: Side::Top,
+        align: Align::End,
+        open: s.panel.provider_open,
+        provider_id,
+        selected_model,
+        selected_effort,
+        query: &s.panel.model_query,
+        on_toggle: Rc::new(|s: &mut AppState| {
+            s.panel.provider_open = !s.panel.provider_open;
+            if !s.panel.provider_open {
+                s.panel.model_query = TextEdit::default();
+            }
+        }),
+        on_close: Rc::new(|s: &mut AppState| {
+            s.panel.provider_open = false;
+            s.panel.model_query = TextEdit::default();
+        }),
+        query_mut: Rc::new(|s: &mut AppState| &mut s.panel.model_query),
+        on_clear_query: Rc::new(|s: &mut AppState| s.panel.model_query = TextEdit::default()),
+        on_provider: Rc::new(|s: &mut AppState, _| s.panel.provider_open = false),
+        on_model: Rc::new(|s: &mut AppState, _| s.panel.provider_open = false),
+        on_effort: Rc::new(move |s: &mut AppState, effort: String| {
+            s.client.send(Workspace::Agents(AgentCommand::SetEffort {
+                agent: aid_effort.clone(),
+                effort,
+            }));
+        }),
+    })
+}
+
+fn status_progress_row(s: &AppState, t: &Tokens, agent: &Agent, is_working: bool) -> Option<El> {
+    let demo = s.panel.demo_steps.get(&agent.id).map(Vec::as_slice);
+    let model = progress::build(t.lang, agent, &s.client.state().agents, demo);
+    if !is_working && model.is_none() {
+        return None;
+    }
+    let timer = is_working.then_some(s.shell.working.agent_elapsed.max(0.0));
+    let left = is_working.then(|| {
+        working::agent_activity_row_timed(s, t, &agent.name, agent.activity.as_ref(), false, timer)
+    });
+    let right = model.map(|m| {
+        let open = matches!(
+            &s.panel.progress_popover,
+            Some(ProgressPopover::Drawer(id)) if id == &agent.id
+        );
+        let aid = agent.id.clone();
+        let mut pill = ui::progress_pill(
+            t,
+            AGENT_PROGRESS_KEY,
+            m.label.clone(),
+            m.pct,
+            m.done,
+            open,
+            true,
+        )
+        .on_press(move |s: &mut AppState| {
+            s.panel.progress_popover = match &s.panel.progress_popover {
+                Some(ProgressPopover::Drawer(cur)) if cur == &aid => None,
+                _ => Some(ProgressPopover::Drawer(aid.clone())),
+            };
+        });
+        if open {
+            let panel = ui::agent_progress_popover(
+                t,
+                ui::ProgressPopoverSpec {
+                    key: AGENT_PROGRESS_POPOVER_KEY,
+                    title: &m.label,
+                    minimize_label: texts::MINIMIZE_PROGRESS.get(t.lang),
+                    pct: m.pct,
+                    done: m.done,
+                    steps: &m.steps,
+                },
+                |s: &mut AppState| s.panel.progress_popover = None,
+            );
+            let panel = ui::attach(panel, AGENT_PROGRESS_KEY, Side::Top, Align::End, 10.0);
+            let panel = ui::dismissable(panel, AGENT_PROGRESS_KEY, |s: &mut AppState, _| {
+                s.panel.progress_popover = None;
+            });
+            pill = pill.portal(ui::POPOVERS, panel);
+        }
+        pill
+    });
+    Some(
+        row()
+            .key("drawer-status-row")
+            .w_full()
+            .min_h(28.0)
+            .mb(8.0)
+            .px(4.0)
+            .gap(12.0)
+            .center_y()
+            .justify_between()
+            .child(
+                row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .center_y()
+                    .children(left)
+                    .child(spacer()),
+            )
+            .children(right),
+    )
+}
+
 fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     let b = t.board;
     let is_working = matches!(agent.status, Status::Planning | Status::Running);
     let ph = texts::message_agent_placeholder(t.lang, &agent.name);
     let target = attachments::ComposerTarget::Agent(agent.id.clone());
+    let has_draft = !s.panel.agent_composer(&agent.id).text.trim().is_empty()
+        || !s.shell.attachments.ready(&target).is_empty();
     let aid_edit = agent.id.clone();
     let aid_submit = agent.id.clone();
     let aid_send = agent.id.clone();
+    let aid_stop = agent.id.clone();
     let target_paste = target.clone();
     let target_add = target.clone();
     let target_drop = target.clone();
@@ -859,6 +999,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
                     .w_full()
                     .center_y()
                     .justify_between()
+                    .gap(8.0)
                     .child(
                         ui::composer_add(t, "agent-composer-add", words::ATTACH_FILES.get(t.lang))
                             .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -866,15 +1007,44 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
                             }),
                     )
                     .child(
-                        ui::composer_send(
-                            t,
-                            "agent-composer-send",
-                            words::SEND_MESSAGE.get(t.lang),
-                            false,
-                        )
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            send_agent_chat(s, aid_send.clone(), tx)
-                        }),
+                        row()
+                            .center_y()
+                            .gap(6.0)
+                            .child(agent_provider_trigger(s, t, agent))
+                            .child(
+                                ui::composer_mic(
+                                    t,
+                                    "agent-composer-mic",
+                                    words::SEND_AUDIO.get(t.lang),
+                                )
+                                .on_press(recording::start),
+                            )
+                            .children(is_working.then(|| {
+                                ui::composer_stop(
+                                    t,
+                                    AGENT_STOP_KEY,
+                                    texts::STOP.get(t.lang),
+                                    false,
+                                )
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        actions::stop(s, aid_stop.clone(), tx);
+                                    },
+                                )
+                            }))
+                            .children((!is_working || has_draft).then(|| {
+                                ui::composer_send(
+                                    t,
+                                    AGENT_SEND_KEY,
+                                    words::SEND_MESSAGE.get(t.lang),
+                                    false,
+                                )
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        send_agent_chat(s, aid_send.clone(), tx)
+                                    },
+                                )
+                            })),
                     ),
             ),
     );
@@ -902,14 +1072,6 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
         .on_paste_content(move |s: &mut AppState, content, tx| {
             attachments::on_paste_for(&target_col_paste, s, content, tx);
         })
-        .children(is_working.then(|| {
-            el().pb(8.0).pl(4.0).child(working::agent_activity_row(
-                s,
-                t,
-                &agent.name,
-                agent.activity.as_ref(),
-                false,
-            ))
-        }))
+        .children(status_progress_row(s, t, agent, is_working))
         .child(card)
 }

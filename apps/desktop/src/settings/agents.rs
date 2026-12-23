@@ -405,20 +405,25 @@ fn editor_view(s: &AppState, _cx: &Cx<AppState>, t: &Tokens) -> El {
         body_regular(),
         210.0,
         |s: &mut AppState| &mut s.settings.agent_editor.instructions,
-    )
-    .border_layout();
+    );
 
     let footer = row()
         .w_full()
+        .gap(12.0)
         .justify_between()
-        .center_y()
-        .child(help(texts::AGENT_INSTRUCTIONS_ABOUT.get(t.lang), t))
+        .items_start()
         .child(
-            secondary(t, "agent-form-cancel", texts::CANCEL.get(t.lang)).on_press(
-                |s: &mut AppState| {
+            help(texts::AGENT_INSTRUCTIONS_ABOUT.get(t.lang), t)
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(
+            secondary(t, "agent-form-cancel", texts::CANCEL.get(t.lang))
+                .shrink()
+                .on_press(|s: &mut AppState| {
                     close_form(s);
-                },
-            ),
+                }),
         );
 
     let form_col = col()
@@ -438,7 +443,13 @@ fn editor_view(s: &AppState, _cx: &Cx<AppState>, t: &Tokens) -> El {
         ))
         .child(footer);
 
-    let body = row().items_start().gap(24.0).child(picker).child(form_col);
+    let body = row()
+        .w_full()
+        .min_w(0.0)
+        .items_start()
+        .gap(24.0)
+        .child(picker)
+        .child(form_col);
 
     page("settings-agent-editor", header, body)
 }

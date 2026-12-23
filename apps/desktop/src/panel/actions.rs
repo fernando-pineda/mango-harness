@@ -37,11 +37,15 @@ pub fn toggle_group(s: &mut AppState, group: &str, tx: &mut Tx) {
 }
 
 pub fn open_agent(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    s.panel.progress_popover = None;
+    s.panel.provider_open = false;
     s.nav.drawer = Some(Drawer::Inspector(agent));
     tx.focus(drawer::CLOSE_KEY, tx.by_keys());
 }
 
 pub fn close_drawer(s: &mut AppState, tx: &mut Tx) {
+    s.panel.progress_popover = None;
+    s.panel.provider_open = false;
     if let Some(Drawer::Inspector(agent)) = s.nav.drawer.take() {
         tx.focus(list::row_key(&agent), tx.by_keys());
     }

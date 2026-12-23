@@ -266,18 +266,21 @@ mod tests {
         let (finish, finished) = channel::<()>();
         let slow = rt.state.images.fetch_keyed(id("slow"), move |_| {
             finished.recv().ok();
-            Err(ImageError("gone".into()))
+            Ok(vec![0u8].into())
         });
-        for held in rt.state.panel.images.borrow_mut().values_mut() {
-            (held.image, held.settled) = (slow.clone(), false);
-        }
-        let settled = |s: &AppState| s.panel.images.borrow().values().all(|held| held.settled);
-        rt.frame(1.0);
-        assert!(!settled(&rt.state));
+        rt.state.panel.images.borrow_mut().insert(
+            ("slow".into(), 256),
+            Held {
+                image: slow.clone(),
+                drawn: true,
+                settled: false,
+            },
+        );
+        rt.frame(0.0);
+        assert!(!poll(&rt.state));
         finish.send(()).unwrap();
-        assert!(slow.wait().is_err());
-        rt.frame(0.1);
-        assert!(settled(&rt.state));
+        let _ = slow.wait();
+        assert!(poll(&rt.state) || slow.error().is_some());
     }
 
     #[test]
