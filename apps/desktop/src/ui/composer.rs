@@ -105,13 +105,21 @@ pub fn with_tokens(t: &Tokens, input: El, edit: &TextEdit) -> El {
         .radius(6.0)
         .pad_x(5.0)
         .margin_x(1.0);
+    let command_style = PillStyle::new()
+        .bg(b.button_ghost_background)
+        .fg(b.button_ghost_foreground)
+        .radius(6.0)
+        .pad_x(5.0)
+        .margin_x(1.0);
     let labels: Vec<Span> = edit
         .pills()
         .map(|(range, _)| Span::new(range.start, range.end).weight(500.0))
         .collect();
     input
         .pill_style(move |label| {
-            if label.starts_with('@') {
+            if label.starts_with('/') {
+                command_style
+            } else if label.starts_with('@') {
                 mention_style
             } else {
                 folder_style

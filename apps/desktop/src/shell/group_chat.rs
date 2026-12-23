@@ -8,7 +8,7 @@ use rune::{
     memo, row, text,
 };
 
-use super::{attachments, chat, composer, mentions, texts, time, working};
+use super::{attachments, chat, composer, mentions, picker, texts, time, working};
 use crate::app::{ActiveChat, AppState};
 use crate::avatar;
 use crate::theme::Tokens;
@@ -139,6 +139,7 @@ fn send_group(s: &mut AppState, group_id: GroupId, tx: &mut Tx) {
         }));
     s.shell.group_composers.remove(&group_id);
     s.shell.attachments.clear_staged(&target);
+    picker::clear_for(s, &picker::PickerTarget::Group(group_id));
     tx.focus(GROUP_COMPOSER, false);
     tx.scroll_to_bottom(GROUP_SCROLL);
 }
@@ -899,6 +900,11 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     let target_add = target.clone();
     let target_drop = target.clone();
     let target_col_paste = target.clone();
+    let picker_target = picker::PickerTarget::Group(group.id.clone());
+    let p_change = picker_target.clone();
+    let p_caret = picker_target.clone();
+    let p_key = picker_target.clone();
+    let p_focus = picker_target.clone();
     let prompt = ui::input(
         &t,
         edit_state,
@@ -909,16 +915,25 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     .key(GROUP_COMPOSER)
     .placeholder(ph, b.text_tertiary)
     .caret_color(b.accent_500)
+    .active_descendant(picker::lit_row_for(s, &picker_target))
     .wrap_anywhere()
     .w_full()
     .on_edit(move |s: &mut AppState| s.shell.group_composer_mut(&gid_edit_input))
     .on_input_paste(move |s: &mut AppState, content, tx| {
         attachments::on_input_paste_for(&target_paste, s, content, tx)
     })
+    .on_input_change(move |s: &mut AppState, _: &mut Tx| picker::refresh_for(s, p_change.clone()))
+    .on_input_selection(move |s: &mut AppState, _: &mut Tx| {
+        picker::follow_caret_for(s, p_caret.clone())
+    })
+    .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| picker::on_key_for(s, &p_key, ev, tx))
+    .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
+        picker::follow_focus_for(s, p_focus.clone(), tx)
+    })
     .on_submit(move |s: &mut AppState, tx: &mut Tx| send_group(s, gid_send.clone(), tx));
     let prompt = ui::with_tokens(&t, prompt, edit_state);
 
-    let composer = ui::composer_card(&t).key("group-composer").child(
+    let mut composer = ui::composer_card(&t).key("group-composer").child(
         col()
             .pt(2.0)
             .gap(16.0)
@@ -954,6 +969,17 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                     ),
             ),
     );
+    if let Some(open) = s
+        .shell
+        .picker
+        .as_ref()
+        .filter(|p| p.target == picker_target)
+    {
+        composer = composer.portal(
+            ui::POPOVERS,
+            picker::view_for(s, &t, open, "group-composer"),
+        );
+    }
 
     let _ = cx;
     col()

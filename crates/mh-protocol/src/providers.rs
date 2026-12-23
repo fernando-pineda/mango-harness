@@ -21,6 +21,15 @@ pub struct Usage {
     pub windows: Vec<UsageWindow>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCommand {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hint: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
@@ -31,6 +40,8 @@ pub struct Provider {
     pub model_names: BTreeMap<String, String>,
     #[serde(default)]
     pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<ProviderCommand>,
     pub usage: Option<Usage>,
 }
 
@@ -126,8 +137,40 @@ mod tests {
             models: models.iter().map(|m| (*m).into()).collect(),
             model_names: BTreeMap::new(),
             efforts: Vec::new(),
+            commands: Vec::new(),
             usage: None,
         }
+    }
+
+    #[test]
+    fn provider_from_before_commands_still_opens() {
+        let legacy = serde_json::json!({
+            "id": "anthropic",
+            "label": "Anthropic",
+            "available": true,
+            "models": ["claude-sonnet"],
+            "usage": null,
+        });
+        let opened: Provider = serde_json::from_value(legacy).unwrap();
+        assert!(opened.commands.is_empty());
+
+        let with_cmd = serde_json::json!({
+            "id": "anthropic",
+            "label": "Anthropic",
+            "available": true,
+            "models": [],
+            "commands": [{ "name": "compact", "description": "Compact context", "input_hint": "[notes]" }],
+            "usage": null,
+        });
+        let parsed: Provider = serde_json::from_value(with_cmd).unwrap();
+        assert_eq!(
+            parsed.commands,
+            vec![ProviderCommand {
+                name: "compact".into(),
+                description: "Compact context".into(),
+                input_hint: Some("[notes]".into()),
+            }]
+        );
     }
 
     #[test]

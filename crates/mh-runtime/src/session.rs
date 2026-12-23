@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
+use mh_protocol::providers::ProviderCommand;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
@@ -18,6 +19,57 @@ const QUOTA_LIMIT: Duration = Duration::from_secs(45);
 const DELETE_LIMIT: Duration = Duration::from_secs(10);
 const FAILURE_CHARS: usize = 400;
 const SUBAGENT_TITLE_CHARS: usize = 60;
+const COMMAND_DESC_CHARS: usize = 160;
+const COMMAND_HINT_CHARS: usize = 80;
+const BLOCKED_COMMANDS: &[&str] = &[
+    "archive",
+    "attach",
+    "auth",
+    "autocompact",
+    "checkout",
+    "clear",
+    "close",
+    "config",
+    "connect",
+    "continue",
+    "delete",
+    "detach",
+    "disconnect",
+    "effort",
+    "exit",
+    "fork",
+    "hand-off",
+    "handoff",
+    "history",
+    "kill",
+    "load",
+    "login",
+    "logout",
+    "mcp",
+    "model",
+    "new",
+    "plugin",
+    "quit",
+    "remote-control",
+    "rename",
+    "reset",
+    "restart",
+    "restore",
+    "resume",
+    "rewind",
+    "send-to-project",
+    "session",
+    "sessions",
+    "stop",
+    "switch",
+    "teleport",
+    "transcript",
+    "update-config",
+];
+const BLOCKED_COMMAND_PARTS: &[&str] = &[
+    "auth", "clear", "fork", "load", "login", "logout", "rename", "reset", "resume", "rewind",
+    "session", "sessions", "switch",
+];
 const OWN_MESSAGE: &str = "_claude/sdkMessage";
 const NOTICE: &str = "\n\n> ";
 const LIGHT: &[&str] = &["nano", "lite", "mini", "haiku", "flash", "small", "low"];
@@ -46,6 +98,7 @@ pub(crate) struct Session {
     pub model_names: BTreeMap<String, String>,
     pub effort: Option<String>,
     pub efforts: Vec<String>,
+    pub commands: Vec<ProviderCommand>,
     pub audio: bool,
     pub image: bool,
     pub quota: bool,
@@ -504,6 +557,7 @@ impl Session {
             model_names: choice.display_names(),
             effort: efforts.current.clone(),
             efforts: efforts.offered.clone(),
+            commands: Vec::new(),
             audio: capabilities["promptCapabilities"]["audio"] == true,
             image: capabilities["promptCapabilities"]["image"] == true,
             quota: capabilities["quota"].is_object(),
@@ -516,7 +570,7 @@ impl Session {
             .await?;
         opened.choose_effort(&efforts, wanted_effort).await?;
         while let Ok(notice) = opened.notices.try_recv() {
-            if notice.method == OWN_MESSAGE {
+            if notice.method == OWN_MESSAGE || is_available_commands_notice(&notice) {
                 opened.take(&notice, &mut |_| {});
             }
         }
@@ -578,6 +632,31 @@ impl Session {
         tokio::time::timeout(QUOTA_LIMIT, request)
             .await
             .unwrap_or(Err(ProviderError::EndedEarly(Early::Silent)))
+    }
+
+    pub(crate) async fn wait_commands(&mut self, limit: Duration) {
+        if !self.commands.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + limit;
+        loop {
+            tokio::select! {
+                () = sleep_until(deadline) => return,
+                notice = self.notices.recv() => match notice {
+                    Some(notice) if is_available_commands_notice(&notice) => {
+                        self.take(&notice, &mut |_| {});
+                        if !self.commands.is_empty() {
+                            return;
+                        }
+                    }
+                    Some(notice) if notice.method == OWN_MESSAGE => {
+                        self.take(&notice, &mut |_| {});
+                    }
+                    Some(notice) => self.held.push_back(notice),
+                    None => return,
+                },
+            }
+        }
     }
 
     pub(crate) async fn discard(self) {
@@ -772,6 +851,10 @@ impl Session {
             return;
         }
         let is_root = notice.params["sessionId"] == self.id.as_str();
+        if is_root && update["sessionUpdate"] == "available_commands_update" {
+            self.commands = parse_available_commands(update);
+            return;
+        }
         if is_root
             && update["sessionUpdate"] == "usage_update"
             && let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64())
@@ -865,6 +948,62 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
         "compaction_update" if update["status"] == "completed" => Some(Step::Compacted),
         _ => None,
     }
+}
+
+fn is_available_commands_notice(notice: &Notice) -> bool {
+    notice.params["update"]["sessionUpdate"] == "available_commands_update"
+}
+
+fn is_allowed_command_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if BLOCKED_COMMANDS.contains(&lower.as_str()) {
+        return false;
+    }
+    !lower
+        .split(':')
+        .any(|part| BLOCKED_COMMAND_PARTS.contains(&part))
+}
+
+fn collapse_short(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    short_target(&collapsed, max_chars)
+}
+
+fn parse_available_commands(update: &Value) -> Vec<ProviderCommand> {
+    let Some(items) = update["availableCommands"].as_array() else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let Some(raw_name) = item["name"].as_str() else {
+            continue;
+        };
+        let name = raw_name.trim().trim_start_matches('/');
+        if name.is_empty() || name.chars().any(char::is_whitespace) {
+            continue;
+        }
+        if !is_allowed_command_name(name) {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if !seen.insert(lower) {
+            continue;
+        }
+        let description = item["description"]
+            .as_str()
+            .and_then(|d| collapse_short(d, COMMAND_DESC_CHARS))
+            .unwrap_or_default();
+        let input_hint = item["input"]["hint"]
+            .as_str()
+            .and_then(|h| collapse_short(h, COMMAND_HINT_CHARS));
+        out.push(ProviderCommand {
+            name: name.to_owned(),
+            description,
+            input_hint,
+        });
+    }
+    out
 }
 
 fn failure(update: &Value) -> String {
@@ -2533,5 +2672,35 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn available_commands_keep_safe_entries_and_exclude_session_switching() {
+        let update = json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                { "name": "compact", "description": "Compact  context\nnow", "input": { "hint": "<notes>" } },
+                { "name": "/goal", "description": "Run until done", "input": null },
+                { "name": "COMPACT", "description": "Duplicate ignored" },
+                { "name": "resume", "description": "Resume another session" },
+                { "name": "switch", "description": "Switch sessions" },
+                { "name": "session:resume", "description": "Namespaced resume" },
+                { "name": "clear", "description": "Clear conversation" },
+                { "name": "new", "description": "New session" },
+                { "name": "fork", "description": "Fork session" },
+                { "name": "rename", "description": "Rename session" },
+                { "name": "remote-control", "description": "Continue elsewhere" },
+                { "name": "send-to-project", "description": "Move session" },
+                { "name": "model", "description": "Switch model" },
+                { "name": "bad name", "description": "Whitespace rejected" },
+                { "name": "code-review", "description": "Review current diff" },
+            ],
+        });
+        let parsed = parse_available_commands(&update);
+        let names: Vec<_> = parsed.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["compact", "goal", "code-review"]);
+        assert_eq!(parsed[0].description, "Compact context now");
+        assert_eq!(parsed[0].input_hint.as_deref(), Some("<notes>"));
+        assert_eq!(parsed[1].input_hint, None);
     }
 }

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use mh_protocol::providers::{Event, Provider, Usage};
+use mh_protocol::providers::{Event, Provider, ProviderCommand, Usage};
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{Event as AnyEvent, UnixMs};
 use serde_json::Value;
@@ -35,10 +36,13 @@ impl Providers {
     }
 }
 
+const COMMANDS_WAIT: Duration = Duration::from_millis(750);
+
 struct Reading {
     models: Vec<String>,
     model_names: BTreeMap<String, String>,
     efforts: Vec<String>,
+    commands: Vec<ProviderCommand>,
     usage: Option<Usage>,
 }
 
@@ -105,9 +109,10 @@ impl Runtime {
     }
 
     async fn read_provider(&self, id: &str, command: &[String]) -> Result<Reading, ProviderError> {
-        let probe = OneShots::on(self.host.clone())
+        let mut probe = OneShots::on(self.host.clone())
             .open(id, Wish::Model(""))
             .await?;
+        probe.session_mut().wait_commands(COMMANDS_WAIT).await;
         let session = probe.session();
         self.hears(id, session);
         let env = self.host.env().await;
@@ -156,11 +161,13 @@ impl Runtime {
         let models = session.models.clone();
         let model_names = session.model_names.clone();
         let efforts = session.efforts.clone();
+        let commands = session.commands.clone();
         probe.close().await;
         Ok(Reading {
             models,
             model_names,
             efforts,
+            commands,
             usage,
         })
     }
@@ -182,6 +189,10 @@ impl Runtime {
                 .as_ref()
                 .map(|p| p.efforts.clone())
                 .unwrap_or_default(),
+            commands: shown
+                .as_ref()
+                .map(|p| p.commands.clone())
+                .unwrap_or_default(),
             usage: shown.and_then(|p| p.usage),
         };
         self.show_provider(provider.clone());
@@ -193,6 +204,7 @@ impl Runtime {
                 provider.models = reading.models;
                 provider.model_names = reading.model_names;
                 provider.efforts = reading.efforts;
+                provider.commands = reading.commands;
                 provider.usage = reading.usage;
             }
             Err(error) => {

@@ -306,6 +306,11 @@ fn provider_events() -> Vec<Event> {
             models: vec![s("claude-haiku-4.5")],
             model_names: BTreeMap::from([(s("claude-haiku-4.5"), s("Claude Haiku 4.5"))]),
             efforts: vec![],
+            commands: vec![providers::ProviderCommand {
+                name: s("compact"),
+                description: s("Compact the conversation"),
+                input_hint: Some(s("[instructions]")),
+            }],
             usage,
         }))
     };

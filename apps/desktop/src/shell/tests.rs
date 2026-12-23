@@ -1385,3 +1385,87 @@ fn copying_works_on_scrolled_and_error_only_messages() {
         Some("the turn ended when the Slack safety rules rejected shell")
     );
 }
+
+#[test]
+fn typing_slash_opens_provider_commands_and_inserts_atomic_token() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| w.settings.chief.provider = "anthropic".into());
+    });
+    rt.click(composer::COMPOSER);
+    press(&mut rt, Key::Text("/".into()));
+    assert!(shown(&rt, "picker"));
+    assert!(shown(&rt, "pick-cmd-compact"));
+    assert!(shown(&rt, "pick-cmd-goal"));
+    assert!(!shown(&rt, "pick-cmd-resume"));
+
+    press(&mut rt, Key::Text("comp".into()));
+    assert!(shown(&rt, "pick-cmd-compact"));
+    assert!(!shown(&rt, "pick-cmd-goal"));
+
+    press(&mut rt, Key::Enter);
+    assert!(!shown(&rt, "picker"));
+    assert_eq!(rt.state.shell.composer.text, "/compact ");
+    assert_eq!(tokens_in(&rt), ["/compact"]);
+
+    // Backspace removes the space, then the atomic command token in one press.
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.shell.composer.text, "/compact");
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.shell.composer.text, "");
+
+    // Mid-sentence slashes never trigger the command picker.
+    press(&mut rt, Key::Text("see /home/user".into()));
+    assert!(!shown(&rt, "picker"));
+
+    // Selecting a command and sending transmits plain text.
+    rt.update(|s, _| s.shell.composer = rune::TextEdit::default());
+    rt.frame(FRAME);
+    type_in(&mut rt, composer::COMPOSER, "/go");
+    assert!(shown(&rt, "picker"));
+    assert!(shown(&rt, "pick-cmd-goal"));
+    press(&mut rt, Key::Tab);
+    assert_eq!(rt.state.shell.composer.text, "/goal ");
+    press(&mut rt, Key::Text("finish it".into()));
+    assert_eq!(rt.state.shell.composer.text, "/goal finish it");
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        sent(&rt),
+        [Command::Send {
+            text: "/goal finish it".into(),
+            reply_to: None,
+            attachments: Vec::new(),
+        }]
+    );
+}
+
+#[test]
+fn slash_commands_follow_the_provider_of_agent_and_group_composers() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| {
+            w.settings.chief.provider = "anthropic".into();
+            if let Some(brisa) = w.agents.agents.iter_mut().find(|a| a.id == "brisa") {
+                brisa.provider = "google".into();
+            }
+        });
+        s.nav.panel_open = true;
+        s.nav.drawer = Some(Drawer::Inspector("brisa".into()));
+    });
+    rt.click("agent-chat-composer");
+    press(&mut rt, Key::Text("/".into()));
+    assert!(shown(&rt, "picker"));
+    assert!(shown(&rt, "pick-cmd-plan"));
+    assert!(!shown(&rt, "pick-cmd-code-review"));
+    press(&mut rt, Key::Text("pl".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel.agent_composer("brisa").text, "/plan ");
+
+    rt.update(|s, _| {
+        s.nav.drawer = None;
+        s.nav.active_chat = crate::app::ActiveChat::Group("release-crew".into());
+    });
+    rt.frame(FRAME);
+    rt.click("group-composer-input");
+    press(&mut rt, Key::Text("/".into()));
+    assert!(shown(&rt, "picker"));
+    assert!(shown(&rt, "pick-cmd-compact"));
+}

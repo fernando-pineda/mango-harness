@@ -98,7 +98,12 @@ fn shows_stop(s: &AppState) -> bool {
 pub fn area(s: &AppState, now: UnixMs) -> El {
     let t = s.tokens();
     let mut composer = composer(s, &t);
-    if let Some(open) = &s.shell.picker {
+    if let Some(open) = s
+        .shell
+        .picker
+        .as_ref()
+        .filter(|p| p.target == picker::PickerTarget::Chief)
+    {
         composer = composer.portal(ui::POPOVERS, picker::view(s, &t, open));
     }
     let mut status = row().w_full().items_start().gap(12.0);
