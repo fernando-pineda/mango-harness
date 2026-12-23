@@ -353,15 +353,7 @@ fn head_line(s: &AppState, t: &Tokens, agent: &Agent, sender: AgentMessageSender
     let (face, name) = match sender {
         AgentMessageSender::Chief => {
             let chief = &state.settings.chief;
-            (
-                avatar::chief_live(
-                    &chief.avatar,
-                    20.0,
-                    &s.avatar_live,
-                    s.frozen_now.is_none() && state.chat.chief_busy && !s.disconnected(),
-                ),
-                chief.name.clone(),
-            )
+            (avatar::chief(&chief.avatar, 20.0), chief.name.clone())
         }
         _ => (
             avatar::deployed(agent, &state.settings, 20.0),

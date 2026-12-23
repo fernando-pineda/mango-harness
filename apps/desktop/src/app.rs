@@ -16,7 +16,7 @@ const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
 const RECONNECT_GRACE_SECS: f64 = 5.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
-const AVATAR_FRAME_SECS: f64 = 1.0 / 30.0;
+const AVATAR_FRAME_SECS: f64 = 1.0 / 20.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -333,49 +333,13 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
 }
 
 fn needs_live_animation(s: &AppState) -> bool {
-    if s.frozen_now.is_some()
-        || !s.visible
-        || !s.ready
-        || s.nav.settings.is_some()
-        || s.disconnected()
-    {
-        return false;
-    }
-    let state = s.client.state();
-    if state.chat.chief_busy {
-        return true;
-    }
-    let is_working = |a: &mh_protocol::agents::Agent| {
-        matches!(
-            a.status,
-            mh_protocol::agents::Status::Planning | mh_protocol::agents::Status::Running
-        )
-    };
-    if s.nav.panel_open
-        && state
-            .agents
-            .agents
-            .iter()
-            .any(|a| a.is_active_in_panel() && is_working(a))
-    {
-        return true;
-    }
-    if let Some(Drawer::Inspector(id)) = &s.nav.drawer
-        && state
-            .agents
-            .agents
-            .iter()
-            .any(|a| &a.id == id && is_working(a))
-    {
-        return true;
-    }
-    if let ActiveChat::Group(gid) = &s.nav.active_chat
-        && let Some(group) = state.agents.groups.iter().find(|g| &g.id == gid)
-        && state.agents.group_agents(group).into_iter().any(is_working)
-    {
-        return true;
-    }
-    false
+    s.frozen_now.is_none()
+        && s.visible
+        && s.ready
+        && s.nav.settings.is_none()
+        && !s.disconnected()
+        && matches!(s.nav.active_chat, ActiveChat::Chief)
+        && s.client.state().chat.chief_busy
 }
 
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
@@ -795,10 +759,6 @@ mod tests {
         state.frozen_now = None;
         state.edit_offline(|w| {
             w.chat.chief_busy = false;
-            for agent in &mut w.agents.agents {
-                agent.status = mh_protocol::agents::Status::Done;
-                agent.archived = true;
-            }
         });
         assert!(!needs_live_animation(&state));
         let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
@@ -807,10 +767,12 @@ mod tests {
         rt.frame(1.0);
         assert_eq!(rt.state.avatar_live.clock(), clock_before);
 
-        // When Chief becomes busy, live animation activates
         rt.state.edit_offline(|w| w.chat.chief_busy = true);
         assert!(needs_live_animation(&rt.state));
         rt.frame(0.1);
         assert!(rt.state.avatar_live.clock() > clock_before);
+
+        rt.state.nav.active_chat = ActiveChat::Group("g1".into());
+        assert!(!needs_live_animation(&rt.state));
     }
 }

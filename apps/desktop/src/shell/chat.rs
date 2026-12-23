@@ -286,7 +286,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
                 .then(|| mentions::render_prose(s, t, &message.text, writing, 632.0));
             item = item
                 .items_start()
-                .child(chief_head(s, t, beside))
+                .child(chief_head(s, t, beside, writing))
                 .children(media)
                 .children(body)
                 .children(failure(t, message))
@@ -367,9 +367,9 @@ fn actions_slot(shown: bool, build: impl FnOnce() -> El) -> El {
     }
 }
 
-fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
+fn chief_head(s: &AppState, t: &Tokens, beside: bool, active: bool) -> El {
     let chief = &s.client.state().settings.chief;
-    let animated = s.frozen_now.is_none() && s.client.state().chat.chief_busy && !s.disconnected();
+    let animated = active && s.frozen_now.is_none() && !s.disconnected();
     let head = row()
         .key(CHIEF_HEAD)
         .h(21.0)
