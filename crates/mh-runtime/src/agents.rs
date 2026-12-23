@@ -311,6 +311,31 @@ impl Runtime {
             .ok_or(Refusal::NoGroup)
     }
 
+    fn group_chief_agent(&self, chief: &str) -> Option<Agent> {
+        let state = self.host.ctx.hub.snapshot().agents;
+        if let Some(agent) = state.member_agent(chief) {
+            return Some(agent.clone());
+        }
+        let settings = self.host.settings();
+        let profile = settings
+            .agents
+            .iter()
+            .find(|profile| profile.id == chief || profile.name.eq_ignore_ascii_case(chief))?;
+        state
+            .agents
+            .iter()
+            .find(|agent| {
+                agent.profile_id.as_deref() == Some(profile.id.as_str())
+                    || agent.name.eq_ignore_ascii_case(&profile.name)
+            })
+            .cloned()
+    }
+
+    fn inherited_group(&self, agent: &Agent) -> Option<mh_protocol::GroupId> {
+        let state = self.host.ctx.hub.snapshot().agents;
+        state.agent_group(agent).map(|group| group.id.clone())
+    }
+
     fn resolve_profile(
         &self,
         profiles: &[AgentProfile],
@@ -436,7 +461,26 @@ impl Runtime {
                     return Err(Refusal::EmptyNote);
                 }
                 let handle = self.handle(&agent)?;
-                self.deliver_live_note(&handle, &sender, text, attachments, None)
+                let group = match &sender {
+                    Sender::Agent(id) if id.as_str() != CHIEF => {
+                        let target = lock(&handle.desk).agent.clone();
+                        let state = self.host.ctx.hub.snapshot().agents;
+                        let sender_agent = self.find_agent(id)?;
+                        Some(
+                            state
+                                .groups
+                                .iter()
+                                .find(|group| {
+                                    group.matches_chief(&sender_agent)
+                                        && state.agent_in_group(group, &target)
+                                })
+                                .map(|group| group.id.clone())
+                                .ok_or(Refusal::NotGroupChief)?,
+                        )
+                    }
+                    _ => None,
+                };
+                self.deliver_live_note(&handle, &sender, text, attachments, group)
             }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
@@ -571,17 +615,42 @@ impl Runtime {
                 });
                 Ok(())
             }
-            Command::UpsertGroup { id, name, members } => {
+            Command::UpsertGroup {
+                id,
+                name,
+                members,
+                chief,
+            } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     return Err(Refusal::EmptyGroupName);
                 }
                 let now = now_ms();
                 let existing = id.as_deref().and_then(|gid| self.find_group(gid).ok());
+                let chief = match chief {
+                    Some(chief) => {
+                        let member = members
+                            .iter()
+                            .any(|m| m.eq_ignore_ascii_case(chief.as_str()));
+                        if !member {
+                            return Err(Refusal::ChiefNotMember);
+                        }
+                        Some(chief)
+                    }
+                    None => existing
+                        .as_ref()
+                        .and_then(|group| group.chief.clone())
+                        .filter(|chief| {
+                            members
+                                .iter()
+                                .any(|m| m.eq_ignore_ascii_case(chief.as_str()))
+                        }),
+                };
                 let group = match existing {
                     Some(mut g) => {
                         g.name = name;
                         g.members = members;
+                        g.chief = chief;
                         g.updated_at = now;
                         g
                     }
@@ -593,6 +662,7 @@ impl Runtime {
                             id: gid,
                             name,
                             members,
+                            chief,
                             created_at: now,
                             updated_at: now,
                             messages: Vec::new(),
@@ -616,6 +686,18 @@ impl Runtime {
                     return Err(Refusal::EmptyMessage);
                 }
                 let group = self.find_group(&group)?;
+                let sender_agent = match &sender {
+                    Sender::Agent(id) if id.as_str() != CHIEF => self.find_agent(id).ok(),
+                    _ => None,
+                };
+                if let Sender::Agent(id) = &sender
+                    && id.as_str() != CHIEF
+                    && !sender_agent
+                        .as_ref()
+                        .is_some_and(|agent| group.matches_chief(agent))
+                {
+                    return Err(Refusal::NotGroupChief);
+                }
                 let msg = GroupMessage {
                     id: unique("gm"),
                     sender: match &sender {
@@ -640,39 +722,22 @@ impl Runtime {
                     group: group.id.clone(),
                     message: Box::new(msg),
                 });
-                let live_agents = self.known_agents();
-                let member_agents: Vec<Agent> = group
-                    .members
-                    .iter()
-                    .filter_map(|member| {
-                        live_agents
-                            .iter()
-                            .find(|a| a.id == *member || a.name.eq_ignore_ascii_case(member))
-                            .cloned()
-                    })
-                    .collect();
-                let lowered = text.to_lowercase();
-                let mentioned: Vec<Agent> = member_agents
-                    .iter()
-                    .filter(|a| lowered.contains(&a.name.to_lowercase()))
-                    .cloned()
-                    .collect();
-                let targets = if mentioned.is_empty() {
-                    member_agents
-                } else {
-                    mentioned
-                };
-                let prompt_text = format!("[Group: {}]\n{}", group.name, text);
-                for target in targets {
-                    if let Ok(handle) = self.handle(&target.id) {
-                        let _ = self.deliver_live_note(
-                            &handle,
-                            &sender,
-                            prompt_text.clone(),
-                            attachments.clone(),
-                            Some(group.id.clone()),
-                        );
-                    }
+                let sender_is_chief = sender_agent
+                    .as_ref()
+                    .is_some_and(|agent| group.matches_chief(agent));
+                if !sender_is_chief
+                    && let Some(chief_id) = group.chief.as_deref()
+                    && let Some(chief) = self.group_chief_agent(chief_id)
+                    && let Ok(handle) = self.handle(&chief.id)
+                {
+                    let prompt_text = format!("[Group: {}]\n{}", group.name, text);
+                    let _ = self.deliver_live_note(
+                        &handle,
+                        &sender,
+                        prompt_text,
+                        attachments,
+                        Some(group.id.clone()),
+                    );
                 }
                 Ok(())
             }
@@ -707,10 +772,11 @@ impl Runtime {
             .unwrap_or_else(|| self.host.default_provider());
         self.host.command(&provider).await?;
         let by_chief = parent.as_deref() == Some(CHIEF);
-        let parent = match parent.filter(|_| !by_chief) {
-            Some(parent) => Some(self.find_agent(&parent)?.id),
+        let parent_agent = match parent.filter(|_| !by_chief) {
+            Some(parent) => Some(self.find_agent(&parent)?),
             None => None,
         };
+        let parent = parent_agent.as_ref().map(|agent| agent.id.clone());
         let model = model
             .filter(|m| !m.trim().is_empty())
             .or_else(|| {
@@ -734,6 +800,24 @@ impl Runtime {
             .map(|p| p.instructions.clone())
             .unwrap_or_default();
         let profile_id = profile.as_ref().map(|p| p.id.clone());
+        let group = parent_agent
+            .as_ref()
+            .and_then(|agent| self.inherited_group(agent))
+            .or_else(|| {
+                let profile_id = profile_id.as_deref()?;
+                let state = self.host.ctx.hub.snapshot().agents;
+                state
+                    .groups
+                    .iter()
+                    .find(|group| {
+                        group.chief.as_deref() == Some(profile_id)
+                            || group
+                                .members
+                                .iter()
+                                .any(|member| member.eq_ignore_ascii_case(profile_id))
+                    })
+                    .map(|group| group.id.clone())
+            });
         let profile_face = profile.as_ref().map(|p| {
             (
                 p.name.clone(),
@@ -764,6 +848,8 @@ impl Runtime {
             attachments: task.attachments.clone(),
             error: None,
         };
+        let mut task = task;
+        task.group = group.clone();
         let id = self.deploy(
             Papers {
                 repo: under_home(&project.path),
@@ -793,6 +879,7 @@ impl Runtime {
                 avatar,
                 inspector: None,
                 profile_id,
+                group,
                 activity: None,
                 messages: vec![initial_msg],
             },
@@ -1619,6 +1706,7 @@ impl Runtime {
         let child = children.entry(session.to_owned()).or_insert_with(|| {
             let _naming = lock(&self.agents.naming);
             let (name, avatar) = self.new_face();
+            let group = self.inherited_group(&desk.agent);
             let child = Agent {
                 id: unique(&names::slug(&name, 24)),
                 name,
@@ -1634,6 +1722,7 @@ impl Runtime {
                 avatar,
                 inspector: None,
                 profile_id: None,
+                group,
                 activity: None,
                 messages: Vec::new(),
                 ..desk.agent.clone()
@@ -1716,6 +1805,7 @@ mod tests {
             avatar: names::avatar("Nori", &HashSet::new(), 0),
             inspector: None,
             profile_id: None,
+            group: None,
             activity: None,
             messages: Vec::new(),
         }

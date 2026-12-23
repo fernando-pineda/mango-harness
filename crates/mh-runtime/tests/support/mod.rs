@@ -236,6 +236,12 @@ fn seed(hub: &OwnerHub, state: WorkspaceState) {
     ];
     let providers = settings.providers.into_iter();
     events.extend(providers.map(|config| Event::Settings(settings::Event::Provider(config))));
+    let profiles = settings.agents.iter().cloned();
+    events.extend(
+        profiles.map(|profile| Event::Settings(settings::Event::AgentUpserted(Box::new(profile)))),
+    );
+    let groups = state.agents.groups.iter().cloned();
+    events.extend(groups.map(|group| Event::Agents(agents::Event::GroupUpserted(Box::new(group)))));
     let agents = state.agents.agents.into_iter().map(Box::new);
     events.extend(agents.map(|agent| Event::Agents(agents::Event::AgentUpserted(agent))));
     let projects = settings.projects.into_iter();
@@ -417,6 +423,16 @@ impl World {
         agents.handle_from(chief, command).await
     }
 
+    pub async fn agents_from(
+        &self,
+        sender: Sender,
+        command: agents::Command,
+    ) -> Result<(), mh_core::DomainError> {
+        Agents(self.runtime.clone())
+            .handle_from(sender, command)
+            .await
+    }
+
     pub async fn dispatch(&self, task: &str) -> Agent {
         self.agents(agents::Command::Dispatch {
             project: "#shield".to_owned(),
@@ -499,6 +515,15 @@ impl World {
                     .to_owned()
             })
             .collect()
+    }
+
+    pub fn agent_messages(&self, id: &str) -> usize {
+        self.state()
+            .agents
+            .agents
+            .iter()
+            .find(|agent| agent.id == id)
+            .map_or(0, |agent| agent.messages.len())
     }
 }
 

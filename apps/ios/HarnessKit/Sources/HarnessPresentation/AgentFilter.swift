@@ -31,16 +31,16 @@ public struct AgentFilter: Equatable, Sendable {
     public var isSet: Bool { status != .all || provider != nil }
 
     public static func count(_ status: Status, in agents: Agents.State) -> Int {
-        agents.topLevel.count { status.accepts($0, in: agents) }
+        agents.ungroupedTopLevel.count { status.accepts($0, in: agents) }
     }
 
     public static func count(provider: String, in agents: Agents.State) -> Int {
-        agents.topLevel.count { $0.provider == provider }
+        agents.ungroupedTopLevel.count { $0.provider == provider }
     }
 
     public func apply(to agents: Agents.State) -> [Agents.Agent] {
         let query = query.trimmingCharacters(in: .whitespaces)
-        return agents.topLevel.filter { agent in
+        return agents.ungroupedTopLevel.filter { agent in
             status.accepts(agent, in: agents) && (provider == nil || agent.provider == provider)
                 && (query.isEmpty
                     || "\(agent.folder) \(agent.name) \(agent.task)"

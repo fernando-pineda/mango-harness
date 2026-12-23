@@ -6,6 +6,7 @@ pub fn roots(state: &State) -> impl Iterator<Item = &Agent> {
             .parent
             .as_ref()
             .is_none_or(|parent| state.agents.iter().all(|a| &a.id != parent))
+            && !state.belongs_to_group(agent)
     })
 }
 

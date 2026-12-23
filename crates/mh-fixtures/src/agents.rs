@@ -156,7 +156,8 @@ pub fn demo() -> State {
             Group {
                 id: "release-crew".into(),
                 name: "Release crew".into(),
-                members: vec!["tito".into(), "brisa".into(), "nori".into()],
+                members: vec!["reviewer".into(), "ui-designer".into(), "docs-writer".into()],
+                chief: Some("reviewer".into()),
                 created_at: seconds_ago(3600),
                 updated_at: seconds_ago(120),
                 messages: vec![
@@ -171,12 +172,12 @@ pub fn demo() -> State {
                     GroupMessage {
                         id: "rc-2".into(),
                         sender: GroupSender::Agent {
-                            id: "tito".into(),
-                            name: "Tito".into(),
-                            folder: "medstone-web".into(),
+                            id: "reviewer".into(),
+                            name: "Reviewer".into(),
+                            folder: "review".into(),
                             avatar: AgentAvatar {
-                                shape: "tito".into(),
-                                color: "#8ecda3".into(),
+                                shape: "shield".into(),
+                                color: "menta".into(),
                             },
                         },
                         text: "Checkout fix looks good at 390 px. The CTA stays inside the viewport and all 14 tests pass.".into(),
@@ -187,12 +188,12 @@ pub fn demo() -> State {
                     GroupMessage {
                         id: "rc-3".into(),
                         sender: GroupSender::Agent {
-                            id: "brisa".into(),
-                            name: "Brisa".into(),
-                            folder: "aspire-api".into(),
+                            id: "ui-designer".into(),
+                            name: "UI designer".into(),
+                            folder: "design".into(),
                             avatar: AgentAvatar {
-                                shape: "brisa".into(),
-                                color: "#f2a18f".into(),
+                                shape: "cloud".into(),
+                                color: "rosa".into(),
                             },
                         },
                         text: "Webhook PR #219 is idempotent now. Duplicate events return early and no order is fulfilled twice.".into(),
@@ -203,12 +204,12 @@ pub fn demo() -> State {
                     GroupMessage {
                         id: "rc-4".into(),
                         sender: GroupSender::Agent {
-                            id: "nori".into(),
-                            name: "Nori".into(),
-                            folder: "shield".into(),
+                            id: "docs-writer".into(),
+                            name: "Docs writer".into(),
+                            folder: "docs".into(),
                             avatar: AgentAvatar {
-                                shape: "nori".into(),
-                                color: "#78c4bc".into(),
+                                shape: "pillow".into(),
+                                color: "durazno".into(),
                             },
                         },
                         text: "RLS migration is ready. It adds DELETE policies for admins and blocks cross-workspace reads.".into(),
@@ -221,18 +222,19 @@ pub fn demo() -> State {
             Group {
                 id: "mobile-squad".into(),
                 name: "Mobile squad".into(),
-                members: vec!["milo".into(), "sora".into(), "nico".into()],
+                members: vec!["test-runner".into(), "ui-designer".into()],
+                chief: Some("test-runner".into()),
                 created_at: seconds_ago(7200),
                 updated_at: seconds_ago(1080),
                 messages: vec![GroupMessage {
                     id: "ms-1".into(),
                     sender: GroupSender::Agent {
-                        id: "milo".into(),
-                        name: "Milo".into(),
-                        folder: "kinal-app".into(),
+                        id: "test-runner".into(),
+                        name: "Test runner".into(),
+                        folder: "tests".into(),
                         avatar: AgentAvatar {
-                            shape: "milo".into(),
-                            color: "#86c6e8".into(),
+                            shape: "star".into(),
+                            color: "cielo".into(),
                         },
                     },
                     text: "APK signature verified".into(),
@@ -268,6 +270,7 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         },
         inspector: None,
         profile_id: None,
+        group: None,
         activity: None,
         messages: Vec::new(),
     }

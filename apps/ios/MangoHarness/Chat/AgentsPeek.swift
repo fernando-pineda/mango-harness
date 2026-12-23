@@ -8,12 +8,13 @@ struct AgentsPeek: View {
     @Environment(SyncClient.self) private var client
 
     var body: some View {
-        let agents = client.workspace.agents.topLevel
+        let agents = client.workspace.agents.ungroupedTopLevel
+        let groups = client.workspace.agents.groups
         let gates = client.workspace.agents.agents.filter { $0.status == .gate }
         let faces = (gates + agents.filter(\.isActive)).prefix(4)
         Button(action: open) {
             HStack(spacing: 12) {
-                if agents.isEmpty {
+                if agents.isEmpty && groups.isEmpty {
                     Text("No agents deployed").foregroundStyle(Theme.muted)
                     Spacer()
                 } else {
@@ -23,6 +24,9 @@ struct AgentsPeek: View {
                         }
                     }
                     Text("\(agents.count) agents")
+                    if !groups.isEmpty {
+                        Text("\(groups.count) groups").foregroundStyle(Theme.muted)
+                    }
                     Spacer()
                     if !gates.isEmpty {
                         HStack(spacing: 6) {
@@ -58,10 +62,10 @@ struct AgentsPeek: View {
             DragGesture(minimumDistance: 12).onEnded { if $0.translation.height < -20 { open() } }
         )
         .accessibilityLabel(
-            agents.isEmpty
+            agents.isEmpty && groups.isEmpty
                 ? Text("Open Deployed agents")
                 : Text(
-                    "Open Deployed agents, \(Text("\(agents.count) agents")), \(Text("\(gates.count) gates"))"
+                    "Open Deployed agents, \(Text("\(agents.count) agents")), \(Text("\(groups.count) groups")), \(Text("\(gates.count) gates"))"
                 )
         )
     }

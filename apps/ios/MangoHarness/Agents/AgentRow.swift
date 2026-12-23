@@ -41,10 +41,10 @@ struct AgentRow: View {
             .padding(.leading, 14)
             .padding(.trailing, 16)
             .contentShape(.rect)
-            .onTapGesture { app.agentPath = [agent.id] }
+            .onTapGesture { app.agentPath = [.agent(agent.id)] }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { app.agentPath = [agent.id] }
+            .accessibilityAction { app.agentPath = [.agent(agent.id)] }
             if isExpanded {
                 VStack(spacing: 0) { ForEach(subagents) { SubagentRow(agent: $0) } }
                     .padding(.leading, 69)
@@ -99,10 +99,10 @@ private struct SubagentRow: View {
         .padding(.vertical, 7)
         .padding(.trailing, 16)
         .contentShape(.rect)
-        .onTapGesture { app.agentPath = [agent.id] }
+        .onTapGesture { app.agentPath = [.agent(agent.id)] }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { app.agentPath = [agent.id] }
+        .accessibilityAction { app.agentPath = [.agent(agent.id)] }
     }
 }
 

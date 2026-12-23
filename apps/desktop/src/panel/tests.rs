@@ -1,6 +1,7 @@
 mod answer;
 mod confirm;
 mod enlarged;
+mod groups;
 mod options;
 
 use std::collections::BTreeSet;

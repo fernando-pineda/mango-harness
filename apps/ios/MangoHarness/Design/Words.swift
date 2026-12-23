@@ -79,3 +79,30 @@ extension AgentFilter.Status {
         }
     }
 }
+
+func workingLabel(name: String, activity: Chat.ChiefActivity?) -> LocalizedStringKey {
+    guard let activity else { return "\(name) is working" }
+    let target = activity.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    switch activity.kind {
+    case .thinking: return "\(name) is thinking"
+    case .reading:
+        if target.isEmpty { return "\(name) is reading files" }
+        return "\(name) is reading \(target)"
+    case .editing:
+        if target.isEmpty { return "\(name) is editing files" }
+        return "\(name) is editing \(target)"
+    case .searching:
+        if target.isEmpty { return "\(name) is searching files" }
+        return "\(name) is searching for \(target)"
+    case .running:
+        if target.isEmpty { return "\(name) is running a command" }
+        return "\(name) is running \(target)"
+    case .browsing:
+        if target.isEmpty { return "\(name) is browsing the web" }
+        return "\(name) is checking \(target)"
+    case .delegating:
+        if target.isEmpty { return "\(name) is delegating a task" }
+        return "\(name) is delegating to \(target)"
+    case .replying: return "\(name) is replying"
+    }
+}

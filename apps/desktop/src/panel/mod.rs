@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use mh_client::{Failure, Problem};
 use mh_i18n::Lang;
 use mh_protocol::agents::Command as AgentCommand;
-use mh_protocol::{AgentId, Command};
+use mh_protocol::{AgentId, Command, GroupId};
 use rune::{Cx, El, TextEdit, Tx, el};
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +95,7 @@ pub struct PanelState {
     acting: Option<options::Acting>,
     enlarged: Option<String>,
     expanded: HashSet<AgentId>,
+    expanded_groups: HashSet<GroupId>,
     drafts: HashMap<AgentId, Draft>,
     voices: voice::VoiceFile,
     controlling: Option<AgentId>,
@@ -201,12 +202,12 @@ pub fn count(lang: Lang, n: usize, en: [&str; 2], es: [&str; 2]) -> String {
 }
 
 pub mod scenes {
-    use mh_protocol::agents::Agent;
+    use mh_protocol::agents::{Agent, Group, GroupSender};
     use rune::TextEdit;
 
     use super::filter::StatusFilter;
     use super::{Draft, Recording, drawer};
-    use crate::app::{AppState, Drawer};
+    use crate::app::{ActiveChat, AppState, Drawer};
 
     pub fn filter_open(s: &mut AppState) {
         s.nav.panel_open = true;
@@ -267,5 +268,86 @@ pub mod scenes {
 
     pub fn browser_fullscreen(s: &mut AppState) {
         s.nav.browser = Some("nico".into());
+    }
+
+    fn group_demo(s: &mut AppState) {
+        s.nav.panel_open = true;
+        s.edit_offline(|state| {
+            let now = mh_fixtures::NOW_MS;
+            let milo = state
+                .agents
+                .agents
+                .iter()
+                .find(|agent| agent.id == "milo")
+                .cloned()
+                .expect("milo");
+            let mut messages = state
+                .agents
+                .groups
+                .iter()
+                .find(|group| group.id == "release-crew")
+                .map(|group| group.messages.clone())
+                .unwrap_or_default();
+            if let Some(last) = messages.last_mut()
+                && let GroupSender::Agent {
+                    id,
+                    name,
+                    folder,
+                    avatar,
+                } = &mut last.sender
+            {
+                *id = milo.id.clone();
+                *name = milo.name.clone();
+                *folder = milo.folder.clone();
+                *avatar = milo.avatar.clone();
+            }
+            state.agents.groups.insert(
+                0,
+                Group {
+                    id: "mango-harness".into(),
+                    name: "Mango Harness".into(),
+                    members: vec![
+                        "milo".into(),
+                        "brisa".into(),
+                        "nori".into(),
+                        "tito".into(),
+                        "reviewer".into(),
+                    ],
+                    chief: Some("milo".into()),
+                    created_at: now - 7_200_000,
+                    updated_at: now - 90_000,
+                    messages,
+                },
+            );
+            let keep = ["milo", "brisa", "nori", "tito", "duna", "rolo"];
+            state
+                .agents
+                .agents
+                .retain(|agent| keep.contains(&agent.id.as_str()));
+        });
+        s.panel.expanded_groups.insert("mango-harness".into());
+    }
+
+    pub fn group_chief(s: &mut AppState) {
+        group_demo(s);
+    }
+
+    pub fn group_chat(s: &mut AppState) {
+        group_demo(s);
+        s.nav.active_chat = ActiveChat::Group("mango-harness".into());
+    }
+
+    pub fn group_modal(s: &mut AppState) {
+        group_demo(s);
+        let group = s
+            .client
+            .state()
+            .agents
+            .groups
+            .iter()
+            .find(|group| group.id == "mango-harness")
+            .cloned()
+            .expect("group");
+        s.panel.group_modal.open_edit(&group);
     }
 }

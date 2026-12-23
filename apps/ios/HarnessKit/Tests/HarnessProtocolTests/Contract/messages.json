@@ -251,6 +251,53 @@
       "type": "command",
       "id": 16,
       "command": {
+        "domain": "agents",
+        "command": {
+          "type": "upsert_group",
+          "data": {
+            "id": null,
+            "name": "Release crew",
+            "members": [
+              "reviewer",
+              "builder"
+            ],
+            "chief": "reviewer"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 17,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "remove_group",
+          "data": {
+            "id": "release-crew"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 18,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "send_group_message",
+          "data": {
+            "group": "release-crew",
+            "text": "Check the PR",
+            "attachments": []
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 19,
+      "command": {
         "domain": "providers",
         "command": {
           "type": "refresh_usage"
@@ -259,7 +306,7 @@
     },
     {
       "type": "command",
-      "id": 17,
+      "id": 20,
       "command": {
         "domain": "learning",
         "command": {
@@ -272,7 +319,7 @@
     },
     {
       "type": "command",
-      "id": 18,
+      "id": 21,
       "command": {
         "domain": "connectors",
         "command": {
@@ -285,7 +332,7 @@
     },
     {
       "type": "command",
-      "id": 19,
+      "id": 22,
       "command": {
         "domain": "connectors",
         "command": {
@@ -305,7 +352,7 @@
     },
     {
       "type": "command",
-      "id": 20,
+      "id": 23,
       "command": {
         "domain": "connectors",
         "command": {
@@ -318,7 +365,7 @@
     },
     {
       "type": "command",
-      "id": 21,
+      "id": 24,
       "command": {
         "domain": "connectors",
         "command": {
@@ -331,7 +378,7 @@
     },
     {
       "type": "command",
-      "id": 22,
+      "id": 25,
       "command": {
         "domain": "connectors",
         "command": {
@@ -345,7 +392,7 @@
     },
     {
       "type": "command",
-      "id": 23,
+      "id": 26,
       "command": {
         "domain": "connectors",
         "command": {
@@ -368,7 +415,7 @@
     },
     {
       "type": "command",
-      "id": 24,
+      "id": 27,
       "command": {
         "domain": "connectors",
         "command": {
@@ -382,7 +429,7 @@
     },
     {
       "type": "command",
-      "id": 25,
+      "id": 28,
       "command": {
         "domain": "connectors",
         "command": {
@@ -397,7 +444,7 @@
     },
     {
       "type": "command",
-      "id": 26,
+      "id": 29,
       "command": {
         "domain": "browser",
         "command": {
@@ -410,7 +457,7 @@
     },
     {
       "type": "command",
-      "id": 27,
+      "id": 30,
       "command": {
         "domain": "browser",
         "command": {
@@ -423,7 +470,7 @@
     },
     {
       "type": "command",
-      "id": 28,
+      "id": 31,
       "command": {
         "domain": "browser",
         "command": {
@@ -437,7 +484,7 @@
     },
     {
       "type": "command",
-      "id": 29,
+      "id": 32,
       "command": {
         "domain": "browser",
         "command": {
@@ -450,7 +497,7 @@
     },
     {
       "type": "command",
-      "id": 30,
+      "id": 33,
       "command": {
         "domain": "settings",
         "command": {
@@ -466,7 +513,7 @@
     },
     {
       "type": "command",
-      "id": 31,
+      "id": 34,
       "command": {
         "domain": "settings",
         "command": {
@@ -492,7 +539,7 @@
     },
     {
       "type": "command",
-      "id": 32,
+      "id": 35,
       "command": {
         "domain": "settings",
         "command": {
@@ -508,7 +555,7 @@
     },
     {
       "type": "command",
-      "id": 33,
+      "id": 36,
       "command": {
         "domain": "settings",
         "command": {
@@ -521,7 +568,7 @@
     },
     {
       "type": "command",
-      "id": 34,
+      "id": 37,
       "command": {
         "domain": "settings",
         "command": {
@@ -538,7 +585,7 @@
     },
     {
       "type": "command",
-      "id": 35,
+      "id": 38,
       "command": {
         "domain": "settings",
         "command": {
@@ -555,7 +602,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 39,
       "command": {
         "domain": "settings",
         "command": {
@@ -569,7 +616,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 40,
       "command": {
         "domain": "settings",
         "command": {
@@ -582,7 +629,7 @@
     },
     {
       "type": "command",
-      "id": 38,
+      "id": 41,
       "command": {
         "domain": "journeys",
         "command": {
@@ -601,7 +648,7 @@
     },
     {
       "type": "command",
-      "id": 39,
+      "id": 42,
       "command": {
         "domain": "journeys",
         "command": {
@@ -616,7 +663,7 @@
     },
     {
       "type": "command",
-      "id": 40,
+      "id": 43,
       "command": {
         "domain": "journeys",
         "command": {
@@ -630,7 +677,7 @@
     },
     {
       "type": "command",
-      "id": 41,
+      "id": 44,
       "command": {
         "domain": "journeys",
         "command": {
@@ -644,7 +691,7 @@
     },
     {
       "type": "command",
-      "id": 42,
+      "id": 45,
       "command": {
         "domain": "journeys",
         "command": {
@@ -658,7 +705,7 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 46,
       "command": {
         "domain": "journeys",
         "command": {
@@ -671,7 +718,7 @@
     },
     {
       "type": "command",
-      "id": 44,
+      "id": 47,
       "command": {
         "domain": "journeys",
         "command": {
@@ -684,7 +731,7 @@
     },
     {
       "type": "command",
-      "id": 45,
+      "id": 48,
       "command": {
         "domain": "push",
         "command": {
@@ -699,7 +746,7 @@
     },
     {
       "type": "command",
-      "id": 46,
+      "id": 49,
       "command": {
         "domain": "push",
         "command": {
@@ -852,6 +899,7 @@
                   }
                 ]
               },
+              "group": "mango-harness",
               "messages": []
             },
             {
@@ -990,7 +1038,30 @@
               "messages": []
             }
           ],
-          "groups": []
+          "groups": [
+            {
+              "id": "mango-harness",
+              "name": "Mango Harness",
+              "members": [
+                "nori",
+                "brisa"
+              ],
+              "chief": "nori",
+              "created_at": 1798360800000,
+              "updated_at": 1798360950000,
+              "messages": [
+                {
+                  "id": "gm-1",
+                  "sender": {
+                    "kind": "owner"
+                  },
+                  "text": "Check the PR before I merge",
+                  "at": 1798360950000,
+                  "attachments": []
+                }
+              ]
+            }
+          ]
         },
         "providers": {
           "providers": [
