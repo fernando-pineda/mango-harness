@@ -31,7 +31,7 @@ const ARC_W: f32 = 340.0;
 const ARC_H: f32 = 104.0;
 const ARC_ITEM: f32 = 54.0;
 const ARC_REACH: f32 = 2.25;
-const FRAME_SECS: f64 = 1.0 / 30.0;
+const FRAME_SECS: f64 = 1.0 / 20.0;
 const ORBIT_DEG_PER_SEC: f32 = 10.0;
 
 const COLOR_WELL_KEY: &str = "chief-color-custom";
