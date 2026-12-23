@@ -100,6 +100,10 @@ pub const SEARCH_AGENT: Text = Text::new("Search agents...", "Buscar agente...")
 pub const AGENTS: Text = Text::new("Agents", "Agentes");
 pub const NO_AGENTS_TO_MENTION: Text =
     Text::new("No agents available yet", "Aún no hay agentes disponibles");
+pub const PROVIDER_COMMANDS: Text = Text::new("Provider commands", "Comandos del proveedor");
+pub const SEARCH_COMMANDS: Text = Text::new("Search commands...", "Buscar comandos...");
+pub const COMMANDS: Text = Text::new("Commands", "Comandos");
+pub const NO_COMMANDS: Text = Text::new("No commands available", "Sin comandos disponibles");
 pub const NO_MATCHES: Text = Text::new("No matches", "Sin coincidencias");
 
 pub const RECORDING: Text = Text::new("Recording", "Grabando audio");
@@ -426,6 +430,10 @@ pub fn file_unreadable(lang: Lang, detail: &str) -> String {
     }
 }
 
+pub const DEMO_COMMAND_TOKEN: Text = Text::new(
+    "/compact keep only the key decisions",
+    "/compact conserva solo las decisiones clave",
+);
 pub const DEMO_FILE_LINKS_MSG: Text = Text::new(
     "Updated [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) and [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) to parse local links.\n\n- Inline range: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Bare path fallback: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Literal in code span stays untouched: `[tree.rs](file:///home/fernando/tree.rs)`",
     "Actualicé [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) y [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) para renderizar links locales.\n\n- Rango en línea: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Enlace sin etiqueta: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Código literal intacto: `[tree.rs](file:///home/fernando/tree.rs)`",

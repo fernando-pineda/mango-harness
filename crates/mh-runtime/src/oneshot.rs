@@ -77,6 +77,10 @@ impl OneShot {
         &self.session
     }
 
+    pub(crate) fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
     pub async fn ask(&mut self, text: &str) -> Result<String, ProviderError> {
         self.ask_blocks(vec![text_block(text)]).await
     }

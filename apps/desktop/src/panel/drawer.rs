@@ -14,7 +14,7 @@ use rune::{
 use super::{actions, list, options, texts};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
-use crate::shell::{attachments, mentions, texts as words, working};
+use crate::shell::{attachments, mentions, picker, texts as words, working};
 use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::{
     self, ButtonSize, CloseSize, ContextEntry, LinkButton, LinkKind, MenuItem, body_medium,
@@ -793,6 +793,7 @@ fn send_agent_chat(s: &mut AppState, agent_id: String, tx: &mut Tx) {
     }));
     s.panel.agent_composers.remove(&agent_id);
     s.shell.attachments.clear_staged(&target);
+    picker::clear_for(s, &picker::PickerTarget::Agent(agent_id));
     tx.focus(COMPOSER_KEY, false);
     tx.scroll_to_bottom("drawer-body");
 }
@@ -809,9 +810,15 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     let target_add = target.clone();
     let target_drop = target.clone();
     let target_col_paste = target.clone();
+    let picker_target = picker::PickerTarget::Agent(agent.id.clone());
+    let p_change = picker_target.clone();
+    let p_caret = picker_target.clone();
+    let p_key = picker_target.clone();
+    let p_focus = picker_target.clone();
+    let edit_state = s.panel.agent_composer(&agent.id);
     let prompt = ui::input(
         t,
-        s.panel.agent_composer(&agent.id),
+        edit_state,
         body_regular(),
         words::MESSAGE.get(t.lang),
         "",
@@ -819,13 +826,69 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     .key(COMPOSER_KEY)
     .placeholder(ph, b.text_tertiary)
     .caret_color(b.accent_500)
+    .active_descendant(picker::lit_row_for(s, &picker_target))
     .wrap_anywhere()
     .w_full()
     .on_edit(move |s: &mut AppState| s.panel.agent_composer_mut(&aid_edit))
     .on_input_paste(move |s: &mut AppState, content, tx| {
         attachments::on_input_paste_for(&target_paste, s, content, tx)
     })
+    .on_input_change(move |s: &mut AppState, _: &mut Tx| picker::refresh_for(s, p_change.clone()))
+    .on_input_selection(move |s: &mut AppState, _: &mut Tx| {
+        picker::follow_caret_for(s, p_caret.clone())
+    })
+    .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| picker::on_key_for(s, &p_key, ev, tx))
+    .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
+        picker::follow_focus_for(s, p_focus.clone(), tx)
+    })
     .on_submit(move |s: &mut AppState, tx: &mut Tx| send_agent_chat(s, aid_submit.clone(), tx));
+    let prompt = ui::with_tokens(t, prompt, edit_state);
+    let mut card = ui::composer_card(t).key("agent-composer-card").child(
+        col()
+            .pt(2.0)
+            .gap(16.0)
+            .children(attachments::composer_strip_for(s, t, &target))
+            .child(
+                row()
+                    .w_full()
+                    .px(4.0)
+                    .child(auto_grow(prompt, 1, MAX_LINES)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        ui::composer_add(t, "agent-composer-add", words::ATTACH_FILES.get(t.lang))
+                            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                                attachments::pick_files_for(target_add.clone(), s, tx);
+                            }),
+                    )
+                    .child(
+                        ui::composer_send(
+                            t,
+                            "agent-composer-send",
+                            words::SEND_MESSAGE.get(t.lang),
+                            false,
+                        )
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            send_agent_chat(s, aid_send.clone(), tx)
+                        }),
+                    ),
+            ),
+    );
+    if let Some(open) = s
+        .shell
+        .picker
+        .as_ref()
+        .filter(|p| p.target == picker_target)
+    {
+        card = card.portal(
+            ui::POPOVERS,
+            picker::view_for(s, t, open, "agent-composer-card"),
+        );
+    }
 
     col()
         .key("drawer-composer")
@@ -848,49 +911,5 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
                 false,
             ))
         }))
-        .child(
-            ui::composer_card(t).child(
-                col()
-                    .pt(2.0)
-                    .gap(16.0)
-                    .children(attachments::composer_strip_for(s, t, &target))
-                    .child(
-                        row()
-                            .w_full()
-                            .px(4.0)
-                            .child(auto_grow(prompt, 1, MAX_LINES)),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .justify_between()
-                            .child(
-                                ui::composer_add(
-                                    t,
-                                    "agent-composer-add",
-                                    words::ATTACH_FILES.get(t.lang),
-                                )
-                                .on_press(
-                                    move |s: &mut AppState, tx: &mut Tx| {
-                                        attachments::pick_files_for(target_add.clone(), s, tx);
-                                    },
-                                ),
-                            )
-                            .child(
-                                ui::composer_send(
-                                    t,
-                                    "agent-composer-send",
-                                    words::SEND_MESSAGE.get(t.lang),
-                                    false,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState, tx: &mut Tx| {
-                                        send_agent_chat(s, aid_send.clone(), tx)
-                                    },
-                                ),
-                            ),
-                    ),
-            ),
-        )
+        .child(card)
 }

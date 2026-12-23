@@ -830,6 +830,7 @@ mod tests {
                 models: Vec::new(),
                 model_names: Default::default(),
                 efforts: Vec::new(),
+                commands: Vec::new(),
                 usage: None,
             });
         legacy
@@ -842,6 +843,7 @@ mod tests {
                 models: vec!["openai/gpt-5".into()],
                 model_names: Default::default(),
                 efforts: Vec::new(),
+                commands: Vec::new(),
                 usage: None,
             });
         legacy.settings.providers.push(settings::ProviderConfig {

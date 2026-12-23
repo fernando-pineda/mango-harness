@@ -1112,6 +1112,13 @@
                 "claude-haiku-4.5": "Claude Haiku 4.5"
               },
               "efforts": [],
+              "commands": [
+                {
+                  "name": "compact",
+                  "description": "Compact the conversation",
+                  "input_hint": "[instructions]"
+                }
+              ],
               "usage": {
                 "used_pct": 69,
                 "window": "5 h",
@@ -1130,6 +1137,13 @@
                 "claude-haiku-4.5": "Claude Haiku 4.5"
               },
               "efforts": [],
+              "commands": [
+                {
+                  "name": "compact",
+                  "description": "Compact the conversation",
+                  "input_hint": "[instructions]"
+                }
+              ],
               "usage": null
             }
           ]

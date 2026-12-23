@@ -7,7 +7,7 @@ pub mod group_chat;
 mod learning;
 mod look;
 pub mod mentions;
-mod picker;
+pub(crate) mod picker;
 pub mod recording;
 pub mod texts;
 mod time;
@@ -39,8 +39,9 @@ pub struct ShellState {
     pub file_viewer: file_viewer::FileViewerState,
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
-    picker: Option<picker::Picker>,
+    pub(crate) picker: Option<picker::Picker>,
     picker_search: TextEdit,
+    command_cache: picker::CommandCache,
     dismissed_query: Option<usize>,
     recording: Option<recording::Recording>,
     returned_audio: Vec<recording::Recording>,
@@ -74,6 +75,7 @@ impl Default for ShellState {
             last_look: look::LastLook::default(),
             picker: None,
             picker_search: TextEdit::default(),
+            command_cache: picker::CommandCache::default(),
             dismissed_query: None,
             recording: None,
             returned_audio: Vec::new(),
@@ -341,6 +343,22 @@ pub mod scenes {
         s.shell.pinned_actions = vec!["m1".into(), "m2".into()];
         s.shell.focus_composer = true;
         picker::refresh(s);
+    }
+
+    pub fn composer_commands(s: &mut AppState) {
+        let text = "/";
+        s.shell.composer = TextEdit::new(text);
+        s.shell.composer.set_caret(text.len());
+        s.shell.focus_composer = true;
+        picker::refresh(s);
+    }
+
+    pub fn composer_command_token(s: &mut AppState) {
+        let mut edit = TextEdit::new(super::texts::DEMO_COMMAND_TOKEN.get(s.lang()));
+        edit.replace_with_pill(0..8, "/compact", "/compact");
+        edit.set_caret(edit.text.len());
+        s.shell.composer = edit;
+        s.shell.focus_composer = true;
     }
 
     pub fn empty_idle(s: &mut AppState) {

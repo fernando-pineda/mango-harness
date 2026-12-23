@@ -754,6 +754,7 @@ fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
                 models: Vec::new(),
                 model_names: Default::default(),
                 efforts: Vec::new(),
+                commands: Vec::new(),
                 usage: None,
             });
     });

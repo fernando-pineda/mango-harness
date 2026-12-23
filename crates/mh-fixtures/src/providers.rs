@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mh_protocol::providers::{Provider, State, Usage, UsageWindow};
+use mh_protocol::providers::{Provider, ProviderCommand, State, Usage, UsageWindow};
 
 use crate::NOW_MS;
 
@@ -16,11 +16,20 @@ fn window(label: &str, used_pct: u8, win: &str, resets_in_ms: i64) -> UsageWindo
     }
 }
 
+fn cmd(name: &str, description: &str, input_hint: Option<&str>) -> ProviderCommand {
+    ProviderCommand {
+        name: name.into(),
+        description: description.into(),
+        input_hint: input_hint.map(str::to_owned),
+    }
+}
+
 fn provider(
     id: &str,
     label: &str,
     models: &[(&str, &str)],
     efforts: &[&str],
+    commands: Vec<ProviderCommand>,
     windows: Vec<UsageWindow>,
 ) -> Provider {
     let primary = windows.first().cloned();
@@ -36,6 +45,7 @@ fn provider(
         models: models.iter().map(|(m, _)| (*m).into()).collect(),
         model_names,
         efforts: efforts.iter().map(|e| (*e).into()).collect(),
+        commands,
         usage: primary.map(|first| Usage {
             used_pct: first.used_pct,
             window: first.window,
@@ -58,6 +68,24 @@ pub fn demo() -> State {
                 ],
                 &["low", "medium", "high", "max"],
                 vec![
+                    cmd(
+                        "compact",
+                        "Free up context by summarizing the conversation",
+                        Some("[notes]"),
+                    ),
+                    cmd("goal", "Keep working until the condition is met", None),
+                    cmd("usage", "Show session usage and limits", None),
+                    cmd("context", "Show current context usage", None),
+                    cmd("code-review", "Review the current diff", Some("[target]")),
+                    cmd(
+                        "verify",
+                        "Verify a change by exercising it end-to-end",
+                        None,
+                    ),
+                    cmd("simplify", "Review changed code for cleanups", None),
+                    cmd("debug", "Diagnose issues in this session", Some("[issue]")),
+                ],
+                vec![
                     window("5-hour", 68, "5 h", 200 * MINUTE_MS),
                     window("Weekly", 34, "7 d", 4 * DAY_MS),
                 ],
@@ -71,6 +99,13 @@ pub fn demo() -> State {
                 ],
                 &["low", "medium", "high"],
                 vec![
+                    cmd("goal", "Run until the goal is finished", None),
+                    cmd("compact", "Compact the conversation now", None),
+                    cmd("plan", "Plan carefully before executing", None),
+                    cmd("browser", "Run a browser task", None),
+                    cmd("usage", "Show session token usage and quota", None),
+                ],
+                vec![
                     window("Gemini · 5-hour", 42, "5 h", 130 * MINUTE_MS),
                     window("Gemini · Weekly", 18, "7 d", 5 * DAY_MS),
                     window("Claude & GPT · 5-hour", 12, "5 h", 130 * MINUTE_MS),
@@ -82,6 +117,10 @@ pub fn demo() -> State {
                 "OpenAI",
                 &[("gpt-5-mini", "GPT-5 Mini"), ("gpt-5", "GPT-5")],
                 &["low", "medium", "high", "xhigh"],
+                vec![
+                    cmd("compact", "Compact the conversation", None),
+                    cmd("review", "Review pending changes", None),
+                ],
                 vec![
                     window("5-hour", 81, "5 h", 245 * MINUTE_MS),
                     window("Weekly", 49, "7 d", 3 * DAY_MS),
@@ -98,6 +137,12 @@ pub fn demo() -> State {
                     ("opencode/big-pickle", "OpenCode / Big Pickle"),
                 ],
                 &["low", "medium", "high"],
+                vec![
+                    cmd("init", "Guided AGENTS.md setup", None),
+                    cmd("review", "Review changes", Some("[commit|branch|pr]")),
+                    cmd("goal", "Keep working until an objective is met", None),
+                    cmd("compact", "Compact the session", None),
+                ],
                 vec![],
             ),
         ],

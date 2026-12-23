@@ -13,6 +13,12 @@ public enum Providers {
         @Default public var windows: [UsageWindow]
     }
 
+    pub struct ProviderCommand: Model {
+        public var name: String
+        @Default public var description: String
+        public var inputHint: String?
+    }
+
     public struct Provider: Model, Identifiable {
         public var id: String
         @Default public var label: String
@@ -20,6 +26,7 @@ public enum Providers {
         @Default public var models: [String]
         @Default public var modelNames: [String: String]
         @Default public var efforts: [String]
+        @Default public var commands: [ProviderCommand]
         public var usage: Usage?
 
         public func displayName(for model: String) -> String {
