@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const QUOTA_LIMIT: Duration = Duration::from_secs(45);
 const DELETE_LIMIT: Duration = Duration::from_secs(10);
 const FAILURE_CHARS: usize = 400;
+const SUBAGENT_TITLE_CHARS: usize = 60;
 const OWN_MESSAGE: &str = "_claude/sdkMessage";
 const NOTICE: &str = "\n\n> ";
 const LIGHT: &[&str] = &["nano", "lite", "mini", "haiku", "flash", "small", "low"];
@@ -36,6 +37,7 @@ pub(crate) struct Session {
     notices: mpsc::UnboundedReceiver<Notice>,
     held: VecDeque<Notice>,
     activity: Activity,
+    subagents: Subagents,
     pub id: String,
     pub resumed: bool,
     pub system_delivered: bool,
@@ -49,6 +51,159 @@ pub(crate) struct Session {
     pub context: Option<(u64, u64)>,
     pub compacted: bool,
     delete: bool,
+}
+
+#[derive(Debug, Default)]
+struct Subagents {
+    real: HashSet<String>,
+    real_active: Vec<RealSubagent>,
+    aliases: HashMap<String, String>,
+    synthetic: Vec<(String, Option<String>)>,
+}
+
+#[derive(Debug)]
+struct RealSubagent {
+    id: String,
+    title: Option<String>,
+    paired: bool,
+}
+
+impl Subagents {
+    fn clear_turn(&mut self) {
+        self.synthetic.clear();
+        self.real_active.clear();
+    }
+
+    fn take_synthetic(&mut self, id: &str) -> bool {
+        let Some(pos) = self.synthetic.iter().position(|(key, _)| key == id) else {
+            return false;
+        };
+        self.synthetic.remove(pos);
+        true
+    }
+
+    fn take_matching_synthetic(&mut self, title: &str) -> Option<String> {
+        let norm = normalized_title(title)?;
+        let pos = self
+            .synthetic
+            .iter()
+            .position(|(_, saved)| saved.as_deref() == Some(norm.as_str()))?;
+        Some(self.synthetic.remove(pos).0)
+    }
+
+    fn observe_real(&mut self, update: &Value, on: &mut (dyn FnMut(Step<'_>) + Send)) {
+        let Some(session_id) = update["sessionId"].as_str() else {
+            return;
+        };
+        let title = update["title"].as_str();
+        let state = subagent_state(&update["state"]);
+        let linked_tool = ["toolCallId", "parentToolCallId"]
+            .iter()
+            .find_map(|key| update[key].as_str())
+            .filter(|id| !id.is_empty());
+
+        let (id, mut paired) = if let Some(existing) = self.aliases.get(session_id) {
+            (existing.clone(), true)
+        } else if self.take_synthetic(session_id) {
+            (session_id.to_owned(), true)
+        } else if let Some(tool_id) = linked_tool.filter(|id| self.take_synthetic(id)) {
+            self.aliases
+                .insert(session_id.to_owned(), tool_id.to_owned());
+            (tool_id.to_owned(), true)
+        } else if let Some(tool_id) = title.and_then(|t| self.take_matching_synthetic(t)) {
+            self.aliases.insert(session_id.to_owned(), tool_id.clone());
+            (tool_id, true)
+        } else {
+            (session_id.to_owned(), false)
+        };
+
+        self.real.insert(session_id.to_owned());
+        self.real.insert(id.clone());
+        if let Some(tool_id) = linked_tool {
+            self.take_synthetic(tool_id);
+            self.real.insert(tool_id.to_owned());
+            paired = true;
+        }
+
+        let norm_title = title.and_then(normalized_title);
+        match state {
+            SubagentState::Done | SubagentState::Failed => {
+                self.real_active.retain(|entry| entry.id != id);
+            }
+            SubagentState::Running | SubagentState::Unchanged => {
+                if let Some(entry) = self.real_active.iter_mut().find(|entry| entry.id == id) {
+                    if norm_title.is_some() {
+                        entry.title = norm_title;
+                    }
+                    entry.paired |= paired;
+                } else {
+                    self.real_active.push(RealSubagent {
+                        id: id.clone(),
+                        title: norm_title,
+                        paired,
+                    });
+                }
+            }
+        }
+
+        on(Step::Subagent {
+            id: &id,
+            title,
+            state,
+        });
+    }
+
+    fn observe_tool(&mut self, update: &Value, on: &mut (dyn FnMut(Step<'_>) + Send)) {
+        let Some(kind) = update["sessionUpdate"].as_str() else {
+            return;
+        };
+        if !matches!(kind, "tool_call" | "tool_call_update") {
+            return;
+        }
+        let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        if self.real.contains(id) {
+            return;
+        }
+        let tracked = self.synthetic.iter().any(|(key, _)| key == id);
+        if !tracked && !is_subagent_tool(update) {
+            return;
+        }
+        let title = subagent_title(update, SUBAGENT_TITLE_CHARS);
+        let norm = title.as_deref().and_then(normalized_title);
+        if !tracked
+            && let Some(norm) = norm.as_deref()
+            && let Some(real) = self
+                .real_active
+                .iter_mut()
+                .find(|entry| !entry.paired && entry.title.as_deref() == Some(norm))
+        {
+            real.paired = true;
+            self.real.insert(id.to_owned());
+            return;
+        }
+        let state = tool_subagent_state(kind, update["status"].as_str());
+        match state {
+            SubagentState::Done | SubagentState::Failed => {
+                self.take_synthetic(id);
+            }
+            SubagentState::Running | SubagentState::Unchanged => {
+                if let Some((_, saved)) = self.synthetic.iter_mut().find(|(key, _)| key == id) {
+                    if norm.is_some() {
+                        *saved = norm;
+                    }
+                } else {
+                    self.synthetic.push((id.to_owned(), norm));
+                }
+            }
+        }
+        on(Step::Subagent {
+            id,
+            title: title.as_deref(),
+            state,
+        });
+    }
 }
 
 #[derive(Debug, Default)]
@@ -280,6 +435,7 @@ impl Session {
             notices,
             held: VecDeque::new(),
             activity: Activity::default(),
+            subagents: Subagents::default(),
             id,
             resumed: is_resumed,
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
@@ -408,6 +564,21 @@ impl Session {
 
     pub(crate) async fn finish(
         &mut self,
+        prompt: Option<Response>,
+        options: &Options,
+        stop: &mut watch::Receiver<u64>,
+        news: &Notify,
+        on: &mut (dyn FnMut(Step<'_>) + Send),
+    ) -> Result<End, ProviderError> {
+        let result = self.finish_turn(prompt, options, stop, news, on).await;
+        if !matches!(&result, Ok(End::Open)) {
+            self.subagents.clear_turn();
+        }
+        result
+    }
+
+    async fn finish_turn(
+        &mut self,
         mut prompt: Option<Response>,
         options: &Options,
         stop: &mut watch::Receiver<u64>,
@@ -510,7 +681,12 @@ impl Session {
             return;
         }
         let update = &notice.params["update"];
-        if notice.params["sessionId"] == self.id.as_str()
+        if update["sessionUpdate"] == "subagent_update" {
+            self.subagents.observe_real(update, on);
+            return;
+        }
+        let is_root = notice.params["sessionId"] == self.id.as_str();
+        if is_root
             && update["sessionUpdate"] == "usage_update"
             && let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64())
         {
@@ -520,6 +696,9 @@ impl Session {
             self.activity.speaking |= step.is_own_work();
             self.compacted |= step == Step::Compacted;
             on(step);
+        }
+        if is_root {
+            self.subagents.observe_tool(update, on);
         }
     }
 }
@@ -696,14 +875,10 @@ fn describe_tool(update: &Value) -> Option<ChiefActivity> {
         });
     }
 
-    if matches!(own, "subagent" | "agent" | "task" | "invoke_subagent") {
-        let target = ["project", "description", "role", "Role"]
-            .iter()
-            .find_map(|key| raw[key].as_str())
-            .and_then(|s| short_target(s, 30));
+    if is_subagent_tool_name(own) {
         return Some(ChiefActivity {
             kind: ActivityKind::Delegating,
-            target,
+            target: subagent_title(update, 30),
         });
     }
 
@@ -893,6 +1068,41 @@ fn short_target(raw: &str, max_chars: usize) -> Option<String> {
         .collect();
     out.push('…');
     Some(out)
+}
+
+fn is_subagent_tool_name(own: &str) -> bool {
+    matches!(own, "subagent" | "agent" | "task" | "invoke_subagent")
+}
+
+fn is_subagent_tool(update: &Value) -> bool {
+    let Some(name) = tool_name(update) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let own = lower.rsplit("__").next().unwrap_or(&lower);
+    is_subagent_tool_name(own)
+}
+
+fn subagent_title(update: &Value, max_chars: usize) -> Option<String> {
+    let raw = &update["rawInput"];
+    ["Role", "role", "description", "project"]
+        .iter()
+        .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)))
+}
+
+fn normalized_title(raw: &str) -> Option<String> {
+    short_target(raw, SUBAGENT_TITLE_CHARS).map(|t| t.to_ascii_lowercase())
+}
+
+fn tool_subagent_state(kind: &str, status: Option<&str>) -> SubagentState {
+    match status {
+        Some("pending" | "in_progress") => SubagentState::Running,
+        Some("completed") => SubagentState::Done,
+        Some("failed" | "cancelled" | "error") => SubagentState::Failed,
+        Some(_) => SubagentState::Unchanged,
+        None if kind == "tool_call" => SubagentState::Running,
+        None => SubagentState::Unchanged,
+    }
 }
 
 fn subagent_state(state: &Value) -> SubagentState {
@@ -1476,6 +1686,407 @@ mod tests {
                 kind: ActivityKind::Browsing,
                 target: Some("github.com".into()),
             })
+        );
+    }
+
+    #[test]
+    fn invoke_subagent_tool_calls_emit_synthetic_subagent_lifecycle() {
+        let mut tracker = Subagents::default();
+        let mut emitted = Vec::new();
+        let mut feed = |update: Value| {
+            let mut on = |step: Step<'_>| {
+                if let Step::Subagent { id, title, state } = step {
+                    emitted.push((id.to_owned(), title.map(str::to_owned), state));
+                }
+            };
+            tracker.observe_tool(&update, &mut on);
+        };
+
+        feed(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "name": "invoke_subagent",
+            "kind": "other",
+            "status": "pending",
+            "rawInput": { "TypeName": "research", "Role": "Codebase Researcher", "Prompt": "scan" },
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "in_progress",
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_2",
+            "name": "task",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": {},
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_2",
+            "status": "in_progress",
+            "rawInput": { "description": "Audit RLS policies" },
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_2",
+            "status": "failed",
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_bash",
+            "name": "Bash",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": { "command": "cargo test" },
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_p1",
+            "name": "invoke_subagent",
+            "status": "pending",
+            "rawInput": { "Role": "Reviewer" },
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_p2",
+            "name": "invoke_subagent",
+            "status": "pending",
+            "rawInput": { "Role": "Reviewer" },
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_p1",
+            "status": "completed",
+        }));
+
+        assert_eq!(
+            emitted,
+            vec![
+                (
+                    "call_1".to_owned(),
+                    Some("Codebase Researcher".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("call_1".to_owned(), None, SubagentState::Running),
+                ("call_1".to_owned(), None, SubagentState::Done),
+                ("call_2".to_owned(), None, SubagentState::Running),
+                (
+                    "call_2".to_owned(),
+                    Some("Audit RLS policies".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("call_2".to_owned(), None, SubagentState::Failed),
+                (
+                    "call_p1".to_owned(),
+                    Some("Reviewer".to_owned()),
+                    SubagentState::Running,
+                ),
+                (
+                    "call_p2".to_owned(),
+                    Some("Reviewer".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("call_p1".to_owned(), None, SubagentState::Done),
+            ]
+        );
+    }
+
+    #[test]
+    fn synthetic_subagent_titles_follow_field_priority_and_cleanup() {
+        assert_eq!(
+            subagent_title(
+                &json!({ "rawInput": { "Role": "  Lead  \nignored", "description": "Other" } }),
+                SUBAGENT_TITLE_CHARS,
+            ),
+            Some("Lead".to_owned())
+        );
+        assert_eq!(
+            subagent_title(
+                &json!({ "rawInput": { "Role": "  ", "role": "Debugger", "project": "#app" } }),
+                SUBAGENT_TITLE_CHARS,
+            ),
+            Some("Debugger".to_owned())
+        );
+        assert_eq!(
+            subagent_title(
+                &json!({ "rawInput": { "description": "Check   auth   flow", "project": "#app" } }),
+                SUBAGENT_TITLE_CHARS,
+            ),
+            Some("Check auth flow".to_owned())
+        );
+        assert_eq!(
+            subagent_title(
+                &json!({ "rawInput": { "project": "#mango-harness" } }),
+                SUBAGENT_TITLE_CHARS,
+            ),
+            Some("#mango-harness".to_owned())
+        );
+        let long = "a".repeat(80);
+        let shortened = subagent_title(&json!({ "rawInput": { "Role": long } }), 20).unwrap();
+        assert_eq!(shortened.chars().count(), 20);
+        assert!(shortened.ends_with('…'));
+    }
+
+    #[test]
+    fn synthetic_subagents_deduplicate_with_real_subagent_updates() {
+        let mut tracker = Subagents::default();
+        let mut emitted = Vec::new();
+        let feed = |tracker: &mut Subagents,
+                    emitted: &mut Vec<(String, Option<String>, SubagentState)>,
+                    update: Value| {
+            let mut on = |step: Step<'_>| {
+                if let Step::Subagent { id, title, state } = step {
+                    emitted.push((id.to_owned(), title.map(str::to_owned), state));
+                }
+            };
+            if update["sessionUpdate"] == "subagent_update" {
+                tracker.observe_real(&update, &mut on);
+            } else {
+                tracker.observe_tool(&update, &mut on);
+            }
+        };
+
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "same_1",
+                "title": "Real First",
+                "state": { "state": "running" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "same_1",
+                "name": "invoke_subagent",
+                "status": "pending",
+                "rawInput": { "Role": "Real First" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "same_1",
+                "status": "completed",
+            }),
+        );
+
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "same_2",
+                "name": "agent",
+                "status": "in_progress",
+                "rawInput": { "description": "Tool First" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "same_2",
+                "title": "Tool First",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "same_2",
+                "status": "completed",
+            }),
+        );
+
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_3",
+                "name": "task",
+                "status": "pending",
+                "rawInput": { "description": "Explore Repo" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "ses_3",
+                "title": "Explore Repo",
+                "state": { "state": "running" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "ses_3",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_3",
+                "status": "completed",
+            }),
+        );
+
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "ses_4",
+                "title": "Audit Auth",
+                "state": { "state": "running" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_4",
+                "name": "subagent",
+                "status": "pending",
+                "rawInput": { "role": "Audit Auth" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_4",
+                "status": "completed",
+            }),
+        );
+
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_5",
+                "name": "invoke_subagent",
+                "status": "pending",
+                "rawInput": {},
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "ses_5",
+                "toolCallId": "call_5",
+                "title": "Linked",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            }),
+        );
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_5",
+                "status": "completed",
+            }),
+        );
+
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_6",
+                "name": "invoke_subagent",
+                "status": "in_progress",
+                "rawInput": { "Role": "Dangling" },
+            }),
+        );
+        tracker.clear_turn();
+        feed(
+            &mut tracker,
+            &mut emitted,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_6",
+                "status": "completed",
+            }),
+        );
+
+        assert_eq!(
+            emitted,
+            vec![
+                (
+                    "same_1".to_owned(),
+                    Some("Real First".to_owned()),
+                    SubagentState::Running,
+                ),
+                (
+                    "same_2".to_owned(),
+                    Some("Tool First".to_owned()),
+                    SubagentState::Running,
+                ),
+                (
+                    "same_2".to_owned(),
+                    Some("Tool First".to_owned()),
+                    SubagentState::Done,
+                ),
+                (
+                    "call_3".to_owned(),
+                    Some("Explore Repo".to_owned()),
+                    SubagentState::Running,
+                ),
+                (
+                    "call_3".to_owned(),
+                    Some("Explore Repo".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("call_3".to_owned(), None, SubagentState::Done),
+                (
+                    "ses_4".to_owned(),
+                    Some("Audit Auth".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("call_5".to_owned(), None, SubagentState::Running),
+                (
+                    "call_5".to_owned(),
+                    Some("Linked".to_owned()),
+                    SubagentState::Done,
+                ),
+                (
+                    "call_6".to_owned(),
+                    Some("Dangling".to_owned()),
+                    SubagentState::Running,
+                ),
+            ]
         );
     }
 }
