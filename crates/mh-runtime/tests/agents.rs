@@ -1697,36 +1697,55 @@ async fn a_repository_without_commits_is_worked_on_in_its_own_folder_and_never_r
 }
 
 #[tokio::test]
-async fn a_folder_without_git_fails_with_the_reason() {
+async fn a_folder_without_git_runs_in_place_and_handles_git_only_commands_cleanly() {
     let plain = tempfile::tempdir().unwrap();
+    let keep = plain.path().join("notes.txt");
+    std::fs::write(&keep, "keep me").unwrap();
     let path = plain.path().display().to_string();
     let world = World::with("resume", options(), |state| {
         state.settings.projects[0].path = path;
     })
     .await;
-    let agent = world.dispatch("x").await;
-    let failed = world.agent(&agent.id, Status::Failed).await;
-    assert!(failed.output.len() > 10);
-    assert!(matches!(
-        failed.inspector,
-        Some(Inspector::Task { note }) if note.contains("is not a Git repository")
-    ));
+    let agent = world.dispatch("!say Ready in non-git folder.").await;
+    let done = world.agent(&agent.id, Status::Done).await;
+    assert_eq!(done.answer, "Ready in non-git folder.");
 
-    git(plain.path(), &["init", "--quiet"]);
-    git(
-        plain.path(),
-        &["commit", "--quiet", "--allow-empty", "-m", "first"],
-    );
+    // Opening a gate with or without paths succeeds with empty diffs (no Git failure)
     world
-        .agents(write(&agent.id, "Ya es un repo."))
+        .agents(Command::OpenGate(Box::new(GateRequest {
+            agent: agent.id.clone(),
+            title: "Confirm non-git action".into(),
+            summary: "Check before applying".into(),
+            facts: Vec::new(),
+            paths: vec!["notes.txt".into()],
+        })))
         .await
         .unwrap();
-    world.agent(&agent.id, Status::Done).await;
-    let told = world.prompts().pop().unwrap();
+    let gated = world.agent(&agent.id, Status::Gate).await;
+    assert!(matches!(
+        gated.inspector,
+        Some(Inspector::Gate(gate)) if gate.files.is_empty()
+    ));
+
+    // AttachPr returns a clean refusal without crashing
     assert!(
-        told.contains("Owner: x") && told.ends_with("Ya es un repo."),
-        "{told}"
+        world
+            .agents(Command::AttachPr {
+                agent: agent.id.clone(),
+            })
+            .await
+            .is_err()
     );
+
+    // Dismissing leaves the non-Git project folder and its files untouched
+    world
+        .agents(Command::Dismiss {
+            agent: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(keep.is_file());
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "keep me");
 }
 
 #[tokio::test]
