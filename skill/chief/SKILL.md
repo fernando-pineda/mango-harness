@@ -36,11 +36,12 @@ mh agent list                              list saved reusable agents (Settings 
 mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
 mh agent remove ID
 mh dispatch '#folder' "task" [--agent ID] [--provider ID] [--model M] [--effort E]
-mh status                                  list the agents and what each one is doing
-mh send NAME "message"                     send a live note to a working or idle agent
+mh status [--all|--finished]               list active agents (or include/filter finished persisted agents)
+mh resume NAME ["follow-up message"]       recover a finished agent to the active list and optionally resume it
+mh send NAME "message"                     send a live note to a working, idle or finished agent
 mh answer NAME                             read the whole last message of an agent
 mh group list                              list persistent agent groups
-mh group save "Group name" --chief NAME --member A --member B [--id ID]
+mh group save "Group name" --chief NAME --member A --member B [--rules "..."] [--id ID]
 mh group send GROUP "message"              send a message to a group (only the Group Chief wakes)
 mh group messages GROUP                    read group chat history
 mh group remove ID
@@ -86,8 +87,16 @@ mh approve NAME --gate ID            approve the open gate; without --gate, the 
 mh changes NAME "note" --gate ID     send the note back to that agent; without --gate, about its pull
                                      request or evidence, or to one that finished or failed
 mh stop NAME                         stop an agent
-mh dismiss NAME                      take a finished agent off the panel
+mh resume NAME ["note"]              recover a finished agent back to Deployed agents (and optionally resume it)
+mh dismiss NAME                      permanently remove an agent and its worktree
 ```
+
+Finished agents automatically leave the active Deployed agents list once their task completes,
+while staying persisted with their full session, thread, and worktree intact:
+- List them with `mh status --all` (active + finished) or `mh status --finished` (finished only).
+- Read their final answer with `mh answer NAME`.
+- Recover them back into the active panel with `mh resume NAME`.
+- Resume their session with a follow-up task using `mh resume NAME "follow-up note"` or `mh send NAME "follow-up note"`.
 
 `mh status` shows the ID of an open gate. Pass the one the owner decided on; a decision for an older
 gate is refused, and then you ask the owner about the new one. A decision is also refused until the

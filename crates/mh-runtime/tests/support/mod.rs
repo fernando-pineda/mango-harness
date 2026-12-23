@@ -41,7 +41,7 @@ const CLIS: [(&str, &str); 4] = [
     ("anthropic", "claude-agent-acp"),
     ("google", "agy"),
     ("openai", "codex-acp"),
-    ("fireworks", "opencode"),
+    ("opencode", "opencode"),
 ];
 
 pub struct OwnerHub {

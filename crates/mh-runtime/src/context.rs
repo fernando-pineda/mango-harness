@@ -70,6 +70,25 @@ pub(crate) fn agent_system_with_profile(
     join(&[profile_instructions, &project_text])
 }
 
+pub(crate) fn agent_system_with_group(
+    project: Option<&Project>,
+    profile_instructions: &str,
+    group_name: Option<&str>,
+    group_rules: Option<&str>,
+) -> String {
+    let base = agent_system_with_profile(project, profile_instructions);
+    let group_block = match (
+        group_name.map(str::trim).filter(|s| !s.is_empty()),
+        group_rules.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(name), Some(rules)) => format!("# Group: {name}\n\n{rules}"),
+        (Some(name), None) => format!("# Group: {name}"),
+        (None, Some(rules)) => format!("# Group rules\n\n{rules}"),
+        (None, None) => String::new(),
+    };
+    join(&[&base, &group_block])
+}
+
 fn skill_text(path: &str) -> Result<String, ProviderError> {
     if path.trim().is_empty() {
         return Ok(SKILL.to_owned());

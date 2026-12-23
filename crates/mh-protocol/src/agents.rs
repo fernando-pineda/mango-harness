@@ -193,6 +193,8 @@ pub struct Group {
     pub members: Vec<AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chief: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,
     #[serde(default)]
@@ -249,8 +251,16 @@ pub struct Agent {
     pub group: Option<GroupId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ChiefActivity>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recovered: bool,
     #[serde(default)]
     pub messages: Vec<AgentMessage>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Agent {
@@ -259,6 +269,10 @@ impl Agent {
             Some(Inspector::Gate(gate)) => Some(gate.id.clone()),
             _ => None,
         }
+    }
+
+    pub fn is_active_in_panel(&self) -> bool {
+        !self.archived && (self.status != Status::Done || self.recovered)
     }
 }
 
@@ -493,6 +507,11 @@ pub enum Command {
     Stop {
         agent: AgentId,
     },
+    Resume {
+        agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
     Dismiss {
         agent: AgentId,
     },
@@ -514,6 +533,8 @@ pub enum Command {
         members: Vec<AgentId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chief: Option<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules: Option<String>,
     },
     RemoveGroup {
         id: GroupId,
@@ -596,6 +617,8 @@ mod tests {
             profile_id: None,
             group: None,
             activity: None,
+            archived: false,
+            recovered: false,
             messages: Vec::new(),
         }))
     }
@@ -694,6 +717,7 @@ mod tests {
                 name: "Mango Harness".to_owned(),
                 members: vec!["builder".to_owned()],
                 chief: None,
+                rules: None,
             }
         );
         let wire = serde_json::to_value(Command::UpsertGroup {
@@ -701,9 +725,11 @@ mod tests {
             name: "Mango Harness".to_owned(),
             members: vec!["builder".to_owned()],
             chief: Some("builder".to_owned()),
+            rules: Some("Keep PRs small.".to_owned()),
         })
         .unwrap();
         assert_eq!(wire["data"]["chief"], "builder");
+        assert_eq!(wire["data"]["rules"], "Keep PRs small.");
     }
 
     #[test]

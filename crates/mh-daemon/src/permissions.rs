@@ -148,6 +148,7 @@ fn refusal_to_deployed(
         | Command::RequestChangesAudio { .. }
         | Command::SetEffort { .. }
         | Command::Stop { .. }
+        | Command::Resume { .. }
         | Command::Dismiss { .. }
         | Command::UpsertGroup { .. }
         | Command::RemoveGroup { .. } => return Some(DECISION),
@@ -486,6 +487,7 @@ mod tests {
             name: "Mango Harness".into(),
             members: vec!["architect".into(), "builder".into(), "reviewer".into()],
             chief: Some("architect".into()),
+            rules: String::new(),
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -515,6 +517,8 @@ mod tests {
             profile_id: Some("architect".into()),
             group: Some("mango-harness".into()),
             activity: None,
+            archived: false,
+            recovered: false,
             messages: Vec::new(),
         };
         state.agents.agents.push(deployed.clone());

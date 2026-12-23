@@ -112,7 +112,7 @@ pub fn demo() -> State {
                 inspector: note(
                     "Paco terminó el arreglo del socket de recarga en vivo y lo dejó listo para revisar.",
                 ),
-                ..done("paco", "Paco", "#f1ae87", "mango", "fireworks", 54)
+                ..done("paco", "Paco", "#f1ae87", "mango", "opencode", 54)
             },
             Agent {
                 task: "Audit table empty state".into(),
@@ -120,7 +120,7 @@ pub fn demo() -> State {
                 inspector: note(
                     "Kira terminó la evidencia visual del estado vacío de la tabla de auditoría.",
                 ),
-                ..done("kira", "Kira", "#f1a0bb", "shield-ui", "fireworks", 89)
+                ..done("kira", "Kira", "#f1a0bb", "shield-ui", "opencode", 89)
             },
             Agent {
                 task: "Rotate DKIM selector keys".into(),
@@ -149,7 +149,7 @@ pub fn demo() -> State {
                 inspector: note(
                     "Nico está simplificando el onboarding de Kinal web en su worktree.",
                 ),
-                ..agent("nico", "Nico", "#c4dd85", "kinal-web", "fireworks", 62)
+                ..agent("nico", "Nico", "#c4dd85", "kinal-web", "opencode", 62)
             },
         ],
         groups: vec![
@@ -158,6 +158,7 @@ pub fn demo() -> State {
                 name: "Release crew".into(),
                 members: vec!["reviewer".into(), "ui-designer".into(), "docs-writer".into()],
                 chief: Some("reviewer".into()),
+                rules: "Coordinate pre-release reviews, visual evidence checks and merge readiness.".into(),
                 created_at: seconds_ago(3600),
                 updated_at: seconds_ago(120),
                 messages: vec![
@@ -224,6 +225,7 @@ pub fn demo() -> State {
                 name: "Mobile squad".into(),
                 members: vec!["test-runner".into(), "ui-designer".into()],
                 chief: Some("test-runner".into()),
+                rules: "Keep iOS and Android builds green and verify mobile UI parity.".into(),
                 created_at: seconds_ago(7200),
                 updated_at: seconds_ago(1080),
                 messages: vec![GroupMessage {
@@ -272,6 +274,8 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         profile_id: None,
         group: None,
         activity: None,
+        archived: false,
+        recovered: false,
         messages: Vec::new(),
     }
 }
@@ -280,6 +284,7 @@ fn done(id: &str, name: &str, color: &str, folder: &str, provider: &str, seconds
     Agent {
         status: Status::Done,
         finished_at: Some(NOW_MS),
+        archived: true,
         ..agent(id, name, color, folder, provider, seconds)
     }
 }

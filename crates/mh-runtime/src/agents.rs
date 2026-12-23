@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 use crate::chief::Voice;
-use crate::context::{Speaker, agent_system_with_profile, collapse, first_words, truncate};
+use crate::context::{Speaker, agent_system_with_group, collapse, first_words, truncate};
 use crate::conversation::{Conversation, Input, Need, Turn};
 use crate::error::{ProviderError, Refusal, failed};
 use crate::session::{End, Step, SubagentState};
@@ -536,6 +536,18 @@ impl Runtime {
                 self.settle(&mut desk, Status::Failed, note);
                 Ok(())
             }
+            Command::Resume { agent, text } => {
+                let handle = self.handle(&agent)?;
+                let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+                if let Some(text) = text {
+                    return self.deliver_live_note(&handle, &sender, text, Vec::new(), None);
+                }
+                self.update(&handle.desk, |desk| {
+                    desk.agent.archived = false;
+                    desk.agent.recovered = true;
+                });
+                Ok(())
+            }
             Command::Dismiss { agent } => {
                 let agent = self.find_agent(&agent)?;
                 self.dismiss(&mut lock(&self.agents.live), &agent);
@@ -620,6 +632,7 @@ impl Runtime {
                 name,
                 members,
                 chief,
+                rules,
             } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
@@ -646,11 +659,15 @@ impl Runtime {
                                 .any(|m| m.eq_ignore_ascii_case(chief.as_str()))
                         }),
                 };
+                let rules_text = rules.map(|r| r.trim().to_owned());
                 let group = match existing {
                     Some(mut g) => {
                         g.name = name;
                         g.members = members;
                         g.chief = chief;
+                        if let Some(rules_text) = rules_text {
+                            g.rules = rules_text;
+                        }
                         g.updated_at = now;
                         g
                     }
@@ -663,6 +680,7 @@ impl Runtime {
                             name,
                             members,
                             chief,
+                            rules: rules_text.unwrap_or_default(),
                             created_at: now,
                             updated_at: now,
                             messages: Vec::new(),
@@ -725,19 +743,57 @@ impl Runtime {
                 let sender_is_chief = sender_agent
                     .as_ref()
                     .is_some_and(|agent| group.matches_chief(agent));
-                if !sender_is_chief
-                    && let Some(chief_id) = group.chief.as_deref()
-                    && let Some(chief) = self.group_chief_agent(chief_id)
-                    && let Ok(handle) = self.handle(&chief.id)
-                {
-                    let prompt_text = format!("[Group: {}]\n{}", group.name, text);
-                    let _ = self.deliver_live_note(
-                        &handle,
-                        &sender,
-                        prompt_text,
-                        attachments,
-                        Some(group.id.clone()),
-                    );
+                if !sender_is_chief && let Some(chief_id) = group.chief.as_deref() {
+                    let prompt_text = if group.rules.trim().is_empty() {
+                        format!("[Group: {}]\n{}", group.name, text)
+                    } else {
+                        format!(
+                            "[Group: {}]\n[Group rules: {}]\n{}",
+                            group.name,
+                            group.rules.trim(),
+                            text
+                        )
+                    };
+                    if let Some(chief) = self.group_chief_agent(chief_id)
+                        && let Ok(handle) = self.handle(&chief.id)
+                    {
+                        let _ = self.deliver_live_note(
+                            &handle,
+                            &sender,
+                            prompt_text,
+                            attachments,
+                            Some(group.id.clone()),
+                        );
+                    } else {
+                        let settings = self.host.settings();
+                        if let Some(profile) = settings
+                            .agents
+                            .iter()
+                            .find(|p| p.id == chief_id || p.name.eq_ignore_ascii_case(chief_id))
+                            && let Some(project) = profile
+                                .default_project
+                                .as_deref()
+                                .and_then(|pid| settings.projects.iter().find(|p| p.id == pid))
+                                .or_else(|| settings.projects.first())
+                        {
+                            let note = Note {
+                                attachments,
+                                group: Some(group.id.clone()),
+                                ..Note::new(&sender, prompt_text)
+                            };
+                            let _ = self
+                                .dispatch(
+                                    &project.id,
+                                    note,
+                                    None,
+                                    None,
+                                    None,
+                                    Some(profile.id.clone()),
+                                    None,
+                                )
+                                .await;
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -881,6 +937,8 @@ impl Runtime {
                 profile_id,
                 group,
                 activity: None,
+                archived: false,
+                recovered: false,
                 messages: vec![initial_msg],
             },
         )?;
@@ -1117,6 +1175,8 @@ impl Runtime {
         }
         desk.papers.said.clear();
         desk.agent.status = Status::Running;
+        desk.agent.archived = false;
+        desk.agent.recovered = false;
         desk.agent.finished_at = None;
         desk.agent.progress = None;
         if let Err(error) = self.store(desk) {
@@ -1138,11 +1198,17 @@ impl Runtime {
         }
         if desk.papers.gate.is_some() {
             desk.agent.status = Status::Gate;
+            desk.agent.archived = false;
         } else if desk.papers.pending.is_empty() {
             desk.agent.status = status;
             desk.agent.finished_at = Some(now_ms());
+            if status == Status::Done {
+                desk.agent.archived = true;
+                desk.agent.recovered = false;
+            }
         } else {
             desk.agent.status = Status::Running;
+            desk.agent.archived = false;
         }
         self.show(desk);
     }
@@ -1416,14 +1482,21 @@ impl Worker {
     }
 
     fn need(&self) -> Result<Need, ProviderError> {
-        let settings = self.runtime.host.settings();
+        let snapshot = self.runtime.host.ctx.hub.snapshot();
+        let settings = &snapshot.settings;
         let desk = lock(&self.desk);
         let agent = &desk.agent;
         let project = settings
             .projects
             .iter()
             .find(|project: &&Project| project.id == agent.folder);
-        let system = agent_system_with_profile(project, &desk.papers.instructions);
+        let group = snapshot.agents.agent_group(agent);
+        let system = agent_system_with_group(
+            project,
+            &desk.papers.instructions,
+            group.map(|g| g.name.as_str()),
+            group.map(|g| g.rules.as_str()),
+        );
         let cwd = desk
             .papers
             .worktree
@@ -1820,6 +1893,8 @@ mod tests {
             profile_id: None,
             group: None,
             activity: None,
+            archived: false,
+            recovered: false,
             messages: Vec::new(),
         }
     }

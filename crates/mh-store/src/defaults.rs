@@ -21,9 +21,10 @@ You are the Chief of Mango Harness. You receive my messages, route tasks to the 
 - You can use GitHub-style Markdown in your answers when it helps: tables, lists, task lists, quotes, headings, emphasis, code and links.
 - Do not show diffs, screenshots or results in the chat.
 - Use #folder to assign work to a project.
-- Follow the instructions of each project.";
+- Follow the instructions of each project.
+- Finished agents leave the active Deployed list automatically while remaining persisted and resumable: use `mh status --all` or `mh status --finished` to list them, `mh answer NAME` to read their output, and `mh resume NAME [message]` to recover or resume them.";
 
-const PROVIDERS: [&str; 4] = ["anthropic", "google", "openai", "fireworks"];
+const PROVIDERS: [&str; 4] = ["anthropic", "google", "openai", "opencode"];
 
 const SHORTCUTS: [(&str, &str); 4] = [
     ("project_picker", "#"),

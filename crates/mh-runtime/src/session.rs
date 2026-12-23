@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -43,6 +43,7 @@ pub(crate) struct Session {
     pub system_delivered: bool,
     pub model: Option<String>,
     pub models: Vec<String>,
+    pub model_names: BTreeMap<String, String>,
     pub effort: Option<String>,
     pub efforts: Vec<String>,
     pub audio: bool,
@@ -429,7 +430,16 @@ impl Session {
         if choice.only_foreign() {
             return Err(ProviderError::NoModels(setup.launch.label));
         }
-        let efforts = Efforts::of(&session);
+        let efforts = Efforts::of(&session, &choice);
+        let implied_effort = match setup.model {
+            Wish::Model(wanted) if setup.effort.trim().is_empty() => choice.implied_effort(wanted),
+            _ => None,
+        };
+        let wanted_effort = if setup.effort.trim().is_empty() {
+            implied_effort.unwrap_or("")
+        } else {
+            setup.effort
+        };
         let mut opened = Self {
             connection,
             notices,
@@ -441,6 +451,7 @@ impl Session {
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
             model: choice.current.clone(),
             models: choice.names(),
+            model_names: choice.display_names(),
             effort: efforts.current.clone(),
             efforts: efforts.offered.clone(),
             audio: capabilities["promptCapabilities"]["audio"] == true,
@@ -450,8 +461,10 @@ impl Session {
             compacted: false,
             delete: capabilities["sessionCapabilities"]["delete"].is_object(),
         };
-        opened.choose_model(&choice, setup.model).await?;
-        opened.choose_effort(&efforts, setup.effort).await?;
+        opened
+            .choose_model(&choice, setup.model, wanted_effort, efforts.has_config)
+            .await?;
+        opened.choose_effort(&efforts, wanted_effort).await?;
         while let Ok(notice) = opened.notices.try_recv() {
             if notice.method == OWN_MESSAGE {
                 opened.take(&notice, &mut |_| {});
@@ -465,6 +478,9 @@ impl Session {
         efforts: &Efforts,
         wanted: &str,
     ) -> Result<(), ProviderError> {
+        if !efforts.has_config {
+            return Ok(());
+        }
         let Some(value) = efforts.pick(wanted) else {
             return Ok(());
         };
@@ -482,8 +498,10 @@ impl Session {
         &mut self,
         models: &Models,
         wanted: Wish<'_>,
+        effort: &str,
+        has_effort_option: bool,
     ) -> Result<(), ProviderError> {
-        let Some(pick) = models.pick(wanted) else {
+        let Some(pick) = models.pick(wanted, effort, has_effort_option) else {
             return Ok(());
         };
         let (method, params) = match &pick {
@@ -1192,11 +1210,54 @@ impl Pick {
     }
 }
 
+const EFFORT_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
+    let (base, suffix) = id.rsplit_once('-')?;
+    if base.is_empty() {
+        return None;
+    }
+    let level = EFFORT_LEVELS
+        .iter()
+        .copied()
+        .find(|level| level.eq_ignore_ascii_case(suffix))?;
+    Some((base, level))
+}
+
+fn clean_model_label(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once('(')
+        && let Some(inner) = tail.strip_suffix(')')
+    {
+        let inner = inner.trim();
+        if EFFORT_LEVELS
+            .iter()
+            .any(|level| level.eq_ignore_ascii_case(inner))
+        {
+            return head.trim().to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn effort_rank(level: &str) -> usize {
+    EFFORT_LEVELS
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(level))
+        .unwrap_or(EFFORT_LEVELS.len())
+}
+
+#[derive(Clone, Debug)]
+struct ModelEntry {
+    id: String,
+    label: String,
+}
+
 struct Models {
     current: Option<String>,
-    listed: Vec<String>,
+    listed: Vec<ModelEntry>,
     config: String,
-    offered: Vec<String>,
+    offered: Vec<ModelEntry>,
     prefix: Option<&'static str>,
 }
 
@@ -1204,7 +1265,7 @@ impl Models {
     fn of(session: &Value, provider: &str) -> Self {
         let prefix = kind(provider).and_then(|kind| kind.model_prefix);
         let own = |id: &str| prefix.is_none_or(|prefix| id.starts_with(prefix));
-        let listed = &session["models"];
+        let listed_node = &session["models"];
         let option = session["configOptions"]
             .as_array()
             .into_iter()
@@ -1212,22 +1273,38 @@ impl Models {
             .find(|option| option["category"] == "model");
         let mut offered = Vec::new();
         if let Some(option) = option {
-            collect_values(&option["options"], &mut offered);
+            collect_model_entries(&option["options"], &mut offered);
         }
-        offered.retain(|id| own(id));
-        Self {
-            current: listed["currentModelId"]
+        offered.retain(|entry| own(&entry.id));
+        let listed: Vec<ModelEntry> = listed_node["availableModels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                let id = model["modelId"].as_str()?;
+                own(id).then(|| ModelEntry {
+                    id: id.to_owned(),
+                    label: model["name"]
+                        .as_str()
+                        .map(clean_model_label)
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        let current = if !offered.is_empty() {
+            option
+                .and_then(|option| option["currentValue"].as_str())
+                .or_else(|| listed_node["currentModelId"].as_str())
+                .map(str::to_owned)
+        } else {
+            listed_node["currentModelId"]
                 .as_str()
                 .or_else(|| option.and_then(|option| option["currentValue"].as_str()))
-                .map(str::to_owned),
-            listed: listed["availableModels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|model| model["modelId"].as_str())
-                .filter(|id| own(id))
                 .map(str::to_owned)
-                .collect(),
+        };
+        Self {
+            current,
+            listed,
             config: option
                 .and_then(|option| option["id"].as_str())
                 .unwrap_or("model")
@@ -1245,20 +1322,104 @@ impl Models {
             && self.offered.is_empty()
     }
 
-    fn names(&self) -> Vec<String> {
-        let ids = if self.listed.is_empty() {
+    fn short_id(&self, id: &str) -> String {
+        match self.prefix {
+            Some(_) => id.rsplit('/').next().unwrap_or(id).to_owned(),
+            None => id.to_owned(),
+        }
+    }
+
+    fn unified_entries(&self) -> Vec<ModelEntry> {
+        let source = if !self.offered.is_empty() {
             &self.offered
         } else {
             &self.listed
         };
-        let short = |id: &String| match self.prefix {
-            Some(_) => id.rsplit('/').next().unwrap_or(id).to_owned(),
-            None => id.clone(),
-        };
-        ids.iter().map(short).collect()
+        let mut variant_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for entry in source {
+            if let Some((base, _)) = split_effort_suffix(&entry.id) {
+                *variant_counts.entry(base.to_owned()).or_insert(0) += 1;
+            }
+        }
+        let mut out: Vec<ModelEntry> = Vec::new();
+        for entry in source {
+            let (id, collapsed) = match split_effort_suffix(&entry.id) {
+                Some((base, _))
+                    if variant_counts.get(base).copied().unwrap_or(0) >= 2
+                        || source.iter().any(|other| other.id == base) =>
+                {
+                    (self.short_id(base), true)
+                }
+                _ => (self.short_id(&entry.id), false),
+            };
+            let label = clean_model_label(&entry.label);
+            if let Some(existing) = out.iter_mut().find(|item| item.id == id) {
+                if existing.label.is_empty() && !label.is_empty() {
+                    existing.label = label;
+                }
+            } else {
+                out.push(ModelEntry {
+                    id,
+                    label: if collapsed && label == entry.id {
+                        String::new()
+                    } else {
+                        label
+                    },
+                });
+            }
+        }
+        out
     }
 
-    fn pick(&self, wish: Wish<'_>) -> Option<Pick> {
+    fn names(&self) -> Vec<String> {
+        self.unified_entries()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    fn display_names(&self) -> BTreeMap<String, String> {
+        self.unified_entries()
+            .into_iter()
+            .filter(|entry| !entry.label.is_empty() && entry.label != entry.id)
+            .map(|entry| (entry.id, entry.label))
+            .collect()
+    }
+
+    fn synthesized_efforts(&self) -> Vec<String> {
+        if !self.offered.is_empty() {
+            return Vec::new();
+        }
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &self.listed {
+            if let Some((base, _)) = split_effort_suffix(&entry.id) {
+                *counts.entry(base).or_insert(0) += 1;
+            }
+        }
+        let mut levels: Vec<String> = Vec::new();
+        for entry in &self.listed {
+            if let Some((base, level)) = split_effort_suffix(&entry.id)
+                && counts.get(base).copied().unwrap_or(0) >= 2
+                && !levels.iter().any(|existing| existing == level)
+            {
+                levels.push(level.to_owned());
+            }
+        }
+        levels.sort_by_key(|level| effort_rank(level));
+        levels
+    }
+
+    fn implied_effort(&self, wanted: &str) -> Option<&'static str> {
+        let (base, level) = split_effort_suffix(wanted.trim())?;
+        if self.offered.iter().any(|e| e.id == base)
+            || self.listed.iter().any(|e| e.id == wanted.trim())
+        {
+            return Some(level);
+        }
+        None
+    }
+
+    fn pick(&self, wish: Wish<'_>, effort: &str, has_effort_option: bool) -> Option<Pick> {
         let wanted = match wish {
             Wish::Model(wanted) => wanted,
             Wish::Light(wanted) if self.names().iter().any(|name| name == wanted) => wanted,
@@ -1269,24 +1430,51 @@ impl Models {
                     lightest,
                     "a light model is taken from the reported ones"
                 );
-                return self.pick(Wish::Model(&lightest));
+                return self.pick(Wish::Model(&lightest), effort, has_effort_option);
             }
         };
-        let find = |ids: &[String]| {
-            ids.iter()
-                .find(|id| *id == wanted)
-                .or_else(|| ids.iter().find(|id| id.rsplit('/').next() == Some(wanted)))
-                .cloned()
+        let find = |entries: &[ModelEntry], needle: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.id == needle)
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .find(|entry| entry.id.rsplit('/').next() == Some(needle))
+                })
+                .map(|entry| entry.id.clone())
         };
         let option = |value| Pick::Option {
             config: self.config.clone(),
             value,
         };
         let current = self.current.as_deref().unwrap_or("");
+        let wanted = wanted.trim();
+        let effort = effort.trim();
         if !wanted.is_empty() {
-            let found = find(&self.listed)
-                .map(Pick::Model)
-                .or_else(|| find(&self.offered).map(option));
+            let found = if !self.offered.is_empty() {
+                find(&self.offered, wanted)
+                    .or_else(|| {
+                        split_effort_suffix(wanted).and_then(|(base, _)| find(&self.offered, base))
+                    })
+                    .map(option)
+                    .or_else(|| find(&self.listed, wanted).map(Pick::Model))
+            } else {
+                let combined = (!has_effort_option && !effort.is_empty())
+                    .then(|| format!("{wanted}-{}", effort.to_ascii_lowercase()));
+                combined
+                    .as_deref()
+                    .and_then(|full| find(&self.listed, full))
+                    .or_else(|| find(&self.listed, wanted))
+                    .or_else(|| {
+                        let prefix = format!("{wanted}-");
+                        self.listed
+                            .iter()
+                            .find(|entry| entry.id.starts_with(&prefix))
+                            .map(|entry| entry.id.clone())
+                    })
+                    .map(Pick::Model)
+            };
             match found {
                 Some(pick) if pick.value() == current => return None,
                 Some(pick) => return Some(pick),
@@ -1296,7 +1484,7 @@ impl Models {
         if self.prefix.is_none_or(|prefix| current.starts_with(prefix)) {
             return None;
         }
-        self.offered.first().cloned().map(option)
+        self.offered.first().map(|entry| option(entry.id.clone()))
     }
 }
 
@@ -1304,12 +1492,13 @@ const EFFORT_KEYS: &[&str] = &["thought_level", "thinking", "reasoning_effort", 
 
 struct Efforts {
     config: String,
+    has_config: bool,
     current: Option<String>,
     offered: Vec<String>,
 }
 
 impl Efforts {
-    fn of(session: &Value) -> Self {
+    fn of(session: &Value, models: &Models) -> Self {
         let options = session["configOptions"].as_array();
         let matches = |value: Option<&str>| value.is_some_and(|v| EFFORT_KEYS.contains(&v));
         let option = options.and_then(|list| {
@@ -1321,15 +1510,33 @@ impl Efforts {
         if let Some(option) = option {
             collect_values(&option["options"], &mut offered);
         }
+        offered.retain(|v| !v.eq_ignore_ascii_case("default"));
+        let mut deduped: Vec<String> = Vec::new();
+        for level in offered {
+            if !deduped
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&level))
+            {
+                deduped.push(level);
+            }
+        }
+        deduped.sort_by_key(|level| effort_rank(level));
+        let has_config = option.is_some();
+        let current = option
+            .and_then(|opt| opt["currentValue"].as_str())
+            .filter(|v| !v.eq_ignore_ascii_case("default"))
+            .map(str::to_owned);
+        if deduped.is_empty() && !has_config {
+            deduped = models.synthesized_efforts();
+        }
         Self {
             config: option
                 .and_then(|opt| opt["id"].as_str())
                 .unwrap_or("thought_level")
                 .to_owned(),
-            current: option
-                .and_then(|opt| opt["currentValue"].as_str())
-                .map(str::to_owned),
-            offered,
+            has_config,
+            current,
+            offered: deduped,
         }
     }
 
@@ -1364,6 +1571,21 @@ fn collect_values(options: &Value, into: &mut Vec<String>) {
         match option["value"].as_str() {
             Some(value) => into.push(value.to_owned()),
             None => collect_values(&option["options"], into),
+        }
+    }
+}
+
+fn collect_model_entries(options: &Value, into: &mut Vec<ModelEntry>) {
+    for option in options.as_array().into_iter().flatten() {
+        match option["value"].as_str() {
+            Some(value) => into.push(ModelEntry {
+                id: value.to_owned(),
+                label: option["name"]
+                    .as_str()
+                    .map(clean_model_label)
+                    .unwrap_or_default(),
+            }),
+            None => collect_model_entries(&option["options"], into),
         }
     }
 }
@@ -1470,16 +1692,24 @@ mod tests {
         Models::of(
             &json!({
                 "models": {
-                    "currentModelId": "neon-high",
-                    "availableModels": [{ "modelId": "neon-high" }, { "modelId": "neon-low" }],
+                    "currentModelId": "gemini-4-neon-high",
+                    "availableModels": [
+                        { "modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)" },
+                        { "modelId": "gemini-4-neon-medium", "name": "Gemini Neon (Medium)" },
+                        { "modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)" },
+                        { "modelId": "gemini-4-carbon-high", "name": "Gemini Carbon (High)" },
+                    ],
                 },
                 "configOptions": [{
                     "id": "model",
                     "category": "model",
-                    "currentValue": "neon",
+                    "currentValue": "gemini-4-neon",
                     "options": [
-                        { "value": "neon" },
-                        { "group": "more", "options": [{ "value": "carbon" }] },
+                        { "value": "gemini-4-neon", "name": "Gemini Neon" },
+                        { "group": "more", "options": [
+                            { "value": "gemini-4-carbon", "name": "Gemini Carbon" },
+                            { "value": "gemini-3-flash", "name": "Gemini 3 Flash" },
+                        ]},
                     ],
                 }],
             }),
@@ -1488,23 +1718,71 @@ mod tests {
     }
 
     #[test]
-    fn a_model_is_set_where_the_provider_offers_it() {
+    fn a_model_prefers_config_options_and_deduplicates_effort_variants() {
         let models = models("google");
         assert_eq!(
-            models.pick(Wish::Model("neon-low")),
-            Some(Pick::Model("neon-low".to_owned()))
+            models.names(),
+            ["gemini-4-neon", "gemini-4-carbon", "gemini-3-flash"]
         );
         assert_eq!(
-            models.pick(Wish::Model("carbon")),
+            models
+                .display_names()
+                .get("gemini-4-neon")
+                .map(String::as_str),
+            Some("Gemini Neon")
+        );
+        assert_eq!(
+            models.pick(Wish::Model("gemini-4-carbon"), "high", true),
             Some(Pick::Option {
                 config: "model".to_owned(),
-                value: "carbon".to_owned()
+                value: "gemini-4-carbon".to_owned()
             })
         );
-        assert_eq!(models.pick(Wish::Model("neon-high")), None);
-        assert_eq!(models.pick(Wish::Model("not-offered")), None);
-        assert_eq!(models.pick(Wish::Model("")), None);
-        assert_eq!(models.names(), ["neon-high", "neon-low"]);
+        assert_eq!(
+            models.pick(Wish::Model("gemini-4-neon"), "high", true),
+            None
+        );
+        assert_eq!(
+            models.pick(Wish::Model("gemini-4-neon-medium"), "", true),
+            None
+        );
+        assert_eq!(
+            models.implied_effort("gemini-4-neon-medium"),
+            Some("medium")
+        );
+        assert_eq!(models.pick(Wish::Model("not-offered"), "", true), None);
+        assert_eq!(models.pick(Wish::Model(""), "", true), None);
+    }
+
+    #[test]
+    fn legacy_effort_suffixed_models_deduplicate_and_synthesize_efforts() {
+        let session = json!({
+            "models": {
+                "currentModelId": "gemini-4-neon-medium",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)" },
+                    { "modelId": "gemini-4-neon-medium", "name": "Gemini Neon (Medium)" },
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)" },
+                    { "modelId": "gemini-4-carbon", "name": "Gemini Carbon" },
+                ],
+            },
+        });
+        let models = Models::of(&session, "google");
+        let efforts = Efforts::of(&session, &models);
+        assert_eq!(models.names(), ["gemini-4-neon", "gemini-4-carbon"]);
+        assert_eq!(
+            models
+                .display_names()
+                .get("gemini-4-neon")
+                .map(String::as_str),
+            Some("Gemini Neon")
+        );
+        assert_eq!(efforts.offered, ["low", "medium", "high"]);
+        assert!(!efforts.has_config);
+        assert_eq!(
+            models.pick(Wish::Model("gemini-4-neon"), "high", false),
+            Some(Pick::Model("gemini-4-neon-high".to_owned()))
+        );
     }
 
     #[test]
@@ -1512,12 +1790,12 @@ mod tests {
         let models = models("google");
         let light = |wanted| {
             models
-                .pick(Wish::Light(wanted))
+                .pick(Wish::Light(wanted), "", true)
                 .map(|pick| pick.value().to_owned())
         };
-        assert_eq!(light("gemini-3-flash").as_deref(), Some("neon-low"));
-        assert_eq!(light("").as_deref(), Some("neon-low"));
-        assert_eq!(light("neon-high"), None);
+        assert_eq!(light("gemini-3-flash").as_deref(), Some("gemini-3-flash"));
+        assert_eq!(light("").as_deref(), Some("gemini-3-flash"));
+        assert_eq!(light("gemini-4-neon"), None);
         let names = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             lightest(&names(&["opus", "claude-haiku-5-5"])).as_deref(),
@@ -1527,39 +1805,44 @@ mod tests {
     }
 
     #[test]
-    fn fireworks_never_runs_a_model_of_another_provider() {
-        let models = Models::of(
-            &json!({
-                "configOptions": [{
-                    "id": "model",
-                    "category": "model",
-                    "currentValue": "amazon-bedrock/x",
-                    "options": [
-                        { "value": "amazon-bedrock/x" },
-                        { "value": "fireworks-ai/accounts/fireworks/models/deepseek" },
-                        { "value": "fireworks-ai/accounts/fireworks/models/glm" },
-                    ],
-                }],
-            }),
-            "fireworks",
+    fn opencode_exposes_models_from_all_connected_providers() {
+        let session = json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "currentValue": "amazon-bedrock/claude-sonnet",
+                "options": [
+                    { "value": "amazon-bedrock/claude-sonnet", "name": "Amazon Bedrock / Claude Sonnet" },
+                    { "value": "fireworks-ai/accounts/fireworks/models/deepseek", "name": "Fireworks AI / DeepSeek" },
+                    { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" },
+                ],
+            }],
+        });
+        let models = Models::of(&session, "opencode");
+        assert_eq!(
+            models.names(),
+            [
+                "amazon-bedrock/claude-sonnet",
+                "fireworks-ai/accounts/fireworks/models/deepseek",
+                "opencode/big-pickle",
+            ]
         );
-        assert_eq!(models.names(), ["deepseek", "glm"]);
-        for (wanted, expected) in [
-            ("glm", "glm"),
-            ("", "deepseek"),
-            ("amazon-bedrock/x", "deepseek"),
-        ] {
-            let pick = models.pick(Wish::Model(wanted)).unwrap();
-            assert!(pick.value().ends_with(expected), "{wanted}: {pick:?}");
-        }
+        assert_eq!(
+            models
+                .display_names()
+                .get("opencode/big-pickle")
+                .map(String::as_str),
+            Some("OpenCode / Big Pickle")
+        );
         assert!(!models.only_foreign());
-        let foreign = json!({ "configOptions": [{
-            "category": "model",
-            "currentValue": "amazon-bedrock/x",
-            "options": [{ "value": "amazon-bedrock/x" }],
-        }]});
-        assert!(Models::of(&foreign, "fireworks").only_foreign());
-        assert!(!Models::of(&foreign, "google").only_foreign());
+        assert_eq!(
+            models.pick(Wish::Model("opencode/big-pickle"), "", true),
+            Some(Pick::Option {
+                config: "model".to_owned(),
+                value: "opencode/big-pickle".to_owned()
+            })
+        );
+        assert!(!Models::of(&session, "fireworks").only_foreign());
     }
 
     #[test]
@@ -1583,15 +1866,18 @@ mod tests {
                 "category": "thought_level",
                 "currentValue": "medium",
                 "options": [
+                    { "value": "default" },
+                    { "value": "max" },
                     { "value": "low" },
                     { "value": "medium" },
                     { "value": "high" },
-                    { "value": "max" },
                 ],
             }],
         });
-        let efforts = Efforts::of(&session);
+        let models = Models::of(&session, "anthropic");
+        let efforts = Efforts::of(&session, &models);
         assert_eq!(efforts.config, "thought_level");
+        assert!(efforts.has_config);
         assert_eq!(efforts.current.as_deref(), Some("medium"));
         assert_eq!(efforts.offered, ["low", "medium", "high", "max"]);
         assert_eq!(efforts.pick("high"), Some("high"));

@@ -152,7 +152,7 @@ const PROVIDERS: [(&str, &str); 4] = [
     ("anthropic", "claude-haiku-4.5"),
     ("google", "gemini-3-flash"),
     ("openai", "gpt-5-mini"),
-    ("fireworks", "deepseek-v4-flash"),
+    ("opencode", "fireworks-ai/deepseek-v4-flash"),
 ];
 
 const SHORTCUTS: [(&str, &str); 4] = [
@@ -244,8 +244,8 @@ pub fn demo() -> State {
                     shape: "pillow".into(),
                     color: "durazno".into(),
                 },
-                provider: "fireworks".into(),
-                model: "deepseek-v4-flash".into(),
+                provider: "opencode".into(),
+                model: "fireworks-ai/deepseek-v4-flash".into(),
                 effort: "low".into(),
                 instructions: "Write concise README and changelog entries in English and Spanish.".into(),
                 default_project: None,

@@ -358,7 +358,7 @@ fn outranks_our_policies(config: &Value) -> bool {
 
 fn open_code(permissions: Permissions, start: &mut Start<'_>) -> Result<Slack, ProviderError> {
     if !start.runs("opencode") {
-        return Err(ProviderError::CustomCommand("Fireworks"));
+        return Err(ProviderError::CustomCommand("OpenCode"));
     }
     let configs = read_configs(&open_code_files(start)?).map_err(cannot)?;
     if configs.iter().any(outranks_our_policies) {

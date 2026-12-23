@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use mh_protocol::providers::{Provider, State, Usage, UsageWindow};
 
 use crate::NOW_MS;
@@ -17,16 +19,22 @@ fn window(label: &str, used_pct: u8, win: &str, resets_in_ms: i64) -> UsageWindo
 fn provider(
     id: &str,
     label: &str,
-    models: &[&str],
+    models: &[(&str, &str)],
     efforts: &[&str],
     windows: Vec<UsageWindow>,
 ) -> Provider {
     let primary = windows.first().cloned();
+    let model_names: BTreeMap<String, String> = models
+        .iter()
+        .filter(|(id, name)| !name.is_empty() && name != id)
+        .map(|(id, name)| ((*id).into(), (*name).into()))
+        .collect();
     Provider {
         id: id.into(),
         label: label.into(),
         available: true,
-        models: models.iter().map(|m| (*m).into()).collect(),
+        models: models.iter().map(|(m, _)| (*m).into()).collect(),
+        model_names,
         efforts: efforts.iter().map(|e| (*e).into()).collect(),
         usage: primary.map(|first| Usage {
             used_pct: first.used_pct,
@@ -43,7 +51,11 @@ pub fn demo() -> State {
             provider(
                 "anthropic",
                 "Anthropic",
-                &["claude-haiku-4.5", "claude-sonnet-4.6", "claude-opus-4.6"],
+                &[
+                    ("claude-haiku-4.5", "Claude Haiku 4.5"),
+                    ("claude-sonnet-4.6", "Claude Sonnet 4.6"),
+                    ("claude-opus-4.6", "Claude Opus 4.6"),
+                ],
                 &["low", "medium", "high", "max"],
                 vec![
                     window("5-hour", 68, "5 h", 200 * MINUTE_MS),
@@ -53,7 +65,10 @@ pub fn demo() -> State {
             provider(
                 "google",
                 "Google",
-                &["gemini-3-flash", "gemini-3-flash-lite"],
+                &[
+                    ("gemini-3-flash", "Gemini 3 Flash"),
+                    ("gemini-3-flash-lite", "Gemini 3 Flash Lite"),
+                ],
                 &["low", "medium", "high"],
                 vec![
                     window("Gemini · 5-hour", 42, "5 h", 130 * MINUTE_MS),
@@ -65,7 +80,7 @@ pub fn demo() -> State {
             provider(
                 "openai",
                 "OpenAI",
-                &["gpt-5-mini", "gpt-5"],
+                &[("gpt-5-mini", "GPT-5 Mini"), ("gpt-5", "GPT-5")],
                 &["low", "medium", "high", "xhigh"],
                 vec![
                     window("5-hour", 81, "5 h", 245 * MINUTE_MS),
@@ -73,11 +88,17 @@ pub fn demo() -> State {
                 ],
             ),
             provider(
-                "fireworks",
-                "Fireworks",
-                &["deepseek-v4-flash", "llama-v3p1-8b"],
+                "opencode",
+                "OpenCode",
+                &[
+                    (
+                        "fireworks-ai/deepseek-v4-flash",
+                        "Fireworks AI / DeepSeek V4 Flash",
+                    ),
+                    ("opencode/big-pickle", "OpenCode / Big Pickle"),
+                ],
                 &["low", "medium", "high"],
-                vec![window("Monthly", 27, "month", 10 * DAY_MS)],
+                vec![],
             ),
         ],
     }

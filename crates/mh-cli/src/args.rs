@@ -18,7 +18,14 @@ pub enum Verb {
     /// List the project folders
     Projects,
     /// List the agents and what each one is doing
-    Status,
+    Status {
+        /// Include finished/archived agents in the list
+        #[arg(long)]
+        all: bool,
+        /// Show only finished/archived agents
+        #[arg(long)]
+        finished: bool,
+    },
     /// Deploy an agent in a folder
     Dispatch {
         /// The folder, for example '#kinal-web'
@@ -84,6 +91,12 @@ pub enum Verb {
     Answer { agent: String },
     /// Stop an agent
     Stop { agent: String },
+    /// Recover a finished agent back into the active list and optionally send a follow-up message
+    Resume {
+        agent: String,
+        /// Optional follow-up note to resume the agent's session immediately
+        text: Option<String>,
+    },
     /// Take a finished agent off the panel
     Dismiss { agent: String },
     /// Publish screen captures for the owner to review
@@ -101,7 +114,7 @@ pub struct SaveAgentArgs {
     pub id: String,
     /// Display name (e.g. Reviewer)
     pub name: String,
-    /// Provider id (anthropic, openai, google, fireworks)
+    /// Provider id (anthropic, openai, google, opencode)
     #[arg(long)]
     pub provider: String,
     #[arg(long, default_value = "")]
@@ -146,6 +159,9 @@ pub enum GroupVerb {
         /// Member agent ids or names (repeat for multiple)
         #[arg(long = "member")]
         members: Vec<String>,
+        /// Group rules or instructions shared with every member
+        #[arg(long)]
+        rules: Option<String>,
     },
     /// Remove a persistent group
     Remove { id: String },

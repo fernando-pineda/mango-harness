@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use mh_protocol::providers::{Event, Provider, Usage};
@@ -11,7 +11,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::error::ProviderError;
-use crate::host::{KINDS, kind};
+use crate::host::{KINDS, canonical_provider, kind};
 use crate::oneshot::OneShots;
 use crate::session::{Session, Wish};
 use crate::{Runtime, lock, usage};
@@ -37,6 +37,7 @@ impl Providers {
 
 struct Reading {
     models: Vec<String>,
+    model_names: BTreeMap<String, String>,
     efforts: Vec<String>,
     usage: Option<Usage>,
 }
@@ -68,8 +69,9 @@ impl Runtime {
     fn provider_ids(&self) -> Vec<String> {
         let mut ids: Vec<_> = KINDS.iter().map(|kind| kind.id.to_owned()).collect();
         for config in self.host.settings().providers {
-            if !ids.contains(&config.id) {
-                ids.push(config.id);
+            let id = canonical_provider(&config.id).to_owned();
+            if !ids.contains(&id) {
+                ids.push(id);
             }
         }
         ids
@@ -110,9 +112,7 @@ impl Runtime {
         self.hears(id, session);
         let env = self.host.env().await;
         let program = command.first().map_or("", String::as_str);
-        let read = if id == "fireworks" {
-            usage::fireworks(env).await
-        } else if program.rsplit('/').next() == Some("agy") {
+        let read = if program.rsplit('/').next() == Some("agy") {
             usage::antigravity(program, env).await
         } else if id == "anthropic" {
             let from_acp = if session.quota {
@@ -154,16 +154,19 @@ impl Runtime {
             None
         });
         let models = session.models.clone();
+        let model_names = session.model_names.clone();
         let efforts = session.efforts.clone();
         probe.close().await;
         Ok(Reading {
             models,
+            model_names,
             efforts,
             usage,
         })
     }
 
     async fn check_provider(&self, id: &str) {
+        let id = canonical_provider(id);
         let shown = self.shown_provider(id);
         let command = self.host.command(id).await;
         let mut provider = Provider {
@@ -171,6 +174,10 @@ impl Runtime {
             label: kind(id).map_or(id, |kind| kind.label).to_owned(),
             available: command.is_ok(),
             models: shown.as_ref().map(|p| p.models.clone()).unwrap_or_default(),
+            model_names: shown
+                .as_ref()
+                .map(|p| p.model_names.clone())
+                .unwrap_or_default(),
             efforts: shown
                 .as_ref()
                 .map(|p| p.efforts.clone())
@@ -184,6 +191,7 @@ impl Runtime {
         match self.read_provider(id, &command).await {
             Ok(reading) => {
                 provider.models = reading.models;
+                provider.model_names = reading.model_names;
                 provider.efforts = reading.efforts;
                 provider.usage = reading.usage;
             }

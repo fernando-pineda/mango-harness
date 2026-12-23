@@ -40,6 +40,7 @@ pub fn plan(
             | Verb::Changes { .. }
             | Verb::Send { .. }
             | Verb::Stop { .. }
+            | Verb::Resume { .. }
             | Verb::Dismiss { .. }
             | Verb::Agent(_)
             | Verb::Group(_)
@@ -71,7 +72,7 @@ pub fn plan(
     };
     Ok(match verb {
         Verb::Projects => Plan::Print(projects(state)),
-        Verb::Status => Plan::Print(status(state, now)),
+        Verb::Status { all, finished } => Plan::Print(status(state, now, all, finished)),
         Verb::Journey(verb) => journey(verb, state)?,
         Verb::Memories { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
         Verb::Wiki { folder } => Plan::Print(entries(state, &folder, Store::Wiki)?),
@@ -155,6 +156,20 @@ pub fn plan(
         }
         Verb::Answer { agent } => Plan::Print(answer(named(state, &agent)?)),
         Verb::Stop { agent } => send(Command::Stop { agent }, "Agent stopped."),
+        Verb::Resume { agent, text } => {
+            let found = named(state, &agent)?;
+            let done = match text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                Some(_) => format!("Resumed {} with your message.", found.name),
+                None => format!("Recovered {} back into the active list.", found.name),
+            };
+            send(
+                Command::Resume {
+                    agent: found.id.clone(),
+                    text,
+                },
+                done,
+            )
+        }
         Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agent off the panel."),
     })
 }
@@ -246,6 +261,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             id,
             chief,
             members,
+            rules,
         } => {
             let resolved: Vec<String> = members.into_iter().map(|m| member_id(state, &m)).collect();
             let existing = id
@@ -272,6 +288,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     name: name.clone(),
                     members: resolved,
                     chief,
+                    rules,
                 },
                 format!("Group {name} saved."),
             ))
@@ -370,7 +387,10 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
         "Saved agents ({}): {saved}",
         state.settings.agents.len()
     ));
-    sections.push(format!("Deployed agents:\n{}", status(state, now)));
+    sections.push(format!(
+        "Deployed agents:\n{}",
+        status(state, now, true, false)
+    ));
     let groups = if state.agents.groups.is_empty() {
         "none".to_owned()
     } else {
@@ -521,16 +541,8 @@ fn named<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Agen
 }
 
 fn member_id(state: &WorkspaceState, wanted: &str) -> String {
-    let agents = &state.agents.agents;
-    if let Some(agent) = agents.iter().find(|agent| agent.id == wanted).or_else(|| {
-        agents
-            .iter()
-            .find(|agent| agent.name.eq_ignore_ascii_case(wanted))
-    }) {
-        return agent.id.clone();
-    }
     let profiles = &state.settings.agents;
-    profiles
+    if let Some(profile) = profiles
         .iter()
         .find(|profile| profile.id == wanted)
         .or_else(|| {
@@ -538,7 +550,19 @@ fn member_id(state: &WorkspaceState, wanted: &str) -> String {
                 .iter()
                 .find(|profile| profile.name.eq_ignore_ascii_case(wanted))
         })
-        .map_or_else(|| wanted.to_owned(), |profile| profile.id.clone())
+    {
+        return profile.id.clone();
+    }
+    let agents = &state.agents.agents;
+    agents
+        .iter()
+        .find(|agent| agent.id == wanted)
+        .or_else(|| {
+            agents
+                .iter()
+                .find(|agent| agent.name.eq_ignore_ascii_case(wanted))
+        })
+        .map_or_else(|| wanted.to_owned(), |agent| agent.id.clone())
 }
 
 fn answer(agent: &Agent) -> String {
@@ -580,17 +604,45 @@ fn projects(state: &WorkspaceState) -> String {
     projects.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
-fn status(state: &WorkspaceState, now: i64) -> String {
+fn status(state: &WorkspaceState, now: i64, all: bool, finished_only: bool) -> String {
     let agents = &state.agents;
     if agents.agents.is_empty() {
         return "There are no deployed agents.".to_owned();
     }
+    let finished_count = agents
+        .top_level()
+        .filter(|a| !a.is_active_in_panel())
+        .count();
     let mut lines = Vec::new();
     for agent in agents.top_level() {
+        let active = agent.is_active_in_panel();
+        let include = if finished_only {
+            !active
+        } else if all {
+            true
+        } else {
+            active
+        };
+        if !include {
+            continue;
+        }
         lines.push(row(agent, now));
         for nested in agents.subagents(&agent.id) {
             lines.push(format!("  {}", row(nested, now)));
         }
+    }
+    if lines.is_empty() {
+        if finished_only {
+            return "There are no finished agents.".to_owned();
+        }
+        return format!(
+            "No active deployed agents. ({finished_count} finished persisted; use `mh status --all` or `mh status --finished` to list, `mh resume NAME [text]` to recover/resume)"
+        );
+    }
+    if !all && !finished_only && finished_count > 0 {
+        lines.push(format!(
+            "\n({finished_count} finished agent(s) persisted; use `mh status --all` or `mh status --finished` to list, `mh resume NAME [text]` to recover/resume)"
+        ));
     }
     lines.join("\n")
 }
@@ -704,6 +756,8 @@ mod tests {
             group: None,
             activity: None,
             messages: Vec::new(),
+            archived: false,
+            recovered: false,
         });
         state.learning.entries.push(Entry {
             id: "e".to_owned(),
@@ -979,6 +1033,7 @@ mod tests {
                 name: "Mango Harness".to_owned(),
                 members: vec!["nori-1".to_owned(), "builder".to_owned()],
                 chief: Some("nori-1".to_owned()),
+                rules: None,
             }
         );
         let mut state = state();
@@ -987,6 +1042,7 @@ mod tests {
             name: "Mango Harness".to_owned(),
             members: vec!["nori-1".to_owned(), "builder".to_owned()],
             chief: Some("nori-1".to_owned()),
+            rules: String::new(),
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -1016,6 +1072,7 @@ mod tests {
                 name: "Mango Harness".to_owned(),
                 members: vec!["nori-1".to_owned(), "builder".to_owned()],
                 chief: Some("nori-1".to_owned()),
+                rules: None,
             }
         );
         let removed = run_in(
@@ -1049,6 +1106,7 @@ mod tests {
             name: "Mango Harness".to_owned(),
             members: vec!["nori-1".to_owned(), "builder".to_owned()],
             chief: Some("nori-1".to_owned()),
+            rules: String::new(),
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),

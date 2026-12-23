@@ -116,8 +116,8 @@ pub(crate) const KINDS: &[Kind] = &[
         model_prefix: None,
     },
     Kind {
-        id: "fireworks",
-        label: "Fireworks",
+        id: "opencode",
+        label: "OpenCode",
         commands: &["opencode acp"],
         env: &[],
         tested: Some(Tested {
@@ -125,12 +125,20 @@ pub(crate) const KINDS: &[Kind] = &[
             reports: "OpenCode",
             since: [2, 6, 6],
         }),
-        model_prefix: Some("fireworks-ai/"),
+        model_prefix: None,
     },
 ];
 
+pub(crate) fn canonical_provider(id: &str) -> &str {
+    match id {
+        "fireworks" => "opencode",
+        other => other,
+    }
+}
+
 pub(crate) fn kind(id: &str) -> Option<&'static Kind> {
-    KINDS.iter().find(|kind| kind.id == id)
+    let canonical = canonical_provider(id);
+    KINDS.iter().find(|kind| kind.id == canonical)
 }
 
 fn tested(id: &str) -> Result<(&'static Kind, &'static Tested), ProviderError> {
@@ -218,26 +226,39 @@ impl Host {
     pub(crate) fn default_provider(&self) -> String {
         match self.settings().chief.provider.trim() {
             "" => KINDS[0].id.to_owned(),
-            provider => provider.to_owned(),
+            provider => canonical_provider(provider).to_owned(),
         }
     }
 
     pub(crate) fn default_model(&self, provider: &str) -> String {
-        self.settings()
-            .providers
-            .into_iter()
-            .find(|config| config.id == provider)
-            .map(|config| config.default_model)
+        let canonical = canonical_provider(provider);
+        let providers = self.settings().providers;
+        providers
+            .iter()
+            .find(|config| config.id == canonical)
+            .or_else(|| {
+                providers
+                    .iter()
+                    .find(|config| canonical_provider(&config.id) == canonical)
+            })
+            .map(|config| config.default_model.clone())
             .unwrap_or_default()
     }
 
     pub(crate) fn default_effort(&self, provider: &str) -> String {
+        let canonical = canonical_provider(provider);
         let settings = self.settings();
         let own = settings
             .providers
-            .into_iter()
-            .find(|config| config.id == provider)
-            .map(|config| config.default_effort)
+            .iter()
+            .find(|config| config.id == canonical)
+            .or_else(|| {
+                settings
+                    .providers
+                    .iter()
+                    .find(|config| canonical_provider(&config.id) == canonical)
+            })
+            .map(|config| config.default_effort.clone())
             .unwrap_or_default();
         if !own.is_empty() {
             own
@@ -295,7 +316,7 @@ impl Host {
         };
         let rules = Rules::apply(kind.label, tested, permissions, &mut start)?;
         Ok(Launch {
-            provider: provider.to_owned(),
+            provider: canonical_provider(provider).to_owned(),
             label: kind.label,
             command,
             env,
@@ -403,13 +424,21 @@ pub(crate) fn resolve_command(
     provider: &str,
     path: &str,
 ) -> Result<Vec<String>, ProviderError> {
-    let config = configured.iter().find(|config| config.id == provider);
-    if let Some(kind) = kind(provider)
+    let canonical = canonical_provider(provider);
+    let config = configured
+        .iter()
+        .find(|config| config.id == canonical)
+        .or_else(|| {
+            configured
+                .iter()
+                .find(|config| canonical_provider(&config.id) == canonical)
+        });
+    if let Some(kind) = kind(canonical)
         && config.is_some_and(|config| !config.enabled)
     {
         return Err(ProviderError::Disabled(kind.label));
     }
-    let (kind, _) = tested(provider)?;
+    let (kind, _) = tested(canonical)?;
     let own = config
         .map(|config| config.command.trim())
         .filter(|command| !command.is_empty());
@@ -530,8 +559,12 @@ mod tests {
         );
         assert_eq!(reason(&[], "other"), ProviderError::Unknown);
         assert_eq!(
+            reason(&[], "opencode"),
+            ProviderError::NotInstalled("OpenCode")
+        );
+        assert_eq!(
             reason(&[], "fireworks"),
-            ProviderError::NotInstalled("Fireworks")
+            ProviderError::NotInstalled("OpenCode")
         );
         assert_eq!(
             reason(&[config("openai", true, "sh")], "openai"),

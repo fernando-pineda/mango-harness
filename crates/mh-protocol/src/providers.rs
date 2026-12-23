@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::UnixMs;
@@ -25,6 +27,8 @@ pub struct Provider {
     pub label: String,
     pub available: bool,
     pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_names: BTreeMap<String, String>,
     #[serde(default)]
     pub efforts: Vec<String>,
     pub usage: Option<Usage>,

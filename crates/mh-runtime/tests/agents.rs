@@ -313,6 +313,7 @@ fn group(id: &str, members: &[&str], chief: Option<&str>) -> Command {
         name: "Mango Harness".to_owned(),
         members: members.iter().map(|m| (*m).to_owned()).collect(),
         chief: chief.map(str::to_owned),
+        rules: None,
     }
 }
 
@@ -621,6 +622,7 @@ async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
         name: "Mango Harness".to_owned(),
         members: vec!["builder".to_owned(), "reviewer".to_owned()],
         chief: None,
+        rules: None,
     };
     world.agents(old_client).await.unwrap();
     assert_eq!(chief(&world.state()).as_deref(), Some("builder"));
@@ -629,6 +631,7 @@ async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
         name: "Mango Harness".to_owned(),
         members: vec!["reviewer".to_owned()],
         chief: None,
+        rules: None,
     };
     world.agents(removed).await.unwrap();
     assert_eq!(chief(&world.state()), None);

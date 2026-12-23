@@ -1,7 +1,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, TimeZone, Utc};
+use chrono::DateTime;
 use mh_protocol::UnixMs;
 use mh_protocol::providers::{Usage, UsageWindow};
 use serde_json::Value;
@@ -10,9 +10,6 @@ use tokio::process::Command;
 
 const LIMIT: Duration = Duration::from_secs(45);
 const CLAUDE_LIMIT: Duration = Duration::from_secs(20);
-const FIREWORKS_API: &str = "https://api.fireworks.ai/v1";
-const FIREWORKS_KEY: &str = "FIREWORKS_API_KEY";
-const FIREWORKS_QUOTA: &str = "monthly-spend-usd";
 const CLAUDE_USAGE_REQ: &str = r#"{"type":"control_request","request_id":"mango-usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#;
 
 type Env<'a> = &'a [(String, String)];
@@ -271,39 +268,6 @@ fn from_antigravity(reply: &Value) -> Option<Usage> {
     })
 }
 
-fn from_fireworks(quotas: &Value, now: DateTime<Utc>) -> Option<Usage> {
-    let quota = quotas["quotas"].as_array()?.iter().find(|quota| {
-        quota["name"]
-            .as_str()
-            .is_some_and(|name| name.rsplit('/').next() == Some(FIREWORKS_QUOTA))
-    })?;
-    let value = &quota["value"];
-    let limit = value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .filter(|limit| *limit > 0.0)?;
-    let (year, month) = match now.month() {
-        12 => (now.year() + 1, 1),
-        month => (now.year(), month + 1),
-    };
-    let used_pct = percent(quota["usage"].as_f64()? / limit * 100.0);
-    let resets_at = Utc
-        .with_ymd_and_hms(year, month, 1, 0, 0, 0)
-        .single()
-        .map(|at| at.timestamp_millis());
-    Some(Usage {
-        used_pct,
-        window: "month".to_owned(),
-        resets_at,
-        windows: vec![UsageWindow {
-            label: "Monthly".to_owned(),
-            used_pct,
-            window: "month".to_owned(),
-            resets_at,
-        }],
-    })
-}
-
 pub(crate) async fn claude(env: Env<'_>) -> Result<Option<Usage>, String> {
     let mut child = Command::new("claude")
         .args([
@@ -371,45 +335,6 @@ pub(crate) async fn antigravity(program: &str, env: Env<'_>) -> Result<Option<Us
         .output();
     let reply = finish(program, output).await?;
     Ok(from_antigravity(&reply))
-}
-
-pub(crate) async fn fireworks(env: Env<'_>) -> Result<Option<Usage>, String> {
-    let Some((_, key)) = env.iter().find(|(name, _)| name == FIREWORKS_KEY) else {
-        return Ok(None);
-    };
-    let accounts = fetch(&format!("{FIREWORKS_API}/accounts"), key, env).await?;
-    let Some(account) = accounts["accounts"][0]["name"].as_str() else {
-        return Err("the key has no accounts".to_owned());
-    };
-    let quotas = fetch(
-        &format!("{FIREWORKS_API}/{account}/quotas?pageSize=200"),
-        key,
-        env,
-    )
-    .await?;
-    Ok(from_fireworks(&quotas, Utc::now()))
-}
-
-async fn fetch(url: &str, key: &str, env: Env<'_>) -> Result<Value, String> {
-    let mut child = Command::new("curl")
-        .args(["--silent", "--show-error", "--fail", "--max-time", "20"])
-        .args(["--config", "-", url])
-        .env_clear()
-        .envs(env.iter().cloned())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let header = format!("header = \"Authorization: Bearer {key}\"\n");
-        stdin
-            .write_all(header.as_bytes())
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    finish("curl", child.wait_with_output()).await
 }
 
 async fn finish(
@@ -515,22 +440,5 @@ mod tests {
         assert_eq!(usage.windows[2].used_pct, 20);
         assert_eq!(usage.windows[3].label, "Claude & GPT · Weekly");
         assert_eq!(usage.windows[3].used_pct, 10);
-    }
-
-    #[test]
-    fn fireworks_usage_is_the_monthly_spend_against_its_limit() {
-        let now = Utc.with_ymd_and_hms(2026, 12, 21, 15, 0, 0).unwrap();
-        let quotas = |limit: &str| {
-            json!({ "quotas": [
-                { "name": "accounts/a/quotas/h100-us-iowa-1", "value": "8", "usage": 1 },
-                { "name": "accounts/a/quotas/monthly-spend-usd", "value": limit, "usage": 13.5 },
-            ]})
-        };
-        let usage = from_fireworks(&quotas("50"), now).unwrap();
-        assert_eq!(usage.used_pct, 27);
-        assert_eq!(usage.window, "month");
-        assert_eq!(usage.resets_at, Some(1_798_761_600_000));
-        assert_eq!(usage.windows.len(), 1);
-        assert_eq!(from_fireworks(&quotas("0"), now), None);
     }
 }
