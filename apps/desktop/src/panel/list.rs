@@ -8,7 +8,7 @@ use rune::{
 
 use super::filter::{PROVIDERS, StatusFilter, provider_count};
 use super::tree::Branch;
-use super::{actions, browser, drawer, texts, time, tree, voice};
+use super::{actions, browser, drawer, texts, time, tree};
 use crate::app::{ActiveChat, AppState};
 use crate::avatar;
 use crate::settings;
@@ -267,11 +267,9 @@ pub fn status_name(status: Status) -> &'static str {
     }
 }
 
-pub fn status_line(s: &AppState, agent: &Agent) -> String {
+pub fn status_line(_s: &AppState, agent: &Agent) -> String {
     let status = status_name(agent.status);
-    if let Some(voice) = voice::status(s, &agent.id) {
-        format!("{status} · {}", voice.get(s.lang()))
-    } else if agent.output.is_empty() {
+    if agent.output.is_empty() {
         status.into()
     } else {
         format!("{status} · {}", agent.output)
@@ -711,10 +709,7 @@ fn guides(t: &Tokens, branch: &Branch) -> El {
 
 fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
     let agent = branch.agent;
-    let told = match voice::status(s, &agent.id) {
-        Some(_) => status_line(s, agent),
-        None => status_name(agent.status).into(),
-    };
+    let told: String = status_name(agent.status).into();
     pressable_row(t, s, agent)
         .items_start()
         .gap(8.0)

@@ -1,19 +1,15 @@
 mod actions;
 mod browser;
 mod demo;
-mod diff;
 mod drawer;
-mod enlarged;
 mod filter;
 mod group_modal;
 mod images;
 mod list;
 mod options;
-mod request;
 mod texts;
 mod time;
 mod tree;
-mod voice;
 
 #[cfg(test)]
 pub mod testing;
@@ -21,68 +17,18 @@ pub mod testing;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use mh_client::{Failure, Problem};
+use mh_client::Failure;
 use mh_i18n::Lang;
 use mh_protocol::agents::Command as AgentCommand;
 use mh_protocol::{AgentId, Command};
 use rune::{Cx, El, TextEdit, Tx, el};
-use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
-use crate::shell::recording::{self, Recording};
 
 pub use demo::thumbnail;
 pub use images::{image, known_size, whole_fitted};
-pub use voice::{is_live as is_recording, keep_all as keep_voices, open as open_voices};
-
-#[derive(Default)]
-struct Draft {
-    gate: Option<String>,
-    note: TextEdit,
-    voice: Option<Recording>,
-    sent: Option<Command>,
-    refused: Option<Problem>,
-}
-
-impl Draft {
-    fn has_note(&self) -> bool {
-        !self.note.text.trim().is_empty()
-    }
-
-    fn is_blank(&self) -> bool {
-        self.voice.is_none() && !self.has_note()
-    }
-
-    fn drop_voice(&mut self) {
-        self.voice = None;
-        self.refused = None;
-    }
-
-    fn request(&self, agent: &str) -> Command {
-        let (agent, gate) = (agent.into(), self.gate.clone());
-        Command::Agents(match &self.voice {
-            Some(voice) => AgentCommand::RequestChangesAudio {
-                agent,
-                gate,
-                mime: recording::MIME.into(),
-                data_b64: voice.encoded().to_string(),
-            },
-            None => AgentCommand::RequestChanges {
-                agent,
-                gate,
-                note: self.note.text.trim().into(),
-            },
-        })
-    }
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Request {
-    gate: Option<String>,
-    text: String,
-}
 
 #[derive(Default)]
 pub struct PanelState {
@@ -93,13 +39,52 @@ pub struct PanelState {
     pub(crate) agent_composer: TextEdit,
     pub(crate) group_modal: group_modal::GroupModal,
     acting: Option<options::Acting>,
-    enlarged: Option<String>,
     expanded: HashSet<AgentId>,
-    drafts: HashMap<AgentId, Draft>,
-    voices: voice::VoiceFile,
+    hovered_message: Option<String>,
+    focused_message: Option<String>,
+    more: Option<String>,
     controlling: Option<AgentId>,
     images: RefCell<HashMap<(String, u32), images::Held>>,
     image_sizes: RefCell<HashMap<String, [u32; 2]>>,
+}
+
+impl PanelState {
+    fn hover_agent_message(&mut self, id: &str, inside: bool) {
+        if inside {
+            self.hovered_message = Some(id.to_owned());
+        } else if self.hovered_message.as_deref() == Some(id) {
+            self.hovered_message = None;
+        }
+    }
+
+    fn focus_agent_message(&mut self, id: &str, inside: bool) {
+        if inside {
+            self.focused_message = Some(id.to_owned());
+        } else if self.focused_message.as_deref() == Some(id) {
+            self.focused_message = None;
+        }
+    }
+
+    fn agent_message_active(&self, id: &str) -> bool {
+        if let Some(more) = &self.more {
+            return more == id;
+        }
+        self.hovered_message.as_deref() == Some(id) || self.focused_message.as_deref() == Some(id)
+    }
+
+    fn close_agent_more(&mut self, keep_actions: bool) {
+        let closed = self.more.take();
+        if !keep_actions {
+            if self.hovered_message == closed {
+                self.hovered_message = None;
+            }
+            if self.focused_message == closed {
+                self.focused_message = None;
+            }
+        } else if let Some(id) = closed {
+            self.focused_message = Some(id);
+        }
+    }
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -126,69 +111,20 @@ pub fn behind_journeys(s: &AppState, surface: El) -> El {
     }
 }
 
-pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
-    voice::poll(s, tx) | images::poll(s)
+pub fn poll(s: &mut AppState, _tx: &mut Tx) -> bool {
+    images::poll(s)
 }
 
 pub fn restore(s: &mut AppState, failure: &Failure) {
-    let rejected = &failure.command;
-    let mut drafts = s.panel.drafts.values_mut();
-    let Some(draft) = drafts.find(|draft| draft.sent.as_ref() == Some(rejected)) else {
-        return;
-    };
-    draft.sent = None;
-    if draft.voice.is_some() {
-        draft.refused = Some(failure.problem.clone());
-    } else if let Command::Agents(AgentCommand::RequestChanges { gate, note, .. }) = rejected
-        && draft.is_blank()
+    if let Command::Agents(AgentCommand::SendMessage {
+        agent,
+        text,
+        attachments,
+    }) = &failure.command
+        && drawer::agent(s).is_some_and(|shown| shown.id == agent.as_str())
     {
-        draft.gate.clone_from(gate);
-        draft.note = TextEdit::new(note);
-    }
-}
-
-pub fn forget_confirmed(s: &mut AppState) {
-    let is_answered = |sent: &mut Command| s.client.unanswered().all(|waiting| waiting != sent);
-    s.panel.drafts.retain(|agent, draft| {
-        let Some(confirmed) = draft.sent.take_if(is_answered) else {
-            return true;
-        };
-        if draft.voice.is_some() {
-            draft.drop_voice();
-            return draft.has_note();
-        }
-        confirmed != draft.request(agent)
-    });
-}
-
-pub fn requests(s: &AppState) -> BTreeMap<AgentId, Request> {
-    let agents = &s.client.state().agents.agents;
-    let exists = |id: &AgentId| !s.ready || agents.iter().any(|agent| agent.id == *id);
-    let written = s.panel.drafts.iter();
-    written
-        .filter(|(id, draft)| draft.has_note() && exists(id))
-        .map(|(id, draft)| {
-            let request = Request {
-                gate: draft.gate.clone(),
-                text: draft.note.text.clone(),
-            };
-            (id.clone(), request)
-        })
-        .collect()
-}
-
-pub fn open_requests(s: &mut AppState, saved: &BTreeMap<AgentId, Request>) {
-    for (agent, Request { gate, text }) in saved {
-        let mut draft = Draft {
-            gate: gate.clone(),
-            note: TextEdit::new(text),
-            ..Draft::default()
-        };
-        let request = draft.request(agent);
-        if s.client.unanswered().any(|waiting| *waiting == request) {
-            draft.sent = Some(request);
-        }
-        s.panel.drafts.entry(agent.clone()).or_insert(draft);
+        crate::shell::composer::add_above(&mut s.panel.agent_composer, text);
+        s.shell.attachments.restore(attachments.clone());
     }
 }
 
@@ -201,11 +137,7 @@ pub fn count(lang: Lang, n: usize, en: [&str; 2], es: [&str; 2]) -> String {
 }
 
 pub mod scenes {
-    use mh_protocol::agents::Agent;
-    use rune::TextEdit;
-
     use super::filter::StatusFilter;
-    use super::{Draft, Recording, drawer};
     use crate::app::{AppState, Drawer};
 
     pub fn filter_open(s: &mut AppState) {
@@ -237,32 +169,6 @@ pub mod scenes {
     pub fn agent_gate_drawer(s: &mut AppState) {
         s.nav.panel_open = true;
         s.nav.drawer = Some(Drawer::Inspector("nori".into()));
-    }
-
-    pub fn agent_request_changes(s: &mut AppState) {
-        s.nav.panel_open = true;
-        s.nav.drawer = Some(Drawer::RequestChanges("nori".into()));
-        let gate = drawer::agent(s).and_then(Agent::gate_id);
-        let note = TextEdit::new(
-            "Falta política explícita de DELETE solo para admin y validar que service_role siga leyendo audit_exports.",
-        );
-        let draft = Draft {
-            gate,
-            note,
-            ..Draft::default()
-        };
-        s.panel.drafts.insert("nori".into(), draft);
-    }
-
-    pub fn agent_request_recording(s: &mut AppState) {
-        s.nav.panel_open = true;
-        s.nav.drawer = Some(Drawer::RequestChanges("nori".into()));
-        let draft = Draft {
-            gate: drawer::agent(s).and_then(Agent::gate_id),
-            voice: Some(Recording::still(4)),
-            ..Draft::default()
-        };
-        s.panel.drafts.insert("nori".into(), draft);
     }
 
     pub fn browser_fullscreen(s: &mut AppState) {

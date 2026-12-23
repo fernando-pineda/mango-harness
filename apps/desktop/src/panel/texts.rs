@@ -72,117 +72,12 @@ pub fn subagents_of(lang: Lang, agent: &str) -> String {
     }
 }
 
-pub const CLOSE_INSPECTOR: Text = Text::new("Close inspector", "Cerrar inspector");
-pub const PULL_REQUEST: Text = Text::new("Pull request", "Pull request");
-pub const OPEN_PR: Text = Text::new("Open PR", "Open PR");
-pub const EVIDENCE: Text = Text::new("Visual evidence", "Evidencia visual");
-pub const BEFORE: Text = Text::new("before", "antes");
-pub const AFTER: Text = Text::new("after", "después");
-pub const APPROVE: Text = Text::new("Approve", "Approve");
-pub const APPROVE_PR: Text = Text::new("Approve PR", "Approve PR");
-pub const REQUEST: Text = Text::new("Request changes", "Pedir cambios");
-pub const REPLY: Text = Text::new("Reply", "Responder");
-pub const APPROVED: Text = Text::new("Approved", "Aprobado");
-pub const LAST_ANSWER: Text = Text::new("Last answer", "Última respuesta");
-pub const ELAPSED: Text = Text::new("elapsed", "elapsed");
-pub const CUT_DIFF: Text = Text::new(
-    "Truncated diff: some lines are not shown here.",
-    "Diff recortado: hay líneas que no se muestran aquí.",
-);
-pub const GATE_NOTE: Text = Text::new("Approving opens the gate", "El gate se abre al aprobar");
-pub const TASK_NOTE: Text = Text::new(
-    "Details live here, outside the conversation",
-    "El detalle vive aquí, fuera de la conversación",
-);
-pub const TIME: Text = Text::new("Time", "Tiempo");
-pub const FOLDER: Text = Text::new("Folder", "Carpeta");
+pub const CLOSE_CHAT: Text = Text::new("Close chat", "Cerrar chat");
 
-pub fn inspector(lang: Lang, agent: &str) -> String {
+pub fn chat(lang: Lang, agent: &str) -> String {
     match lang {
-        En => format!("{agent}'s inspector"),
-        Es => format!("Inspector de {agent}"),
-    }
-}
-
-pub fn files(lang: Lang, n: usize) -> String {
-    count(lang, n, ["file", "files"], ["archivo", "archivos"])
-}
-
-pub fn migrations(lang: Lang, n: usize) -> String {
-    count(
-        lang,
-        n,
-        ["migration", "migrations"],
-        ["migración", "migraciones"],
-    )
-}
-
-pub fn ci(lang: Lang, passed: u32, total: u32) -> String {
-    match (lang, total) {
-        (En, 0) => "No checks".into(),
-        (Es, 0) => "Sin checks".into(),
-        (En, _) if passed == total => format!("CI green · {passed}/{total} checks"),
-        (Es, _) if passed == total => format!("CI en verde · {passed}/{total} checks"),
-        (En, _) => format!("CI not green · {passed}/{total} checks"),
-        (Es, _) => format!("CI sin verde · {passed}/{total} checks"),
-    }
-}
-
-pub fn conflicts(lang: Lang, mergeable: bool, base: &str) -> String {
-    match (lang, mergeable) {
-        (En, true) => format!("No conflicts with {base}"),
-        (En, false) => format!("Conflicts with {base}"),
-        (Es, true) => format!("Sin conflictos con {base}"),
-        (Es, false) => format!("Con conflictos con {base}"),
-    }
-}
-
-pub fn branch_updated(lang: Lang, ago: &str) -> String {
-    match lang {
-        En => format!("branch updated {ago}"),
-        Es => format!("rama actualizada {ago}"),
-    }
-}
-
-pub fn pr_approved(lang: Lang, number: u32, agent: &str) -> String {
-    match lang {
-        En => format!("PR #{number} approved. {agent} can continue."),
-        Es => format!("PR #{number} aprobado. {agent} puede continuar."),
-    }
-}
-
-pub fn evidence_approved(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Evidence approved. {agent} can continue."),
-        Es => format!("Evidencia aprobada. {agent} puede continuar."),
-    }
-}
-
-pub fn migration_approved(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Migration approved. {agent} will apply the gate."),
-        Es => format!("Migración aprobada. {agent} aplicará el gate."),
-    }
-}
-
-pub fn gate_approved(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Gate approved. {agent} can continue."),
-        Es => format!("Gate aprobado. {agent} puede continuar."),
-    }
-}
-
-pub fn pr_opened(lang: Lang, number: u32) -> String {
-    match lang {
-        En => format!("PR #{number} opened in the browser"),
-        Es => format!("PR #{number} abierto en el navegador"),
-    }
-}
-
-pub fn pr_not_opened(lang: Lang, number: u32, reason: &str) -> String {
-    match lang {
-        En => format!("PR #{number} could not be opened: {reason}"),
-        Es => format!("No se pudo abrir el PR #{number}: {reason}"),
+        En => format!("{agent}'s chat"),
+        Es => format!("Chat de {agent}"),
     }
 }
 
@@ -222,43 +117,6 @@ pub fn removing(lang: Lang, agent: &str) -> String {
     }
 }
 
-pub fn enlarge(lang: Lang, image: &str) -> String {
-    match lang {
-        En => format!("Enlarge {image}"),
-        Es => format!("Ampliar {image}"),
-    }
-}
-
-pub const CANCEL_REQUEST: Text = Text::new("Cancel change request", "Cancelar pedir cambios");
-pub const CANCEL_REPLY: Text = Text::new("Cancel reply", "Cancelar respuesta");
-pub const WAITING: Text = Text::new("Waiting for confirmation", "Esperando confirmación");
-pub const STALE_GATE: Text = Text::new(
-    "The gate changed. Cancel and review it before you answer.",
-    "El gate cambió. Cancela y revísalo antes de responder.",
-);
-pub const CLOSED_GATE: Text = Text::new(
-    "That gate closed, so this can no longer answer it.",
-    "Ese gate se cerró, esto ya no puede responderlo.",
-);
-pub const AT_WORK: Text = Text::new(
-    "It is working again. Send this when it finishes.",
-    "Está trabajando de nuevo. Envíalo cuando termine.",
-);
-
-pub const TRANSCRIBING: Text = Text::new(
-    "Transcribing your voice message",
-    "Transcribiendo tu nota de voz",
-);
-pub const ANSWER_AFTER_TRANSCRIPT: Text = Text::new(
-    "It can take up to 2 minutes",
-    "Puede tardar hasta 2 minutos",
-);
-pub const VOICE_NOT_SENT: Text = Text::new(
-    "Your voice message was not delivered",
-    "Tu nota de voz no se entregó",
-);
-pub const RETRY: Text = Text::new("Try again", "Reintentar");
-
 pub const NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
 pub const EDIT_GROUP: Text = Text::new("Edit group", "Editar grupo");
 pub const GROUP_NAME: Text = Text::new("Group name", "Nombre del grupo");
@@ -285,78 +143,6 @@ pub fn message_agent_placeholder(lang: Lang, name: &str) -> String {
     match lang {
         En => format!("Message {name}..."),
         Es => format!("Escribe a {name}..."),
-    }
-}
-
-pub fn not_delivered(lang: Lang, reason: &str) -> String {
-    match lang {
-        En => format!("Not delivered: {reason}"),
-        Es => format!("No se entregó: {reason}"),
-    }
-}
-
-pub const DELETE: Text = Text::new("Delete", "Borrar");
-
-pub fn voice_sent(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Voice message sent to {agent}"),
-        Es => format!("Nota de voz enviada a {agent}"),
-    }
-}
-
-pub fn request_from(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Request changes from {agent}"),
-        Es => format!("Pedir cambios a {agent}"),
-    }
-}
-
-pub fn reply_to(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Reply to {agent}"),
-        Es => format!("Responder a {agent}"),
-    }
-}
-
-pub fn note_for(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Comment for {agent}"),
-        Es => format!("Comentario para {agent}"),
-    }
-}
-
-pub fn what_to_change(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("What {agent} should change"),
-        Es => format!("Qué debe cambiar {agent}"),
-    }
-}
-
-pub fn write_to(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Write to {agent}"),
-        Es => format!("Escribe a {agent}"),
-    }
-}
-
-pub fn send_to(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Send to {agent}"),
-        Es => format!("Enviar a {agent}"),
-    }
-}
-
-pub fn reply_sent(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Message sent to {agent}"),
-        Es => format!("Mensaje enviado a {agent}"),
-    }
-}
-
-pub fn changes_sent(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Changes sent to {agent}"),
-        Es => format!("Cambios enviados a {agent}"),
     }
 }
 
@@ -405,24 +191,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ci_is_green_only_when_every_check_passed() {
-        let both = |passed, total| Lang::ALL.map(|lang| ci(lang, passed, total));
-        assert_eq!(
-            both(9, 9),
-            ["CI green · 9/9 checks", "CI en verde · 9/9 checks"]
-        );
-        assert_eq!(
-            both(3, 4),
-            ["CI not green · 3/4 checks", "CI sin verde · 3/4 checks"]
-        );
-        assert_eq!(both(0, 0), ["No checks", "Sin checks"]);
-    }
-
-    #[test]
     fn one_is_never_plural() {
-        let both = |n| Lang::ALL.map(|lang| files(lang, n));
-        assert_eq!(both(0), ["0 files", "0 archivos"]);
-        assert_eq!(both(1), ["1 file", "1 archivo"]);
+        let both = |n| Lang::ALL.map(|lang| agents(lang, n));
+        assert_eq!(both(0), ["0 agents", "0 agentes"]);
+        assert_eq!(both(1), ["1 agent", "1 agente"]);
         assert_eq!(
             Lang::ALL.map(|lang| toggle_subagents(lang, false, 1, "Sora")),
             ["Show Sora's 1 subagent", "Mostrar 1 subagente de Sora"]

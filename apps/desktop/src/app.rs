@@ -41,7 +41,6 @@ pub enum ActiveChat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drawer {
     Inspector(AgentId),
-    RequestChanges(AgentId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,7 +188,7 @@ impl AppState {
 
     fn in_use(&self) -> bool {
         let in_front = self.focused && self.visible;
-        in_front || shell::is_recording(self) || panel::is_recording(self)
+        in_front || shell::is_recording(self)
     }
 
     pub fn accepts_commands(&self) -> bool {
@@ -711,22 +710,6 @@ mod tests {
             rt.frame(0.0);
             assert!(!rt.state.told_in_use, "{name}");
         }
-    }
-
-    #[test]
-    fn a_change_request_being_recorded_counts_as_use() {
-        let mut state = AppState::demo();
-        state.nav.panel_open = true;
-        let app = crate::app_with(state);
-        let rt = app.headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
-        let mut ui = panel::testing::Harness(rt);
-        ui.0.frame(0.0);
-        ui.click("agent-row-nori");
-        ui.click("drawer-request-changes");
-        ui.record(1);
-        assert!(ui.state().told_in_use);
-        ui.click("drawer-close");
-        assert!(!ui.state().told_in_use);
     }
 
     #[test]

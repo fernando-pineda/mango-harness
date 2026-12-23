@@ -28,7 +28,7 @@ const PROTOCOL_ALLOWED: [(&str, &[&str]); 4] = [
 
 const DESKTOP: &str = "apps/desktop/src";
 const TEXTS: &str = "texts.rs";
-const TEXT_ALLOWED: [(&str, &[&str]); 5] = [
+const TEXT_ALLOWED: [(&str, &[&str]); 4] = [
     (
         "English in both languages, see docs/i18n.md",
         &[
@@ -42,19 +42,10 @@ const TEXT_ALLOWED: [(&str, &[&str]); 5] = [
             "Planning",
             "Running",
             "Settings",
-            "{}/{} checks ok",
-            "PR #{}",
-            "PR #{} · {files}",
         ],
     ),
     ("name of a key", &["Esc"]),
     ("environment variable name", &["HOSTNAME"]),
-    (
-        "typed by the owner in a demo scene",
-        &[
-            "Falta política explícita de DELETE solo para admin y validar que service_role siga leyendo audit_exports.",
-        ],
-    ),
     (
         "exchange of the login page with the browser",
         &["GET ", "200 OK", "404 Not Found"],
