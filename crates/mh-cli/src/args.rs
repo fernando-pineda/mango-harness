@@ -56,6 +56,9 @@ pub enum Verb {
     /// Manage project folders in Settings
     #[command(subcommand)]
     Project(ProjectVerb),
+    /// Manage MCP connectors
+    #[command(subcommand)]
+    Connector(ConnectorVerb),
     /// Inspect full harness state (agents, groups, projects, journeys, providers, connectors)
     State,
     /// Report the progress of this agent
@@ -209,6 +212,88 @@ pub enum ProjectVerb {
     },
     /// Remove a project folder
     Remove { id: String },
+}
+
+#[derive(Debug, Args)]
+pub struct CredentialArgs {
+    /// Read bearer token from this environment variable
+    #[arg(long, value_name = "ENV", conflicts_with = "token_stdin")]
+    pub token_env: Option<String>,
+    /// Read bearer token from stdin
+    #[arg(long, conflicts_with = "token_env")]
+    pub token_stdin: bool,
+    /// Read HTTP header value from an environment variable (NAME=ENV)
+    #[arg(long = "header-env", value_name = "NAME=ENV")]
+    pub header_env: Vec<String>,
+    /// Read stdio environment variable value from an environment variable (NAME=ENV)
+    #[arg(long = "var-env", value_name = "NAME=ENV")]
+    pub var_env: Vec<String>,
+    /// OAuth client id (not secret)
+    #[arg(long, value_name = "ID")]
+    pub client_id: Option<String>,
+    /// Read OAuth client secret from this environment variable
+    #[arg(long, value_name = "ENV")]
+    pub client_secret_env: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AddConnectorArgs {
+    /// Display name (the server id is derived from this name)
+    pub name: String,
+    /// Remote Streamable HTTP MCP URL
+    #[arg(
+        long,
+        value_name = "URL",
+        conflicts_with_all = ["command", "args"],
+        required_unless_present = "command"
+    )]
+    pub url: Option<String>,
+    /// Stdio executable command
+    #[arg(
+        long,
+        value_name = "CMD",
+        conflicts_with = "url",
+        required_unless_present = "url"
+    )]
+    pub command: Option<String>,
+    /// Argument for the stdio command (repeat for multiple)
+    #[arg(
+        long = "arg",
+        value_name = "ARG",
+        requires = "command",
+        allow_hyphen_values = true
+    )]
+    pub args: Vec<String>,
+    /// Whether the connector is exposed to agents (defaults to true)
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub exposed: Option<bool>,
+    #[command(flatten)]
+    pub credentials: CredentialArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct ConnectConnectorArgs {
+    /// Connector id or name
+    pub server: String,
+    #[command(flatten)]
+    pub credentials: CredentialArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConnectorVerb {
+    /// List configured MCP connectors
+    List,
+    /// Add a remote or stdio MCP connector
+    Add(AddConnectorArgs),
+    /// Connect or reconnect an MCP connector
+    Connect(ConnectConnectorArgs),
+    /// Expose a connector to agents
+    Expose { server: String },
+    /// Hide a connector from agents
+    Hide { server: String },
+    /// Remove a custom connector or disconnect a catalog connector
+    #[command(alias = "disconnect")]
+    Remove { server: String },
 }
 
 #[derive(Debug, Subcommand)]

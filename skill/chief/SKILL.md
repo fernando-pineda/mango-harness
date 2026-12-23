@@ -32,6 +32,13 @@ mh state                                   full overview of projects, agents, gr
 mh projects                                list the project folders
 mh project save ID "Name" PATH --instructions "..."
 mh project remove ID
+mh connector list                          list MCP connectors (no secrets shown)
+mh connector add "Name" --url URL [--token-env ENV|--token-stdin] [--header-env NAME=ENV] [--client-id ID] [--client-secret-env ENV] [--exposed true|false]
+mh connector add "Name" --command CMD [--arg ARG] [--var-env NAME=ENV] [--exposed true|false]
+mh connector connect SERVER [--token-env ENV|--token-stdin] [--header-env NAME=ENV] [--var-env NAME=ENV]
+mh connector expose SERVER                 expose a connector to agents
+mh connector hide SERVER                   hide a connector from agents
+mh connector remove SERVER                 remove a custom connector or disconnect a catalog one
 mh agent list                              list saved reusable agents (Settings > Agents)
 mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
 mh agent remove ID

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -5,20 +7,38 @@ use mh_protocol::agents::{
     Agent, Command, EvidenceRequest, GateFact, GateRequest, Inspector, ShotFile, Status,
     find_project,
 };
+use mh_protocol::connectors::{self, Credentials, Secret, Server, Transport};
 use mh_protocol::journeys;
 use mh_protocol::learning::{self, Category, Store};
 use mh_protocol::settings::{self, AgentProfile, Avatar, Project};
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
-use crate::args::{AgentVerb, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, ProjectVerb, Verb};
+use crate::args::{
+    AddConnectorArgs, AgentVerb, ConnectConnectorArgs, ConnectorVerb, CredentialArgs, EvidenceArgs,
+    GateArgs, GroupVerb, JourneyVerb, ProjectVerb, Verb,
+};
 use crate::journey::comments;
 
 #[derive(Debug, PartialEq)]
 pub enum Plan {
     Print(String),
-    Publish { id: String, file: PathBuf },
-    Send { command: AnyCommand, done: String },
-    Dispatch { command: AnyCommand, task: String },
+    Publish {
+        id: String,
+        file: PathBuf,
+    },
+    Send {
+        command: AnyCommand,
+        done: String,
+    },
+    AddConnector {
+        command: AnyCommand,
+        name: String,
+        exposed: bool,
+    },
+    Dispatch {
+        command: AnyCommand,
+        task: String,
+    },
 }
 
 fn send(command: Command, done: impl Into<String>) -> Plan {
@@ -34,6 +54,24 @@ pub fn plan(
     me: Option<&str>,
     now: i64,
 ) -> anyhow::Result<Plan> {
+    plan_with_io(
+        verb,
+        state,
+        me,
+        now,
+        |name| std::env::var(name).ok(),
+        read_stdin_secret,
+    )
+}
+
+fn plan_with_io(
+    verb: Verb,
+    state: &WorkspaceState,
+    me: Option<&str>,
+    now: i64,
+    get_env: impl Fn(&str) -> Option<String>,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Plan> {
     let owner_only = matches!(
         verb,
         Verb::Approve { .. }
@@ -45,6 +83,7 @@ pub fn plan(
             | Verb::Agent(_)
             | Verb::Group(_)
             | Verb::Project(_)
+            | Verb::Connector(_)
     );
     let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
         state.agents.groups.iter().any(|group| {
@@ -117,6 +156,7 @@ pub fn plan(
         Verb::Agent(verb) => agent_profile(verb, state)?,
         Verb::Group(verb) => group_plan(verb, state)?,
         Verb::Project(verb) => project_plan(verb, state)?,
+        Verb::Connector(verb) => connector_plan(verb, state, get_env, read_stdin)?,
         Verb::State => Plan::Print(full_state(state, now)),
         Verb::Report { text, progress } => {
             if text.is_none() && progress.is_none() {
@@ -427,6 +467,358 @@ fn project_plan(verb: ProjectVerb, state: &WorkspaceState) -> anyhow::Result<Pla
             done: "Project removed.".into(),
         }),
     }
+}
+
+fn read_stdin_secret() -> anyhow::Result<String> {
+    let mut value = String::new();
+    std::io::stdin()
+        .read_to_string(&mut value)
+        .context("could not read token from stdin")?;
+    Ok(value)
+}
+
+fn connector_plan(
+    verb: ConnectorVerb,
+    state: &WorkspaceState,
+    get_env: impl Fn(&str) -> Option<String>,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Plan> {
+    match verb {
+        ConnectorVerb::List => Ok(Plan::Print(format_connectors(&state.connectors.servers))),
+        ConnectorVerb::Add(args) => add_connector_plan(args, get_env, read_stdin),
+        ConnectorVerb::Connect(args) => {
+            let ConnectConnectorArgs {
+                server,
+                credentials,
+            } = args;
+            let found = find_connector(state, &server)?;
+            let credentials = build_credentials(found.transport, credentials, get_env, read_stdin)?;
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::Connect {
+                    server: found.id.clone(),
+                    credentials,
+                }),
+                done: format!("Connect requested for {}.", found.name),
+            })
+        }
+        ConnectorVerb::Expose { server } => {
+            let found = find_connector(state, &server)?;
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::SetExposed {
+                    server: found.id.clone(),
+                    exposed: true,
+                }),
+                done: format!("Connector {} exposed.", found.name),
+            })
+        }
+        ConnectorVerb::Hide { server } => {
+            let found = find_connector(state, &server)?;
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::SetExposed {
+                    server: found.id.clone(),
+                    exposed: false,
+                }),
+                done: format!("Connector {} hidden.", found.name),
+            })
+        }
+        ConnectorVerb::Remove { server } => {
+            let found = find_connector(state, &server)?;
+            let done = if found.added {
+                format!("Connector {} removed.", found.name)
+            } else {
+                format!("Connector {} disconnected.", found.name)
+            };
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::Disconnect {
+                    server: found.id.clone(),
+                }),
+                done,
+            })
+        }
+    }
+}
+
+fn add_connector_plan(
+    args: AddConnectorArgs,
+    get_env: impl Fn(&str) -> Option<String>,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Plan> {
+    let name = args.name.trim().to_owned();
+    if name.is_empty() {
+        bail!("connector name cannot be empty");
+    }
+    let (transport, target) = match (args.url, args.command) {
+        (Some(url), None) => {
+            if !args.args.is_empty() {
+                bail!("--arg can only be used with --command");
+            }
+            (Transport::Remote, build_remote_target(&url)?)
+        }
+        (None, Some(command)) => (Transport::Stdio, build_stdio_target(&command, &args.args)?),
+        (Some(_), Some(_)) => bail!("pass either --url or --command, not both"),
+        (None, None) => bail!("pass either --url or --command"),
+    };
+    let credentials = build_credentials(transport, args.credentials, get_env, read_stdin)?;
+    Ok(Plan::AddConnector {
+        command: AnyCommand::Connectors(connectors::Command::AddServer {
+            name: Some(name.clone()),
+            target,
+            credentials,
+        }),
+        name,
+        exposed: args.exposed.unwrap_or(true),
+    })
+}
+
+fn build_remote_target(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--url cannot be empty");
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        bail!("--url cannot contain whitespace");
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        bail!("--url must start with http:// or https://");
+    };
+    if !matches!(scheme, "http" | "https") {
+        bail!("--url must start with http:// or https://");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() {
+        bail!("--url must include a host");
+    }
+    if authority.contains('@') {
+        bail!("do not put credentials in --url; use --token-env or --header-env");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn build_stdio_target(command: &str, args: &[String]) -> anyhow::Result<String> {
+    if command.trim().is_empty() {
+        bail!("--command cannot be empty");
+    }
+    if let Some((key, _)) = command.split_once('=')
+        && !command.contains('/')
+        && is_env_var_name(key)
+    {
+        bail!("--command cannot be an environment assignment; use --var-env NAME=ENV");
+    }
+    let mut parts = Vec::with_capacity(1 + args.len());
+    parts.push(quote_arg(command));
+    for arg in args {
+        parts.push(quote_arg(arg));
+    }
+    Ok(parts.join(" "))
+}
+
+fn quote_arg(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:@=,+".contains(&b))
+    {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn build_credentials(
+    transport: Transport,
+    args: CredentialArgs,
+    get_env: impl Fn(&str) -> Option<String>,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Credentials> {
+    if args.token_env.is_some() && args.token_stdin {
+        bail!("pass either --token-env or --token-stdin, not both");
+    }
+    match transport {
+        Transport::Remote => {
+            if !args.var_env.is_empty() {
+                bail!("--var-env can only be used with stdio connectors");
+            }
+        }
+        Transport::Stdio => {
+            if args.token_env.is_some()
+                || args.token_stdin
+                || !args.header_env.is_empty()
+                || args.client_id.is_some()
+                || args.client_secret_env.is_some()
+            {
+                bail!("token, header, and OAuth flags can only be used with remote connectors");
+            }
+        }
+    }
+
+    let token = if let Some(env_name) = args.token_env {
+        let value = require_env(&env_name, &get_env)?;
+        validate_header_value(&value, "bearer token")?;
+        Some(Secret::new(value))
+    } else if args.token_stdin {
+        let value = read_stdin()?;
+        let value = value.trim_end_matches(['\r', '\n']);
+        if value.is_empty() {
+            bail!("bearer token from stdin cannot be empty");
+        }
+        validate_header_value(value, "bearer token")?;
+        Some(Secret::new(value))
+    } else {
+        None
+    };
+
+    let mut headers = BTreeMap::new();
+    for pair in args.header_env {
+        let (header, env_name) = parse_env_pair(&pair, "--header-env")?;
+        if !is_header_name(&header) {
+            bail!("invalid HTTP header name {header:?}");
+        }
+        let value = require_env(&env_name, &get_env)?;
+        validate_header_value(&value, &format!("header {header:?}"))?;
+        headers.insert(header.to_ascii_lowercase(), Secret::new(value));
+    }
+
+    let mut variables = BTreeMap::new();
+    for pair in args.var_env {
+        let (var_name, env_name) = parse_env_pair(&pair, "--var-env")?;
+        if !is_env_var_name(&var_name) {
+            bail!("invalid environment variable name {var_name:?}");
+        }
+        let value = require_env(&env_name, &get_env)?;
+        if value.contains('\0') {
+            bail!("value from environment variable {env_name} cannot contain NUL bytes");
+        }
+        variables.insert(var_name, Secret::new(value));
+    }
+
+    let client_id = match args.client_id {
+        Some(id) => {
+            let trimmed = id.trim().to_owned();
+            if trimmed.is_empty() {
+                bail!("--client-id cannot be empty");
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    let client_secret = match args.client_secret_env {
+        Some(env_name) => {
+            let value = require_env(&env_name, &get_env)?;
+            validate_header_value(&value, "client secret")?;
+            Some(Secret::new(value))
+        }
+        None => None,
+    };
+
+    Ok(Credentials {
+        client_id,
+        client_secret,
+        token,
+        headers,
+        variables,
+        scopes: None,
+    })
+}
+
+fn require_env(env_name: &str, get_env: impl Fn(&str) -> Option<String>) -> anyhow::Result<String> {
+    if !is_env_var_name(env_name) {
+        bail!("invalid environment variable name {env_name:?}");
+    }
+    let Some(value) = get_env(env_name) else {
+        bail!("environment variable {env_name} is not set");
+    };
+    if value.is_empty() {
+        bail!("environment variable {env_name} is empty");
+    }
+    Ok(value)
+}
+
+fn parse_env_pair(raw: &str, flag: &str) -> anyhow::Result<(String, String)> {
+    let Some((name, env_name)) = raw.split_once('=') else {
+        bail!("{flag} expects NAME=ENV");
+    };
+    if name.is_empty() || env_name.is_empty() {
+        bail!("{flag} expects NAME=ENV");
+    }
+    if !is_env_var_name(env_name) {
+        bail!("invalid environment variable name {env_name:?}");
+    }
+    Ok((name.to_owned(), env_name.to_owned()))
+}
+
+fn validate_header_value(value: &str, label: &str) -> anyhow::Result<()> {
+    if value.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        bail!("{label} cannot contain control line breaks or NUL bytes");
+    }
+    Ok(())
+}
+
+fn is_env_var_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+fn find_connector<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Server> {
+    let servers = &state.connectors.servers;
+    servers
+        .iter()
+        .find(|s| s.id == wanted)
+        .or_else(|| servers.iter().find(|s| s.name.eq_ignore_ascii_case(wanted)))
+        .with_context(|| format!("there is no connector {wanted}; see mh connector list"))
+}
+
+pub fn format_connector(server: &Server) -> String {
+    let transport = match server.transport {
+        Transport::Remote => "remote",
+        Transport::Stdio => "stdio",
+    };
+    let connected = if server.connected {
+        "connected"
+    } else {
+        "disconnected"
+    };
+    let exposed = if server.exposed { "exposed" } else { "hidden" };
+    format!(
+        "{}  {}  {transport}  {connected}  {exposed}  {}",
+        server.id, server.name, server.endpoint
+    )
+}
+
+fn format_connectors(servers: &[Server]) -> String {
+    if servers.is_empty() {
+        return "No connectors configured.".to_owned();
+    }
+    servers
+        .iter()
+        .map(format_connector)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn added_connector<'a>(
+    state: &'a WorkspaceState,
+    before: &[String],
+    name: &str,
+) -> Option<&'a Server> {
+    let fresh: Vec<_> = state
+        .connectors
+        .servers
+        .iter()
+        .filter(|s| !before.contains(&s.id))
+        .collect();
+    fresh
+        .iter()
+        .copied()
+        .find(|s| s.name.eq_ignore_ascii_case(name))
+        .or_else(|| fresh.first().copied())
 }
 
 fn full_state(state: &WorkspaceState, now: i64) -> String {
@@ -1275,5 +1667,419 @@ mod tests {
             .is_err()
         );
         assert!(run_in(&state, Some("builder"), &["send", "Nori", "hola"]).is_err());
+    }
+
+    fn connector_state() -> WorkspaceState {
+        let mut state = state();
+        state.connectors.servers.push(Server {
+            id: "slack".to_owned(),
+            name: "Slack".to_owned(),
+            endpoint: "mcp.slack.com/mcp".to_owned(),
+            added: false,
+            transport: Transport::Remote,
+            connected: true,
+            exposed: true,
+            summary: String::new(),
+            tools: Vec::new(),
+            authorization_url: Some("https://slack.example/auth?state=secret-state".to_owned()),
+            credentials: vec![connectors::Credential::Token],
+            missing: Vec::new(),
+        });
+        state.connectors.servers.push(Server {
+            id: "postgres".to_owned(),
+            name: "Postgres".to_owned(),
+            endpoint: "stdio · postgres-mcp".to_owned(),
+            added: true,
+            transport: Transport::Stdio,
+            connected: false,
+            exposed: false,
+            summary: String::new(),
+            tools: Vec::new(),
+            authorization_url: None,
+            credentials: vec![connectors::Credential::Variable("DATABASE_URI".to_owned())],
+            missing: Vec::new(),
+        });
+        state
+    }
+
+    fn run_connector(
+        state: &WorkspaceState,
+        me: Option<&str>,
+        args: &[&str],
+        envs: &[(&str, &str)],
+        stdin: &str,
+    ) -> anyhow::Result<Plan> {
+        let cli = Cli::try_parse_from(std::iter::once(&"mh").chain(args))?;
+        let env_map: BTreeMap<String, String> = envs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let stdin_value = stdin.to_owned();
+        plan_with_io(
+            cli.verb,
+            state,
+            me,
+            165_000,
+            |name| env_map.get(name).cloned(),
+            move || Ok(stdin_value),
+        )
+    }
+
+    #[test]
+    fn connector_list_shows_status_without_secrets_or_auth_urls() {
+        let Plan::Print(out) = run_connector(
+            &connector_state(),
+            Some("chief"),
+            &["connector", "list"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected print plan");
+        };
+        assert!(out.contains("slack  Slack  remote  connected  exposed  mcp.slack.com/mcp"));
+        assert!(
+            out.contains("postgres  Postgres  stdio  disconnected  hidden  stdio · postgres-mcp")
+        );
+        assert!(!out.contains("secret-state"), "{out}");
+        assert!(!out.contains("slack.example"), "{out}");
+
+        let Plan::Print(empty) = run_connector(
+            &WorkspaceState::default(),
+            None,
+            &["connector", "list"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected print plan");
+        };
+        assert_eq!(empty, "No connectors configured.");
+    }
+
+    #[test]
+    fn connector_commands_are_blocked_for_deployed_agents() {
+        let state = connector_state();
+        for args in [
+            &["connector", "list"][..],
+            &[
+                "connector",
+                "add",
+                "Docs",
+                "--url",
+                "https://mcp.example.com/mcp",
+            ],
+            &["connector", "connect", "slack"],
+            &["connector", "expose", "postgres"],
+            &["connector", "hide", "slack"],
+            &["connector", "remove", "postgres"],
+        ] {
+            let err = run_connector(&state, Some("nori-1"), args, &[], "")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("only the owner"), "{args:?}: {err}");
+            assert!(run_connector(&state, Some("chief"), args, &[], "").is_ok());
+            assert!(run_connector(&state, None, args, &[], "").is_ok());
+        }
+    }
+
+    #[test]
+    fn connector_add_remote_and_stdio_parse_credentials_safely() {
+        let remote = run_connector(
+            &connector_state(),
+            Some("chief"),
+            &[
+                "connector",
+                "add",
+                "Example API",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--token-env",
+                "API_TOKEN",
+                "--header-env",
+                "X-Tenant=TENANT_KEY",
+                "--client-id",
+                "cid-123",
+                "--client-secret-env",
+                "OAUTH_SECRET",
+                "--exposed",
+                "false",
+            ],
+            &[
+                ("API_TOKEN", "super-secret-token"),
+                ("TENANT_KEY", "super-secret-header"),
+                ("OAUTH_SECRET", "super-secret-client"),
+            ],
+            "",
+        )
+        .unwrap();
+        let debug = format!("{remote:?}");
+        for leak in [
+            "super-secret-token",
+            "super-secret-header",
+            "super-secret-client",
+        ] {
+            assert!(!debug.contains(leak), "{debug}");
+        }
+        let Plan::AddConnector {
+            command:
+                AnyCommand::Connectors(connectors::Command::AddServer {
+                    name,
+                    target,
+                    credentials,
+                }),
+            exposed,
+            ..
+        } = remote
+        else {
+            panic!("expected AddConnector");
+        };
+        assert_eq!(name.as_deref(), Some("Example API"));
+        assert_eq!(target, "https://mcp.example.com/mcp");
+        assert!(!exposed);
+        assert_eq!(
+            credentials.token.as_ref().map(Secret::expose),
+            Some("super-secret-token")
+        );
+        assert_eq!(
+            credentials.headers.get("x-tenant").map(Secret::expose),
+            Some("super-secret-header")
+        );
+        assert_eq!(credentials.client_id.as_deref(), Some("cid-123"));
+        assert_eq!(
+            credentials.client_secret.as_ref().map(Secret::expose),
+            Some("super-secret-client")
+        );
+
+        let stdio = run_connector(
+            &connector_state(),
+            None,
+            &[
+                "connector",
+                "add",
+                "Local DB",
+                "--command",
+                "postgres-mcp",
+                "--arg",
+                "--access-mode=restricted",
+                "--arg",
+                "it's quoted",
+                "--var-env",
+                "DATABASE_URI=DB_URL",
+            ],
+            &[("DB_URL", "postgres://user:pass@localhost/db")],
+            "",
+        )
+        .unwrap();
+        let Plan::AddConnector {
+            command:
+                AnyCommand::Connectors(connectors::Command::AddServer {
+                    name,
+                    target,
+                    credentials,
+                }),
+            exposed,
+            ..
+        } = stdio
+        else {
+            panic!("expected AddConnector");
+        };
+        assert_eq!(name.as_deref(), Some("Local DB"));
+        assert_eq!(
+            target,
+            "postgres-mcp --access-mode=restricted 'it'\\''s quoted'"
+        );
+        assert!(exposed);
+        assert_eq!(
+            credentials
+                .variables
+                .get("DATABASE_URI")
+                .map(Secret::expose),
+            Some("postgres://user:pass@localhost/db")
+        );
+
+        let from_stdin = run_connector(
+            &connector_state(),
+            None,
+            &["connector", "connect", "slack", "--token-stdin"],
+            &[],
+            "stdin-token\r\n",
+        )
+        .unwrap();
+        let Plan::Send {
+            command:
+                AnyCommand::Connectors(connectors::Command::Connect {
+                    server,
+                    credentials,
+                }),
+            ..
+        } = from_stdin
+        else {
+            panic!("expected Connect");
+        };
+        assert_eq!(server, "slack");
+        assert_eq!(
+            credentials.token.as_ref().map(Secret::expose),
+            Some("stdin-token")
+        );
+    }
+
+    #[test]
+    fn connector_flags_and_urls_are_validated_without_leaking_secrets() {
+        let state = connector_state();
+        for bad in [
+            &["connector", "add", "NoTarget"][..],
+            &[
+                "connector",
+                "add",
+                "Both",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--command",
+                "npx",
+            ],
+            &[
+                "connector",
+                "add",
+                "ArgOnly",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--arg",
+                "foo",
+            ],
+            &[
+                "connector",
+                "add",
+                "RemoteVar",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--var-env",
+                "FOO=BAR",
+            ],
+            &[
+                "connector",
+                "add",
+                "StdioToken",
+                "--command",
+                "server",
+                "--token-env",
+                "API_TOKEN",
+            ],
+            &[
+                "connector",
+                "add",
+                "StdioHeader",
+                "--command",
+                "server",
+                "--header-env",
+                "X-Key=API_TOKEN",
+            ],
+            &["connector", "add", "EnvCmd", "--command", "TOKEN=inline"],
+            &[
+                "connector",
+                "add",
+                "InlineCreds",
+                "--url",
+                "https://user:inline-pass@mcp.example.com/mcp",
+            ],
+            &[
+                "connector",
+                "add",
+                "BadScheme",
+                "--url",
+                "ftp://mcp.example.com/mcp",
+            ],
+            &[
+                "connector",
+                "add",
+                "BadHeader",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--header-env",
+                "Bad Header=API_TOKEN",
+            ],
+            &[
+                "connector",
+                "add",
+                "BadPair",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--header-env",
+                "NO_EQUALS",
+            ],
+            &[
+                "connector",
+                "add",
+                "MissingEnv",
+                "--url",
+                "https://mcp.example.com/mcp",
+                "--token-env",
+                "UNSET_VAR",
+            ],
+            &[
+                "connector",
+                "connect",
+                "postgres",
+                "--token-env",
+                "API_TOKEN",
+            ],
+            &["connector", "connect", "slack", "--var-env", "DB=API_TOKEN"],
+            &["connector", "connect", "unknown"],
+        ] {
+            let err = run_connector(&state, None, bad, &[("API_TOKEN", "secret-val")], "")
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("inline-pass"), "{bad:?}: {err}");
+            assert!(!err.contains("secret-val"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn connector_remove_and_disconnect_alias_distinguish_custom_and_catalog() {
+        let state = connector_state();
+        let custom =
+            run_connector(&state, None, &["connector", "remove", "postgres"], &[], "").unwrap();
+        assert_eq!(
+            custom,
+            Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::Disconnect {
+                    server: "postgres".to_owned(),
+                }),
+                done: "Connector Postgres removed.".to_owned(),
+            }
+        );
+        let catalog =
+            run_connector(&state, None, &["connector", "disconnect", "Slack"], &[], "").unwrap();
+        assert_eq!(
+            catalog,
+            Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::Disconnect {
+                    server: "slack".to_owned(),
+                }),
+                done: "Connector Slack disconnected.".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn added_connector_prefers_matching_name_among_new_servers() {
+        let mut state = connector_state();
+        let before: Vec<_> = state
+            .connectors
+            .servers
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        state.connectors.servers.push(Server {
+            id: "other".to_owned(),
+            name: "Other".to_owned(),
+            ..state.connectors.servers[0].clone()
+        });
+        state.connectors.servers.push(Server {
+            id: "docs".to_owned(),
+            name: "Docs".to_owned(),
+            ..state.connectors.servers[0].clone()
+        });
+        assert_eq!(added_connector(&state, &before, "docs").unwrap().id, "docs");
     }
 }

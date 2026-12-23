@@ -9,7 +9,7 @@ use clap::Parser;
 
 use args::Cli;
 use link::Link;
-use plan::{Plan, deployed, plan};
+use plan::{Plan, added_connector, deployed, format_connector, plan};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -23,6 +23,43 @@ async fn main() -> anyhow::Result<()> {
         Plan::Send { command, done } => {
             link.run(command).await?;
             println!("{done}");
+        }
+        Plan::AddConnector {
+            command,
+            name,
+            exposed,
+        } => {
+            let before: Vec<_> = link
+                .state
+                .connectors
+                .servers
+                .iter()
+                .map(|s| s.id.clone())
+                .collect();
+            link.run(command).await?;
+            let added = loop {
+                if let Some(server) = added_connector(&link.state, &before, &name) {
+                    break server.clone();
+                }
+                link.next().await?;
+            };
+            if !exposed {
+                link.run(mh_protocol::Command::Connectors(
+                    mh_protocol::connectors::Command::SetExposed {
+                        server: added.id.clone(),
+                        exposed: false,
+                    },
+                ))
+                .await?;
+            }
+            let current = link
+                .state
+                .connectors
+                .servers
+                .iter()
+                .find(|s| s.id == added.id)
+                .unwrap_or(&added);
+            println!("{}", format_connector(current));
         }
         Plan::Dispatch { command, task } => {
             let before: Vec<_> = link
