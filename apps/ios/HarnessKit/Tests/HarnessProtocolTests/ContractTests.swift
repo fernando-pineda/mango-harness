@@ -124,10 +124,11 @@ struct ContractTests {
                     agent: "nori", gate: "g-1", mime: "audio/mp4", dataB64: "AAECAw==")),
             .agents(.stop(agent: "nori")),
             .agents(.dismiss(agent: "nori")),
+            .agents(.resume(agent: "nori", text: "Continue")),
             .agents(
                 .upsertGroup(
-                    id: nil, name: "Release crew", members: ["reviewer", "builder"],
-                    chief: "reviewer")),
+                    id: nil, name: "Release crew", rules: "Coordinate releases cleanly",
+                    members: ["reviewer", "builder"], chief: "reviewer")),
             .agents(.removeGroup(id: "release-crew")),
             .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR")),
             .providers(.refreshUsage),

@@ -60,7 +60,7 @@ struct GroupStack: View {
             }) {
                 add(
                     "agent-\(agent.id)",
-                    AnyView(AgentAvatar(shape: agent.avatar.shape, size: size)))
+                    AnyView(DeployedAvatar(agent: agent, profiles: profiles, size: size)))
             } else if let profile = profiles.first(where: {
                 $0.id == member || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
             }) {
@@ -69,7 +69,9 @@ struct GroupStack: View {
         }
         for agent in state.groupAgents(group) {
             if entries.count >= 3 { break }
-            add("agent-\(agent.id)", AnyView(AgentAvatar(shape: agent.avatar.shape, size: size)))
+            add(
+                "agent-\(agent.id)",
+                AnyView(DeployedAvatar(agent: agent, profiles: profiles, size: size)))
         }
         return entries
     }
@@ -196,11 +198,13 @@ struct GroupRow: View {
 
 struct GroupAgentRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     let agent: Agents.Agent
 
     var body: some View {
         HStack(spacing: 10) {
-            AgentAvatar(shape: agent.avatar.shape, size: 24)
+            AvatarWithStatus(
+                agent: agent, profiles: client.workspace.settings.agents, size: 24, dotSize: 7)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Text(agent.name).type(14.5, .semibold).foregroundStyle(Theme.text)
@@ -210,11 +214,6 @@ struct GroupAgentRow: View {
                 }
                 .frame(minHeight: 22)
                 Text(agent.task).type(13.5).foregroundStyle(Theme.text2).lineLimit(1)
-                if agent.isActive {
-                    WorkingLine(name: agent.name, activity: agent.activity)
-                } else {
-                    StatusLine(agent: agent, size: 12.5)
-                }
             }
             .lineLimit(1)
         }

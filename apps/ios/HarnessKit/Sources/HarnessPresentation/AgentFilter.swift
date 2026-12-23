@@ -20,7 +20,7 @@ public struct AgentFilter: Equatable, Sendable {
         }
     }
 
-    public static let providers = ["anthropic", "google", "openai", "fireworks"]
+    public static let providers = ["anthropic", "google", "openai", "opencode"]
 
     public var status = Status.all
     public var provider: String?

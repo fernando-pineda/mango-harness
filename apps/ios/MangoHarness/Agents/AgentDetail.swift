@@ -42,6 +42,7 @@ struct AgentDetail: View {
 
 private struct DetailHead: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     let agent: Agents.Agent?
 
     var body: some View {
@@ -50,7 +51,8 @@ private struct DetailHead: View {
                 app.agentPath = []
             }
             if let agent {
-                AgentAvatar(shape: agent.avatar.shape, size: 32)
+                DeployedAvatar(
+                    agent: agent, profiles: client.workspace.settings.agents, size: 32)
                 Text(agent.name).type(17, .bold).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 FolderChip(folder: agent.folder)

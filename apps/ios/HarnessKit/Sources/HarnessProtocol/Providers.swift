@@ -18,8 +18,29 @@ public enum Providers {
         @Default public var label: String
         @Default public var available: Bool
         @Default public var models: [String]
+        @Default public var modelNames: [String: String]
         @Default public var efforts: [String]
         public var usage: Usage?
+
+        public func displayName(for model: String) -> String {
+            if let named = modelNames[model], !named.isEmpty {
+                return named
+            }
+            let base = Self.stripEffortSuffix(model)
+            if let named = modelNames[base], !named.isEmpty {
+                return named
+            }
+            return base
+        }
+
+        private static func stripEffortSuffix(_ model: String) -> String {
+            for suffix in ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"] {
+                if model.lowercased().hasSuffix(suffix) {
+                    return String(model.dropLast(suffix.count))
+                }
+            }
+            return model
+        }
     }
 
     public struct State: Model, DefaultValue {

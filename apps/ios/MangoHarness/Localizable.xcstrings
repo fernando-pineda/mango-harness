@@ -2375,6 +2375,16 @@
         }
       }
     },
+    "Group rules" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reglas del grupo"
+          }
+        }
+      }
+    },
     "Group removed" : {
       "localizations" : {
         "es" : {
@@ -2951,6 +2961,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Todavía no hay agentes disponibles."
+          }
+        }
+      }
+    },
+    "No saved agents in Settings > Agents yet." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todavía no hay agentes guardados en Settings > Agents."
           }
         }
       }

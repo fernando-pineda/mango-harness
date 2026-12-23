@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::{env, fs, path::Path};
 
 use mh_protocol::{
@@ -179,6 +180,8 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         group: (id == "brisa").then(|| s("mango-harness")),
         activity: None,
         messages: Vec::new(),
+        archived: status == agents::Status::Done,
+        recovered: false,
     })))
 }
 
@@ -244,6 +247,7 @@ fn agent_events() -> Vec<Event> {
         Event::Agents(agents::Event::GroupUpserted(Box::new(agents::Group {
             id: s("mango-harness"),
             name: s("Mango Harness"),
+            rules: s("Coordinate releases cleanly"),
             members: vec![s("nori"), s("brisa")],
             chief: Some(s("nori")),
             created_at: 1_798_360_800_000,
@@ -299,6 +303,7 @@ fn provider_events() -> Vec<Event> {
             label: s(id),
             available: usage.is_some(),
             models: vec![s("claude-haiku-4.5")],
+            model_names: BTreeMap::from([(s("claude-haiku-4.5"), s("Claude Haiku 4.5"))]),
             efforts: vec![],
             usage,
         }))
@@ -660,6 +665,10 @@ fn commands() -> Vec<Command> {
             },
             agents::Command::Stop { agent: agent() },
             agents::Command::Dismiss { agent: agent() },
+            agents::Command::Resume {
+                agent: agent(),
+                text: Some(s("Continue")),
+            },
             agents::Command::Report {
                 agent: agent(),
                 progress: Some(40),
@@ -684,6 +693,7 @@ fn commands() -> Vec<Command> {
             agents::Command::UpsertGroup {
                 id: None,
                 name: s("Release crew"),
+                rules: Some(s("Coordinate releases cleanly")),
                 members: vec![s("reviewer"), s("builder")],
                 chief: Some(s("reviewer")),
             },

@@ -39,10 +39,11 @@ struct GroupModalSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     LineField(label: "Group name", text: $draft.name)
+                    AreaField(label: "Group rules", text: $draft.rules)
                     Text("Group members").type(14, .semibold).foregroundStyle(Theme.text2)
                     VStack(spacing: 4) {
                         if candidates.isEmpty {
-                            Text("No deployed or saved agents available yet.")
+                            Text("No saved agents in Settings > Agents yet.")
                                 .type(15)
                                 .foregroundStyle(Theme.text3)
                                 .padding(.vertical, 16)
@@ -124,19 +125,16 @@ struct GroupModalSheet: View {
                     draft.setChief(candidate.id)
                 } label: {
                     HStack(spacing: 5) {
-                        Circle()
-                            .strokeBorder(isChief ? Theme.blue : Theme.lineStrong, lineWidth: 1.5)
-                            .background(
-                                Circle().fill(isChief ? Theme.blue : .clear).padding(3)
-                            )
-                            .frame(width: 16, height: 16)
+                        Image(systemName: isChief ? "crown.fill" : "crown")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isChief ? Theme.amber : Theme.muted)
                         if isChief {
                             Text("Group Chief")
                                 .type(12.5, .semibold)
-                                .foregroundStyle(Theme.blue)
+                                .foregroundStyle(Theme.amber)
                         }
                     }
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 8)
                     .frame(minHeight: 32)
                     .background(isChief ? Theme.selected : .clear, in: .rect(cornerRadius: 8))
                     .contentShape(.rect)

@@ -181,6 +181,7 @@ public enum Agents {
     public struct Group: Model, Identifiable {
         public var id: String
         @Default public var name: String
+        @Default public var rules: String
         @Default public var members: [String]
         public var chief: String?
         @Default public var createdAt: Int
@@ -210,6 +211,10 @@ public enum Agents {
         public var group: String?
         public var activity: Chat.ChiefActivity?
         @Default public var messages: [Message]
+        @Default public var archived: Bool
+        @Default public var recovered: Bool
+
+        public var isActiveInPanel: Bool { !archived || recovered }
 
         public var gateID: String? {
             guard case .gate(let gate) = inspector else { return nil }
@@ -263,7 +268,7 @@ public enum Agents {
         }
 
         public func groupAgents(_ group: Group) -> [Agent] {
-            agents.filter { agentInGroup(group, $0) }
+            agents.filter { $0.isActiveInPanel && agentInGroup(group, $0) }
         }
 
         public func belongsToGroup(_ agent: Agent) -> Bool {
@@ -287,7 +292,7 @@ public enum Agents {
         }
 
         public var ungroupedTopLevel: [Agent] {
-            topLevel.filter { !belongsToGroup($0) }
+            topLevel.filter { $0.isActiveInPanel && !belongsToGroup($0) }
         }
     }
 
@@ -297,7 +302,9 @@ public enum Agents {
         case requestChangesAudio(agent: String, gate: String?, mime: String, dataB64: String)
         case stop(agent: String)
         case dismiss(agent: String)
-        case upsertGroup(id: String?, name: String, members: [String], chief: String?)
+        case resume(agent: String, text: String? = nil)
+        case upsertGroup(
+            id: String?, name: String, rules: String? = nil, members: [String], chief: String?)
         case removeGroup(id: String)
         case sendGroupMessage(group: String, text: String)
 
@@ -317,10 +324,15 @@ public enum Agents {
                     ["agent": agent, "gate": gate, "mime": mime, "dataB64": dataB64])
             case .stop(let agent): TaggedCommand("stop", ["agent": agent])
             case .dismiss(let agent): TaggedCommand("dismiss", ["agent": agent])
-            case .upsertGroup(let id, let name, let members, let chief):
+            case .resume(let agent, let text):
+                TaggedCommand("resume", ["agent": agent, "text": text])
+            case .upsertGroup(let id, let name, let rules, let members, let chief):
                 TaggedCommand(
                     "upsert_group",
-                    ["id": id, "name": name, "members": members, "chief": chief])
+                    [
+                        "id": id, "name": name, "rules": rules, "members": members,
+                        "chief": chief,
+                    ])
             case .removeGroup(let id): TaggedCommand("remove_group", ["id": id])
             case .sendGroupMessage(let group, let text):
                 TaggedCommand(

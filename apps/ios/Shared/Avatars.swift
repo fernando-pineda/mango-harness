@@ -131,6 +131,31 @@ struct AgentAvatar: View {
     }
 }
 
+struct DeployedAvatar: View {
+    let agent: Agents.Agent
+    let profiles: [Settings.AgentProfile]
+    let size: CGFloat
+
+    private var profile: Settings.AgentProfile? {
+        if let profileId = agent.profileId,
+            let found = profiles.first(where: { $0.id == profileId })
+        {
+            return found
+        }
+        return profiles.first {
+            $0.name.compare(agent.name, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
+    var body: some View {
+        if let profile {
+            ChiefAvatar(avatar: profile.avatar, size: size)
+        } else {
+            AgentAvatar(shape: agent.avatar.shape, size: size)
+        }
+    }
+}
+
 extension Image {
     init(_ image: UIImage) { self.init(uiImage: image) }
 }

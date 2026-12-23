@@ -30,9 +30,6 @@ struct ChatView: View {
         .background(Theme.canvas)
         .blur(radius: focused == nil ? 0 : 7)
         .accessibilityHidden(focused != nil)
-        .overlay(alignment: .top) {
-            if chat.isUsageOpen { UsagePopover() }
-        }
         .overlay {
             if let focused {
                 MessageFocus(message: focused, frame: frames.values[focused.id] ?? .zero) {
@@ -42,7 +39,6 @@ struct ChatView: View {
         }
         .coordinateSpace(.named(MessageFrames.space))
         .animation(.easeOut(duration: 0.18), value: chat.focused)
-        .animation(.easeOut(duration: 0.16), value: chat.isUsageOpen)
         .toolbarVisibility(.hidden, for: .navigationBar)
     }
 }
@@ -55,7 +51,6 @@ final class MessageFrames {
 
 private struct ChatHeader: View {
     @Environment(AppModel.self) private var app
-    @Environment(SyncClient.self) private var client
 
     var body: some View {
         HStack(spacing: 0) {
@@ -66,20 +61,6 @@ private struct ChatHeader: View {
                 .minimumScaleFactor(0.7)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            Button {
-                app.chat.isUsageOpen.toggle()
-            } label: {
-                HStack(spacing: 2) {
-                    ForEach(client.workspace.providers.providers) {
-                        UsageRing(provider: $0, size: 23)
-                    }
-                }
-                .padding(.horizontal, 6)
-                .frame(minHeight: 44)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Provider usage")
             IconButton(icon: "journeys", label: "Journeys", size: 22, width: 40) {
                 app.pages = [.journeys]
             }

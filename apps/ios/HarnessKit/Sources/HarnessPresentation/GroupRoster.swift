@@ -8,21 +8,24 @@ public enum GroupDraftProblem: Equatable, Sendable {
 public struct GroupDraft: Equatable, Sendable {
     public var id: String?
     public var name: String
+    public var rules: String
     public var members: Set<String>
     public var chief: String?
 
     public init(
-        id: String? = nil, name: String = "", members: Set<String> = [], chief: String? = nil
+        id: String? = nil, name: String = "", rules: String = "", members: Set<String> = [],
+        chief: String? = nil
     ) {
         self.id = id
         self.name = name
+        self.rules = rules
         self.members = members
         self.chief = chief
     }
 
     public init(group: Agents.Group) {
         self.init(
-            id: group.id, name: group.name, members: Set(group.members),
+            id: group.id, name: group.name, rules: group.rules, members: Set(group.members),
             chief: group.chief.flatMap { group.members.contains($0) ? $0 : nil })
     }
 
@@ -53,10 +56,14 @@ public struct GroupDraft: Equatable, Sendable {
         return nil
     }
 
+    public var trimmedRules: String {
+        rules.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public var command: Agents.Command? {
         guard problem == nil, let chief else { return nil }
         return .upsertGroup(
-            id: id, name: trimmedName, members: members.sorted(), chief: chief)
+            id: id, name: trimmedName, rules: trimmedRules, members: members.sorted(), chief: chief)
     }
 }
 
@@ -144,13 +151,9 @@ public enum GroupRoster {
     public static func candidates(
         state: Agents.State, profiles: [Settings.AgentProfile]
     ) -> [GroupCandidate] {
+        _ = state
         var seen = Set<String>()
         var list: [GroupCandidate] = []
-        for agent in state.topLevel where seen.insert(agent.id).inserted {
-            list.append(
-                GroupCandidate(
-                    id: agent.id, name: agent.name, detail: agent.folder, isProfile: false))
-        }
         for profile in profiles where seen.insert(profile.id).inserted {
             list.append(
                 GroupCandidate(

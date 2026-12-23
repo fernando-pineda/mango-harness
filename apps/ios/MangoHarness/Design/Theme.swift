@@ -46,7 +46,7 @@ enum Theme {
         case "anthropic": color(0xd7a074, 0xbd834d)
         case "google": color(0x6ea8ea, 0x3f7fca)
         case "openai": color(0x6fbe9d, 0x3f8f6c)
-        case "fireworks": color(0xd98b8b, 0xc06565)
+        case "opencode", "fireworks": color(0xd98b8b, 0xc06565)
         default: muted
         }
     }

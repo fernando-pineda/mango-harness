@@ -14,7 +14,8 @@ struct AgentRow: View {
         let isExpanded = hasGate != app.expandedAgents.contains(agent.id)
         VStack(spacing: 0) {
             HStack(spacing: 13) {
-                AgentAvatar(shape: agent.avatar.shape, size: 42)
+                AvatarWithStatus(
+                    agent: agent, profiles: client.workspace.settings.agents, size: 42, dotSize: 9)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
                         Text(agent.name).type(16, .bold).foregroundStyle(Theme.text)
@@ -31,7 +32,6 @@ struct AgentRow: View {
                     .frame(minHeight: 22)
                     Text(agent.task).type(14.5).foregroundStyle(Theme.text2).lineLimit(1)
                         .frame(minHeight: 20)
-                    StatusLine(agent: agent, size: 13).frame(minHeight: 19)
                 }
                 if agent.hasLiveBrowser(in: client.workspace.browser) {
                     LiveThumbnail(agent: agent)
@@ -77,13 +77,35 @@ private struct SubagentToggle: View {
     }
 }
 
+struct AvatarWithStatus: View {
+    let agent: Agents.Agent
+    let profiles: [Settings.AgentProfile]
+    let size: CGFloat
+    let dotSize: CGFloat
+
+    var body: some View {
+        DeployedAvatar(agent: agent, profiles: profiles, size: size)
+            .overlay(alignment: .topTrailing) {
+                Circle()
+                    .fill(agent.status.color)
+                    .frame(width: dotSize, height: dotSize)
+                    .overlay {
+                        Circle().stroke(Theme.panel, lineWidth: 2)
+                    }
+                    .offset(x: 2, y: -2)
+            }
+    }
+}
+
 private struct SubagentRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     let agent: Agents.Agent
 
     var body: some View {
         HStack(spacing: 10) {
-            AgentAvatar(shape: agent.avatar.shape, size: 24)
+            AvatarWithStatus(
+                agent: agent, profiles: client.workspace.settings.agents, size: 24, dotSize: 7)
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(agent.name).type(14.5, .semibold).foregroundStyle(Theme.text)
@@ -92,7 +114,6 @@ private struct SubagentRow: View {
                 }
                 .frame(minHeight: 22)
                 Text(agent.task).type(13.5).foregroundStyle(Theme.text2)
-                StatusLine(agent: agent, size: 12.5)
             }
             .lineLimit(1)
         }
