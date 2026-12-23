@@ -69,16 +69,30 @@ fn ghost_round(t: &Tokens, key: &str, label: &str, glyph: &'static Icon) -> El {
 
 pub fn with_tokens(t: &Tokens, input: El, edit: &TextEdit) -> El {
     let b = t.board;
-    let style = PillStyle::new()
+    let folder_style = PillStyle::new()
         .bg(b.dropdown_item_hover_background)
         .fg(b.text_primary)
         .icon(&icons::FOLDER)
         .radius(6.0)
         .pad_x(4.0)
         .margin_x(1.0);
+    let mention_style = PillStyle::new()
+        .bg(b.dropdown_item_hover_background)
+        .fg(b.text_primary)
+        .radius(6.0)
+        .pad_x(5.0)
+        .margin_x(1.0);
     let labels: Vec<Span> = edit
         .pills()
         .map(|(range, _)| Span::new(range.start, range.end).weight(500.0))
         .collect();
-    input.pill_style(move |_| style).spans(labels)
+    input
+        .pill_style(move |label| {
+            if label.starts_with('@') {
+                mention_style
+            } else {
+                folder_style
+            }
+        })
+        .spans(labels)
 }

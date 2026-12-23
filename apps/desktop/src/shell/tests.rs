@@ -1283,6 +1283,28 @@ fn attachment_lightbox_fits_and_centers_in_compact_viewport() {
 }
 
 #[test]
+fn typing_at_opens_agent_mention_menu_and_inserts_selected_agent() {
+    let mut rt = demo(|_| {});
+    rt.click(composer::COMPOSER);
+    press(&mut rt, Key::Text("@".into()));
+    assert!(shown(&rt, "picker"));
+    assert!(shown(&rt, "pick-mention-reviewer"));
+    assert!(shown(&rt, "pick-mention-milo"));
+
+    press(&mut rt, Key::Text("rev".into()));
+    assert!(shown(&rt, "pick-mention-reviewer"));
+    assert!(!shown(&rt, "pick-mention-milo"));
+
+    press(&mut rt, Key::Enter);
+    assert!(!shown(&rt, "picker"));
+    assert_eq!(rt.state.shell.composer.text, "@Reviewer ");
+
+    // Mid-word @ (like an email) never opens the mention menu
+    press(&mut rt, Key::Text("user@example".into()));
+    assert!(!shown(&rt, "picker"));
+}
+
+#[test]
 fn copying_works_on_scrolled_and_error_only_messages() {
     let mut rt = demo(|s| {
         s.frozen_now = None;

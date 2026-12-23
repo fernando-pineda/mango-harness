@@ -94,6 +94,11 @@ pub const CANCEL_REPLY: Text = Text::new("Cancel reply", "Cancelar respuesta");
 pub const ASSIGN_PROJECT: Text = Text::new("Assign to a project", "Asignar proyecto");
 pub const SEARCH_PROJECT: Text = Text::new("Search projects...", "Buscar proyecto...");
 pub const FOLDERS: Text = Text::new("Folders", "Carpetas");
+pub const MENTION_AGENT: Text = Text::new("Mention an agent", "Mencionar un agente");
+pub const SEARCH_AGENT: Text = Text::new("Search agents...", "Buscar agente...");
+pub const AGENTS: Text = Text::new("Agents", "Agentes");
+pub const NO_AGENTS_TO_MENTION: Text =
+    Text::new("No agents available yet", "Aún no hay agentes disponibles");
 pub const NO_MATCHES: Text = Text::new("No matches", "Sin coincidencias");
 
 pub const RECORDING: Text = Text::new("Recording", "Grabando audio");

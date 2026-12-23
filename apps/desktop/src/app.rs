@@ -16,7 +16,7 @@ const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
 const RECONNECT_GRACE_SECS: f64 = 5.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
-const AVATAR_FRAME_SECS: f64 = 1.0 / 60.0;
+const AVATAR_FRAME_SECS: f64 = 1.0 / 30.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -67,7 +67,7 @@ pub struct AppState {
     waker: Option<Waker>,
     retry_at: f64,
     focused: bool,
-    visible: bool,
+    pub(crate) visible: bool,
     told_in_use: bool,
     pub ready: bool,
     pub startup_notice: Option<String>,
@@ -176,7 +176,9 @@ impl AppState {
     pub fn now_ms(&self, cx: &Cx<AppState>) -> UnixMs {
         self.frozen_now.unwrap_or_else(|| {
             let now = cx.unix_ms();
-            cx.wake_at_unix((now.div_euclid(MINUTE_MS) + 1) * MINUTE_MS);
+            if self.visible {
+                cx.wake_at_unix((now.div_euclid(MINUTE_MS) + 1) * MINUTE_MS);
+            }
             now
         })
     }
@@ -330,6 +332,52 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
     shell::restore(s, failure.command);
 }
 
+fn needs_live_animation(s: &AppState) -> bool {
+    if s.frozen_now.is_some()
+        || !s.visible
+        || !s.ready
+        || s.nav.settings.is_some()
+        || s.disconnected()
+    {
+        return false;
+    }
+    let state = s.client.state();
+    if state.chat.chief_busy {
+        return true;
+    }
+    let is_working = |a: &mh_protocol::agents::Agent| {
+        matches!(
+            a.status,
+            mh_protocol::agents::Status::Planning | mh_protocol::agents::Status::Running
+        )
+    };
+    if s.nav.panel_open
+        && state
+            .agents
+            .agents
+            .iter()
+            .any(|a| a.is_active_in_panel() && is_working(a))
+    {
+        return true;
+    }
+    if let Some(Drawer::Inspector(id)) = &s.nav.drawer
+        && state
+            .agents
+            .agents
+            .iter()
+            .any(|a| &a.id == id && is_working(a))
+    {
+        return true;
+    }
+    if let ActiveChat::Group(gid) = &s.nav.active_chat
+        && let Some(group) = state.agents.groups.iter().find(|g| &g.id == gid)
+        && state.agents.group_agents(group).into_iter().any(is_working)
+    {
+        return true;
+    }
+    false
+}
+
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let revision = s.client.revision();
     let events = s.client.poll();
@@ -346,18 +394,9 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.keep_awake.poll();
     tell_use(s);
     changed |= s.toasts.poll(clock, tx);
-    if s.frozen_now.is_none() && s.visible && s.ready && s.nav.settings.is_none() {
-        let has_chief_avatar = s.client.state().chat.messages.is_empty()
-            || s.client
-                .state()
-                .chat
-                .messages
-                .iter()
-                .any(|m| m.role == mh_protocol::chat::Role::Chief);
-        if has_chief_avatar {
-            s.avatar_live.set(clock);
-            tx.wake_at(clock + AVATAR_FRAME_SECS);
-        }
+    if needs_live_animation(s) {
+        s.avatar_live.set(clock);
+        tx.wake_at(clock + AVATAR_FRAME_SECS);
     }
     changed
 }
@@ -748,5 +787,30 @@ mod tests {
         assert!(rt.find_by_role("status", "90000").is_ok());
         rt.frame(30.0);
         assert!(rt.find_by_role("status", "120000").is_ok());
+    }
+
+    #[test]
+    fn idle_workspace_schedules_no_avatar_animation_ticks() {
+        let mut state = AppState::demo();
+        state.frozen_now = None;
+        state.edit_offline(|w| {
+            w.chat.chief_busy = false;
+            for agent in &mut w.agents.agents {
+                agent.status = mh_protocol::agents::Status::Done;
+                agent.archived = true;
+            }
+        });
+        assert!(!needs_live_animation(&state));
+        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let clock_before = rt.state.avatar_live.clock();
+        rt.frame(1.0);
+        assert_eq!(rt.state.avatar_live.clock(), clock_before);
+
+        // When Chief becomes busy, live animation activates
+        rt.state.edit_offline(|w| w.chat.chief_busy = true);
+        assert!(needs_live_animation(&rt.state));
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > clock_before);
     }
 }

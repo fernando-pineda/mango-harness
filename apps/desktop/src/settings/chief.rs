@@ -31,7 +31,7 @@ const ARC_W: f32 = 340.0;
 const ARC_H: f32 = 104.0;
 const ARC_ITEM: f32 = 54.0;
 const ARC_REACH: f32 = 2.25;
-const FRAME_SECS: f64 = 1.0 / 60.0;
+const FRAME_SECS: f64 = 1.0 / 30.0;
 const ORBIT_DEG_PER_SEC: f32 = 10.0;
 
 const COLOR_WELL_KEY: &str = "chief-color-custom";
@@ -147,7 +147,7 @@ pub fn sync_state(s: &mut AppState) {
 pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let active = s.nav.settings == Some(SettingsSection::Chief)
         || (s.nav.settings == Some(SettingsSection::Agents) && s.settings.agent_editor.editing);
-    if !active || s.frozen_now.is_some() {
+    if !active || !s.visible || s.frozen_now.is_some() {
         s.settings.avatar_anim.last_tick = None;
         return false;
     }
@@ -157,8 +157,8 @@ pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         None => 0.0,
     };
     anim.last_tick = Some(clock);
-    anim.live.set(clock);
-    if !anim.orbit_hovered && !anim.orbit_dragging && !anim.color_open {
+    let orbiting = !anim.orbit_hovered && !anim.orbit_dragging && !anim.color_open;
+    if orbiting {
         anim.orbit_deg = (anim.orbit_deg + dt * ORBIT_DEG_PER_SEC).rem_euclid(360.0);
         anim.sync_chip_offsets();
     }
@@ -173,7 +173,12 @@ pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     } else {
         false
     };
-    tx.wake_at(clock + FRAME_SECS);
+    if orbiting || arc_moved {
+        anim.live.set(clock);
+        tx.wake_at(clock + FRAME_SECS);
+    } else {
+        anim.last_tick = None;
+    }
     arc_moved
 }
 

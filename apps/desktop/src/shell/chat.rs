@@ -369,7 +369,7 @@ fn actions_slot(shown: bool, build: impl FnOnce() -> El) -> El {
 
 fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
     let chief = &s.client.state().settings.chief;
-    let animated = s.frozen_now.is_none();
+    let animated = s.frozen_now.is_none() && s.client.state().chat.chief_busy && !s.disconnected();
     let head = row()
         .key(CHIEF_HEAD)
         .h(21.0)
@@ -715,7 +715,7 @@ fn welcome(s: &AppState, t: &Tokens) -> El {
             &chief.avatar,
             64.0,
             &s.avatar_live,
-            s.frozen_now.is_none(),
+            s.frozen_now.is_none() && s.client.state().chat.chief_busy && !s.disconnected(),
         )))
         .child(
             text(texts::WELCOME.get(t.lang))
