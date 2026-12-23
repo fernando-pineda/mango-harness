@@ -65,6 +65,50 @@ fn finished_agents_leave_the_active_panel_and_can_be_recovered() {
 }
 
 #[test]
+fn live_activity_line_shows_only_for_working_agents_with_active_activity() {
+    use mh_protocol::chat::{ActivityKind, ChiefActivity};
+
+    let ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.status = Status::Running;
+            milo.activity = Some(ChiefActivity {
+                kind: ActivityKind::Editing,
+                target: Some("auth.rs".into()),
+            });
+
+            let sora = agent(&mut state.agents, "sora");
+            sora.status = Status::Planning;
+            sora.activity = None;
+
+            let nori = agent(&mut state.agents, "nori");
+            nori.status = Status::Gate;
+            nori.activity = Some(ChiefActivity {
+                kind: ActivityKind::Running,
+                target: Some("cargo test".into()),
+            });
+        });
+    });
+
+    assert!(ui.shows("agent-activity-milo"));
+    assert!(!ui.shows("agent-activity-sora"));
+    assert!(!ui.shows("agent-activity-nori"));
+
+    let milo_texts: Vec<String> =
+        ui.0.elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/agent-activity-milo/"))
+            .filter_map(|e| e.text)
+            .collect();
+    assert!(
+        milo_texts
+            .iter()
+            .any(|t| t.contains("Milo is editing auth.rs")),
+        "{milo_texts:?}"
+    );
+}
+
+#[test]
 fn subagents_expand_and_collapse_without_opening_the_drawer() {
     let mut ui = Harness::new(|_| ());
     assert!(!ui.shows(&list::row_key("duna")));

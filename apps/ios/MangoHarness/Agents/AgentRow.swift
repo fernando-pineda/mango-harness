@@ -32,6 +32,12 @@ struct AgentRow: View {
                     .frame(minHeight: 22)
                     Text(agent.task).type(14.5).foregroundStyle(Theme.text2).lineLimit(1)
                         .frame(minHeight: 20)
+                    if (agent.status == .planning || agent.status == .running),
+                        let activity = agent.activity
+                    {
+                        WorkingLine(name: agent.name, activity: activity)
+                            .frame(minHeight: 19)
+                    }
                 }
                 if agent.hasLiveBrowser(in: client.workspace.browser) {
                     LiveThumbnail(agent: agent)
@@ -114,6 +120,11 @@ private struct SubagentRow: View {
                 }
                 .frame(minHeight: 22)
                 Text(agent.task).type(13.5).foregroundStyle(Theme.text2)
+                if (agent.status == .planning || agent.status == .running),
+                    let activity = agent.activity
+                {
+                    WorkingLine(name: agent.name, activity: activity)
+                }
             }
             .lineLimit(1)
         }

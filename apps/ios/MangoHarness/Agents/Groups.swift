@@ -214,6 +214,11 @@ struct GroupAgentRow: View {
                 }
                 .frame(minHeight: 22)
                 Text(agent.task).type(13.5).foregroundStyle(Theme.text2).lineLimit(1)
+                if (agent.status == .planning || agent.status == .running),
+                    let activity = agent.activity
+                {
+                    WorkingLine(name: agent.name, activity: activity)
+                }
             }
             .lineLimit(1)
         }

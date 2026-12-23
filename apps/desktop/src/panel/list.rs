@@ -467,7 +467,28 @@ fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
         .children(rows)
 }
 
+fn live_activity_row(s: &AppState, t: &Tokens, agent: &Agent) -> Option<El> {
+    if !matches!(agent.status, Status::Planning | Status::Running) {
+        return None;
+    }
+    let activity = agent.activity.as_ref()?;
+    Some(
+        row()
+            .key(format!("agent-activity-{}", agent.id))
+            .h(16.0)
+            .center_y()
+            .child(working::agent_activity_row(
+                s,
+                t,
+                &agent.name,
+                Some(activity),
+                true,
+            )),
+    )
+}
+
 fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
+    let activity = live_activity_row(s, t, agent);
     let head = row()
         .h(18.0)
         .gap(7.0)
@@ -499,12 +520,18 @@ fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
             agent.status,
         ))
         .child(
-            col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(
-                text(agent.task.clone())
-                    .font(sans(11.5, 400.0, 15.0, 0.0))
-                    .color(t.text_2)
-                    .truncate(),
-            ),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(if activity.is_some() { 1.0 } else { 2.0 })
+                .child(head)
+                .child(
+                    text(agent.task.clone())
+                        .font(sans(11.5, 400.0, 15.0, 0.0))
+                        .color(t.text_2)
+                        .truncate(),
+                )
+                .children(activity),
         )
 }
 
@@ -619,6 +646,12 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
 
 fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppState>) -> El {
     let subs = tree::descendants(&s.client.state().agents, &agent.id).len();
+    let activity = live_activity_row(s, t, agent);
+    let row_h = if activity.is_some() {
+        ROW_H
+    } else {
+        AGENT_ROW_H
+    };
     let head = row()
         .h(18.0)
         .gap(7.0)
@@ -638,7 +671,7 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
         );
     pressable_row(t, s, agent)
         .w_full()
-        .h(AGENT_ROW_H)
+        .h(row_h)
         .px(10.0)
         .gap(12.0)
         .center_y()
@@ -649,12 +682,18 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
             agent.status,
         ))
         .child(
-            col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(
-                text(agent.task.clone())
-                    .font(sans(11.75, 400.0, 16.0, 0.001))
-                    .color(t.text_2)
-                    .truncate(),
-            ),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(if activity.is_some() { 1.0 } else { 2.0 })
+                .child(head)
+                .child(
+                    text(agent.task.clone())
+                        .font(sans(11.75, 400.0, 16.0, 0.001))
+                        .color(t.text_2)
+                        .truncate(),
+                )
+                .children(activity),
         )
         .children(
             s.client
@@ -664,11 +703,11 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
                 .is_some()
                 .then(|| browser::thumbnail(t, s, agent, cx)),
         )
-        .children((subs > 0 && expanded(s, agent)).then(|| bridge(t)))
+        .children((subs > 0 && expanded(s, agent)).then(|| bridge(t, row_h)))
 }
 
-fn bridge(t: &Tokens) -> El {
-    let bridge = Some((AXIS, (AGENT_ROW_H + AVATAR) / 2.0));
+fn bridge(t: &Tokens, row_h: f32) -> El {
+    let bridge = Some((AXIS, (row_h + AVATAR) / 2.0));
     let guides = Guides {
         bridge,
         ..Guides::default()
@@ -764,6 +803,7 @@ fn guides(t: &Tokens, branch: &Branch) -> El {
 
 fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
     let agent = branch.agent;
+    let activity = live_activity_row(s, t, agent);
     pressable_row(t, s, agent)
         .center_y()
         .gap(8.0)
@@ -803,7 +843,8 @@ fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
                         .font(sans(11.0, 400.0, 14.0, 0.0))
                         .color(t.text_2)
                         .truncate(),
-                ),
+                )
+                .children(activity),
         )
 }
 
