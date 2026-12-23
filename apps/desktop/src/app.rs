@@ -383,6 +383,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let mut body = row().w_full().grow(1.0).min_h(0.0).child(
         col()
+            .key("chat-pane")
             .grow(64.0)
             .min_w(0.0)
             .h_full()
@@ -391,6 +392,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.nav.panel_open {
         body = body.child(
             col()
+                .key("panel-pane")
                 .grow(36.0)
                 .min_w(0.0)
                 .h_full()

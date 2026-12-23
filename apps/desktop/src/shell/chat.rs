@@ -1,10 +1,12 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use mh_i18n::{Lang, Text};
 use mh_protocol::agents::Agent;
 use mh_protocol::chat::{Audio, Command, Message, Role};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{
-    Align, Cx, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, icon,
-    row, text,
+    Align, Cx, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, auto_grow, col,
+    el, icon, memo, row, text,
 };
 
 use super::composer::{self, COMPOSER};
@@ -75,15 +77,96 @@ fn head_fits_beside(cx: &Cx<AppState>) -> bool {
         .unwrap_or(true)
 }
 
+const EST_MSG_H: f32 = 104.0;
+
+fn is_waiting_command(command: &Workspace) -> bool {
+    matches!(
+        command,
+        Workspace::Chat(Command::Send { .. } | Command::SendAudio { .. })
+    )
+}
+
+fn format_chat_row_key(prefix: &str, id: &str, emit: &mut dyn FnMut(&str)) {
+    if prefix.len() + id.len() <= 64 {
+        let mut buf = [0u8; 64];
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        buf[prefix.len()..prefix.len() + id.len()].copy_from_slice(id.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..prefix.len() + id.len()]) {
+            emit(key);
+            return;
+        }
+    }
+    emit(&format!("{prefix}{id}"));
+}
+
+struct RowMeta<'a> {
+    marker: Option<&'a str>,
+    gap: f32,
+    last: bool,
+    beside: bool,
+    writing: bool,
+}
+
+fn message_hash(s: &AppState, t: &Tokens, message: &Message, meta: RowMeta<'_>) -> u64 {
+    let mut h = DefaultHasher::new();
+    let state = s.client.state();
+    message.id.hash(&mut h);
+    std::mem::discriminant(&message.role).hash(&mut h);
+    message.text.hash(&mut h);
+    message.error.hash(&mut h);
+    message
+        .audio
+        .as_ref()
+        .map(|a| (a.duration_ms, a.transcript.as_deref()))
+        .hash(&mut h);
+    message.attachments.len().hash(&mut h);
+    for a in &message.attachments {
+        a.id.hash(&mut h);
+        a.name.hash(&mut h);
+        a.size.hash(&mut h);
+        a.path.hash(&mut h);
+        std::mem::discriminant(&a.kind).hash(&mut h);
+    }
+    meta.marker.hash(&mut h);
+    meta.gap.to_bits().hash(&mut h);
+    meta.last.hash(&mut h);
+    meta.beside.hash(&mut h);
+    meta.writing.hash(&mut h);
+    s.shell.message_active(&message.id).hash(&mut h);
+    (s.shell.more.as_ref() == Some(&message.id)).hash(&mut h);
+    s.dark().hash(&mut h);
+    std::mem::discriminant(&t.lang).hash(&mut h);
+    s.frozen_now.is_some().hash(&mut h);
+    s.disconnected().hash(&mut h);
+    s.mentions.targets(state).version().hash(&mut h);
+    if message.role == Role::Chief {
+        state.settings.chief.name.hash(&mut h);
+        state.settings.chief.avatar.shape.hash(&mut h);
+        state.settings.chief.avatar.expression.hash(&mut h);
+        state.settings.chief.avatar.color.hash(&mut h);
+        message.routed.len().hash(&mut h);
+        for id in &message.routed {
+            id.hash(&mut h);
+            let active = matches!(&s.nav.drawer, Some(Drawer::Inspector(open)) if open == id);
+            active.hash(&mut h);
+            if let Some(agent) = state.agents.agents.iter().find(|a| &a.id == id) {
+                agent.name.hash(&mut h);
+                agent.folder.hash(&mut h);
+                std::mem::discriminant(&agent.status).hash(&mut h);
+                agent.profile_id.hash(&mut h);
+                agent.avatar.shape.hash(&mut h);
+                agent.avatar.color.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     let t = s.tokens();
     let messages = &s.client.state().chat.messages;
-    let waiting: Vec<Message> = s
-        .client
-        .queued()
-        .filter_map(|command| unanswered(command, now))
-        .collect();
-    let total = messages.len() + waiting.len();
+    let waiting_count = s.client.queued().filter(|c| is_waiting_command(c)).count();
+    let total = messages.len() + waiting_count;
     if total == 0 {
         return if s.ready {
             welcome(s, &t)
@@ -91,48 +174,115 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
             starting(&t, s.startup_notice.as_deref())
         };
     }
-    let mut column = col()
+    let beside = head_fits_beside(cx);
+    let today = time::day(now, s.local_time(now));
+    let column = col()
         .key(MESSAGES)
         .role("list")
         .label(texts::CONVERSATION.get(t.lang))
         .focus_group()
         .w_full()
         .max_w(COLUMN_W)
-        .px(COLUMN_PX);
-    let beside = head_fits_beside(cx);
-    let today = time::day(now, s.local_time(now));
-    let mut last_day = None;
-    for (index, message) in messages.iter().enumerate() {
-        let local = s.local_time(message.at);
-        let day = time::day(message.at, local);
-        if last_day.replace(day) != Some(day) {
-            column = column.child(
-                text(time::date_marker(t.lang, local, today - day))
-                    .font(sans(11.0, 400.0, 16.0, 0.02))
-                    .color(t.muted)
-                    .self_center()
-                    .mb(16.0),
-            );
-        }
-        let gap = match message.role {
-            Role::Owner => 2.0,
-            Role::Chief if index + 1 < total => 6.0,
-            Role::Chief => 0.0,
-        };
-        let last = index + 1 == messages.len();
-        column = column.child(bubble(s, &t, message, beside).focus_selected(last).mb(gap));
-    }
-    for (index, message) in waiting.iter().enumerate() {
-        column = column.child(waiting_bubble(s, &t, index, message));
-    }
+        .px(COLUMN_PX)
+        .pt(28.0)
+        .pb(8.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows_key_with(
+            total,
+            EST_MSG_H,
+            |s: &AppState, index, emit| {
+                let messages = &s.client.state().chat.messages;
+                if let Some(message) = messages.get(index) {
+                    format_chat_row_key("msg-", message.id.as_str(), emit);
+                } else {
+                    let wait_idx = index - messages.len();
+                    format_chat_row_key("waiting-", &wait_idx.to_string(), emit);
+                }
+            },
+            move |s: &AppState, index| {
+                let t = s.tokens();
+                let chat = &s.client.state().chat;
+                let messages = &chat.messages;
+                let waiting_count = s.client.queued().filter(|c| is_waiting_command(c)).count();
+                let total = messages.len() + waiting_count;
+                let Some(message) = messages.get(index) else {
+                    let wait_idx = index.saturating_sub(messages.len());
+                    let command = s
+                        .client
+                        .queued()
+                        .filter(|c| is_waiting_command(c))
+                        .nth(wait_idx);
+                    return match command.and_then(|cmd| unanswered(cmd, now)) {
+                        Some(waiting_msg) => waiting_bubble(s, &t, wait_idx, &waiting_msg),
+                        None => el(),
+                    };
+                };
+                let local = s.local_time(message.at);
+                let day = time::day(message.at, local);
+                let show_marker = index == 0
+                    || messages.get(index - 1).is_some_and(|prev| {
+                        let prev_local = s.local_time(prev.at);
+                        time::day(prev.at, prev_local) != day
+                    });
+                let marker = show_marker.then(|| time::date_marker(t.lang, local, today - day));
+                let gap = match message.role {
+                    Role::Owner => 2.0,
+                    Role::Chief if index + 1 < total => 6.0,
+                    Role::Chief => 0.0,
+                };
+                let last = index + 1 == messages.len();
+                let is_editing = s.shell.editing.as_ref().is_some_and(|e| e.id == message.id);
+                let build_row = || {
+                    let row_el = bubble(s, &t, message, beside).focus_selected(last);
+                    let wrapped = match &marker {
+                        Some(label) => col()
+                            .w_full()
+                            .child(
+                                text(label.clone())
+                                    .font(sans(11.0, 400.0, 16.0, 0.02))
+                                    .color(t.muted)
+                                    .self_center()
+                                    .mb(16.0),
+                            )
+                            .child(row_el),
+                        None => row_el,
+                    };
+                    if gap > 0.0 {
+                        col().w_full().pb(gap).child(wrapped)
+                    } else {
+                        wrapped
+                    }
+                };
+                if is_editing {
+                    return build_row();
+                }
+                let writing = chat.chief_busy
+                    && message.role == Role::Chief
+                    && messages
+                        .iter()
+                        .rfind(|m| m.role == Role::Chief)
+                        .is_some_and(|m| m.id == message.id);
+                let hash = message_hash(
+                    s,
+                    &t,
+                    message,
+                    RowMeta {
+                        marker: marker.as_deref(),
+                        gap,
+                        last,
+                        beside,
+                        writing,
+                    },
+                );
+                memo(format!("msg-{}", message.id), hash, build_row)
+            },
+        );
     col()
         .key("chat-scroll")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .items_center()
-        .pt(28.0)
-        .pb(8.0)
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
         .child(column)

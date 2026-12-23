@@ -71,6 +71,13 @@ mobile, CLI) sees the same state.
    provider's own CLI, and the browser. The runtime starts each provider session with permission
    rules for that session only, which is not a harness change under invariant 1: no prompt, no hook,
    and the owner's files stay untouched. A provider that cannot take those rules does not start.
+10. Performance, virtualization and caching: every scrollable chat, log, file view or long list
+    must virtualize offscreen items (`virtual_rows` / `LazyVStack`) and memoize unchanged rows
+    (`memo`) so frame time stays bounded for 60/120 fps regardless of history length. Derived text
+    transforms (Markdown parsing, plain text for accessibility, mention segmentation, syntax
+    highlighting) must be cached. Continuous animations (avatars, working indicators, timers) must
+    bind through live primitives (`LiveRev`, `LiveText`, `Live<Color>`) without triggering global
+    view rebuilds, animate only active elements, and schedule zero ticks while idle.
 
 ## Language
 

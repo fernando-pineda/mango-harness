@@ -345,7 +345,7 @@ fn the_conversation_opens_at_the_end_and_scrolls_up_like_the_chief_chat() {
     assert!(bottom_offset > 0.0);
     assert!(last[1] >= body_top, "{} {body_top}", last[1]);
     assert!(last_bottom <= composer_top && last_bottom > composer_top - 24.0);
-    assert!(rect(&ui, "agent-msg-m-0")[1] < body_top);
+    assert!(!ui.shows("agent-msg-m-0") || rect(&ui, "agent-msg-m-0")[1] < body_top);
 
     ui.receive(&Event::Agents(AgentEvent::AgentMessageUpserted {
         agent: "paco".into(),
@@ -367,7 +367,7 @@ fn the_conversation_opens_at_the_end_and_scrolls_up_like_the_chief_chat() {
         message: Box::new(message("m-25", AgentMessageSender::Agent, "Still newer")),
     }));
     assert!(ui.scrolled("drawer-body") < ui.0.scroll_max_f64("drawer-body").unwrap().1);
-    assert!(rect(&ui, "agent-msg-m-25")[1] > composer_top);
+    assert!(!ui.shows("agent-msg-m-25") || rect(&ui, "agent-msg-m-25")[1] > composer_top);
 
     wheel(&mut ui, -2000.0);
     let end = rect(&ui, "agent-msg-m-25");
@@ -399,7 +399,7 @@ fn switching_agents_opens_the_new_chat_at_the_end() {
     let last_bottom = last[1] + last[3];
     assert!(ui.scrolled("drawer-body") > 0.0);
     assert!(last_bottom <= composer_top && last_bottom > composer_top - 24.0);
-    assert!(rect(&ui, "agent-msg-b-0")[1] < body_top);
+    assert!(!ui.shows("agent-msg-b-0") || rect(&ui, "agent-msg-b-0")[1] < body_top);
 }
 
 #[test]
