@@ -13,6 +13,7 @@ mod markdown;
 mod menu;
 mod modal;
 mod popover;
+pub mod provider_picker;
 mod segmented;
 mod select;
 mod skeleton;
@@ -71,4 +72,7 @@ pub use text::*;
 use toast::toast_sample;
 pub use toast::{ToastStatus, Toasts};
 pub use tree::{Elbow, Guides, UNFOLD, tree_group, tree_guides, tree_row};
-pub use usage::{RingSize, provider_icon, provider_label, usage_ring};
+pub use usage::{
+    RingSize, canonical_provider_id, model_display_name, provider_icon, provider_label,
+    strip_effort_suffix, usage_ring,
+};

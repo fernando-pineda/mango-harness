@@ -2,7 +2,6 @@ mod actions;
 mod browser;
 mod demo;
 mod drawer;
-mod filter;
 mod group_modal;
 mod images;
 mod list;
@@ -32,11 +31,9 @@ pub use images::{image, known_size, whole_fitted};
 
 #[derive(Default)]
 pub struct PanelState {
-    query: TextEdit,
-    filter: filter::Filter,
-    menu_open: bool,
     effort_open: bool,
-    pub(crate) agent_composer: TextEdit,
+    pub(crate) agent_composers: HashMap<AgentId, TextEdit>,
+    empty_composer: TextEdit,
     pub(crate) group_modal: group_modal::GroupModal,
     acting: Option<options::Acting>,
     expanded: HashSet<AgentId>,
@@ -50,6 +47,14 @@ pub struct PanelState {
 }
 
 impl PanelState {
+    pub(crate) fn agent_composer(&self, id: &str) -> &TextEdit {
+        self.agent_composers.get(id).unwrap_or(&self.empty_composer)
+    }
+
+    pub(crate) fn agent_composer_mut(&mut self, id: &str) -> &mut TextEdit {
+        self.agent_composers.entry(id.to_owned()).or_default()
+    }
+
     fn hover_agent_message(&mut self, id: &str, inside: bool) {
         if inside {
             self.hovered_message = Some(id.to_owned());
@@ -122,10 +127,12 @@ pub fn restore(s: &mut AppState, failure: &Failure) {
         text,
         attachments,
     }) = &failure.command
-        && drawer::agent(s).is_some_and(|shown| shown.id == agent.as_str())
     {
-        crate::shell::composer::add_above(&mut s.panel.agent_composer, text);
-        s.shell.attachments.restore(attachments.clone());
+        crate::shell::composer::add_above(s.panel.agent_composer_mut(agent), text);
+        s.shell.attachments.restore(
+            crate::shell::attachments::ComposerTarget::Agent(agent.clone()),
+            attachments.clone(),
+        );
     }
 }
 
@@ -140,19 +147,7 @@ pub fn count(lang: Lang, n: usize, en: [&str; 2], es: [&str; 2]) -> String {
 pub mod scenes {
     use mh_protocol::agents::{Group, GroupSender};
 
-    use super::filter::StatusFilter;
     use crate::app::{ActiveChat, AppState, Drawer};
-
-    pub fn filter_open(s: &mut AppState) {
-        s.nav.panel_open = true;
-        s.panel.menu_open = true;
-    }
-
-    pub fn filtered_active(s: &mut AppState) {
-        s.nav.panel_open = true;
-        s.panel.filter.status = StatusFilter::Active;
-        s.panel.expanded = ["milo", "sora"].map(String::from).into();
-    }
 
     pub fn agent_pr_drawer(s: &mut AppState) {
         s.nav.panel_open = true;
@@ -214,6 +209,7 @@ pub mod scenes {
                 Group {
                     id: "mango-harness".into(),
                     name: "Mango Harness".into(),
+                    rules: String::new(),
                     members: vec![
                         "milo".into(),
                         "brisa".into(),

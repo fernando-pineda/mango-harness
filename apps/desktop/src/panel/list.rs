@@ -1,12 +1,8 @@
-use mh_i18n::{Text, Units, ago};
+use mh_i18n::{Units, ago};
 use mh_protocol::Command as Workspace;
-use mh_protocol::agents::{Agent, Command as AgentCommand, Group, GroupSender, State, Status};
-use rune::{
-    Align, Color, Cursor, Cx, El, HasPopup, Icon, ScrollSpec, Side, Tx, col, el, icon, row, spacer,
-    text,
-};
+use mh_protocol::agents::{Agent, Command as AgentCommand, Group, GroupSender, Status};
+use rune::{Align, Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 
-use super::filter::{PROVIDERS, StatusFilter, provider_count};
 use super::tree::Branch;
 use super::{actions, browser, drawer, texts, time, tree};
 use crate::app::{ActiveChat, AppState};
@@ -15,16 +11,16 @@ use crate::settings;
 use crate::shell::{group_chat, working};
 use crate::theme::{ROW_H, Tokens};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, ContextEntry, DotTone, Elbow, Guides, LinkButton,
-    LinkKind, MenuItem, caption_1_regular, context_menu, icons, mono, sans, skeleton_circle,
-    skeleton_text, tree_group, tree_guides, tree_row,
+    self, Button, ButtonKind, ButtonSize, ContextEntry, DotTone, Elbow, Guides, caption_1_regular,
+    context_menu, icons, mono, sans, skeleton_circle, skeleton_text, tree_group, tree_guides,
+    tree_row,
 };
 
-pub const FILTER_KEY: &str = "agents-filter";
 const PANEL_SHARE: f32 = 0.36;
 const LIST_GAP: f32 = 2.0;
 const AVATAR: f32 = 38.0;
 const SUB_AVATAR: f32 = 24.0;
+const AGENT_ROW_H: f32 = 58.0;
 const AXIS: f32 = 10.0 + AVATAR / 2.0;
 const REACH: f32 = 16.0;
 const STEP: f32 = REACH + SUB_AVATAR / 2.0;
@@ -46,15 +42,17 @@ pub fn width(s: &AppState, cx: &Cx<AppState>) -> f32 {
 }
 
 fn expanded(s: &AppState, agent: &Agent) -> bool {
-    let surfaced = s.panel.filter.status == StatusFilter::Gate
-        && tree::waits_for_owner(&s.client.state().agents, &agent.id);
-    surfaced != s.panel.expanded.contains(&agent.id)
+    s.panel.expanded.contains(&agent.id)
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.tokens();
     let agents = &s.client.state().agents;
-    let idle = agents.agents.is_empty() && agents.groups.is_empty();
+    let mut shown: Vec<&Agent> = tree::roots(agents).collect();
+    shown.sort_by_key(|agent| {
+        !(agent.status == Status::Gate || tree::waits_for_owner(agents, &agent.id))
+    });
+    let idle = shown.is_empty() && agents.groups.is_empty();
     let pane = col()
         .key("agents-pane")
         .role("complementary")
@@ -68,7 +66,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .fill(t.panel)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.line)
         .border_layout()
-        .child(title_row(&t, s, agents, idle));
+        .child(title_row(&t));
     if idle {
         let waiting = s.startup_notice.is_none().then(|| placeholders(&t));
         return pane.children(if s.ready {
@@ -76,41 +74,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         } else {
             waiting
         });
-    }
-    let shown = s.panel.filter.apply(&s.panel.query.text, agents);
-    let q = s.panel.query.text.trim().to_lowercase();
-    let shown_groups: Vec<&Group> = agents
-        .groups
-        .iter()
-        .filter(|g| {
-            q.is_empty()
-                || g.name.to_lowercase().contains(&q)
-                || g.members.iter().any(|m| m.to_lowercase().contains(&q))
-                || g.chief
-                    .as_ref()
-                    .is_some_and(|c| c.to_lowercase().contains(&q))
-                || agents.group_agents(g).iter().any(|a| {
-                    format!("{} {} {}", a.name, a.folder, a.task)
-                        .to_lowercase()
-                        .contains(&q)
-                })
-        })
-        .collect();
-    let pane = pane.child(
-        el().pt(8.0).px(2.0).child(
-            ui::search_field(
-                &t,
-                "agents-search",
-                &s.panel.query,
-                texts::SEARCH.get(t.lang),
-                ui::FieldSize::Small,
-                |s: &mut AppState| &mut s.panel.query,
-            )
-            .grow(1.0),
-        ),
-    );
-    if shown.is_empty() && shown_groups.is_empty() {
-        return pane.child(no_matches(&t));
     }
     let now = time::ticking_now(s, cx, &agents.agents);
     let mut rows = Vec::new();
@@ -120,7 +83,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             rows.push(subagents(&t, s, agent, now));
         }
     }
-    for group in shown_groups {
+    for group in &agents.groups {
         rows.push(group_row(&t, s, group, now));
         if s.panel.expanded_groups.contains(&group.id) {
             rows.push(group_agents(&t, s, group, now));
@@ -137,30 +100,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .scroll(ScrollSpec::default())
             .children(rows),
     )
-    .children(foot(&t, s))
 }
 
-fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
-    let open = s.panel.menu_open && !idle;
-    let button = Button::new(FILTER_KEY, s.panel.filter.label(agents))
-        .kind(ButtonKind::Secondary)
-        .size(ButtonSize::Xs)
-        .trailing_icon(&icons::CHEVRON_DOWN)
-        .disabled(idle)
-        .build(t)
-        .label(texts::filter_by(t.lang, &s.panel.filter.label(agents)))
-        .has_popup(HasPopup::Menu)
-        .expanded(open);
-    let button = if idle {
-        button
-    } else {
-        button.on_press(actions::toggle_menu)
-    };
-    let button = if open {
-        button.portal(ui::POPOVERS, menu(t, s, agents))
-    } else {
-        button
-    };
+fn title_row(t: &Tokens) -> El {
     let new_group_btn = Button::new("agents-new-group", texts::NEW_GROUP.get(t.lang))
         .kind(ButtonKind::Ghost)
         .size(ButtonSize::Xs)
@@ -179,84 +121,20 @@ fn title_row(t: &Tokens, s: &AppState, agents: &State, idle: bool) -> El {
                 .font(sans(13.5, 600.0, 26.0, -0.006))
                 .color(t.text),
         )
-        .child(row().center_y().gap(6.0).child(new_group_btn).child(button))
+        .child(new_group_btn)
 }
 
-fn menu(t: &Tokens, s: &AppState, agents: &State) -> El {
-    let filter = &s.panel.filter;
-    let statuses = StatusFilter::EVERY.map(|status| {
-        MenuItem::new(status_key(status), status.name())
-            .detail(status.count(agents).to_string())
-            .checked(filter.status == status)
-            .build(t)
-            .role("menuitemradio")
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                s.panel.filter.status = status;
-                actions::close_menu(s, tx);
-            })
-    });
-    let any = provider_item(
-        t,
-        None,
-        tree::roots(agents).count(),
-        filter.provider.is_none(),
-    );
-    let providers = PROVIDERS.map(|p| {
-        provider_item(
-            t,
-            Some(p),
-            provider_count(p, agents),
-            filter.provider == Some(p),
-        )
-    });
-    let foot = row()
-        .px(8.0)
-        .py(6.0)
-        .gap(10.0)
-        .center_y()
-        .justify_between()
-        .child(clear_button(
-            t,
-            "filter-clear",
-            texts::CLEAR_FILTERS,
-            filter.is_set(),
-        ))
-        .child(
-            text(texts::agents(t.lang, tree::roots(agents).count()))
-                .font(caption_1_regular())
-                .color(t.board.text_tertiary),
-        );
-    let surface = ui::menu(t, "agents-menu", texts::FILTER.get(t.lang))
-        .w(266.0)
-        .child(ui::menu_label(t, texts::STATUS.get(t.lang)))
-        .children(statuses)
-        .child(ui::menu_divider(t))
-        .child(ui::menu_label(t, texts::PROVIDER.get(t.lang)))
-        .child(any)
-        .children(providers)
-        .child(ui::menu_divider(t))
-        .child(foot);
-    let surface = ui::attach(surface, FILTER_KEY, Side::Bottom, Align::End, ui::MENU_GAP);
-    ui::dismissable(surface, FILTER_KEY, actions::close_menu)
-}
-
-pub fn status_key(status: StatusFilter) -> String {
-    format!("filter-{}", status.name().to_lowercase())
-}
-
-fn provider_item(t: &Tokens, provider: Option<&'static str>, count: usize, active: bool) -> El {
-    let name = provider.unwrap_or(texts::ANY.get(t.lang));
-    let swatch = provider.map_or(t.board.foreground_icon_tertiary, |p| t.provider(p));
-    MenuItem::new(format!("filter-{}", provider.unwrap_or("any")), name)
-        .leading(ui::dot(swatch, 6.0))
-        .detail(count.to_string())
-        .checked(active)
-        .build(t)
-        .role("menuitemradio")
-        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            s.panel.filter.provider = provider;
-            actions::close_menu(s, tx);
-        })
+fn avatar_with_status(t: &Tokens, face: El, size: f32, status: Status) -> El {
+    let dot_size = if size >= 32.0 { 10.0 } else { 8.0 };
+    let ring = el()
+        .size(dot_size, dot_size)
+        .radius(dot_size / 2.0)
+        .fill(t.panel)
+        .center()
+        .pin(None, Some(-1.0), Some(-1.0), None)
+        .a11y_hidden()
+        .child(ui::status_dot(t, status_tone(status)));
+    el().size(size, size).shrink().child(face).child(ring)
 }
 
 pub fn status_tone(status: Status) -> DotTone {
@@ -390,7 +268,12 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
     let names_line = member_names.join(" · ");
     let chief_name = group.chief.as_deref().map(|id| member_name(s, id));
     let chief_line = texts::group_chief_line(t.lang, chief_name.as_deref());
-    let group_agents = state.agents.group_agents(group);
+    let group_agents: Vec<&Agent> = state
+        .agents
+        .group_agents(group)
+        .into_iter()
+        .filter(|agent| agent.is_active_in_panel())
+        .collect();
     let live = group_agents
         .iter()
         .copied()
@@ -553,7 +436,12 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
 
 fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
     let state = s.client.state();
-    let found = state.agents.group_agents(group);
+    let found: Vec<&Agent> = state
+        .agents
+        .group_agents(group)
+        .into_iter()
+        .filter(|agent| agent.is_active_in_panel())
+        .collect();
     let mut ordered: Vec<&Agent> = Vec::new();
     if let Some(chief) = state.agents.group_chief_for(group)
         && found.iter().any(|agent| agent.id == chief.id)
@@ -580,7 +468,6 @@ fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
 }
 
 fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
-    let working = matches!(agent.status, Status::Planning | Status::Running);
     let head = row()
         .h(18.0)
         .gap(7.0)
@@ -597,59 +484,27 @@ fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
                 .font(mono(10.5, 400.0, 16.0, -0.03))
                 .color(t.muted),
         );
-    let meta = if working {
-        row().h(16.0).center_y().child(working::agent_activity_row(
-            s,
-            t,
-            &agent.name,
-            agent.activity.as_ref(),
-            true,
-        ))
-    } else {
-        row()
-            .h(15.0)
-            .gap(6.0)
-            .center_y()
-            .child(ui::status_dot(t, status_tone(agent.status)))
-            .child(
-                text(status_line(s, agent))
-                    .font(sans(10.75, 400.0, 15.0, 0.002))
-                    .color(t.text_3)
-                    .truncate(),
-            )
-            .child(separator(t, 10.75, 0.7))
-            .child(
-                text(agent.provider.clone())
-                    .font(mono(10.0, 400.0, 15.0, -0.02))
-                    .color(t.muted),
-            )
-    };
     pressable_row(t, s, agent)
         .w_full()
-        .items_start()
+        .center_y()
         .gap(10.0)
-        .pt(4.0)
+        .pt(6.0)
         .pr(8.0)
-        .pb(4.0)
+        .pb(6.0)
         .pl(18.0)
-        .child(avatar::deployed(
-            agent,
-            &s.client.state().settings,
+        .child(avatar_with_status(
+            t,
+            avatar::deployed(agent, &s.client.state().settings, SUB_AVATAR),
             SUB_AVATAR,
+            agent.status,
         ))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(head)
-                .child(
-                    text(agent.task.clone())
-                        .font(sans(11.5, 400.0, 15.0, 0.0))
-                        .color(t.text_2)
-                        .truncate(),
-                )
-                .child(meta),
+            col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(
+                text(agent.task.clone())
+                    .font(sans(11.5, 400.0, 15.0, 0.0))
+                    .color(t.text_2)
+                    .truncate(),
+            ),
         )
 }
 
@@ -718,7 +573,27 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 entries,
                 move |s, picked, tx| match picked {
                     "open" => actions::open_agent(s, aid.clone(), tx),
-                    "group" => s.panel.group_modal.open_new(Some(aid.clone())),
+                    "group" => {
+                        let initial = s
+                            .client
+                            .state()
+                            .agents
+                            .agents
+                            .iter()
+                            .find(|a| a.id == aid)
+                            .and_then(|a| {
+                                a.profile_id.clone().or_else(|| {
+                                    s.client
+                                        .state()
+                                        .settings
+                                        .agents
+                                        .iter()
+                                        .find(|p| p.name.eq_ignore_ascii_case(&a.name))
+                                        .map(|p| p.id.clone())
+                                })
+                            });
+                        s.panel.group_modal.open_new(initial);
+                    }
                     "settings" => settings::open(s, crate::app::SettingsSection::Agents),
                     "copy_id" => {
                         tx.copy_then(aid.clone(), |_: &mut AppState, _, _| {});
@@ -761,53 +636,25 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
                 .font(mono(10.5, 400.0, 16.0, -0.03))
                 .color(t.muted),
         );
-    let meta = if matches!(agent.status, Status::Planning | Status::Running) {
-        row().h(16.0).center_y().child(working::agent_activity_row(
-            s,
-            t,
-            &agent.name,
-            agent.activity.as_ref(),
-            true,
-        ))
-    } else {
-        row()
-            .h(15.0)
-            .gap(6.0)
-            .center_y()
-            .child(ui::status_dot(t, status_tone(agent.status)))
-            .child(
-                text(status_line(s, agent))
-                    .font(sans(10.75, 400.0, 15.0, 0.002))
-                    .color(t.text_3)
-                    .truncate(),
-            )
-            .child(separator(t, 10.75, 0.7))
-            .child(
-                text(agent.provider.clone())
-                    .font(mono(10.0, 400.0, 15.0, -0.02))
-                    .color(t.muted),
-            )
-    };
     pressable_row(t, s, agent)
         .w_full()
-        .h(ROW_H)
+        .h(AGENT_ROW_H)
         .px(10.0)
         .gap(12.0)
         .center_y()
-        .child(avatar::deployed(agent, &s.client.state().settings, AVATAR))
+        .child(avatar_with_status(
+            t,
+            avatar::deployed(agent, &s.client.state().settings, AVATAR),
+            AVATAR,
+            agent.status,
+        ))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(head)
-                .child(
-                    text(agent.task.clone())
-                        .font(sans(11.75, 400.0, 16.0, 0.001))
-                        .color(t.text_2)
-                        .truncate(),
-                )
-                .child(meta),
+            col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(
+                text(agent.task.clone())
+                    .font(sans(11.75, 400.0, 16.0, 0.001))
+                    .color(t.text_2)
+                    .truncate(),
+            ),
         )
         .children(
             s.client
@@ -821,7 +668,7 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
 }
 
 fn bridge(t: &Tokens) -> El {
-    let bridge = Some((AXIS, (ROW_H + AVATAR) / 2.0));
+    let bridge = Some((AXIS, (AGENT_ROW_H + AVATAR) / 2.0));
     let guides = Guides {
         bridge,
         ..Guides::default()
@@ -917,19 +764,24 @@ fn guides(t: &Tokens, branch: &Branch) -> El {
 
 fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
     let agent = branch.agent;
-    let told: String = status_name(agent.status).into();
     pressable_row(t, s, agent)
-        .items_start()
+        .center_y()
         .gap(8.0)
-        .pt(4.0)
+        .pt(5.0)
         .pr(8.0)
-        .pb(4.0)
+        .pb(5.0)
         .pl(axis(branch.lasts.len() - 1) + REACH)
-        .child(avatar::agent(&agent.avatar, SUB_AVATAR))
+        .child(avatar_with_status(
+            t,
+            avatar::deployed(agent, &s.client.state().settings, SUB_AVATAR),
+            SUB_AVATAR,
+            agent.status,
+        ))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
+                .gap(1.0)
                 .child(
                     row()
                         .h(15.0)
@@ -951,25 +803,6 @@ fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
                         .font(sans(11.0, 400.0, 14.0, 0.0))
                         .color(t.text_2)
                         .truncate(),
-                )
-                .child(
-                    row()
-                        .h(13.0)
-                        .gap(6.0)
-                        .center_y()
-                        .child(ui::status_dot(t, status_tone(agent.status)))
-                        .child(
-                            text(told)
-                                .font(sans(10.0, 400.0, 13.0, 0.0))
-                                .color(t.text_3)
-                                .truncate(),
-                        )
-                        .child(separator(t, 10.0, 0.65))
-                        .child(
-                            text(agent.provider.clone())
-                                .font(mono(9.5, 400.0, 13.0, -0.02))
-                                .color(t.muted),
-                        ),
                 ),
         )
 }
@@ -977,7 +810,7 @@ fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
 fn placeholders(t: &Tokens) -> El {
     let row = |name: f32, task: f32| {
         row()
-            .h(ROW_H)
+            .h(AGENT_ROW_H)
             .px(10.0)
             .gap(12.0)
             .center_y()
@@ -999,64 +832,6 @@ fn placeholders(t: &Tokens) -> El {
         .children(
             [(96.0, 260.0), (72.0, 220.0), (110.0, 240.0), (84.0, 180.0)].map(|(a, b)| row(a, b)),
         )
-}
-
-fn foot(t: &Tokens, s: &AppState) -> Option<El> {
-    let filter = &s.panel.filter;
-    let searching = !s.panel.query.text.trim().is_empty();
-    if !filter.is_set() && !searching {
-        return None;
-    }
-    let only_active =
-        filter.status == StatusFilter::Active && filter.provider.is_none() && !searching;
-    let applied = if only_active {
-        texts::ONLY_ACTIVE
-    } else {
-        texts::FILTERED
-    };
-    Some(
-        row()
-            .h(22.0)
-            .mt(10.0)
-            .px(10.0)
-            .gap(12.0)
-            .center_y()
-            .justify_between()
-            .child(
-                text(applied.get(t.lang))
-                    .font(sans(11.0, 400.0, 16.0, 0.0))
-                    .color(t.muted),
-            )
-            .child(clear_button(t, "agents-clear", texts::CLEAR_FILTER, true)),
-    )
-}
-
-fn clear_button(t: &Tokens, key: &str, label: Text, enabled: bool) -> El {
-    LinkButton::new(key, label.get(t.lang))
-        .kind(LinkKind::Secondary)
-        .size(ButtonSize::Xs)
-        .disabled(!enabled)
-        .build(t)
-        .on_press(actions::clear_filters)
-}
-
-fn no_matches(t: &Tokens) -> El {
-    col()
-        .mt(76.0)
-        .px(30.0)
-        .gap(8.0)
-        .items_center()
-        .child(
-            text(texts::NO_MATCHES.get(t.lang))
-                .font(sans(12.5, 600.0, 19.4, 0.0))
-                .color(t.text),
-        )
-        .child(
-            text(texts::NO_MATCHES_ABOUT.get(t.lang))
-                .font(sans(12.0, 400.0, 18.6, 0.0))
-                .color(t.muted),
-        )
-        .child(clear_button(t, "agents-clear", texts::CLEAR_FILTERS, true))
 }
 
 static EMPTY_EDGE: Icon = Icon::svg(

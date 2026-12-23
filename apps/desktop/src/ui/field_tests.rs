@@ -147,3 +147,48 @@ fn chips_use_the_status_colors() {
     assert_eq!(fill("chip-rose"), Some(b.status_rose_background));
     assert_eq!(fill("chip-button"), Some(b.background_tertiary_default));
 }
+
+#[test]
+fn scrolled_multiline_composer_click_lands_on_the_clicked_line_in_live_mode() {
+    let mut state = AppState::demo();
+    state.frozen_now = None;
+    let lines: Vec<String> = (1..=16)
+        .map(|i| format!("Line {i:02} with content"))
+        .collect();
+    state.shell.composer = TextEdit::new(lines.join("\n"));
+    let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let box_rect = around(&rt, "composer-input", 1).rect;
+    let (cx, cy) = (box_rect[0] + 40.0, box_rect[1] + box_rect[3] / 2.0);
+    rt.pointer_move(cx, cy);
+    for _ in 0..10 {
+        rt.wheel(cx, cy, -120.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let input_after_scroll = element(&rt, "composer-input").rect;
+    assert!(
+        input_after_scroll[1] < box_rect[1] - 60.0,
+        "expected scrolled composer, got box={box_rect:?} input={input_after_scroll:?}"
+    );
+
+    // Advance live frames while unfocused, then click/focus a specific visible line
+    for _ in 0..5 {
+        rt.frame(1.0 / 30.0);
+    }
+
+    let click_y = box_rect[1] + box_rect[3] - 12.0;
+    rt.pointer_move(cx, click_y);
+    rt.pointer_down(cx, click_y);
+    rt.pointer_up(cx, click_y);
+    rt.frame(1.0 / 60.0);
+
+    let caret = rt.state.shell.composer.focus;
+    let line_idx = rt.state.shell.composer.text[..caret]
+        .chars()
+        .filter(|&c| c == '\n')
+        .count();
+    assert!(
+        line_idx >= 14,
+        "clicked near bottom of 16-line scrolled composer, expected line >= 14, got line {line_idx} (caret={caret})"
+    );
+}

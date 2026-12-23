@@ -445,10 +445,10 @@ fn picker_changes_every_part_of_the_avatar() {
 fn learning_model_follows_its_provider_and_the_switch_disables_both() {
     let mut rt = at(SettingsSection::Chief);
     click(&mut rt, "learning-provider");
-    click(&mut rt, "learning-provider-fireworks");
+    click(&mut rt, "learning-provider-opencode");
     let learning = settings(&rt).chief.self_learning.clone();
-    assert_eq!(learning.provider, "fireworks");
-    assert_eq!(learning.model, "deepseek-v4-flash");
+    assert_eq!(learning.provider, "opencode");
+    assert_eq!(learning.model, "fireworks-ai/deepseek-v4-flash");
 
     click(&mut rt, "learning-toggle");
     assert!(!settings(&rt).chief.self_learning.enabled);
@@ -720,14 +720,13 @@ fn removing_a_project_asks_first_and_says_what_stays() {
 #[test]
 fn the_main_agent_sets_model_and_effort() {
     let mut rt = at(SettingsSection::Chief);
-    click(&mut rt, "chief-model");
+    click(&mut rt, "chief-provider");
     click(&mut rt, "chief-model-claude-sonnet-4.6");
     assert_eq!(
         settings(&rt).providers[0].default_model,
         "claude-sonnet-4.6"
     );
 
-    click(&mut rt, "chief-effort");
     click(&mut rt, "chief-effort-max");
     assert_eq!(settings(&rt).chief.effort, "max");
     assert_eq!(settings(&rt).providers[0].default_effort, "max");

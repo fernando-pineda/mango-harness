@@ -22,22 +22,6 @@ fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
     }
 }
 
-pub fn toggle_menu(s: &mut AppState, tx: &mut Tx) {
-    s.panel.menu_open = !s.panel.menu_open;
-    if s.panel.menu_open {
-        tx.focus_when_shown(list::status_key(s.panel.filter.status), tx.by_keys());
-    }
-}
-
-pub fn close_menu(s: &mut AppState, _: &mut Tx) {
-    s.panel.menu_open = false;
-}
-
-pub fn clear_filters(s: &mut AppState) {
-    s.panel.filter = Default::default();
-    s.panel.query.clear();
-}
-
 pub fn toggle_subagents(s: &mut AppState, agent: &str, tx: &mut Tx) {
     tx.motion_curve(UNFOLD);
     if !s.panel.expanded.remove(agent) {
@@ -53,7 +37,6 @@ pub fn toggle_group(s: &mut AppState, group: &str, tx: &mut Tx) {
 }
 
 pub fn open_agent(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
-    s.panel.menu_open = false;
     s.nav.drawer = Some(Drawer::Inspector(agent));
     tx.focus(drawer::CLOSE_KEY, tx.by_keys());
 }
@@ -99,7 +82,6 @@ pub fn remove(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
 }
 
 pub fn open_browser(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
-    s.panel.menu_open = false;
     s.nav.drawer = None;
     s.nav.browser = Some(agent);
     tx.focus(browser::CLOSE_KEY, tx.by_keys());

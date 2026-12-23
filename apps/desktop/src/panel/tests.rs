@@ -12,7 +12,6 @@ use mh_protocol::browser::{
 use mh_protocol::{Command, Event};
 use rune::Key;
 
-use super::filter::StatusFilter;
 use super::testing::{Harness, WINDOW};
 use super::{drawer, list, scenes};
 use crate::app::{AppState, Drawer, JourneysView};
@@ -49,49 +48,20 @@ fn dismiss_everyone(s: &mut AppState) {
 }
 
 #[test]
-fn filter_menu_applies_a_status_and_the_footer_clears_it() {
+fn finished_agents_leave_the_active_panel_and_can_be_recovered() {
     let mut ui = Harness::new(|_| ());
-    assert_eq!(rows(&ui).len(), 10);
-    ui.click(list::FILTER_KEY);
-    ui.click("filter-active");
-    assert!(!ui.state().panel.menu_open);
-    assert_eq!(rows(&ui), ["milo", "sora", "beto", "nico"]);
-    assert_eq!(ui.focused().as_deref(), Some(list::FILTER_KEY));
-    ui.click("agents-clear");
-    assert_eq!(rows(&ui).len(), 10);
-}
+    assert_eq!(rows(&ui), ["nori", "milo", "sora", "beto", "nico"]);
+    assert!(!ui.shows("agents-filter"));
+    assert!(!ui.shows("agents-search"));
 
-#[test]
-fn filter_menu_combines_status_and_provider() {
-    let mut ui = Harness::new(|s| s.panel.filter.status = StatusFilter::Done);
-    ui.click(list::FILTER_KEY);
-    ui.click("filter-fireworks");
-    assert_eq!(rows(&ui), ["paco", "kira"]);
-}
-
-#[test]
-fn filter_menu_closes_with_escape_and_outside_press() {
-    let mut ui = Harness::new(|_| ());
-    ui.click(list::FILTER_KEY);
-    ui.escape();
-    assert!(!ui.state().panel.menu_open);
-    ui.click(list::FILTER_KEY);
-    assert!(ui.state().panel.menu_open);
-    ui.click_at(200.0, 500.0);
-    assert!(!ui.state().panel.menu_open);
-}
-
-#[test]
-fn search_narrows_the_list_and_offers_a_way_back() {
-    let mut ui = Harness::new(|_| ());
-    ui.click("agents-search");
-    ui.type_text("medstone");
-    assert_eq!(rows(&ui), ["tito", "sora"]);
-    ui.type_text("-nada");
-    assert!(rows(&ui).is_empty());
-    assert!(ui.labels().contains("No matches"));
-    ui.click("agents-clear");
-    assert_eq!(rows(&ui).len(), 10);
+    ui.update(|s| {
+        s.edit_offline(|state| {
+            let paco = agent(&mut state.agents, "paco");
+            paco.archived = false;
+            paco.recovered = true;
+        });
+    });
+    assert!(ui.shows(&list::row_key("paco")));
 }
 
 #[test]
@@ -113,29 +83,15 @@ fn a_subagent_at_a_gate_is_found_and_opened() {
             agent(&mut state.agents, "duna").status = Status::Gate;
         });
     });
-    ui.click(list::FILTER_KEY);
-    ui.click("filter-gate");
-    assert!(ui.labels().contains("Gate (2)"));
-    assert_eq!(rows(&ui), ["nori", "milo"]);
+    ui.click("agent-subs-milo");
     ui.click(&list::row_key("duna"));
     assert_eq!(inspected(&ui), Some("duna"));
 }
 
 #[test]
-fn the_search_field_keeps_the_focus_that_closed_the_menu() {
-    let mut ui = Harness::new(|_| ());
-    ui.click(list::FILTER_KEY);
-    ui.click_at(960.0, 115.0);
-    assert!(!ui.state().panel.menu_open);
-    assert_eq!(ui.focused().as_deref(), Some("agents-search"));
-}
-
-#[test]
-fn an_empty_workspace_explains_the_panel_and_locks_the_filter() {
-    let mut ui = Harness::new(dismiss_everyone);
+fn an_empty_workspace_explains_the_panel() {
+    let ui = Harness::new(dismiss_everyone);
     assert!(ui.labels().contains("No agents deployed"));
-    ui.click(list::FILTER_KEY);
-    assert!(!ui.state().panel.menu_open);
 }
 
 #[test]
@@ -155,7 +111,7 @@ fn an_empty_panel_stays_quiet_until_the_workspace_arrives() {
 #[test]
 fn the_drawer_keeps_its_inset_on_every_side() {
     let inset = crate::ui::DRAWER_INSET;
-    let ui = opened("brisa");
+    let ui = opened("milo");
     let rect = |key: &str| {
         let mut every = ui.0.elements().into_iter();
         every.find(|e| e.key.as_deref() == Some(key)).unwrap().rect
@@ -186,9 +142,9 @@ fn subagents_of_subagents_step_in_under_their_parent() {
 
 #[test]
 fn the_drawer_closes_with_escape_its_button_and_the_scrim() {
-    let row = list::row_key("brisa");
-    let mut ui = opened("brisa");
-    assert_eq!(inspected(&ui), Some("brisa"));
+    let row = list::row_key("milo");
+    let mut ui = opened("milo");
+    assert_eq!(inspected(&ui), Some("milo"));
     assert_eq!(ui.focused().as_deref(), Some(drawer::CLOSE_KEY));
     ui.escape();
     assert_eq!(ui.state().nav.drawer, None);
@@ -212,16 +168,16 @@ fn a_press_on_empty_drawer_space_keeps_it_open() {
 
 #[test]
 fn the_list_stays_usable_beside_an_open_drawer() {
-    let mut ui = opened("brisa");
+    let mut ui = opened("milo");
     ui.click(&list::row_key("nori"));
     assert_eq!(inspected(&ui), Some("nori"));
 }
 
 #[test]
 fn the_drawer_leaves_when_its_agent_does() {
-    let mut ui = opened("brisa");
+    let mut ui = opened("milo");
     ui.receive(&Event::Agents(AgentEvent::AgentRemoved {
-        id: "brisa".into(),
+        id: "milo".into(),
     }));
     assert!(!ui.shows("drawer"));
 }
@@ -252,7 +208,7 @@ fn groups_live_in_the_same_list_and_open_a_group_chat() {
 #[test]
 fn tab_never_reaches_what_journeys_cover() {
     const REACHABLE: [&str; 3] = ["topbar-", "usage-", "journey"];
-    for behind in [scenes::filtered_active, scenes::agent_gate_drawer] {
+    for behind in [scenes::group_chief, scenes::agent_gate_drawer] {
         let mut ui = Harness::new(|s| {
             behind(s);
             s.nav.journeys = Some(JourneysView::List);
@@ -393,10 +349,10 @@ fn the_browser_covers_the_whole_window() {
 
 #[test]
 fn a_new_language_applies_at_once() {
-    let mut ui = Harness::new(scenes::filter_open);
-    assert!(ui.labels().contains("Clear filters"));
+    let mut ui = Harness::new(scenes::group_modal);
+    assert!(ui.labels().contains("Group rules"));
     ui.update(|s| {
         s.edit_offline(|state| state.settings.general.language = Lang::Es.code().into());
     });
-    assert!(ui.labels().contains("Limpiar filtros"));
+    assert!(ui.labels().contains("Reglas del grupo"));
 }

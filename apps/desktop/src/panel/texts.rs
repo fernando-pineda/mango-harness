@@ -121,6 +121,11 @@ pub const NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
 pub const EDIT_GROUP: Text = Text::new("Edit group", "Editar grupo");
 pub const GROUP_NAME: Text = Text::new("Group name", "Nombre del grupo");
 pub const GROUP_NAME_EXAMPLE: Text = Text::new("Release crew", "Equipo de release");
+pub const GROUP_RULES: Text = Text::new("Group rules", "Reglas del grupo");
+pub const GROUP_RULES_ABOUT: Text = Text::new(
+    "Instructions shared with every member of this group.",
+    "Instrucciones compartidas con todos los miembros del grupo.",
+);
 pub const GROUP_MEMBERS: Text = Text::new("Members", "Miembros");
 pub const GROUP_CHIEF: Text = Text::new("Group Chief", "Group Chief");
 pub const NO_GROUP_CHIEF: Text = Text::new("No Group Chief", "Sin Group Chief");
@@ -159,8 +164,8 @@ pub fn toggle_group_agents(lang: Lang, open: bool, n: usize, name: &str) -> Stri
     }
 }
 pub const NO_GROUP_MEMBERS: Text = Text::new(
-    "No deployed or saved agents available yet.",
-    "Todavía no hay agentes disponibles.",
+    "No saved agents in Settings > Agents yet.",
+    "Todavía no hay agentes guardados en Settings > Agents.",
 );
 pub const ADD_AGENT: Text = Text::new("+ Add agent", "+ Añadir agente");
 pub const OPEN_CHAT: Text = Text::new("Open chat", "Abrir chat");

@@ -367,22 +367,20 @@ fn actions_slot(shown: bool, build: impl FnOnce() -> El) -> El {
     }
 }
 
-fn chief_pose(s: &AppState) -> avatar::AvatarPose {
-    if s.frozen_now.is_some() {
-        avatar::AvatarPose::default()
-    } else {
-        avatar::AvatarPose::at(s.avatar_clock)
-    }
-}
-
 fn chief_head(s: &AppState, t: &Tokens, beside: bool) -> El {
     let chief = &s.client.state().settings.chief;
+    let animated = s.frozen_now.is_none();
     let head = row()
         .key(CHIEF_HEAD)
         .h(21.0)
         .center_y()
         .gap(5.0)
-        .child(avatar::chief_posed(&chief.avatar, 20.0, chief_pose(s)))
+        .child(avatar::chief_live(
+            &chief.avatar,
+            20.0,
+            &s.avatar_live,
+            animated,
+        ))
         .child(
             text(chief.name.clone())
                 .font(sans(11.5, 600.0, 20.0, -0.004))
@@ -582,7 +580,7 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
                 texts::open_agent(t.lang, &agent.name, &agent.folder),
                 active,
             )
-            .child(avatar::agent(&agent.avatar, 16.0))
+            .child(avatar::deployed(agent, &s.client.state().settings, 16.0))
             .child(
                 text(agent.name.clone())
                     .font(ui::caption_1_medium())
@@ -713,10 +711,12 @@ fn welcome(s: &AppState, t: &Tokens) -> El {
         .justify_center()
         .px(36.0)
         .pb(34.0)
-        .child(
-            el().mb(20.0)
-                .child(avatar::chief_posed(&chief.avatar, 64.0, chief_pose(s))),
-        )
+        .child(el().mb(20.0).child(avatar::chief_live(
+            &chief.avatar,
+            64.0,
+            &s.avatar_live,
+            s.frozen_now.is_none(),
+        )))
         .child(
             text(texts::WELCOME.get(t.lang))
                 .font(sans(26.0, 600.0, 31.2, -0.025))

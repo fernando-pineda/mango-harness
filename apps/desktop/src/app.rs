@@ -75,7 +75,7 @@ pub struct AppState {
     pub link_lost: bool,
     pub images: ImageCache,
     pub frozen_now: Option<UnixMs>,
-    pub avatar_clock: f64,
+    pub avatar_live: crate::avatar::AvatarLive,
     pub toasts: ui::Toasts,
     pub context_menu: Option<ui::ContextMenuState>,
     pub gallery: ui::gallery::Gallery,
@@ -130,7 +130,7 @@ impl AppState {
             link_lost: true,
             images: ImageCache::new(Arc::new(|| {})),
             frozen_now: Some(mh_fixtures::NOW_MS),
-            avatar_clock: 0.0,
+            avatar_live: crate::avatar::AvatarLive::default(),
             toasts: ui::Toasts::default(),
             context_menu: None,
             gallery: ui::gallery::Gallery::default(),
@@ -355,9 +355,8 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
                 .iter()
                 .any(|m| m.role == mh_protocol::chat::Role::Chief);
         if has_chief_avatar {
-            s.avatar_clock = clock;
+            s.avatar_live.set(clock);
             tx.wake_at(clock + AVATAR_FRAME_SECS);
-            changed = true;
         }
     }
     changed
@@ -412,8 +411,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
         .children(ui::context_menu::overlay(s, cx, &t))
         .child(
-            el().pin(Some(0.0), Some(theme::TOPBAR_H + 16.0), Some(0.0), None)
-                .justify_center()
+            el().pin(None, None, Some(24.0), Some(24.0))
                 .paint_order(1)
                 .modal_exempt(true)
                 .child(toasts),

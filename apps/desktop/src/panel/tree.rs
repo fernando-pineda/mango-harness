@@ -2,10 +2,11 @@ use mh_protocol::agents::{Agent, State, Status};
 
 pub fn roots(state: &State) -> impl Iterator<Item = &Agent> {
     state.agents.iter().filter(|agent| {
-        agent
-            .parent
-            .as_ref()
-            .is_none_or(|parent| state.agents.iter().all(|a| &a.id != parent))
+        agent.is_active_in_panel()
+            && agent
+                .parent
+                .as_ref()
+                .is_none_or(|parent| state.agents.iter().all(|a| &a.id != parent))
             && !state.belongs_to_group(agent)
     })
 }
@@ -83,7 +84,7 @@ mod tests {
     fn a_subagent_of_a_subagent_stays_under_the_same_root() {
         let state = state(|s| agent(s, "vera").parent = Some("duna".into()));
         assert_eq!(ids(descendants(&state, "milo")), ["duna", "vera", "rolo"]);
-        assert_eq!(roots(&state).count(), 10);
+        assert_eq!(roots(&state).count(), 5);
     }
 
     #[test]

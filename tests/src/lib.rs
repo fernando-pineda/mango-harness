@@ -32,8 +32,6 @@ const TEXT_ALLOWED: [(&str, &[&str]); 4] = [
     (
         "English in both languages, see docs/i18n.md",
         &[
-            "All",
-            "Active",
             "Done",
             "Failed",
             "Gate",

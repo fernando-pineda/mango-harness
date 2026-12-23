@@ -16,10 +16,11 @@ pub mod working;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use mh_protocol::learning::Store;
-use mh_protocol::{Command, MessageId};
+use mh_protocol::{Command, GroupId, MessageId};
 use rune::{Cx, El, TextEdit, Tx, col, el};
 
 use crate::app::AppState;
@@ -27,8 +28,9 @@ use crate::app::AppState;
 pub use look::Look;
 
 pub struct ShellState {
-    composer: TextEdit,
-    pub group_composer: TextEdit,
+    pub(crate) composer: TextEdit,
+    pub group_composers: HashMap<GroupId, TextEdit>,
+    empty_composer: TextEdit,
     pub attachments: attachments::AttachmentsState,
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
@@ -56,7 +58,8 @@ impl Default for ShellState {
     fn default() -> Self {
         Self {
             composer: TextEdit::default(),
-            group_composer: TextEdit::default(),
+            group_composers: HashMap::new(),
+            empty_composer: TextEdit::default(),
             attachments: attachments::AttachmentsState::default(),
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
@@ -83,6 +86,14 @@ impl Default for ShellState {
 }
 
 impl ShellState {
+    pub fn group_composer(&self, id: &str) -> &TextEdit {
+        self.group_composers.get(id).unwrap_or(&self.empty_composer)
+    }
+
+    pub fn group_composer_mut(&mut self, id: &str) -> &mut TextEdit {
+        self.group_composers.entry(id.to_owned()).or_default()
+    }
+
     fn hover_message(&mut self, id: &MessageId, inside: bool) {
         if inside {
             self.hovered_message = Some(id.clone());
@@ -179,7 +190,9 @@ pub fn restore(s: &mut AppState, command: Command) {
             attachments,
         }) => {
             composer::add_above(&mut s.shell.composer, &text);
-            s.shell.attachments.restore(attachments);
+            s.shell
+                .attachments
+                .restore(attachments::ComposerTarget::Chief, attachments);
             s.shell.reply_to = s.shell.reply_to.take().or(reply_to);
         }
         Command::Chat(Chat::Edit { id, text }) if s.shell.editing.is_none() => {

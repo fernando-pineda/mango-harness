@@ -169,8 +169,16 @@ struct Held {
     settled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ComposerTarget {
+    Chief,
+    Group(mh_protocol::GroupId),
+    Agent(mh_protocol::AgentId),
+}
+
 enum WorkDone {
     Uploaded {
+        target: ComposerTarget,
         local_id: u64,
         result: Result<Attachment, String>,
         local_bytes: Option<Vec<u8>>,
@@ -182,7 +190,7 @@ enum WorkDone {
 
 pub struct AttachmentsState {
     next_id: u64,
-    pub staged: Vec<StagedAttachment>,
+    staged: HashMap<ComposerTarget, Vec<StagedAttachment>>,
     pub lightbox: Option<Attachment>,
     local_bytes: HashMap<String, Vec<u8>>,
     images: RefCell<HashMap<(String, u32), Held>>,
@@ -195,7 +203,7 @@ impl Default for AttachmentsState {
         let (done_tx, done_rx) = channel();
         Self {
             next_id: 1,
-            staged: Vec::new(),
+            staged: HashMap::new(),
             lightbox: None,
             local_bytes: HashMap::new(),
             images: RefCell::new(HashMap::new()),
@@ -206,14 +214,18 @@ impl Default for AttachmentsState {
 }
 
 impl AttachmentsState {
-    pub fn has_uploading(&self) -> bool {
-        self.staged
+    pub fn staged_for(&self, target: &ComposerTarget) -> &[StagedAttachment] {
+        self.staged.get(target).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn has_uploading(&self, target: &ComposerTarget) -> bool {
+        self.staged_for(target)
             .iter()
             .any(|item| matches!(item.state, StageState::Uploading))
     }
 
-    pub fn ready(&self) -> Vec<Attachment> {
-        self.staged
+    pub fn ready(&self, target: &ComposerTarget) -> Vec<Attachment> {
+        self.staged_for(target)
             .iter()
             .filter_map(|item| match &item.state {
                 StageState::Ready(attachment) => Some(attachment.clone()),
@@ -222,8 +234,8 @@ impl AttachmentsState {
             .collect()
     }
 
-    pub fn clear_staged(&mut self) {
-        self.staged.clear();
+    pub fn clear_staged(&mut self, target: &ComposerTarget) {
+        self.staged.remove(target);
     }
 
     pub fn stage_demo(&mut self, path: &str, bytes: Vec<u8>) {
@@ -235,9 +247,10 @@ impl AttachmentsState {
         self.stage_demo(path, bytes);
     }
 
-    pub fn restore(&mut self, attachments: Vec<Attachment>) {
+    pub fn restore(&mut self, target: ComposerTarget, attachments: Vec<Attachment>) {
+        let list = self.staged.entry(target).or_default();
         for attachment in attachments {
-            if self.staged.iter().any(|item| match &item.state {
+            if list.iter().any(|item| match &item.state {
                 StageState::Ready(existing) => existing.id == attachment.id,
                 StageState::Uploading => false,
             }) {
@@ -246,7 +259,7 @@ impl AttachmentsState {
             let local_id = self.next_id;
             self.next_id += 1;
             let kind = TileKind::classify(&attachment.name, &attachment.mime);
-            self.staged.push(StagedAttachment {
+            list.push(StagedAttachment {
                 local_id,
                 name: attachment.name.clone(),
                 kind,
@@ -258,6 +271,10 @@ impl AttachmentsState {
 }
 
 pub fn pick_files(s: &mut AppState, tx: &mut Tx) {
+    pick_files_for(ComposerTarget::Chief, s, tx);
+}
+
+pub fn pick_files_for(target: ComposerTarget, s: &mut AppState, tx: &mut Tx) {
     let title = texts::ATTACH_FILES.get(s.lang()).to_owned();
     let options = FileDialogOptions {
         title,
@@ -265,8 +282,8 @@ pub fn pick_files(s: &mut AppState, tx: &mut Tx) {
     };
     tx.open_files(
         options,
-        |s: &mut AppState, result: FileDialogFilesResult, tx: &mut Tx| match result {
-            Ok(Some(paths)) => attach_paths(s, &paths, tx),
+        move |s: &mut AppState, result: FileDialogFilesResult, tx: &mut Tx| match result {
+            Ok(Some(paths)) => attach_paths_for(&target, s, &paths, tx),
             Ok(None) => {}
             Err(error) => s.notify_error(texts::failed(s.lang(), &error.to_string()), tx),
         },
@@ -274,6 +291,10 @@ pub fn pick_files(s: &mut AppState, tx: &mut Tx) {
 }
 
 pub fn attach_paths(s: &mut AppState, paths: &[PathBuf], tx: &mut Tx) {
+    attach_paths_for(&ComposerTarget::Chief, s, paths, tx);
+}
+
+pub fn attach_paths_for(target: &ComposerTarget, s: &mut AppState, paths: &[PathBuf], tx: &mut Tx) {
     for path in paths {
         if !path.is_file() {
             continue;
@@ -307,22 +328,41 @@ pub fn attach_paths(s: &mut AppState, paths: &[PathBuf], tx: &mut Tx) {
                 continue;
             }
         };
-        stage_bytes(s, name, mime, bytes);
+        stage_bytes_for(target.clone(), s, name, mime, bytes);
     }
 }
 
 pub fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) {
-    let _ = on_input_paste(s, content, tx);
+    let _ = on_input_paste_for(&ComposerTarget::Chief, s, content, tx);
+}
+
+pub fn on_paste_for(
+    target: &ComposerTarget,
+    s: &mut AppState,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) {
+    let _ = on_input_paste_for(target, s, content, tx);
 }
 
 pub fn on_input_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    on_input_paste_for(&ComposerTarget::Chief, s, content, tx)
+}
+
+pub fn on_input_paste_for(
+    target: &ComposerTarget,
+    s: &mut AppState,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) -> bool {
     if !content.files().is_empty() {
-        attach_paths(s, content.files(), tx);
+        attach_paths_for(target, s, content.files(), tx);
         return true;
     }
     if let Some(image) = content.image() {
         let index = s.shell.attachments.next_id;
-        stage_bytes(
+        stage_bytes_for(
+            target.clone(),
             s,
             format!("clipboard-{index}.png"),
             "image/png".into(),
@@ -334,6 +374,16 @@ pub fn on_input_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx)
 }
 
 pub fn stage_bytes(s: &mut AppState, name: String, mime: String, bytes: Vec<u8>) {
+    stage_bytes_for(ComposerTarget::Chief, s, name, mime, bytes);
+}
+
+pub fn stage_bytes_for(
+    target: ComposerTarget,
+    s: &mut AppState,
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+) {
     let local_id = s.shell.attachments.next_id;
     s.shell.attachments.next_id += 1;
     let kind = TileKind::classify(&name, &mime);
@@ -350,22 +400,32 @@ pub fn stage_bytes(s: &mut AppState, name: String, mime: String, bytes: Vec<u8>)
             path: path.clone(),
         };
         s.shell.attachments.local_bytes.insert(path, bytes);
-        s.shell.attachments.staged.push(StagedAttachment {
-            local_id,
-            name,
-            kind,
-            preview,
-            state: StageState::Ready(attachment),
-        });
+        s.shell
+            .attachments
+            .staged
+            .entry(target)
+            .or_default()
+            .push(StagedAttachment {
+                local_id,
+                name,
+                kind,
+                preview,
+                state: StageState::Ready(attachment),
+            });
         return;
     }
-    s.shell.attachments.staged.push(StagedAttachment {
-        local_id,
-        name: name.clone(),
-        kind,
-        preview,
-        state: StageState::Uploading,
-    });
+    s.shell
+        .attachments
+        .staged
+        .entry(target.clone())
+        .or_default()
+        .push(StagedAttachment {
+            local_id,
+            name: name.clone(),
+            kind,
+            preview,
+            state: StageState::Uploading,
+        });
     let uploader = s.client.uploader();
     let done_tx = s.shell.attachments.done_tx.clone();
     let waker = s.waker_clone();
@@ -373,6 +433,7 @@ pub fn stage_bytes(s: &mut AppState, name: String, mime: String, bytes: Vec<u8>)
     thread::spawn(move || {
         let result = uploader(name, mime, bytes).map_err(|error| error.to_string());
         let _ = done_tx.send(WorkDone::Uploaded {
+            target,
             local_id,
             result,
             local_bytes: keep_local,
@@ -383,11 +444,13 @@ pub fn stage_bytes(s: &mut AppState, name: String, mime: String, bytes: Vec<u8>)
     });
 }
 
-pub fn remove_staged(s: &mut AppState, local_id: u64) {
-    s.shell
-        .attachments
-        .staged
-        .retain(|item| item.local_id != local_id);
+pub fn remove_staged(s: &mut AppState, target: &ComposerTarget, local_id: u64) {
+    if let Some(list) = s.shell.attachments.staged.get_mut(target) {
+        list.retain(|item| item.local_id != local_id);
+        if list.is_empty() {
+            s.shell.attachments.staged.remove(target);
+        }
+    }
 }
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
@@ -396,6 +459,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         changed = true;
         match done {
             WorkDone::Uploaded {
+                target,
                 local_id,
                 result,
                 local_bytes,
@@ -411,17 +475,14 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                         .shell
                         .attachments
                         .staged
-                        .iter_mut()
-                        .find(|item| item.local_id == local_id)
+                        .get_mut(&target)
+                        .and_then(|list| list.iter_mut().find(|item| item.local_id == local_id))
                     {
                         item.state = StageState::Ready(attachment);
                     }
                 }
                 Err(error) => {
-                    s.shell
-                        .attachments
-                        .staged
-                        .retain(|item| item.local_id != local_id);
+                    remove_staged(s, &target, local_id);
                     s.notify_error(texts::failed(s.lang(), &error), tx);
                 }
             },
@@ -454,7 +515,12 @@ pub fn release_undrawn(s: &AppState) {
 }
 
 pub fn composer_strip(s: &AppState, t: &Tokens) -> Option<El> {
-    if s.shell.attachments.staged.is_empty() {
+    composer_strip_for(s, t, &ComposerTarget::Chief)
+}
+
+pub fn composer_strip_for(s: &AppState, t: &Tokens, target: &ComposerTarget) -> Option<El> {
+    let items = s.shell.attachments.staged_for(target);
+    if items.is_empty() {
         return None;
     }
     let mut strip = row()
@@ -463,13 +529,13 @@ pub fn composer_strip(s: &AppState, t: &Tokens) -> Option<El> {
         .px(4.0)
         .flex_wrap()
         .gap(8.0);
-    for item in &s.shell.attachments.staged {
-        strip = strip.child(composer_tile(s, t, item));
+    for item in items {
+        strip = strip.child(composer_tile(s, t, target, item));
     }
     Some(strip)
 }
 
-fn composer_tile(s: &AppState, t: &Tokens, item: &StagedAttachment) -> El {
+fn composer_tile(s: &AppState, t: &Tokens, target: &ComposerTarget, item: &StagedAttachment) -> El {
     let b = t.board;
     let in_flight = matches!(item.state, StageState::Uploading);
     let local_id = item.local_id;
@@ -506,6 +572,7 @@ fn composer_tile(s: &AppState, t: &Tokens, item: &StagedAttachment) -> El {
         .help(name.clone())
         .child(glyph);
     if !in_flight {
+        let target_rm = target.clone();
         let remove = ui::close_button(
             t,
             format!("composer-tile-remove-{local_id}"),
@@ -520,7 +587,7 @@ fn composer_tile(s: &AppState, t: &Tokens, item: &StagedAttachment) -> El {
             b.background_tertiary_default.alpha(0.85)
         })
         .pin(None, Some(3.0), Some(3.0), None)
-        .on_press(move |s: &mut AppState| remove_staged(s, local_id));
+        .on_press(move |s: &mut AppState| remove_staged(s, &target_rm, local_id));
         tile = tile.child(remove);
     }
     tile

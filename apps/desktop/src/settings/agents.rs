@@ -1,17 +1,18 @@
-use mh_protocol::settings::{AgentProfile, Avatar, Command};
-use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, row, text};
+use std::rc::Rc;
 
-use super::parts::{
-    code, field, head, help, line, named_by_id, page, primary, secondary, section, select,
-    two_columns,
-};
+use mh_protocol::settings::{AgentProfile, Avatar, Command};
+use rune::{Align, Cx, El, Side, TextEdit, Tx, col, row, text};
+
+use super::chief::{self, AvatarTarget};
+use super::parts::{field, head, help, line, page, primary, secondary, section, two_columns};
 use super::texts;
 use crate::app::AppState;
-use crate::avatar::{self, Eyes, FoldShape, SWATCHES, hex_to_color, resolve_hex};
+use crate::avatar;
 use crate::theme::Tokens;
+use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, ContextEntry, body_2_regular, body_medium, context_menu,
-    effort_label, effort_levels, icons, provider_icon, provider_label, text_area, text_field,
+    self, Button, ButtonKind, ButtonSize, ContextEntry, body_2_regular, body_medium, body_regular,
+    context_menu, effort_label, icons, provider_icon, provider_label, text_area, text_field,
 };
 
 #[derive(Default)]
@@ -79,18 +80,29 @@ impl AgentEditor {
 
 pub fn open_new_agent(s: &mut AppState) {
     let settings = &s.client.state().settings;
-    let provider = settings.chief.provider.clone();
+    let provider = ui::canonical_provider_id(&settings.chief.provider).to_owned();
     let model = settings
         .providers
         .iter()
-        .find(|p| p.id == provider)
+        .find(|p| ui::canonical_provider_id(&p.id) == provider)
         .map(|p| p.default_model.clone())
         .unwrap_or_default();
     let effort = settings.chief.effort.clone();
     s.settings.agent_editor.open_new(&provider, &model, &effort);
+    let avatar = s.settings.agent_editor.avatar.clone();
+    chief::sync_avatar_state(s, &avatar);
+}
+
+fn open_edit_agent(s: &mut AppState, profile: &AgentProfile) {
+    s.settings.agent_editor.open_edit(profile);
+    let avatar = s.settings.agent_editor.avatar.clone();
+    chief::sync_avatar_state(s, &avatar);
 }
 
 pub fn close_form(s: &mut AppState) -> bool {
+    s.settings.open_popover = None;
+    s.settings.model_query = TextEdit::default();
+    s.settings.avatar_anim.color_open = false;
     s.settings.agent_editor.close()
 }
 
@@ -145,9 +157,12 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
         let edit_profile_ctx = profile.clone();
         let lang = t.lang;
 
-        let mut meta_parts = vec![provider_label(&profile.provider).to_owned()];
+        let provider_info = s.client.state().providers.providers.iter().find(|p| {
+            ui::canonical_provider_id(&p.id) == ui::canonical_provider_id(&profile.provider)
+        });
+        let mut meta_parts = vec![provider_label(&profile.provider)];
         if !profile.model.is_empty() {
-            meta_parts.push(profile.model.clone());
+            meta_parts.push(ui::model_display_name(provider_info, &profile.model));
         }
         if !profile.effort.is_empty() {
             meta_parts.push(effort_label(t.lang, &profile.effort));
@@ -163,7 +178,7 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
         .leading_icon(&icons::EDIT)
         .build(t)
         .on_press(move |s: &mut AppState| {
-            s.settings.agent_editor.open_edit(&edit_profile);
+            open_edit_agent(s, &edit_profile);
         });
 
         let del_btn = Button::new(
@@ -241,7 +256,7 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
                     press,
                     entries,
                     move |s, picked, _| match picked {
-                        "edit" => s.settings.agent_editor.open_edit(&edit_p),
+                        "edit" => open_edit_agent(s, &edit_p),
                         "duplicate" => {
                             let mut copy = dup_p.clone();
                             copy.id = free_agent_id(
@@ -280,7 +295,7 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
         .child(rows)
 }
 
-fn editor_view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
+fn editor_view(s: &AppState, _cx: &Cx<AppState>, t: &Tokens) -> El {
     let ed = &s.settings.agent_editor;
     let is_edit = ed.existing_id.is_some();
     let title = if is_edit {
@@ -288,7 +303,33 @@ fn editor_view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     } else {
         texts::NEW_AGENT.get(t.lang)
     };
-    let header = head(t, title, texts::AGENT_FORM_ABOUT.get(t.lang), None);
+    let save_btn = primary(t, "agent-form-save", texts::SAVE_AGENT.get(t.lang))
+        .on_press(|s: &mut AppState, tx: &mut Tx| save_agent(s, tx));
+    let header = head(
+        t,
+        title,
+        texts::AGENT_FORM_ABOUT.get(t.lang),
+        Some(save_btn),
+    );
+
+    let display_name = {
+        let trimmed = ed.name.text.trim();
+        if trimmed.is_empty() {
+            texts::AGENT_NAME_EXAMPLE.get(t.lang).to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    let picker = chief::avatar_creator(
+        s,
+        t,
+        AvatarTarget::Agent,
+        &ed.avatar,
+        display_name,
+        &ed.provider,
+        &ed.model,
+        &ed.effort,
+    );
 
     let name_input = text_field(
         t,
@@ -300,253 +341,106 @@ fn editor_view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         |s: &mut AppState| &mut s.settings.agent_editor.name,
     );
 
-    let providers = s
-        .client
-        .state()
-        .settings
-        .providers
-        .iter()
-        .map(|p| (p.id.clone(), provider_label(&p.id).to_owned()))
-        .collect::<Vec<_>>();
-    let provider_select = select(
-        s,
-        cx,
-        "agent-form-provider",
-        texts::PROVIDER.get(t.lang),
-        &ed.provider,
-        providers,
-        |s, id| {
-            s.settings.agent_editor.provider = id.to_owned();
-            if let Some(cfg) = s
+    let provider_id = ui::canonical_provider_id(&ed.provider);
+    let provider_control = provider_picker::build(PickerSpec {
+        state: s.client.state(),
+        t,
+        labels: PickerLabels {
+            trigger_title: texts::PROVIDER_AND_EFFORT.get(t.lang),
+            provider: texts::PROVIDER.get(t.lang),
+            model: texts::MODEL.get(t.lang),
+            own_model: texts::OWN_MODEL.get(t.lang),
+            search_models: texts::SEARCH_MODELS.get(t.lang),
+            clear_search: texts::CLEAR_SEARCH.get(t.lang),
+            no_matching_models: texts::NO_MATCHING_MODELS.get(t.lang),
+        },
+        trigger_key: "agent-form-provider",
+        menu_key: "agent-form-provider-menu",
+        search_key: "agent-form-model-search",
+        item_prefix: "agent-form",
+        style: TriggerStyle::Field,
+        side: Side::Bottom,
+        align: Align::Start,
+        open: s.settings.open_popover.as_deref() == Some("agent-form-provider"),
+        provider_id,
+        selected_model: &ed.model,
+        selected_effort: &ed.effort,
+        query: &s.settings.model_query,
+        on_toggle: Rc::new(|s: &mut AppState| s.settings.toggle_popover("agent-form-provider")),
+        on_close: Rc::new(|s: &mut AppState| {
+            if s.settings.open_popover.as_deref() == Some("agent-form-provider") {
+                s.settings.open_popover = None;
+                s.settings.model_query = TextEdit::default();
+            }
+        }),
+        query_mut: Rc::new(|s: &mut AppState| &mut s.settings.model_query),
+        on_clear_query: Rc::new(|s: &mut AppState| s.settings.model_query = TextEdit::default()),
+        on_provider: Rc::new(|s: &mut AppState, id: String| {
+            s.settings.model_query = TextEdit::default();
+            s.settings.agent_editor.provider = id.clone();
+            let default_model = s
                 .client
                 .state()
                 .settings
                 .providers
                 .iter()
-                .find(|p| p.id == id)
-            {
-                s.settings.agent_editor.model = cfg.default_model.clone();
-            }
-        },
-    )
-    .build(t);
-
-    let known_models: Vec<String> = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == ed.provider)
-        .map(|p| p.models.clone())
-        .unwrap_or_default();
-    let model_control = if known_models.is_empty() {
-        let mut opts = Vec::new();
-        if !ed.model.is_empty() {
-            opts.push((ed.model.clone(), ed.model.clone()));
-        }
-        opts.push((String::new(), texts::OWN_MODEL.get(t.lang).to_owned()));
-        select(
-            s,
-            cx,
-            "agent-form-model",
-            texts::MODEL.get(t.lang),
-            &ed.model,
-            opts,
-            |s, m| s.settings.agent_editor.model = m.to_owned(),
-        )
-        .build(t)
-    } else {
-        let mut opts: Vec<(String, String)> = named_by_id(known_models).collect();
-        if !ed.model.is_empty() && !opts.iter().any(|(id, _)| id == &ed.model) {
-            opts.insert(0, (ed.model.clone(), ed.model.clone()));
-        }
-        select(
-            s,
-            cx,
-            "agent-form-model",
-            texts::MODEL.get(t.lang),
-            &ed.model,
-            opts,
-            |s, m| s.settings.agent_editor.model = m.to_owned(),
-        )
-        .build(t)
-    };
-
-    let reported_efforts = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == ed.provider)
-        .map(|p| p.efforts.as_slice())
-        .unwrap_or(&[]);
-    let efforts: Vec<(String, String)> = effort_levels(reported_efforts)
-        .into_iter()
-        .map(|lvl| {
-            let label = effort_label(t.lang, &lvl);
-            (lvl, label)
-        })
-        .collect();
-    let effort_select = select(
-        s,
-        cx,
-        "agent-form-effort",
-        texts::EFFORT.get(t.lang),
-        &ed.effort,
-        efforts,
-        |s, e| s.settings.agent_editor.effort = e.to_owned(),
-    )
-    .build(t);
-
-    let avatar_bar = avatar_picker_strip(t, &ed.avatar);
+                .find(|p| ui::canonical_provider_id(&p.id) == id)
+                .map(|p| p.default_model.clone())
+                .unwrap_or_default();
+            s.settings.agent_editor.model = default_model;
+        }),
+        on_model: Rc::new(|s: &mut AppState, m: String| {
+            s.settings.agent_editor.model = m;
+        }),
+        on_effort: Rc::new(|s: &mut AppState, e: String| {
+            s.settings.agent_editor.effort = e;
+        }),
+    });
 
     let instructions_area = text_area(
         t,
         "agent-form-instructions",
         &ed.instructions,
         texts::AGENT_INSTRUCTIONS.get(t.lang),
-        code(),
+        body_regular(),
         210.0,
         |s: &mut AppState| &mut s.settings.agent_editor.instructions,
     )
     .border_layout();
 
-    let actions = row()
+    let footer = row()
         .w_full()
         .justify_between()
         .center_y()
         .child(help(texts::AGENT_INSTRUCTIONS_ABOUT.get(t.lang), t))
         .child(
-            row()
-                .shrink()
-                .gap(8.0)
-                .child(
-                    secondary(t, "agent-form-cancel", texts::CANCEL.get(t.lang)).on_press(
-                        |s: &mut AppState| {
-                            s.settings.agent_editor.close();
-                        },
-                    ),
-                )
-                .child(
-                    primary(t, "agent-form-save", texts::SAVE_AGENT.get(t.lang))
-                        .on_press(|s: &mut AppState, tx: &mut Tx| save_agent(s, tx)),
-                ),
+            secondary(t, "agent-form-cancel", texts::CANCEL.get(t.lang)).on_press(
+                |s: &mut AppState| {
+                    close_form(s);
+                },
+            ),
         );
 
-    let body = col()
-        .w_full()
+    let form_col = col()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(14.0)
-        .child(avatar_bar)
         .child(two_columns(
             field(t, texts::NAME.get(t.lang), name_input),
-            field(t, texts::PROVIDER.get(t.lang), provider_select),
-            260.0,
-            14.0,
-        ))
-        .child(two_columns(
-            field(t, texts::MODEL.get(t.lang), model_control),
-            field(t, texts::EFFORT.get(t.lang), effort_select),
-            260.0,
-            14.0,
+            field(t, texts::PROVIDER.get(t.lang), provider_control),
+            190.0,
+            12.0,
         ))
         .child(field(
             t,
             texts::AGENT_INSTRUCTIONS.get(t.lang),
             instructions_area,
         ))
-        .child(actions);
+        .child(footer);
+
+    let body = row().items_start().gap(24.0).child(picker).child(form_col);
 
     page("settings-agent-editor", header, body)
-}
-
-fn avatar_picker_strip(t: &Tokens, current: &Avatar) -> El {
-    let b = t.board;
-    let hex = resolve_hex(&current.color);
-
-    let mut shapes = row().gap(6.0).center_y();
-    for shape in FoldShape::ALL {
-        let active = FoldShape::from_id(&current.shape) == shape;
-        let id = shape.id().to_owned();
-        shapes = shapes.child(
-            el().key(format!("agent-shape-{id}"))
-                .role("radio")
-                .checked(active)
-                .size(34.0, 34.0)
-                .radius(8.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .fill(if active {
-                    t.selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(b.background_primary_hover)
-                .child(avatar::silhouette(shape, &hex, 24.0))
-                .on_press(move |s: &mut AppState| {
-                    s.settings.agent_editor.avatar.shape = id.clone();
-                }),
-        );
-    }
-
-    let mut exprs = row().gap(4.0).center_y();
-    for eyes in Eyes::ALL.iter().take(7) {
-        let active = Eyes::from_id(&current.expression) == *eyes;
-        let id = eyes.id().to_owned();
-        exprs = exprs.child(
-            el().key(format!("agent-expr-{id}"))
-                .role("radio")
-                .checked(active)
-                .size(28.0, 28.0)
-                .radius(7.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .fill(if active {
-                    t.selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(b.background_primary_hover)
-                .child(avatar::chip_face(*eyes, &hex, 22.0))
-                .on_press(move |s: &mut AppState| {
-                    s.settings.agent_editor.avatar.expression = id.clone();
-                }),
-        );
-    }
-
-    let mut swatches = row().gap(6.0).center_y();
-    for sw in SWATCHES {
-        let active = hex.eq_ignore_ascii_case(sw.hex);
-        let sw_id = sw.id.to_owned();
-        swatches = swatches.child(
-            el().key(format!("agent-color-{sw_id}"))
-                .role("radio")
-                .checked(active)
-                .size(20.0, 20.0)
-                .radius(10.0)
-                .fill(hex_to_color(sw.hex))
-                .border(if active { 2.0 } else { 0.0 }, b.text_primary)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut AppState| {
-                    s.settings.agent_editor.avatar.color = sw_id.clone();
-                }),
-        );
-    }
-
-    row()
-        .w_full()
-        .center_y()
-        .gap(16.0)
-        .child(avatar::chief(current, 56.0))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .child(row().gap(14.0).center_y().child(shapes).child(exprs))
-                .child(swatches),
-        )
 }
 
 fn save_agent(s: &mut AppState, tx: &mut Tx) {

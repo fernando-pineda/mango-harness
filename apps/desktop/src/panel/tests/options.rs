@@ -3,7 +3,12 @@ use crate::panel::options::{ACTION_KEY, CANCEL_KEY, CONFIRM_KEY, MENU_KEY};
 
 fn with_menu(id: &str, status: Status) -> Harness {
     let mut ui = Harness::new(|s| {
-        s.edit_offline(|state| agent(&mut state.agents, id).status = status);
+        s.edit_offline(|state| {
+            let target = agent(&mut state.agents, id);
+            target.status = status;
+            target.archived = false;
+            target.recovered = true;
+        });
     });
     ui.click(&list::row_key(id));
     ui.click(MENU_KEY);

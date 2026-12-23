@@ -1,6 +1,9 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use mh_protocol::agents::AgentAvatar;
 use mh_protocol::settings::Avatar;
-use rune::{Color, El, canvas, icon};
+use rune::{Color, El, LiveRev, canvas, canvas_with_live, icon};
 
 mod agents;
 mod fold;
@@ -26,8 +29,41 @@ pub const RAINBOW: [(f32, u32); 7] = [
 
 pub const RAINBOW_ANGLE_DEG: f32 = 90.0;
 
+#[derive(Clone, Default)]
+pub struct AvatarLive {
+    clock: Rc<Cell<f64>>,
+    rev: LiveRev,
+}
+
+impl AvatarLive {
+    pub fn set(&self, clock: f64) {
+        self.clock.set(clock);
+        self.rev.bump();
+    }
+
+    pub fn clock(&self) -> f64 {
+        self.clock.get()
+    }
+}
+
 pub fn chief(avatar: &Avatar, size: f32) -> El {
     chief_posed(avatar, size, AvatarPose::default())
+}
+
+pub fn chief_live(avatar: &Avatar, size: f32, live: &AvatarLive, animated: bool) -> El {
+    if !animated {
+        return chief(avatar, size);
+    }
+    let shape = FoldShape::from_id(&avatar.shape);
+    let eyes = Eyes::from_id(&avatar.expression);
+    let hex = resolve_hex(&avatar.color);
+    let clock = Rc::clone(&live.clock);
+    canvas_with_live(&live.rev, move |_, _, _| {
+        let pose = AvatarPose::at(clock.get());
+        fold::draw_fold_shape(shape, eyes, &hex, size, pose, true)
+    })
+    .size(size, size)
+    .a11y_hidden()
 }
 
 pub fn chief_posed(avatar: &Avatar, size: f32, pose: AvatarPose) -> El {
@@ -66,6 +102,13 @@ pub fn deployed(
 ) -> El {
     if let Some(pid) = &agent.profile_id
         && let Some(profile) = settings.agents.iter().find(|p| &p.id == pid)
+    {
+        return chief(&profile.avatar, size);
+    }
+    if let Some(profile) = settings
+        .agents
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&agent.name))
     {
         return chief(&profile.avatar, size);
     }

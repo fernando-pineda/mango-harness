@@ -10,7 +10,8 @@ use crate::avatar;
 use crate::theme::Tokens;
 use crate::ui::{
     Button, ButtonKind, ButtonSize, CloseSize, POPOVERS, body_2_regular, body_medium, body_regular,
-    close_button, icons, modal, modal_backdrop, modal_header, modal_title, radio_dot, text_field,
+    close_button, icons, modal, modal_backdrop, modal_header, modal_title, provider_label,
+    text_area, text_field,
 };
 
 #[derive(Default)]
@@ -18,6 +19,7 @@ pub struct GroupModal {
     pub open: bool,
     pub editing_id: Option<GroupId>,
     pub name: TextEdit,
+    pub rules: TextEdit,
     pub members: HashSet<String>,
     pub chief: Option<String>,
 }
@@ -27,6 +29,7 @@ impl GroupModal {
         self.open = true;
         self.editing_id = None;
         self.name = TextEdit::default();
+        self.rules = TextEdit::default();
         self.members.clear();
         if let Some(m) = &initial_member {
             self.members.insert(m.clone());
@@ -38,6 +41,7 @@ impl GroupModal {
         self.open = true;
         self.editing_id = Some(group.id.clone());
         self.name = TextEdit::new(group.name.clone());
+        self.rules = TextEdit::new(group.rules.clone());
         self.members = group.members.iter().cloned().collect();
         self.chief = group.chief.clone();
     }
@@ -46,6 +50,7 @@ impl GroupModal {
         let was = self.open;
         self.open = false;
         self.editing_id = None;
+        self.rules = TextEdit::default();
         self.chief = None;
         was
     }
@@ -85,6 +90,17 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
         |s: &mut AppState| &mut s.panel.group_modal.name,
     );
 
+    let rules_input = text_area(
+        t,
+        "group-modal-rules",
+        &gm.rules,
+        texts::GROUP_RULES.get(t.lang),
+        body_regular(),
+        84.0,
+        |s: &mut AppState| &mut s.panel.group_modal.rules,
+    )
+    .border_layout();
+
     let state = s.client.state();
     let mut member_list = col()
         .grow(1.0)
@@ -95,22 +111,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
 
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
-    for agent in state.agents.top_level() {
-        if seen.insert(agent.id.clone()) {
-            candidates.push((
-                agent.id.clone(),
-                agent.name.clone(),
-                agent.folder.clone(),
-                avatar::deployed(agent, &state.settings, 24.0),
-            ));
-        }
-    }
     for profile in &state.settings.agents {
         if seen.insert(profile.id.clone()) {
             candidates.push((
                 profile.id.clone(),
                 profile.name.clone(),
-                profile.provider.clone(),
+                provider_label(&profile.provider),
                 avatar::chief(&profile.avatar, 24.0),
             ));
         }
@@ -175,19 +181,17 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                     )
                     .child(text(sub).font(body_2_regular()).color(b.text_secondary))
                     .children(checked.then(|| {
-                        row()
-                            .key(format!("group-chief-{cid}"))
+                        el().key(format!("group-chief-{cid}"))
                             .role("radio")
                             .checked(is_chief)
                             .label(texts::group_chief_for(t.lang, &chief_name))
-                            .h(26.0)
-                            .px(6.0)
-                            .gap(5.0)
-                            .center_y()
-                            .radius(6.0)
+                            .help(texts::group_chief_for(t.lang, &chief_name))
+                            .size(28.0, 28.0)
+                            .center()
+                            .radius(8.0)
                             .cursor(Cursor::Pointer)
                             .fill(if is_chief {
-                                t.selected
+                                b.status_dot_yellow.alpha(0.16)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -195,12 +199,22 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                             .focusable(true)
                             .press_on_space_release()
                             .focus_ring(2.0, 0.0, b.border_focus_ring)
-                            .child(radio_dot(t, is_chief))
-                            .children(is_chief.then(|| {
-                                text(texts::GROUP_CHIEF.get(t.lang))
-                                    .font(body_2_regular())
-                                    .color(b.accent_500)
-                            }))
+                            .child(
+                                icon(
+                                    if is_chief {
+                                        &icons::CROWN_FILL
+                                    } else {
+                                        &icons::CROWN
+                                    },
+                                    16.0,
+                                )
+                                .color(if is_chief {
+                                    b.status_dot_yellow
+                                } else {
+                                    b.foreground_icon_tertiary
+                                })
+                                .a11y_hidden(),
+                            )
                             .on_press(move |s: &mut AppState| {
                                 s.panel.group_modal.chief = Some(chief_id.clone());
                             })
@@ -260,20 +274,22 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                         return;
                     }
                     let id = s.panel.group_modal.editing_id.clone();
+                    let rules = s.panel.group_modal.rules.text.trim().to_owned();
                     s.panel.group_modal.close();
                     s.client.send(Workspace::Agents(AgentsCommand::UpsertGroup {
                         id,
                         name,
                         members,
                         chief,
+                        rules: Some(rules),
                     }));
                 }),
         );
 
     let dialog = modal(t, "group-modal", title)
         .size(
-            (win_w * 0.5).clamp(380.0, 480.0),
-            (win_h * 0.62).clamp(340.0, 480.0),
+            (win_w * 0.52).clamp(400.0, 520.0),
+            (win_h * 0.72).clamp(440.0, 600.0),
         )
         .on_escape(|s: &mut AppState, _| {
             s.panel.group_modal.close();
@@ -296,6 +312,21 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                                     .color(b.text_secondary),
                             )
                             .child(name_input),
+                    )
+                    .child(
+                        col()
+                            .gap(6.0)
+                            .child(
+                                text(texts::GROUP_RULES.get(t.lang))
+                                    .font(body_regular())
+                                    .color(b.text_secondary),
+                            )
+                            .child(rules_input)
+                            .child(
+                                text(texts::GROUP_RULES_ABOUT.get(t.lang))
+                                    .font(body_2_regular())
+                                    .color(b.text_tertiary),
+                            ),
                     )
                     .child(
                         text(texts::GROUP_MEMBERS.get(t.lang))

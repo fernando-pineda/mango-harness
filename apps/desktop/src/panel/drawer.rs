@@ -353,13 +353,8 @@ fn head_line(s: &AppState, t: &Tokens, agent: &Agent, sender: AgentMessageSender
     let (face, name) = match sender {
         AgentMessageSender::Chief => {
             let chief = &state.settings.chief;
-            let pose = if s.frozen_now.is_some() {
-                avatar::AvatarPose::default()
-            } else {
-                avatar::AvatarPose::at(s.avatar_clock)
-            };
             (
-                avatar::chief_posed(&chief.avatar, 20.0, pose),
+                avatar::chief_live(&chief.avatar, 20.0, &s.avatar_live, s.frozen_now.is_none()),
                 chief.name.clone(),
             )
         }
@@ -450,8 +445,7 @@ fn more_menu(t: &Tokens, trigger: &str, id: &str) -> El {
         .child(item("agent-msg-more-reuse", words::REUSE).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
                 s.panel.close_agent_more(false);
-                let text = line_text(s, &reuse);
-                add_below(&mut s.panel.agent_composer, &text);
+                reuse_line(s, &reuse);
                 tx.focus(COMPOSER_KEY, false);
             },
         ));
@@ -479,8 +473,11 @@ fn copy_line(s: &mut AppState, id: &str, tx: &mut Tx) {
 }
 
 fn reuse_line(s: &mut AppState, id: &str) {
+    let Some(agent_id) = agent(s).map(|a| a.id.clone()) else {
+        return;
+    };
     let text = line_text(s, id);
-    add_below(&mut s.panel.agent_composer, &text);
+    add_below(s.panel.agent_composer_mut(&agent_id), &text);
 }
 
 fn add_below(edit: &mut TextEdit, content: &str) {
@@ -669,22 +666,23 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
 }
 
 fn send_agent_chat(s: &mut AppState, agent_id: String, tx: &mut Tx) {
-    let content = s.panel.agent_composer.text.trim().to_string();
-    if s.shell.attachments.has_uploading() {
+    let target = attachments::ComposerTarget::Agent(agent_id.clone());
+    let content = s.panel.agent_composer(&agent_id).text.trim().to_string();
+    if s.shell.attachments.has_uploading(&target) {
         s.notify(words::ATTACHMENTS_UPLOADING.get(s.lang()), tx);
         return;
     }
-    let attached = s.shell.attachments.ready();
+    let attached = s.shell.attachments.ready(&target);
     if content.is_empty() && attached.is_empty() {
         return;
     }
     s.client.send(Workspace::Agents(AgentCommand::SendMessage {
-        agent: agent_id,
+        agent: agent_id.clone(),
         text: content,
         attachments: attached,
     }));
-    s.panel.agent_composer = TextEdit::default();
-    s.shell.attachments.clear_staged();
+    s.panel.agent_composers.remove(&agent_id);
+    s.shell.attachments.clear_staged(&target);
     tx.focus(COMPOSER_KEY, false);
     tx.scroll_to_bottom("drawer-body");
 }
@@ -693,11 +691,17 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     let b = t.board;
     let is_working = matches!(agent.status, Status::Planning | Status::Running);
     let ph = texts::message_agent_placeholder(t.lang, &agent.name);
+    let target = attachments::ComposerTarget::Agent(agent.id.clone());
+    let aid_edit = agent.id.clone();
     let aid_submit = agent.id.clone();
     let aid_send = agent.id.clone();
+    let target_paste = target.clone();
+    let target_add = target.clone();
+    let target_drop = target.clone();
+    let target_col_paste = target.clone();
     let prompt = ui::input(
         t,
-        &s.panel.agent_composer,
+        s.panel.agent_composer(&agent.id),
         body_regular(),
         words::MESSAGE.get(t.lang),
         "",
@@ -707,8 +711,10 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     .caret_color(b.accent_500)
     .wrap_anywhere()
     .w_full()
-    .on_edit(|s: &mut AppState| &mut s.panel.agent_composer)
-    .on_input_paste(attachments::on_input_paste)
+    .on_edit(move |s: &mut AppState| s.panel.agent_composer_mut(&aid_edit))
+    .on_input_paste(move |s: &mut AppState, content, tx| {
+        attachments::on_input_paste_for(&target_paste, s, content, tx)
+    })
     .on_submit(move |s: &mut AppState, tx: &mut Tx| send_agent_chat(s, aid_submit.clone(), tx));
 
     col()
@@ -717,6 +723,12 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
         .px(BODY_PX)
         .pt(6.0)
         .pb(16.0)
+        .on_drop_files(move |s: &mut AppState, paths, tx| {
+            attachments::attach_paths_for(&target_drop, s, paths, tx);
+        })
+        .on_paste_content(move |s: &mut AppState, content, tx| {
+            attachments::on_paste_for(&target_col_paste, s, content, tx);
+        })
         .children(is_working.then(|| {
             el().pb(8.0).pl(4.0).child(working::agent_activity_row(
                 s,
@@ -731,7 +743,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
                 col()
                     .pt(2.0)
                     .gap(16.0)
-                    .children(attachments::composer_strip(s, t))
+                    .children(attachments::composer_strip_for(s, t, &target))
                     .child(
                         row()
                             .w_full()
@@ -749,7 +761,11 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
                                     "agent-composer-add",
                                     words::ATTACH_FILES.get(t.lang),
                                 )
-                                .on_press(attachments::pick_files),
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        attachments::pick_files_for(target_add.clone(), s, tx);
+                                    },
+                                ),
                             )
                             .child(
                                 ui::composer_send(

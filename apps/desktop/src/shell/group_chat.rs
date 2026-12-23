@@ -1,6 +1,6 @@
 use mh_protocol::agents::{Command as AgentsCommand, Group, GroupSender, Status};
 use mh_protocol::{Command as Workspace, GroupId, UnixMs};
-use rune::{Color, Cursor, Cx, El, ScrollSpec, TextEdit, Tx, auto_grow, col, el, icon, row, text};
+use rune::{Color, Cursor, Cx, El, ScrollSpec, Tx, auto_grow, col, el, icon, row, text};
 
 use super::{attachments, chat, mentions, texts, time, working};
 use crate::app::{ActiveChat, AppState};
@@ -89,23 +89,24 @@ pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
 }
 
 fn send_group(s: &mut AppState, group_id: GroupId, tx: &mut Tx) {
-    let content = s.shell.group_composer.text.trim().to_string();
-    if s.shell.attachments.has_uploading() {
+    let target = attachments::ComposerTarget::Group(group_id.clone());
+    let content = s.shell.group_composer(&group_id).text.trim().to_string();
+    if s.shell.attachments.has_uploading(&target) {
         s.notify(texts::ATTACHMENTS_UPLOADING.get(s.lang()), tx);
         return;
     }
-    let attached = s.shell.attachments.ready();
+    let attached = s.shell.attachments.ready(&target);
     if content.is_empty() && attached.is_empty() {
         return;
     }
     s.client
         .send(Workspace::Agents(AgentsCommand::SendGroupMessage {
-            group: group_id,
+            group: group_id.clone(),
             text: content,
             attachments: attached,
         }));
-    s.shell.group_composer = TextEdit::default();
-    s.shell.attachments.clear_staged();
+    s.shell.group_composers.remove(&group_id);
+    s.shell.attachments.clear_staged(&target);
     tx.focus("group-composer-input", false);
     tx.scroll_to_bottom("group-chat-scroll");
 }
@@ -384,9 +385,15 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     }
 
     let ph = texts::message_group_placeholder(t.lang, &group.name);
+    let target = attachments::ComposerTarget::Group(group.id.clone());
+    let gid_edit = group.id.clone();
+    let target_paste = target.clone();
+    let target_add = target.clone();
+    let target_drop = target.clone();
+    let target_col_paste = target.clone();
     let prompt = ui::input(
         &t,
-        &s.shell.group_composer,
+        s.shell.group_composer(&group.id),
         body_regular(),
         texts::MESSAGE.get(t.lang),
         "",
@@ -396,15 +403,17 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     .caret_color(b.accent_500)
     .wrap_anywhere()
     .w_full()
-    .on_edit(|s: &mut AppState| &mut s.shell.group_composer)
-    .on_input_paste(attachments::on_input_paste)
+    .on_edit(move |s: &mut AppState| s.shell.group_composer_mut(&gid_edit))
+    .on_input_paste(move |s: &mut AppState, content, tx| {
+        attachments::on_input_paste_for(&target_paste, s, content, tx)
+    })
     .on_submit(move |s: &mut AppState, tx: &mut Tx| send_group(s, gid_send.clone(), tx));
 
     let composer = ui::composer_card(&t).child(
         col()
             .pt(2.0)
             .gap(14.0)
-            .children(attachments::composer_strip(s, &t))
+            .children(attachments::composer_strip_for(s, &t, &target))
             .child(row().w_full().px(4.0).child(auto_grow(prompt, 1, 8)))
             .child(
                 row()
@@ -421,7 +430,11 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                                     "group-composer-add",
                                     texts::ATTACH_FILES.get(t.lang),
                                 )
-                                .on_press(attachments::pick_files),
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        attachments::pick_files_for(target_add.clone(), s, tx);
+                                    },
+                                ),
                             )
                             .child(
                                 row()
@@ -462,8 +475,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
         .h_full()
         .min_h(0.0)
         .items_center()
-        .on_drop_files(attachments::attach_paths)
-        .on_paste_content(attachments::on_paste)
+        .on_drop_files(move |s: &mut AppState, paths, tx| {
+            attachments::attach_paths_for(&target_drop, s, paths, tx);
+        })
+        .on_paste_content(move |s: &mut AppState, content, tx| {
+            attachments::on_paste_for(&target_col_paste, s, content, tx);
+        })
         .child(header)
         .children(group.chief.is_none().then(|| {
             el().w_full()

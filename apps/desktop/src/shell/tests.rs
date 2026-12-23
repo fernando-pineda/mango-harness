@@ -754,7 +754,7 @@ fn copying_shows_a_toast_that_expires() {
 fn the_usage_popover_toggles_and_closes() {
     let mut rt = demo(|_| {});
     rt.click("usage-google");
-    assert!(shown(&rt, "usage-row-fireworks"));
+    assert!(shown(&rt, "usage-row-openai"));
     rt.click("usage-openai");
     assert!(rt.state.shell.usage.is_none());
     rt.click("usage-google");
@@ -1049,7 +1049,7 @@ fn keep_awake_says_why_it_did_not_change() {
 fn the_composer_switches_provider_model_and_effort() {
     let mut rt = demo(|_| {});
     assert!(
-        rt.find_by_role("button", "Provider and effort: claude-haiku-4.5 · High")
+        rt.find_by_role("button", "Provider and effort: Claude Haiku 4.5 · High")
             .is_ok()
     );
     rt.click(composer::PROVIDER_TRIGGER);
@@ -1058,21 +1058,21 @@ fn the_composer_switches_provider_model_and_effort() {
     rt.click("composer-model-claude-sonnet-4.6");
     rt.frame(FRAME);
     assert!(
-        rt.find_by_role("button", "Provider and effort: claude-sonnet-4.6 · High")
+        rt.find_by_role("button", "Provider and effort: Claude Sonnet 4.6 · High")
             .is_ok()
     );
     rt.click("composer-provider-google");
     rt.frame(FRAME);
     assert_eq!(rt.state.client.state().settings.chief.provider, "google");
     assert!(
-        rt.find_by_role("button", "Provider and effort: gemini-3-flash · High")
+        rt.find_by_role("button", "Provider and effort: Gemini 3 Flash · High")
             .is_ok()
     );
     rt.click("composer-effort-low");
     rt.frame(FRAME);
     assert_eq!(rt.state.client.state().settings.chief.effort, "low");
     assert!(
-        rt.find_by_role("button", "Provider and effort: gemini-3-flash · Low")
+        rt.find_by_role("button", "Provider and effort: Gemini 3 Flash · Low")
             .is_ok()
     );
 }
@@ -1105,6 +1105,8 @@ fn a_route_chip_opens_its_agent() {
                 group: None,
                 activity: None,
                 messages: Vec::new(),
+                archived: false,
+                recovered: false,
             }];
         });
     });

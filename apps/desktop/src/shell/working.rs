@@ -165,7 +165,7 @@ pub fn agent_activity_row(
 ) -> El {
     let label = texts::working(t.lang, name, activity);
     let animated = s.frozen_now.is_none();
-    let elapsed = s.avatar_clock;
+    let elapsed = s.avatar_live.clock();
     let step = (elapsed / DOTS_TICK_SECS).floor() as u64;
     let opacities = dot_opacities(step, animated);
     let font = if compact {

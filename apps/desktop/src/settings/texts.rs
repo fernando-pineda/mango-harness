@@ -141,6 +141,12 @@ pub const LEARNING_ABOUT: Text = Text::new(
 );
 pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
 pub const MODEL: Text = Text::new("Model", "Modelo");
+pub const PROVIDER_AND_EFFORT: Text =
+    Text::new("Provider, model and effort", "Proveedor, modelo y esfuerzo");
+pub const SEARCH_MODELS: Text = Text::new("Search models...", "Buscar modelos...");
+pub const CLEAR_SEARCH: Text = Text::new("Clear search", "Limpiar búsqueda");
+pub const NO_MATCHING_MODELS: Text =
+    Text::new("No matching models", "No hay modelos que coincidan");
 
 pub fn model_of(lang: Lang, provider: &str) -> String {
     match lang {
@@ -571,7 +577,7 @@ pub fn provider_program(id: &str) -> &'static str {
         "anthropic" => "Claude Code",
         "google" => "Antigravity CLI",
         "openai" => "Codex CLI",
-        "fireworks" => "OpenCode CLI",
+        "opencode" | "fireworks" => "OpenCode CLI",
         _ => "CLI",
     }
 }

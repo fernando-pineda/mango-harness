@@ -1,19 +1,15 @@
-use std::f32::consts::PI;
+use std::rc::Rc;
 
 use mh_protocol::chat::{Command, Role};
 use mh_protocol::settings::{self, Chief, ProviderConfig};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
-use rune::{
-    Align, Color, Cursor, El, HasPopup, Side, TextEdit, Tx, auto_grow, col, el, icon, row, text,
-};
+use rune::{Align, El, Side, TextEdit, Tx, auto_grow, col, row, text};
 
 use super::{attachments, learning, picker, recording, texts, working};
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{
-    self, CloseSize, body_medium, body_regular, icons, menu_divider, menu_item, menu_label,
-    radio_dot, sans,
-};
+use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
+use crate::ui::{self, CloseSize, sans};
 
 pub const COMPOSER: &str = "composer-input";
 pub const COMPOSER_BOX: &str = "composer";
@@ -61,12 +57,13 @@ pub fn can_send(s: &mut AppState, tx: &mut Tx) -> bool {
 }
 
 fn send(s: &mut AppState, tx: &mut Tx) {
+    let target = attachments::ComposerTarget::Chief;
     let content = s.shell.composer.text.trim().to_string();
-    if s.shell.attachments.has_uploading() {
+    if s.shell.attachments.has_uploading(&target) {
         s.notify(texts::ATTACHMENTS_UPLOADING.get(s.lang()), tx);
         return;
     }
-    let attached = s.shell.attachments.ready();
+    let attached = s.shell.attachments.ready(&target);
     if (content.is_empty() && attached.is_empty()) || !can_send(s, tx) {
         return;
     }
@@ -77,7 +74,7 @@ fn send(s: &mut AppState, tx: &mut Tx) {
         attachments: attached,
     }));
     s.shell.composer = TextEdit::default();
-    s.shell.attachments.clear_staged();
+    s.shell.attachments.clear_staged(&target);
     tx.focus(COMPOSER, false);
     s.shell.picker = None;
     s.shell.dismissed_query = None;
@@ -196,365 +193,72 @@ fn toolbar(s: &AppState, t: &Tokens) -> El {
         )
 }
 
-fn provider_name(s: &AppState, id: &str) -> String {
-    if let Some(found) = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == id)
-        .filter(|p| !p.label.is_empty())
-    {
-        return ui::provider_label(&found.label);
-    }
-    ui::provider_label(id)
-}
-
-fn active_model_label(s: &AppState, id: &str) -> String {
+fn provider_trigger(s: &AppState, t: &Tokens) -> El {
     let state = s.client.state();
-    if let Some(model) = state
+    let chief = &state.settings.chief;
+    let provider_id = ui::canonical_provider_id(&chief.provider);
+    let selected_model = state
         .settings
         .providers
         .iter()
-        .find(|p| p.id == id)
-        .map(|p| p.default_model.trim())
-        .filter(|m| !m.is_empty())
-    {
-        return model.to_owned();
-    }
-    if let Some(model) = state
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == id)
-        .and_then(|p| p.models.first())
-        .map(|m| m.trim())
-        .filter(|m| !m.is_empty())
-    {
-        return model.to_owned();
-    }
-    provider_name(s, id)
-}
-
-fn matches_query(model: &str, query: &str) -> bool {
-    let haystack = model.to_ascii_lowercase();
-    query
-        .split_whitespace()
-        .all(|token| haystack.contains(&token.to_ascii_lowercase()))
-}
-
-fn provider_trigger(s: &AppState, t: &Tokens) -> El {
-    let b = t.board;
-    let chief = &s.client.state().settings.chief;
-    let provider_id = if chief.provider.is_empty() {
-        "anthropic"
-    } else {
-        chief.provider.as_str()
-    };
-    let provider = provider_name(s, provider_id);
-    let model = active_model_label(s, provider_id);
-    let label_text = if chief.effort.is_empty() {
-        model
-    } else {
-        format!("{model} · {}", ui::effort_label(t.lang, &chief.effort))
-    };
-    let open = s.shell.provider_open;
-    let mut trigger = row()
-        .key(PROVIDER_TRIGGER)
-        .role("button")
-        .label(format!(
-            "{}: {label_text}",
-            texts::PROVIDER_AND_EFFORT.get(t.lang)
-        ))
-        .help(format!(
-            "{provider} · {}",
-            texts::PROVIDER_AND_EFFORT.get(t.lang)
-        ))
-        .has_popup(HasPopup::Menu)
-        .expanded(open)
-        .h(32.0)
-        .max_w(280.0)
-        .pl(8.0)
-        .pr(4.0)
-        .gap(5.0)
-        .center_y()
-        .radius(12.0)
-        .fill(if open {
-            b.background_primary_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(b.background_primary_hover)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .child(ui::provider_icon(t, provider_id, 14.0))
-        .child(
-            text(label_text)
-                .font(body_medium())
-                .color(b.text_secondary)
-                .truncate()
-                .a11y_hidden(),
-        )
-        .child(
-            icon(&icons::CHEVRON_DOWN_SMALL, 16.0)
-                .color(b.foreground_icon_secondary)
-                .rotate(if open { PI } else { 0.0 })
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut AppState| {
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id)
+        .map(|p| p.default_model.as_str())
+        .unwrap_or("");
+    let pid_model = provider_id.to_owned();
+    let pid_effort = provider_id.to_owned();
+    provider_picker::build(PickerSpec {
+        state,
+        t,
+        labels: PickerLabels {
+            trigger_title: texts::PROVIDER_AND_EFFORT.get(t.lang),
+            provider: texts::PROVIDER.get(t.lang),
+            model: texts::MODEL.get(t.lang),
+            own_model: texts::OWN_MODEL.get(t.lang),
+            search_models: texts::SEARCH_MODELS.get(t.lang),
+            clear_search: texts::CLEAR_SEARCH.get(t.lang),
+            no_matching_models: texts::NO_MATCHING_MODELS.get(t.lang),
+        },
+        trigger_key: PROVIDER_TRIGGER,
+        menu_key: PROVIDER_MENU,
+        search_key: MODEL_SEARCH,
+        item_prefix: "composer",
+        style: TriggerStyle::Compact,
+        side: Side::Top,
+        align: Align::End,
+        open: s.shell.provider_open,
+        provider_id,
+        selected_model,
+        selected_effort: &chief.effort,
+        query: &s.shell.model_query,
+        on_toggle: Rc::new(|s: &mut AppState| {
             s.shell.provider_open = !s.shell.provider_open;
             if !s.shell.provider_open {
                 s.shell.model_query = TextEdit::default();
             }
-        });
-    if open {
-        trigger = trigger.portal(ui::POPOVERS, provider_menu(s, t, provider_id));
-    }
-    trigger
-}
-
-fn provider_menu(s: &AppState, t: &Tokens, current_provider: &str) -> El {
-    let b = t.board;
-    let state = s.client.state();
-    let chief = &state.settings.chief;
-    let mut ids: Vec<String> = state
-        .settings
-        .providers
-        .iter()
-        .filter(|p| p.enabled)
-        .map(|p| p.id.clone())
-        .collect();
-    if ids.is_empty() {
-        ids = state
-            .providers
-            .providers
-            .iter()
-            .map(|p| p.id.clone())
-            .collect();
-    }
-    let mut panel = ui::menu(t, PROVIDER_MENU, texts::PROVIDER_AND_EFFORT.get(t.lang))
-        .w(272.0)
-        .radius(14.0)
-        .padding(4.0)
-        .gap(4.0)
-        .child(menu_label(t, texts::PROVIDER.get(t.lang)));
-
-    let mut provider_list = col().w_full().gap(2.0);
-    for id in ids {
-        let label = provider_name(s, &id);
-        let selected = id == current_provider;
-        let chosen = id.clone();
-        provider_list = provider_list.child(
-            menu_item(
-                t,
-                format!("composer-provider-{id}"),
-                label.clone(),
-                selected,
-            )
-            .role("menuitemradio")
-            .justify_between()
-            .child(
-                row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .center_y()
-                    .gap(8.0)
-                    .child(ui::provider_icon(t, &id, 14.0))
-                    .child(
-                        text(label)
-                            .font(body_medium())
-                            .color(b.text_primary)
-                            .truncate()
-                            .a11y_hidden(),
-                    ),
-            )
-            .child(radio_dot(t, selected))
-            .on_press(move |s: &mut AppState| {
-                let mut next: Chief = s.client.state().settings.chief.clone();
-                next.provider = chosen.clone();
-                s.shell.model_query = TextEdit::default();
-                s.client
-                    .send(Workspace::Settings(settings::Command::SetChief(next)));
-            }),
-        );
-    }
-    panel = panel.child(provider_list);
-
-    let info = state
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == current_provider);
-    let config = state
-        .settings
-        .providers
-        .iter()
-        .find(|p| p.id == current_provider);
-
-    if let Some(models) = info.map(|p| &p.models).filter(|m| !m.is_empty()) {
-        let chosen_model = config.map(|c| c.default_model.as_str()).unwrap_or("");
-        let query = s.shell.model_query.text.trim();
-        let search_input = ui::input(
-            t,
-            &s.shell.model_query,
-            body_regular(),
-            texts::SEARCH_MODELS.get(t.lang),
-            texts::SEARCH_MODELS.get(t.lang),
-        )
-        .key(MODEL_SEARCH)
-        .w_full()
-        .on_edit(|s: &mut AppState| &mut s.shell.model_query);
-        let mut search_bar = row()
-            .w_full()
-            .h(32.0)
-            .px(8.0)
-            .gap(6.0)
-            .center_y()
-            .radius(8.0)
-            .fill(b.background_primary_default)
-            .border(1.0, b.border_button_default)
-            .child(
-                icon(&icons::SEARCH, 15.0)
-                    .color(b.foreground_icon_tertiary)
-                    .a11y_hidden(),
-            )
-            .child(el().grow(1.0).min_w(0.0).child(search_input));
-        if !query.is_empty() {
-            search_bar = search_bar.child(
-                el().key("composer-model-search-clear")
-                    .role("button")
-                    .label(texts::CLEAR_SEARCH.get(t.lang))
-                    .size(20.0, 20.0)
-                    .radius(6.0)
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .hover_fill(b.background_primary_hover)
-                    .child(
-                        icon(&icons::CLOSE, 14.0)
-                            .color(b.foreground_icon_tertiary)
-                            .a11y_hidden(),
-                    )
-                    .on_press(|s: &mut AppState| s.shell.model_query = TextEdit::default()),
-            );
-        }
-
-        panel = panel
-            .child(menu_divider(t))
-            .child(menu_label(t, texts::MODEL.get(t.lang)))
-            .child(el().w_full().px(4.0).pb(2.0).child(search_bar));
-
-        let mut model_list = col()
-            .w_full()
-            .max_h(216.0)
-            .gap(2.0)
-            .scroll(rune::ScrollSpec::default());
-        let mut shown_count = 0usize;
-
-        let default_label = texts::OWN_MODEL.get(t.lang).to_owned();
-        if query.is_empty() || matches_query(&default_label, query) {
-            shown_count += 1;
-            let selected = chosen_model.is_empty();
-            let pid = current_provider.to_owned();
-            model_list = model_list.child(
-                menu_item(t, "composer-model-default", default_label.clone(), selected)
-                    .role("menuitemradio")
-                    .justify_between()
-                    .child(
-                        text(default_label)
-                            .font(body_medium())
-                            .color(b.text_primary)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate()
-                            .a11y_hidden(),
-                    )
-                    .child(radio_dot(t, selected))
-                    .on_press(move |s: &mut AppState| set_provider_model(s, &pid, "")),
-            );
-        }
-
-        for model in models {
-            if !query.is_empty() && !matches_query(model, query) {
-                continue;
-            }
-            shown_count += 1;
-            let selected = chosen_model == model;
-            let pid = current_provider.to_owned();
-            let chosen = model.clone();
-            model_list = model_list.child(
-                menu_item(
-                    t,
-                    format!("composer-model-{}", model.replace('/', "-")),
-                    model.clone(),
-                    selected,
-                )
-                .role("menuitemradio")
-                .justify_between()
-                .child(
-                    text(model.clone())
-                        .font(body_medium())
-                        .color(b.text_primary)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate()
-                        .a11y_hidden(),
-                )
-                .child(radio_dot(t, selected))
-                .on_press(move |s: &mut AppState| set_provider_model(s, &pid, &chosen)),
-            );
-        }
-        if shown_count == 0 {
-            model_list = model_list.child(
-                el().px(8.0).py(6.0).child(
-                    text(texts::NO_MATCHING_MODELS.get(t.lang))
-                        .font(body_medium())
-                        .color(b.text_tertiary),
-                ),
-            );
-        }
-        panel = panel.child(model_list);
-    }
-
-    let reported_efforts = info.map(|p| p.efforts.as_slice()).unwrap_or(&[]);
-    let levels = ui::effort_levels(reported_efforts);
-    let current_effort = if !chief.effort.is_empty() {
-        chief.effort.as_str()
-    } else {
-        config
-            .map(|c| c.default_effort.as_str())
-            .filter(|e| !e.is_empty())
-            .unwrap_or("high")
-    };
-    let pid = current_provider.to_owned();
-    panel = panel
-        .child(menu_divider(t))
-        .child(el().w_full().pt(4.0).child(ui::effort_slider(
-            t,
-            "composer-effort",
-            &levels,
-            current_effort,
-            246.0,
-            move |s: &mut AppState, effort: String| {
-                let mut next = s.client.state().settings.chief.clone();
-                next.effort = effort.clone();
-                s.client
-                    .send(Workspace::Settings(settings::Command::SetChief(next)));
-                set_provider_effort(s, &pid, &effort);
-            },
-        )));
-
-    let panel = ui::attach(
-        panel,
-        PROVIDER_TRIGGER,
-        Side::Top,
-        Align::End,
-        ui::POPOVER_GAP,
-    );
-    ui::dismissable(panel, PROVIDER_TRIGGER, |s: &mut AppState, _| {
-        s.shell.provider_open = false;
-        s.shell.model_query = TextEdit::default();
+        }),
+        on_close: Rc::new(|s: &mut AppState| {
+            s.shell.provider_open = false;
+            s.shell.model_query = TextEdit::default();
+        }),
+        query_mut: Rc::new(|s: &mut AppState| &mut s.shell.model_query),
+        on_clear_query: Rc::new(|s: &mut AppState| s.shell.model_query = TextEdit::default()),
+        on_provider: Rc::new(|s: &mut AppState, chosen: String| {
+            let mut next: Chief = s.client.state().settings.chief.clone();
+            next.provider = chosen;
+            s.shell.model_query = TextEdit::default();
+            s.client
+                .send(Workspace::Settings(settings::Command::SetChief(next)));
+        }),
+        on_model: Rc::new(move |s: &mut AppState, model: String| {
+            set_provider_model(s, &pid_model, &model);
+        }),
+        on_effort: Rc::new(move |s: &mut AppState, effort: String| {
+            let mut next = s.client.state().settings.chief.clone();
+            next.effort = effort.clone();
+            s.client
+                .send(Workspace::Settings(settings::Command::SetChief(next)));
+            set_provider_effort(s, &pid_effort, &effort);
+        }),
     })
 }
 

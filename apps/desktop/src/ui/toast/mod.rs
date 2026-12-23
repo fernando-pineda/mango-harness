@@ -5,7 +5,7 @@ use rune::{
     col, el, icon, row, text,
 };
 
-use super::{CloseSize, body_medium, close_button, icons, shadowed};
+use super::{CloseSize, body_medium, body_regular, close_button, icons, shadowed};
 use crate::theme::Tokens;
 
 const SHOWN_SECS: f64 = 5.0;
@@ -26,12 +26,15 @@ const COUNTDOWN: &[Beat] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastStatus {
     Neutral,
+    Information,
+    Success,
     Error,
 }
 
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub text: String,
+    pub description: Option<String>,
     pub status: ToastStatus,
     id: u64,
     run: u64,
@@ -53,6 +56,16 @@ impl Toasts {
     }
 
     pub fn show(&mut self, status: ToastStatus, text: impl Into<String>, tx: &mut Tx) {
+        self.show_with_description(status, text, None::<String>, tx);
+    }
+
+    pub fn show_with_description(
+        &mut self,
+        status: ToastStatus,
+        text: impl Into<String>,
+        description: Option<impl Into<String>>,
+        tx: &mut Tx,
+    ) {
         self.spend(tx.clock());
         let text: String = text.into();
         let text: String = text
@@ -62,17 +75,27 @@ impl Toasts {
             .chars()
             .take(MAX_CHARS)
             .collect();
+        let description = description
+            .map(Into::into)
+            .map(|d| d.trim().chars().take(MAX_CHARS).collect::<String>())
+            .filter(|d| !d.is_empty());
         if status == ToastStatus::Error {
             self.shown.retain(|toast| toast.status == status);
+            if self.shown.is_empty() {
+                self.hovered = false;
+                self.focused = false;
+            }
         }
         self.runs += 1;
         let run = self.runs;
-        let same = |t: &&mut Toast| t.text == text && t.status == status;
+        let same =
+            |t: &&mut Toast| t.text == text && t.description == description && t.status == status;
         if let Some(toast) = self.shown.iter_mut().find(same) {
             (toast.run, toast.left) = (run, SHOWN_SECS);
         } else {
             self.shown.push(Toast {
                 text,
+                description,
                 status,
                 id: run,
                 run,
@@ -91,6 +114,10 @@ impl Toasts {
         self.spend(clock);
         let before = self.shown.len();
         self.shown.retain(|toast| toast.left > MIN_LEFT_SECS);
+        if self.shown.is_empty() {
+            self.hovered = false;
+            self.focused = false;
+        }
         let changed = self.shown.len() != before;
         if changed {
             tx.animated();
@@ -102,6 +129,10 @@ impl Toasts {
     fn dismiss(&mut self, id: u64, tx: &mut Tx) {
         self.spend(tx.clock());
         self.shown.retain(|toast| toast.id != id);
+        if self.shown.is_empty() {
+            self.hovered = false;
+            self.focused = false;
+        }
         self.wake(tx);
     }
 
@@ -144,14 +175,18 @@ impl Toasts {
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut S, tx: &mut Tx| lens(s).dismiss(id, tx));
             let speed = if self.held() { 0.0 } else { 1.0 };
+            let title_only = toast.description.is_none();
+            let close_holder = if title_only {
+                row()
+                    .pin(None, Some(0.0), Some(12.0), Some(0.0))
+                    .center_y()
+                    .child(close)
+            } else {
+                row().pin(None, Some(12.0), Some(12.0), None).child(close)
+            };
             card(t, toast)
                 .child(countdown(t, toast.run).time_scale(speed))
-                .child(
-                    row()
-                        .pin(None, Some(0.0), Some(12.0), Some(0.0))
-                        .center_y()
-                        .child(close),
-                )
+                .child(close_holder)
         });
         col()
             .key("toasts")
@@ -172,6 +207,7 @@ impl Toasts {
 pub(super) fn toast_sample(t: &Tokens, status: ToastStatus, text: &str) -> El {
     let toast = Toast {
         text: text.into(),
+        description: None,
         status,
         id: 0,
         run: 0,
@@ -189,6 +225,20 @@ fn card(t: &Tokens, toast: &Toast) -> El {
             &icons::NOTIFICATION,
             b.background_tertiary_default,
             b.text_secondary,
+        ),
+        ToastStatus::Information => (
+            "status",
+            texts::INFORMATION,
+            &icons::INFORMATION,
+            b.notification_information_background,
+            b.notification_information_foreground,
+        ),
+        ToastStatus::Success => (
+            "status",
+            texts::SUCCESS,
+            &icons::SUCCESS,
+            b.notification_success_background,
+            b.notification_success_foreground,
         ),
         ToastStatus::Error => (
             "alert",
@@ -213,13 +263,36 @@ fn card(t: &Tokens, toast: &Toast) -> El {
     };
     let visual = el()
         .size(40.0, 40.0)
+        .shrink()
         .center()
         .radius(20.0)
         .fill(fill)
         .role("img")
         .label(name.get(t.lang))
         .child(icon(glyph, 20.0).color(ink).a11y_hidden());
-    let card = row()
+    let title_only = toast.description.is_none();
+    let content = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(
+            text(toast.text.clone())
+                .font(body_medium())
+                .color(b.text_primary)
+                .wrap(),
+        )
+        .children(toast.description.as_ref().map(|desc| {
+            text(desc.clone())
+                .font(body_regular())
+                .color(b.text_secondary)
+                .wrap()
+        }));
+    let layout = if title_only {
+        row().center_y()
+    } else {
+        row().items_start()
+    };
+    let card = layout
         .key(format!("toast-{}", toast.id))
         .role(role)
         .w_full()
@@ -227,7 +300,6 @@ fn card(t: &Tokens, toast: &Toast) -> El {
         .pl(16.0)
         .pr(44.0)
         .py(16.0)
-        .center_y()
         .radius(16.0)
         .clip_rounded(16.0)
         .fill(b.background_primary_default)
@@ -244,14 +316,7 @@ fn card(t: &Tokens, toast: &Toast) -> El {
         })
         .transition_motion(ENTER, EXIT)
         .child(visual)
-        .child(
-            text(toast.text.clone())
-                .font(body_medium())
-                .color(b.text_primary)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
+        .child(content);
     shadowed(card, &b.shadow_dropdown)
 }
 

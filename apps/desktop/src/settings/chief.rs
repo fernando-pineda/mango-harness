@@ -1,23 +1,24 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::rc::Rc;
 
-use mh_protocol::settings::{Chief, Command, ProviderConfig};
+use mh_protocol::settings::{Avatar, Chief, Command, ProviderConfig};
 use rune::{
-    Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Phase, Shadow, Side, TextEdit, Tx, col, el,
-    row,
+    Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Live, Phase, Shadow, Side, TextEdit, Tx,
+    col, el, row,
 };
 
 use super::drafts::{self, Field};
 use super::parts::{
-    area, field, group, head, help, input, line, named_by_id, page, primary, select, toggle,
-    two_columns,
+    area, field, group, head, help, input, line, page, primary, select, toggle, two_columns,
 };
 use super::texts;
 use crate::app::{AppState, SettingsSection};
 use crate::avatar::{
-    self, AvatarPose, Eyes, FoldShape, SWATCHES, hex_to_color, hex_to_hsb, hsb_to_color,
-    hsb_to_hex, is_preset_hex, is_valid_hex, resolve_hex,
+    self, Eyes, FoldShape, SWATCHES, hex_to_color, hex_to_hsb, hsb_to_color, hsb_to_hex,
+    is_preset_hex, is_valid_hex, resolve_hex,
 };
 use crate::theme::Tokens;
+use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{self, body_2_medium, body_2_regular, body_regular, field_label, mono, shadowed};
 
 const ORBIT: f32 = 268.0;
@@ -39,8 +40,38 @@ const AREA_W: f32 = 228.0;
 const AREA_H: f32 = 152.0;
 const SLIDER_H: f32 = 14.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AvatarTarget {
+    Chief,
+    Agent,
+}
+
+impl AvatarTarget {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Chief => "chief",
+            Self::Agent => "agent",
+        }
+    }
+
+    fn current_color(self, s: &AppState) -> String {
+        match self {
+            Self::Chief => s.client.state().settings.chief.avatar.color.clone(),
+            Self::Agent => s.settings.agent_editor.avatar.color.clone(),
+        }
+    }
+
+    fn mutate(self, s: &mut AppState, change: impl FnOnce(&mut Avatar)) {
+        match self {
+            Self::Chief => update(s, |chief| change(&mut chief.avatar)),
+            Self::Agent => change(&mut s.settings.agent_editor.avatar),
+        }
+    }
+}
+
 pub struct AvatarCreatorState {
-    pub clock: f64,
+    pub live: avatar::AvatarLive,
+    pub chip_offsets: Vec<Live<[f32; 2]>>,
     pub last_tick: Option<f64>,
     pub orbit_deg: f32,
     pub orbit_hovered: bool,
@@ -56,11 +87,28 @@ pub struct AvatarCreatorState {
     pub hex_input: TextEdit,
 }
 
+fn orbit_offset(at: usize, orbit_deg: f32) -> [f32; 2] {
+    let angle = TAU * at as f32 / Eyes::ALL.len() as f32 - FRAC_PI_2 + orbit_deg.to_radians();
+    [ORBIT_RADIUS * angle.cos(), ORBIT_RADIUS * angle.sin()]
+}
+
+impl AvatarCreatorState {
+    fn sync_chip_offsets(&self) {
+        for (at, live) in self.chip_offsets.iter().enumerate() {
+            live.set(orbit_offset(at, self.orbit_deg));
+        }
+    }
+}
+
 impl Default for AvatarCreatorState {
     fn default() -> Self {
         let hsb = hex_to_hsb(avatar::DEFAULT_HEX);
+        let chip_offsets: Vec<Live<[f32; 2]>> = (0..Eyes::ALL.len())
+            .map(|at| Live::new(orbit_offset(at, 0.0)))
+            .collect();
         Self {
-            clock: 0.0,
+            live: avatar::AvatarLive::default(),
+            chip_offsets,
             last_tick: None,
             orbit_deg: 0.0,
             orbit_hovered: false,
@@ -78,8 +126,7 @@ impl Default for AvatarCreatorState {
     }
 }
 
-pub fn sync_state(s: &mut AppState) {
-    let avatar = s.client.state().settings.chief.avatar.clone();
+pub fn sync_avatar_state(s: &mut AppState, avatar: &Avatar) {
     let idx = FoldShape::from_id(&avatar.shape).index() as f32;
     let hex = resolve_hex(&avatar.color);
     let anim = &mut s.settings.avatar_anim;
@@ -87,11 +134,20 @@ pub fn sync_state(s: &mut AppState) {
     anim.arc_target = idx;
     anim.hsb = hex_to_hsb(&hex);
     anim.hex_input = TextEdit::new(hex.to_uppercase());
+    anim.color_open = false;
     anim.last_tick = None;
+    anim.sync_chip_offsets();
+}
+
+pub fn sync_state(s: &mut AppState) {
+    let avatar = s.client.state().settings.chief.avatar.clone();
+    sync_avatar_state(s, &avatar);
 }
 
 pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    if s.nav.settings != Some(SettingsSection::Chief) || s.frozen_now.is_some() {
+    let active = s.nav.settings == Some(SettingsSection::Chief)
+        || (s.nav.settings == Some(SettingsSection::Agents) && s.settings.agent_editor.editing);
+    if !active || s.frozen_now.is_some() {
         s.settings.avatar_anim.last_tick = None;
         return false;
     }
@@ -101,19 +157,24 @@ pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         None => 0.0,
     };
     anim.last_tick = Some(clock);
-    anim.clock = clock;
+    anim.live.set(clock);
     if !anim.orbit_hovered && !anim.orbit_dragging && !anim.color_open {
         anim.orbit_deg = (anim.orbit_deg + dt * ORBIT_DEG_PER_SEC).rem_euclid(360.0);
+        anim.sync_chip_offsets();
     }
     let diff = anim.arc_target - anim.arc_pos;
-    if diff.abs() > 0.002 {
+    let arc_moved = if diff.abs() > 0.002 {
         let ease = 1.0 - (-dt * 14.0).exp();
         anim.arc_pos += diff * ease;
-    } else {
+        true
+    } else if (anim.arc_pos - anim.arc_target).abs() > f32::EPSILON {
         anim.arc_pos = anim.arc_target;
-    }
+        true
+    } else {
+        false
+    };
     tx.wake_at(clock + FRAME_SECS);
-    true
+    arc_moved
 }
 
 pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
@@ -165,55 +226,75 @@ fn set_provider_config(s: &mut AppState, provider: &str, change: impl FnOnce(&mu
 
 fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
     let name = drafts::shown(s, Field::ChiefName, &chief.name);
-    let hex = resolve_hex(&chief.avatar.color);
-    let pose = if s.frozen_now.is_some() {
-        AvatarPose::default()
-    } else {
-        AvatarPose::at(s.settings.avatar_anim.clock)
-    };
+    let provider_id = ui::canonical_provider_id(&chief.provider);
+    let model = chosen_model(s, chief);
+    avatar_creator(
+        s,
+        t,
+        AvatarTarget::Chief,
+        &chief.avatar,
+        name,
+        provider_id,
+        model,
+        &chief.effort,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn avatar_creator(
+    s: &AppState,
+    t: &Tokens,
+    target: AvatarTarget,
+    avatar_val: &Avatar,
+    display_name: String,
+    provider_id: &str,
+    selected_model: &str,
+    effort: &str,
+) -> El {
+    let hex = resolve_hex(&avatar_val.color);
+    let animated = s.frozen_now.is_none();
     let stage = el()
         .size(STAGE_W, STAGE_H)
         .clip_rounded(0.0)
         .child(
             el().absolute((STAGE_W - PREVIEW) / 2.0, 74.0)
-                .child(avatar::chief_posed(&chief.avatar, PREVIEW, pose)),
+                .child(avatar::chief_live(
+                    avatar_val,
+                    PREVIEW,
+                    &s.settings.avatar_anim.live,
+                    animated,
+                )),
         )
         .child(
             el().absolute(0.0, STAGE_H - ARC_H)
-                .child(shape_arc(s, t, chief, &hex)),
+                .child(shape_arc(s, t, target, avatar_val, &hex)),
         )
         .child(
             el().absolute((STAGE_W - ORBIT) / 2.0, 18.0)
-                .child(orbit(s, t, chief, &hex)),
+                .child(orbit(s, t, target, avatar_val, &hex)),
         );
-    let provider_id = if chief.provider.is_empty() {
-        "anthropic"
-    } else {
-        chief.provider.as_str()
-    };
-    let model_label = active_model_label(s, provider_id);
-    let meta = if chief.effort.is_empty() {
+    let provider_id = ui::canonical_provider_id(provider_id);
+    let model_label =
+        provider_picker::active_model_display(s.client.state(), provider_id, selected_model);
+    let meta = if effort.trim().is_empty() {
         model_label
     } else {
-        format!(
-            "{model_label} · {}",
-            ui::effort_label(t.lang, &chief.effort)
-        )
+        format!("{model_label} · {}", ui::effort_label(t.lang, effort))
     };
     col()
-        .key("chief-picker")
+        .key(format!("{}-picker", target.prefix()))
         .role("group")
         .label(texts::AVATAR.get(t.lang))
         .w(STAGE_W)
         .items_center()
         .child(stage)
-        .child(colors(s, t, &hex))
+        .child(colors(s, t, target, &hex))
         .child(
             row()
                 .mt(8.0)
                 .center_y()
                 .gap(5.0)
-                .child(line(name, body_2_medium(), t.board.text_primary))
+                .child(line(display_name, body_2_medium(), t.board.text_primary))
                 .child(line("·", body_2_regular(), t.board.text_tertiary).a11y_hidden())
                 .child(ui::provider_icon(t, provider_id, 13.0))
                 .child(line(meta, body_2_regular(), t.board.text_secondary)),
@@ -231,13 +312,12 @@ fn option(key: String, label: String, name: &str, active: bool) -> El {
         .focusable(true)
 }
 
-fn orbit(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
-    let current = Eyes::from_id(&chief.avatar.expression);
+fn orbit(s: &AppState, t: &Tokens, target: AvatarTarget, avatar_val: &Avatar, hex: &str) -> El {
+    let current = Eyes::from_id(&avatar_val.expression);
     let center = ORBIT / 2.0;
-    let rot_rad = s.settings.avatar_anim.orbit_deg.to_radians();
     let chip_bg = hex_to_color(hex);
     let mut ring = el()
-        .key("chief-orbit")
+        .key(format!("{}-orbit", target.prefix()))
         .size(ORBIT, ORBIT)
         .radius(ORBIT / 2.0)
         .on_hover_change(|s: &mut AppState, inside, _| {
@@ -257,6 +337,7 @@ fn orbit(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
                     let delta = ((angle - anim.orbit_drag_angle + 540.0).rem_euclid(360.0)) - 180.0;
                     anim.orbit_drag_angle = angle;
                     anim.orbit_deg = (anim.orbit_deg + delta).rem_euclid(360.0);
+                    anim.sync_chip_offsets();
                 }
                 Phase::Up => {
                     anim.orbit_dragging = false;
@@ -264,7 +345,6 @@ fn orbit(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
             }
         });
     for (at, &eyes) in Eyes::ALL.iter().enumerate() {
-        let angle = TAU * at as f32 / Eyes::ALL.len() as f32 - FRAC_PI_2 + rot_rad;
         let active = eyes == current;
         let name = eyes.label().get(t.lang);
         let border = if active {
@@ -273,16 +353,14 @@ fn orbit(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
             Color::TRANSPARENT
         };
         let chip = option(
-            format!("chief-expression-{}", eyes.id()),
+            format!("{}-expression-{}", target.prefix(), eyes.id()),
             texts::expression(t.lang, name),
             name,
             active,
         )
         .size(CHIP, CHIP)
-        .absolute(
-            center + ORBIT_RADIUS * angle.cos() - CHIP / 2.0,
-            center + ORBIT_RADIUS * angle.sin() - CHIP / 2.0,
-        )
+        .absolute(center - CHIP / 2.0, center - CHIP / 2.0)
+        .live_offset(&s.settings.avatar_anim.chip_offsets[at])
         .radius(CHIP / 2.0)
         .fill(chip_bg)
         .border(2.0, border)
@@ -290,7 +368,7 @@ fn orbit(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
         .focus_ring(2.0, 1.0, t.board.border_focus_ring)
         .child(avatar::chip_face(eyes, hex, CHIP))
         .on_press(move |s: &mut AppState| {
-            update(s, |chief| chief.avatar.expression = eyes.id().into());
+            target.mutate(s, |av| av.expression = eyes.id().into());
         });
         ring = ring.child(chip);
     }
@@ -310,8 +388,8 @@ fn shape_arc_opacity(distance: f32) -> f32 {
     ((ARC_REACH - distance.abs()) * 4.0).clamp(0.0, 1.0)
 }
 
-fn shape_arc(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
-    let current = FoldShape::from_id(&chief.avatar.shape);
+fn shape_arc(s: &AppState, t: &Tokens, target: AvatarTarget, avatar_val: &Avatar, hex: &str) -> El {
+    let current = FoldShape::from_id(&avatar_val.shape);
     let pos = if s.frozen_now.is_some() {
         current.index() as f32
     } else {
@@ -319,14 +397,14 @@ fn shape_arc(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
     };
     let center_slot = pos.round() as i32;
     let mut track = el()
-        .key("chief-shape-arc")
+        .key(format!("{}-shape-arc", target.prefix()))
         .role("radiogroup")
         .label(texts::AVATAR_SHAPE.get(t.lang))
         .size(ARC_W, ARC_H)
         .cursor(Cursor::Grab)
         .focusable(true)
         .focus_ring(2.0, -2.0, t.board.border_focus_ring)
-        .on_key(|s: &mut AppState, ev: &KeyEvent, _| {
+        .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
             let step = match ev.key {
                 Key::Right | Key::Down => 1,
                 Key::Left | Key::Up => -1,
@@ -338,10 +416,10 @@ fn shape_arc(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
                 s.settings.avatar_anim.arc_pos = next as f32;
             }
             let shape = FoldShape::ALL[wrap_shape(next)];
-            update(s, |chief| chief.avatar.shape = shape.id().into());
+            target.mutate(s, |av| av.shape = shape.id().into());
             true
         })
-        .on_drag(|s: &mut AppState, drag: &mut Drag, _| {
+        .on_drag(move |s: &mut AppState, drag: &mut Drag, _| {
             let anim = &mut s.settings.avatar_anim;
             match drag.phase {
                 Phase::Down => {
@@ -363,7 +441,7 @@ fn shape_arc(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
                         let snapped = anim.arc_target.round();
                         anim.arc_target = snapped;
                         let shape = FoldShape::ALL[wrap_shape(snapped as i32)];
-                        update(s, |chief| chief.avatar.shape = shape.id().into());
+                        target.mutate(s, |av| av.shape = shape.id().into());
                     }
                 }
             }
@@ -393,7 +471,7 @@ fn shape_arc(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
         let y = 16.0 + dy;
         track = track.child(
             option(
-                format!("chief-shape-{}", shape.id()),
+                format!("{}-shape-{}", target.prefix(), shape.id()),
                 texts::shape(t.lang, name),
                 name,
                 active,
@@ -412,14 +490,14 @@ fn shape_arc(s: &AppState, t: &Tokens, chief: &Chief, hex: &str) -> El {
                 if s.frozen_now.is_some() {
                     s.settings.avatar_anim.arc_pos = slot as f32;
                 }
-                update(s, |chief| chief.avatar.shape = shape.id().into());
+                target.mutate(s, |av| av.shape = shape.id().into());
             }),
         );
     }
     track
 }
 
-fn colors(s: &AppState, t: &Tokens, current_hex: &str) -> El {
+fn colors(s: &AppState, t: &Tokens, target: AvatarTarget, current_hex: &str) -> El {
     let b = t.board;
     let is_custom = !is_preset_hex(current_hex);
     let mut swatches = row()
@@ -432,7 +510,7 @@ fn colors(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         let name = swatch.label.get(t.lang);
         let hex = swatch.hex;
         let btn = option(
-            format!("chief-color-{}", swatch.id),
+            format!("{}-color-{}", target.prefix(), swatch.id),
             texts::color(t.lang, name),
             name,
             active,
@@ -453,15 +531,16 @@ fn colors(s: &AppState, t: &Tokens, current_hex: &str) -> El {
             s.settings.avatar_anim.color_open = false;
             s.settings.avatar_anim.hsb = hex_to_hsb(hex);
             s.settings.avatar_anim.hex_input = TextEdit::new(hex.to_uppercase());
-            update(s, |chief| chief.avatar.color = hex.into());
+            target.mutate(s, |av| av.color = hex.into());
         });
         swatches = swatches.child(marked(btn, active, t));
     }
 
     let custom_label = texts::CUSTOM_COLOR.get(t.lang);
     let custom_open = s.settings.avatar_anim.color_open;
+    let well_key = format!("{}-color-custom", target.prefix());
     let well_base = el()
-        .key(COLOR_WELL_KEY)
+        .key(well_key.clone())
         .role("button")
         .label(custom_label)
         .help(custom_label)
@@ -471,11 +550,11 @@ fn colors(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         .cursor(Cursor::Pointer)
         .focusable(true)
         .hover_scale(1.1)
-        .on_press(|s: &mut AppState| {
+        .on_press(move |s: &mut AppState| {
             let opening = !s.settings.avatar_anim.color_open;
             s.settings.avatar_anim.color_open = opening;
             if opening {
-                let hex = resolve_hex(&s.client.state().settings.chief.avatar.color);
+                let hex = resolve_hex(&target.current_color(s));
                 s.settings.avatar_anim.hsb = hex_to_hsb(&hex);
                 s.settings.avatar_anim.hex_input = TextEdit::new(hex.to_uppercase());
             }
@@ -486,7 +565,10 @@ fn colors(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         avatar::rainbow_fill(well_base.focus_ring(2.0, 2.0, b.border_focus_ring))
     };
     let well = if custom_open {
-        well.portal(ui::POPOVERS, color_picker_popover(s, t, current_hex))
+        well.portal(
+            ui::POPOVERS,
+            color_picker_popover(s, t, target, &well_key, current_hex),
+        )
     } else {
         well
     };
@@ -507,17 +589,23 @@ fn colors(s: &AppState, t: &Tokens, current_hex: &str) -> El {
     )
 }
 
-fn apply_hsb(s: &mut AppState, h: f32, sat: f32, bri: f32) {
+fn apply_hsb(s: &mut AppState, target: AvatarTarget, h: f32, sat: f32, bri: f32) {
     let h = h.rem_euclid(360.0);
     let sat = sat.clamp(0.0, 1.0);
     let bri = bri.clamp(0.0, 1.0);
     let hex = hsb_to_hex(h, sat, bri);
     s.settings.avatar_anim.hsb = (h, sat, bri);
     s.settings.avatar_anim.hex_input = TextEdit::new(hex.to_uppercase());
-    update(s, |chief| chief.avatar.color = hex);
+    target.mutate(s, |av| av.color = hex);
 }
 
-fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
+fn color_picker_popover(
+    s: &AppState,
+    t: &Tokens,
+    target: AvatarTarget,
+    well_key: &str,
+    current_hex: &str,
+) -> El {
     let b = t.board;
     let (h, sat, bri) = s.settings.avatar_anim.hsb;
     let pure_hue = hsb_to_color(h, 1.0, 1.0);
@@ -541,7 +629,7 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
     };
 
     let area = el()
-        .key("chief-color-area")
+        .key(format!("{}-color-area", target.prefix()))
         .size(AREA_W, AREA_H)
         .radius(14.0)
         .clip_rounded(14.0)
@@ -572,11 +660,11 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
                 )
                 .a11y_hidden(),
         )
-        .on_drag(|s: &mut AppState, drag: &mut Drag, _| {
+        .on_drag(move |s: &mut AppState, drag: &mut Drag, _| {
             let sat = (drag.x / drag.w.max(1.0)).clamp(0.0, 1.0);
             let bri = (1.0 - drag.y / drag.h.max(1.0)).clamp(0.0, 1.0);
             let h = s.settings.avatar_anim.hsb.0;
-            apply_hsb(s, h, sat, bri);
+            apply_hsb(s, target, h, sat, bri);
         });
 
     let hue_stops = [
@@ -589,7 +677,7 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         (1.0, hsb_to_color(360.0, 1.0, 1.0)),
     ];
     let hue_slider = el()
-        .key("chief-color-hue")
+        .key(format!("{}-color-hue", target.prefix()))
         .size(AREA_W, SLIDER_H)
         .radius(SLIDER_H / 2.0)
         .linear_gradient(FRAC_PI_2, hue_stops)
@@ -602,10 +690,10 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
                 )
                 .a11y_hidden(),
         )
-        .on_drag(|s: &mut AppState, drag: &mut Drag, _| {
+        .on_drag(move |s: &mut AppState, drag: &mut Drag, _| {
             let hue = ((drag.x / drag.w.max(1.0)).clamp(0.0, 0.9999)) * 360.0;
             let (_, sat, bri) = s.settings.avatar_anim.hsb;
-            apply_hsb(s, hue, sat, bri);
+            apply_hsb(s, target, hue, sat, bri);
         });
 
     let hex_field = ui::input(
@@ -615,15 +703,15 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         texts::HEX_COLOR.get(t.lang),
         "#F8C48D",
     )
-    .key("chief-color-hex")
+    .key(format!("{}-color-hex", target.prefix()))
     .w_full()
     .h(32.0)
     .px(10.0)
     .radius(10.0)
     .fill(b.background_tertiary_default)
     .on_edit(|s: &mut AppState| &mut s.settings.avatar_anim.hex_input)
-    .on_input_change(|s: &mut AppState, _| commit_hex_input(s))
-    .on_submit(|s: &mut AppState, _| commit_hex_input(s));
+    .on_input_change(move |s: &mut AppState, _| commit_hex_input(s, target))
+    .on_submit(move |s: &mut AppState, _| commit_hex_input(s, target));
 
     let footer = row()
         .w_full()
@@ -638,7 +726,8 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         )
         .child(el().grow(1.0).min_w(0.0).child(hex_field));
 
-    let pop = ui::popover(t, COLOR_PICKER_KEY, texts::CUSTOM_COLOR.get(t.lang))
+    let picker_key = format!("{}-color-picker", target.prefix());
+    let pop = ui::popover(t, &picker_key, texts::CUSTOM_COLOR.get(t.lang))
         .w(248.0)
         .padding(10.0)
         .gap(10.0)
@@ -646,19 +735,13 @@ fn color_picker_popover(s: &AppState, t: &Tokens, current_hex: &str) -> El {
         .child(area)
         .child(hue_slider)
         .child(footer);
-    let pop = ui::attach(
-        pop,
-        COLOR_WELL_KEY,
-        Side::Bottom,
-        Align::End,
-        ui::POPOVER_GAP,
-    );
-    ui::dismissable(pop, COLOR_WELL_KEY, |s: &mut AppState, _| {
+    let pop = ui::attach(pop, well_key, Side::Bottom, Align::End, ui::POPOVER_GAP);
+    ui::dismissable(pop, well_key, |s: &mut AppState, _| {
         s.settings.avatar_anim.color_open = false;
     })
 }
 
-fn commit_hex_input(s: &mut AppState) {
+fn commit_hex_input(s: &mut AppState, target: AvatarTarget) {
     let raw = s.settings.avatar_anim.hex_input.text.trim().to_string();
     let candidate = if raw.starts_with('#') {
         raw
@@ -668,7 +751,7 @@ fn commit_hex_input(s: &mut AppState) {
     if is_valid_hex(&candidate) {
         let lower = candidate.to_ascii_lowercase();
         s.settings.avatar_anim.hsb = hex_to_hsb(&lower);
-        update(s, |chief| chief.avatar.color = lower);
+        target.mutate(s, |av| av.color = lower);
     }
 }
 
@@ -695,32 +778,6 @@ fn provider_name(s: &AppState, id: &str) -> String {
     ui::provider_label(id)
 }
 
-fn active_model_label(s: &AppState, id: &str) -> String {
-    let state = s.client.state();
-    if let Some(model) = state
-        .settings
-        .providers
-        .iter()
-        .find(|p| p.id == id)
-        .map(|p| p.default_model.trim())
-        .filter(|m| !m.is_empty())
-    {
-        return model.to_owned();
-    }
-    if let Some(model) = state
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == id)
-        .and_then(|p| p.models.first())
-        .map(|m| m.trim())
-        .filter(|m| !m.is_empty())
-    {
-        return model.to_owned();
-    }
-    provider_name(s, id)
-}
-
 fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
     let name = input(
         s,
@@ -730,79 +787,55 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         texts::NAME.get(t.lang),
         false,
     );
-    let provider_options: Vec<(String, String)> = provider_ids(s)
-        .into_iter()
-        .map(|id| {
-            let label = provider_name(s, &id);
-            (id, label)
-        })
-        .collect();
-    let provider = select(
-        s,
-        cx,
-        "chief-provider",
-        texts::DEFAULT_PROVIDER.get(t.lang),
-        &chief.provider,
-        provider_options,
-        |s, id| update(s, |chief| chief.provider = id.into()),
-    )
-    .leading_icon(|id, t| ui::provider_icon(t, id, 14.0))
-    .build(t);
-
-    let chosen_model = chosen_model(s, chief).to_owned();
-    let mut model_choices = models_of(s, &chief.provider);
-    if !chosen_model.is_empty() && !model_choices.contains(&chosen_model) {
-        model_choices.push(chosen_model.clone());
-    }
-    let own_model = (String::new(), texts::OWN_MODEL.get(t.lang).into());
-    let pid_for_model = chief.provider.clone();
-    let model_select = select(
-        s,
-        cx,
-        "chief-model",
-        texts::DEFAULT_MODEL.get(t.lang),
-        &chosen_model,
-        std::iter::once(own_model).chain(named_by_id(model_choices)),
-        move |s, model| {
-            set_provider_config(s, &pid_for_model, |cfg| {
-                cfg.default_model = model.to_owned()
-            });
+    let provider_id = ui::canonical_provider_id(&chief.provider);
+    let selected_model = chosen_model(s, chief);
+    let pid_model = provider_id.to_owned();
+    let pid_effort = provider_id.to_owned();
+    let provider = provider_picker::build(PickerSpec {
+        state: s.client.state(),
+        t,
+        labels: PickerLabels {
+            trigger_title: texts::PROVIDER_AND_EFFORT.get(t.lang),
+            provider: texts::PROVIDER.get(t.lang),
+            model: texts::MODEL.get(t.lang),
+            own_model: texts::OWN_MODEL.get(t.lang),
+            search_models: texts::SEARCH_MODELS.get(t.lang),
+            clear_search: texts::CLEAR_SEARCH.get(t.lang),
+            no_matching_models: texts::NO_MATCHING_MODELS.get(t.lang),
         },
-    )
-    .build(t);
-
-    let reported_efforts = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == chief.provider)
-        .map(|p| p.efforts.as_slice())
-        .unwrap_or(&[]);
-    let effort_options: Vec<(String, String)> =
-        std::iter::once((String::new(), ui::effort_label(t.lang, "")))
-            .chain(ui::effort_levels(reported_efforts).into_iter().map(|id| {
-                let label = ui::effort_label(t.lang, &id);
-                (id, label)
-            }))
-            .collect();
-    let pid_for_effort = chief.provider.clone();
-    let effort_select = select(
-        s,
-        cx,
-        "chief-effort",
-        texts::DEFAULT_EFFORT.get(t.lang),
-        &chief.effort,
-        effort_options,
-        move |s, effort| {
-            update(s, |chief| chief.effort = effort.into());
-            set_provider_config(s, &pid_for_effort, |cfg| {
-                cfg.default_effort = effort.to_owned()
-            });
-        },
-    )
-    .build(t);
+        trigger_key: "chief-provider",
+        menu_key: "chief-provider-menu",
+        search_key: "chief-model-search",
+        item_prefix: "chief",
+        style: TriggerStyle::Field,
+        side: Side::Bottom,
+        align: Align::Start,
+        open: s.settings.open_popover.as_deref() == Some("chief-provider"),
+        provider_id,
+        selected_model,
+        selected_effort: &chief.effort,
+        query: &s.settings.model_query,
+        on_toggle: Rc::new(|s: &mut AppState| s.settings.toggle_popover("chief-provider")),
+        on_close: Rc::new(|s: &mut AppState| {
+            if s.settings.open_popover.as_deref() == Some("chief-provider") {
+                s.settings.open_popover = None;
+                s.settings.model_query = TextEdit::default();
+            }
+        }),
+        query_mut: Rc::new(|s: &mut AppState| &mut s.settings.model_query),
+        on_clear_query: Rc::new(|s: &mut AppState| s.settings.model_query = TextEdit::default()),
+        on_provider: Rc::new(|s: &mut AppState, id: String| {
+            s.settings.model_query = TextEdit::default();
+            update(s, |chief| chief.provider = id);
+        }),
+        on_model: Rc::new(move |s: &mut AppState, model: String| {
+            set_provider_config(s, &pid_model, |cfg| cfg.default_model = model);
+        }),
+        on_effort: Rc::new(move |s: &mut AppState, effort: String| {
+            update(s, |chief| chief.effort = effort.clone());
+            set_provider_config(s, &pid_effort, |cfg| cfg.default_effort = effort);
+        }),
+    });
 
     let instructions = area(
         s,
@@ -811,7 +844,7 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         "chief-instructions",
         texts::INSTRUCTIONS.get(t.lang),
         body_regular(),
-        152.0,
+        186.0,
     );
     col()
         .grow(1.0)
@@ -823,12 +856,6 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
             190.0,
             12.0,
         ))
-        .child(two_columns(
-            field(t, texts::DEFAULT_MODEL.get(t.lang), model_select),
-            field(t, texts::DEFAULT_EFFORT.get(t.lang), effort_select),
-            190.0,
-            12.0,
-        ))
         .child(
             field(t, texts::INSTRUCTIONS.get(t.lang), instructions)
                 .child(help(texts::INSTRUCTIONS_ABOUT.get(t.lang), t)),
@@ -837,8 +864,9 @@ fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
 }
 
 fn chosen_model<'a>(s: &'a AppState, chief: &Chief) -> &'a str {
+    let canonical = ui::canonical_provider_id(&chief.provider);
     let mut providers = s.client.state().settings.providers.iter();
-    let provider = providers.find(|p| p.id == chief.provider);
+    let provider = providers.find(|p| ui::canonical_provider_id(&p.id) == canonical);
     provider.map_or("", |p| &p.default_model)
 }
 
@@ -875,13 +903,23 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
     .leading_icon(|id, t| ui::provider_icon(t, id, 14.0))
     .disabled(off)
     .build(t);
+    let learning_info = s.client.state().providers.providers.iter().find(|p| {
+        ui::canonical_provider_id(&p.id) == ui::canonical_provider_id(&learning.provider)
+    });
+    let learning_models: Vec<(String, String)> = models_of(s, &learning.provider)
+        .into_iter()
+        .map(|id| {
+            let display = ui::model_display_name(learning_info, &id);
+            (id, display)
+        })
+        .collect();
     let model = select(
         s,
         cx,
         "learning-model",
         texts::LEARNING_MODEL.get(t.lang),
         &learning.model,
-        named_by_id(models_of(s, &learning.provider)),
+        learning_models,
         |s, id| update(s, |chief| chief.self_learning.model = id.into()),
     )
     .disabled(off)

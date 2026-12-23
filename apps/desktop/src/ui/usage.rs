@@ -19,9 +19,9 @@ static OPENAI_LOGO: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5Z"/></svg>"#,
 );
 
-static FIREWORKS_LOGO: Icon = Icon::svg(
-    "provider-fireworks",
-    r#"<svg viewBox="0 0 24 24" fill="currentColor"><path clip-rule="evenodd" fill-rule="evenodd" d="M14.8 5l-2.801 6.795L9.195 5H7.397l3.072 7.428a1.64 1.64 0 003.038.002L16.598 5H14.8zm1.196 10.352l5.124-5.244-.699-1.669-5.596 5.739a1.664 1.664 0 00-.343 1.807 1.642 1.642 0 001.516 1.012L16 17l8-.02-.699-1.669-7.303.041h-.002zM2.88 10.104l.699-1.669 5.596 5.739c.468.479.603 1.189.343 1.807a1.643 1.643 0 01-1.516 1.012l-8-.018-.002.002.699-1.669 7.303.042-5.122-5.246z"/></svg>"#,
+static OPENCODE_LOGO: Icon = Icon::svg(
+    "provider-opencode",
+    r#"<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M4 3H20V21H4V3ZM8 7V17H16V7H8ZM10 11H14V15H10V11Z"/></svg>"#,
 );
 
 static GENERIC_LOGO: Icon = Icon::svg(
@@ -29,12 +29,22 @@ static GENERIC_LOGO: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="5.5"/></svg>"#,
 );
 
+const EFFORT_SUFFIXES: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+
+pub fn canonical_provider_id(id: &str) -> &str {
+    match id {
+        "fireworks" => "opencode",
+        "" => "anthropic",
+        other => other,
+    }
+}
+
 pub fn provider_logo(provider: &str) -> &'static Icon {
     match provider.to_ascii_lowercase().as_str() {
         "anthropic" => &ANTHROPIC_LOGO,
         "google" => &GOOGLE_LOGO,
         "openai" => &OPENAI_LOGO,
-        "fireworks" => &FIREWORKS_LOGO,
+        "opencode" | "fireworks" => &OPENCODE_LOGO,
         _ => &GENERIC_LOGO,
     }
 }
@@ -44,7 +54,7 @@ pub fn provider_label(id: &str) -> String {
         "anthropic" => "Anthropic".into(),
         "google" => "Google".into(),
         "openai" => "OpenAI".into(),
-        "fireworks" => "Fireworks".into(),
+        "opencode" | "fireworks" => "OpenCode".into(),
         "" => "Anthropic".into(),
         other => other
             .split(['-', '_', ' '])
@@ -59,6 +69,126 @@ pub fn provider_label(id: &str) -> String {
             .collect::<Vec<_>>()
             .join(" "),
     }
+}
+
+pub fn strip_effort_suffix(id: &str) -> &str {
+    if let Some((base, suffix)) = id.rsplit_once('-')
+        && !base.is_empty()
+        && EFFORT_SUFFIXES
+            .iter()
+            .any(|level| level.eq_ignore_ascii_case(suffix))
+    {
+        return base;
+    }
+    id
+}
+
+fn clean_display_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once('(')
+        && let Some(inner) = tail.strip_suffix(')')
+        && EFFORT_SUFFIXES
+            .iter()
+            .any(|level| level.eq_ignore_ascii_case(inner.trim()))
+    {
+        return head.trim().to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn humanize_segment(raw: &str) -> String {
+    let raw = strip_effort_suffix(raw.trim());
+    let parts: Vec<&str> = raw
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(parts.len());
+    let mut i = 0;
+    while i < parts.len() {
+        let part = parts[i];
+        let lower = part.to_ascii_lowercase();
+        if i + 1 < parts.len()
+            && part.chars().all(|c| c.is_ascii_digit())
+            && parts[i + 1].chars().all(|c| c.is_ascii_digit())
+            && part.len() <= 2
+            && parts[i + 1].len() <= 2
+        {
+            out.push(format!("{part}.{}", parts[i + 1]));
+            i += 2;
+            continue;
+        }
+        if lower == "gpt" && i + 1 < parts.len() {
+            let next = parts[i + 1];
+            if next.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                out.push(format!("GPT-{next}"));
+                i += 2;
+                continue;
+            }
+        }
+        let formatted = match lower.as_str() {
+            "gpt" => "GPT".to_owned(),
+            "ai" => "AI".to_owned(),
+            "aws" => "AWS".to_owned(),
+            "deepseek" => "DeepSeek".to_owned(),
+            "opencode" => "OpenCode".to_owned(),
+            "openai" => "OpenAI".to_owned(),
+            "glm" => "GLM".to_owned(),
+            "qwen" => "Qwen".to_owned(),
+            "kimi" => "Kimi".to_owned(),
+            "minimax" => "MiniMax".to_owned(),
+            _ if lower.starts_with('v')
+                && lower.len() > 1
+                && lower.as_bytes()[1].is_ascii_digit() =>
+            {
+                format!("V{}", &part[1..])
+            }
+            _ => {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            }
+        };
+        out.push(formatted);
+        i += 1;
+    }
+    out.join(" ")
+}
+
+pub fn model_display_name(
+    provider: Option<&mh_protocol::providers::Provider>,
+    model_id: &str,
+) -> String {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let base = strip_effort_suffix(trimmed);
+    if let Some(provider) = provider
+        && let Some(name) = provider
+            .model_names
+            .get(trimmed)
+            .or_else(|| provider.model_names.get(base))
+            .filter(|n| !n.trim().is_empty())
+    {
+        return clean_display_name(name);
+    }
+    if let Some((prefix, rest)) = base.split_once('/') {
+        let model_part = rest.rsplit('/').next().unwrap_or(rest);
+        let left = humanize_segment(prefix);
+        let right = humanize_segment(model_part);
+        if !left.is_empty() && !right.is_empty() {
+            return format!("{left} / {right}");
+        }
+        if !right.is_empty() {
+            return right;
+        }
+    }
+    humanize_segment(base)
 }
 
 pub fn provider_icon(t: &Tokens, provider: &str, size: f32) -> El {

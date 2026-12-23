@@ -92,6 +92,7 @@ pub struct SettingsState {
     drafts: drafts::Drafts,
     logins: login::Logins,
     open_popover: Option<String>,
+    pub(super) model_query: TextEdit,
     project: Option<ProjectId>,
     adding_project: bool,
     removing_project: Option<ProjectId>,
@@ -113,6 +114,7 @@ impl SettingsState {
     fn toggle_popover(&mut self, key: &str) {
         let is_open = self.open_popover.as_deref() == Some(key);
         self.open_popover = (!is_open).then(|| key.to_owned());
+        self.model_query = TextEdit::default();
     }
 }
 
@@ -127,6 +129,7 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     s.settings.acting = None;
     s.settings.removing_project = None;
     s.settings.open_popover = None;
+    s.settings.model_query = TextEdit::default();
     s.settings.tools_of = None;
     s.settings.avatar_anim.color_open = false;
     s.settings.folder_browser.close();

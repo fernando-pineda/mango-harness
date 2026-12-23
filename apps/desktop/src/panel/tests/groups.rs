@@ -47,22 +47,30 @@ fn the_group_modal_requires_a_group_chief_to_create_a_group() {
     let mut ui = Harness::new(|_| ());
     ui.click("agents-new-group");
     assert!(ui.shows("group-modal"));
+    assert!(!ui.shows("group-member-milo"));
+    assert!(ui.shows("group-member-reviewer"));
     ui.click("group-modal-name");
     ui.type_text("Mango Harness");
+    ui.click("group-modal-rules");
+    ui.type_text("Coordinate releases");
     ui.click("group-modal-save");
     assert!(ui.sent().is_empty());
     assert!(ui.shows("group-modal"));
     assert_eq!(toast(&ui), texts::NEEDS_GROUP_CHIEF.get(Lang::En));
-    ui.click("group-member-milo");
-    assert!(ui.shows("group-chief-milo"));
-    ui.click("group-chief-milo");
-    assert_eq!(ui.state().panel.group_modal.chief.as_deref(), Some("milo"));
+    ui.click("group-member-reviewer");
+    assert!(ui.shows("group-chief-reviewer"));
+    ui.click("group-chief-reviewer");
+    assert_eq!(
+        ui.state().panel.group_modal.chief.as_deref(),
+        Some("reviewer")
+    );
     ui.click("group-modal-save");
     assert!(!ui.shows("group-modal"));
     let [
         Command::Agents(AgentCommand::UpsertGroup {
             id,
             name,
+            rules,
             members,
             chief,
         }),
@@ -72,8 +80,9 @@ fn the_group_modal_requires_a_group_chief_to_create_a_group() {
     };
     assert_eq!(id, &None);
     assert_eq!(name, "Mango Harness");
-    assert!(members.iter().any(|member| member == "milo"));
-    assert_eq!(chief.as_deref(), Some("milo"));
+    assert_eq!(rules.as_deref(), Some("Coordinate releases"));
+    assert!(members.iter().any(|member| member == "reviewer"));
+    assert_eq!(chief.as_deref(), Some("reviewer"));
 }
 
 #[test]
@@ -142,11 +151,11 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
     with_group_members(
         &mut ui,
         "release-crew",
-        &["milo", "tito", "brisa", "nori", "reviewer"],
+        &["milo", "sora", "beto", "nori", "reviewer"],
         Some("milo"),
     );
-    assert!(!ui.shows(&list::row_key("tito")));
-    assert!(!ui.shows(&list::row_key("brisa")));
+    assert!(!ui.shows(&list::row_key("sora")));
+    assert!(!ui.shows(&list::row_key("beto")));
     assert!(!ui.shows(&list::row_key("nori")));
     assert!(!ui.shows(&list::row_key("milo")));
     assert!(ui.shows("group-expand-release-crew"));
@@ -158,11 +167,15 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
         crate::app::ActiveChat::Chief
     ));
     assert!(ui.shows("group-agents-release-crew"));
-    for agent in ["milo", "tito", "brisa", "nori"] {
+    for agent in ["milo", "sora", "beto", "nori"] {
         assert!(ui.shows(&list::row_key(agent)), "{agent}");
     }
     let expanded = shown_texts(&ui);
-    for part in ["PR #219", "Gate", "img ready", "Milo is running"] {
+    for part in [
+        "Milo is running",
+        "Android release build",
+        "Query index optimization",
+    ] {
         assert!(
             expanded.iter().any(|text| text.contains(part)),
             "{part}: {expanded:?}"
@@ -171,7 +184,7 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
     assert!(ui.state().panel.expanded_groups.contains("release-crew"));
     ui.click("group-expand-release-crew");
     assert!(!ui.shows("group-agents-release-crew"));
-    assert!(!ui.shows(&list::row_key("tito")));
+    assert!(!ui.shows(&list::row_key("sora")));
 }
 
 #[test]
@@ -187,6 +200,7 @@ fn a_saved_member_deployed_later_shows_working_inside_its_group() {
                 .unwrap();
             paco.profile_id = Some("reviewer".into());
             paco.status = Status::Running;
+            paco.archived = false;
             paco.finished_at = None;
             paco.activity = Some(mh_protocol::chat::ChiefActivity {
                 kind: mh_protocol::chat::ActivityKind::Editing,

@@ -45,6 +45,18 @@ fn hover(ui: &mut Harness, key: &str) {
     ui.0.frame(1.0);
 }
 
+fn opened_any(id: &str) -> Harness {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let target = agent(&mut state.agents, id);
+            target.archived = false;
+            target.recovered = true;
+        });
+    });
+    ui.click(&list::row_key(id));
+    ui
+}
+
 fn replace(ui: &mut Harness, id: &str, change: impl FnOnce(&mut Agent)) {
     let mut updated = ui
         .state()
@@ -111,7 +123,7 @@ fn the_drawer_shows_the_conversation_for_every_inspector() {
         ),
     ];
     for (id, shown, hidden) in cases {
-        let ui = opened(id);
+        let ui = opened_any(id);
         assert!(ui.shows("agent-chat-composer"), "{id}");
         assert!(!ui.shows("drawer-answer"), "{id}");
         for key in [
@@ -147,6 +159,8 @@ fn the_history_starts_with_the_task_and_includes_later_exchanges() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
+            paco.archived = false;
+            paco.recovered = true;
             paco.messages = vec![
                 message("t0", AgentMessageSender::Chief, "First task"),
                 message("o1", AgentMessageSender::Owner, "Later note"),
@@ -168,7 +182,7 @@ fn the_history_starts_with_the_task_and_includes_later_exchanges() {
         assert!(says(&ui, text), "{text}");
     }
 
-    let ui = opened("paco");
+    let ui = opened_any("paco");
     let at = |key: &str| rect(&ui, key)[1];
     assert!(at("agent-msg-task-0") < at("agent-msg-task-1"));
     assert!(at("agent-msg-task-1") < at("agent-msg-task-note"));
@@ -210,7 +224,7 @@ fn agent_messages_stream_live_while_working() {
         ("brisa", "drawer-open-pr"),
         ("nori", "drawer-approve"),
     ] {
-        let mut ui = opened(id);
+        let mut ui = opened_any(id);
         replace(&mut ui, id, |agent| {
             agent.answer = "Nueva respuesta **en vivo**.".into();
         });
@@ -292,6 +306,8 @@ fn few_messages_start_at_the_top_like_the_chief_chat() {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
             paco.status = Status::Done;
+            paco.archived = false;
+            paco.recovered = true;
             paco.task.clear();
             paco.answer.clear();
             paco.messages = vec![message("only", AgentMessageSender::Agent, "Hola")];
@@ -316,6 +332,7 @@ fn the_conversation_opens_at_the_end_and_scrolls_up_like_the_chief_chat() {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
             paco.status = Status::Running;
+            paco.archived = false;
             paco.messages = many_messages("m", 24);
         });
     });
@@ -363,9 +380,11 @@ fn switching_agents_opens_the_new_chat_at_the_end() {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
             paco.status = Status::Running;
+            paco.archived = false;
             paco.messages = many_messages("p", 24);
             let brisa = agent(&mut state.agents, "brisa");
             brisa.status = Status::Running;
+            brisa.archived = false;
             brisa.messages = many_messages("b", 24);
         });
     });
@@ -387,7 +406,12 @@ fn switching_agents_opens_the_new_chat_at_the_end() {
 fn the_composer_sends_messages_when_finished_or_working() {
     for status in [Status::Done, Status::Failed, Status::Running] {
         let mut ui = Harness::new(|s| {
-            s.edit_offline(|state| agent(&mut state.agents, "paco").status = status);
+            s.edit_offline(|state| {
+                let paco = agent(&mut state.agents, "paco");
+                paco.status = status;
+                paco.archived = false;
+                paco.recovered = true;
+            });
         });
         ui.click(&list::row_key("paco"));
         assert!(ui.shows("agent-chat-composer"));
@@ -400,14 +424,14 @@ fn the_composer_sends_messages_when_finished_or_working() {
             attachments: Vec::new(),
         };
         assert_eq!(ui.sent(), [Command::Agents(sent)]);
-        assert!(ui.state().panel.agent_composer.text.is_empty());
+        assert!(ui.state().panel.agent_composer("paco").text.is_empty());
         assert_eq!(ui.focused().as_deref(), Some("agent-chat-composer"));
     }
 }
 
 #[test]
 fn a_rejected_agent_message_returns_to_the_composer() {
-    let mut ui = opened("paco");
+    let mut ui = opened("milo");
     ui.click("agent-chat-composer");
     ui.type_text("No se envió");
     ui.click("agent-composer-send");
@@ -423,20 +447,20 @@ fn a_rejected_agent_message_returns_to_the_composer() {
         );
     });
     ui.0.frame(1.0);
-    assert_eq!(ui.state().panel.agent_composer.text, "No se envió");
+    assert_eq!(ui.state().panel.agent_composer("milo").text, "No se envió");
     assert!(ui.state().toasts.last().is_some());
 }
 
 #[test]
 fn return_sends_the_agent_message() {
-    let mut ui = opened("paco");
+    let mut ui = opened("milo");
     ui.click("agent-chat-composer");
     ui.type_text("Enter");
     ui.press(Key::Enter);
     assert_eq!(
         ui.sent(),
         [Command::Agents(AgentCommand::SendMessage {
-            agent: "paco".into(),
+            agent: "milo".into(),
             text: "Enter".into(),
             attachments: Vec::new(),
         })]
@@ -448,6 +472,8 @@ fn only_replies_render_markdown() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
+            paco.archived = false;
+            paco.recovered = true;
             paco.inspector = None;
             paco.messages = vec![
                 message("o1", AgentMessageSender::Owner, "Mira **esto** `crudo`"),
@@ -496,7 +522,7 @@ fn hovering_a_message_reveals_its_actions() {
     assert!(
         ui.state()
             .panel
-            .agent_composer
+            .agent_composer("milo")
             .text
             .contains("Compiling release bundle in worktree.")
     );
@@ -505,7 +531,7 @@ fn hovering_a_message_reveals_its_actions() {
 
 #[test]
 fn the_drawer_chat_speaks_both_languages() {
-    let mut ui = opened("paco");
+    let mut ui = opened("milo");
     assert!(ui.labels().contains("Conversation"));
     assert!(ui.labels().contains("Close chat"));
     ui.update(|s| {
@@ -513,4 +539,50 @@ fn the_drawer_chat_speaks_both_languages() {
     });
     assert!(ui.labels().contains("Conversación"));
     assert!(ui.labels().contains("Cerrar chat"));
+}
+
+#[test]
+fn composer_drafts_and_attachments_stay_isolated_per_chat() {
+    use crate::shell::attachments::ComposerTarget;
+    use mh_protocol::chat::{Attachment, AttachmentKind};
+
+    let mut ui = Harness::new(|s| {
+        s.shell.attachments.restore(
+            ComposerTarget::Chief,
+            vec![Attachment {
+                id: "att-1".into(),
+                kind: AttachmentKind::Image,
+                name: "chief.png".into(),
+                mime: "image/png".into(),
+                size: 100,
+                path: "/v1/chat/attachments/att-1".into(),
+            }],
+        );
+        s.shell.composer.replace_text_recorded("Chief draft");
+    });
+
+    assert!(ui.labels().contains("chief.png"));
+    ui.click(&list::row_key("milo"));
+    assert!(ui.state().panel.agent_composer("milo").text.is_empty());
+    assert!(
+        ui.state()
+            .shell
+            .attachments
+            .staged_for(&ComposerTarget::Agent("milo".into()))
+            .is_empty()
+    );
+    ui.click("agent-chat-composer");
+    ui.type_text("Milo draft");
+    ui.click(&list::row_key("nori"));
+    assert!(ui.state().panel.agent_composer("nori").text.is_empty());
+    assert_eq!(ui.state().panel.agent_composer("milo").text, "Milo draft");
+    assert_eq!(ui.state().shell.composer.text, "Chief draft");
+    assert_eq!(
+        ui.state()
+            .shell
+            .attachments
+            .staged_for(&ComposerTarget::Chief)
+            .len(),
+        1
+    );
 }

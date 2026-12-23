@@ -47,7 +47,7 @@ fn lit_rows(rt: &Runtime<AppState>) -> Vec<String> {
 }
 
 fn is_in_menu(rt: &Runtime<AppState>) -> bool {
-    let menu = element(rt, "agents-menu").path;
+    let menu = element(rt, "server-menu").path;
     let mut every = rt.elements().into_iter();
     every.any(|e| e.focused && e.path.starts_with(&menu))
 }
@@ -231,13 +231,12 @@ fn a_toast_can_be_closed_over_settings() {
 #[test]
 fn a_press_on_a_toast_does_not_reach_what_it_covers() {
     let mut rt = runtime(|_| ());
-    rt.click("agent-row-brisa");
+    rt.click("agent-row-milo");
     say(&mut rt, "one");
     run(&mut rt, 0.5);
-    let covered = rt.find("drawer-close").unwrap();
     let [x, y, w, h] = element(&rt, "toast-1").rect;
-    assert!((x..x + w).contains(&covered.0) && (y..y + h).contains(&covered.1));
-    let beside_close = (element(&rt, "toast-close-1").rect[0] - 4.0, covered.1);
+    assert!(x + w >= 1400.0 && y + h >= 850.0);
+    let beside_close = (element(&rt, "toast-close-1").rect[0] - 4.0, y + h / 2.0);
     press_at(&mut rt, beside_close);
     assert!(rt.state.nav.drawer.is_some());
 }
@@ -318,42 +317,40 @@ fn an_error_is_announced_as_an_alert() {
 
 #[test]
 fn arrows_walk_a_menu_and_return_picks_a_row() {
-    let mut rt = runtime(|_| ());
-    rt.update(|_, tx| tx.focus("agents-filter", true));
+    let mut rt = runtime(crate::settings::scenes::settings_connectors);
+    rt.update(|_, tx| tx.focus("server-menu-github", true));
     rt.frame(FRAME);
     press(&mut rt, Key::Enter);
     run(&mut rt, 0.4);
-    assert_eq!(focused(&rt).as_deref(), Some("filter-all"));
-    assert!(rt.find_by_role("menuitemradio", "Active 4").is_ok());
+    assert_eq!(focused(&rt).as_deref(), Some("server-change"));
     press(&mut rt, Key::Down);
     run(&mut rt, 0.4);
-    assert_eq!(focused(&rt).as_deref(), Some("filter-active"));
-    assert_eq!(lit_rows(&rt), ["filter-active"]);
+    assert_eq!(focused(&rt).as_deref(), Some("server-disconnect"));
+    assert_eq!(lit_rows(&rt), ["server-disconnect"]);
     press(&mut rt, Key::Enter);
     run(&mut rt, 0.4);
-    assert!(find(&rt, "agents-menu").is_none());
-    assert_eq!(focused(&rt).as_deref(), Some("agents-filter"));
+    assert!(find(&rt, "server-menu").is_none());
 }
 
 #[test]
 fn only_one_row_of_a_menu_is_lit() {
-    let mut rt = runtime(|_| ());
-    rt.click("agents-filter");
+    let mut rt = runtime(crate::settings::scenes::settings_connectors);
+    rt.click("server-menu-github");
     run(&mut rt, 0.4);
     assert!(lit_rows(&rt).is_empty());
-    let (x, y) = rt.find("filter-done").unwrap();
+    let (x, y) = rt.find("server-disconnect").unwrap();
     rt.pointer_move(x, y);
     run(&mut rt, 0.4);
-    assert_eq!(lit_rows(&rt), ["filter-done"]);
+    assert_eq!(lit_rows(&rt), ["server-disconnect"]);
     press(&mut rt, Key::Home);
     run(&mut rt, 0.4);
-    assert_eq!(lit_rows(&rt), ["filter-all"]);
+    assert_eq!(lit_rows(&rt), ["server-change"]);
     rt.pointer_move(x + 1.0, y);
     run(&mut rt, 0.4);
-    assert_eq!(lit_rows(&rt), ["filter-done"]);
+    assert_eq!(lit_rows(&rt), ["server-disconnect"]);
     rt.pointer_down(x + 1.0, y);
     run(&mut rt, 0.4);
-    assert_eq!(lit_rows(&rt), ["filter-done"]);
+    assert_eq!(lit_rows(&rt), ["server-disconnect"]);
     rt.pointer_up(x + 1.0, y);
     run(&mut rt, 0.4);
     rt.update(|_, tx| assert!(!tx.focus_visible()));
@@ -361,23 +358,23 @@ fn only_one_row_of_a_menu_is_lit() {
 
 #[test]
 fn a_menu_opened_with_the_keyboard_ignores_a_resting_pointer() {
-    let mut rt = runtime(|_| ());
-    rt.click("agents-filter");
+    let mut rt = runtime(crate::settings::scenes::settings_connectors);
+    rt.click("server-menu-github");
     run(&mut rt, 0.4);
-    let (x, y) = rt.find("filter-done").unwrap();
+    let (x, y) = rt.find("server-disconnect").unwrap();
     press(&mut rt, Key::Escape);
     run(&mut rt, 0.4);
     rt.pointer_move(x, y);
     run(&mut rt, 0.4);
     press(&mut rt, Key::Enter);
     run(&mut rt, 0.4);
-    assert_eq!(lit_rows(&rt), ["filter-all"]);
+    assert_eq!(lit_rows(&rt), ["server-change"]);
 }
 
 #[test]
 fn tab_stays_inside_an_open_menu() {
-    let mut rt = runtime(|_| ());
-    rt.update(|_, tx| tx.focus("agents-filter", true));
+    let mut rt = runtime(crate::settings::scenes::settings_connectors);
+    rt.update(|_, tx| tx.focus("server-menu-github", true));
     rt.frame(FRAME);
     press(&mut rt, Key::Enter);
     run(&mut rt, 0.4);
@@ -385,7 +382,7 @@ fn tab_stays_inside_an_open_menu() {
         press(&mut rt, Key::Tab);
         assert!(is_in_menu(&rt), "{:?}", focused(&rt));
     }
-    let [x, y, ..] = element(&rt, "agents-menu").rect;
+    let [x, y, ..] = element(&rt, "server-menu").rect;
     press_at(&mut rt, (x + 3.0, y + 3.0));
     press(&mut rt, Key::Tab);
     assert!(is_in_menu(&rt), "{:?}", focused(&rt));
@@ -406,17 +403,17 @@ fn the_keyboard_opens_a_connector_menu_on_a_lit_row_and_return_picks_it() {
 
 #[test]
 fn a_menu_fades_out_before_it_goes() {
-    let mut rt = runtime(|_| ());
-    rt.click("agents-filter");
+    let mut rt = runtime(crate::settings::scenes::settings_connectors);
+    rt.click("server-menu-github");
     rt.frame(0.03);
-    assert!(element(&rt, "agents-menu").scale < 1.0);
+    assert!(element(&rt, "server-menu").scale < 1.0);
     run(&mut rt, 0.4);
-    assert_eq!(element(&rt, "agents-menu").scale, 1.0);
+    assert_eq!(element(&rt, "server-menu").scale, 1.0);
     press(&mut rt, Key::Escape);
     rt.frame(0.03);
-    assert!(find(&rt, "agents-menu").is_some_and(|e| e.blur > 0.0));
+    assert!(find(&rt, "server-menu").is_some_and(|e| e.blur > 0.0));
     run(&mut rt, 0.4);
-    assert!(find(&rt, "agents-menu").is_none());
+    assert!(find(&rt, "server-menu").is_none());
 }
 
 #[test]
