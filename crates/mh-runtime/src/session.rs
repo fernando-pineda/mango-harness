@@ -319,6 +319,7 @@ pub(crate) enum End {
     Done,
     Open,
     Cancelled,
+    Steered,
 }
 
 #[derive(Debug, PartialEq)]
@@ -382,6 +383,13 @@ enum SystemPrompt {
 pub(crate) async fn stopped(stop: &mut watch::Receiver<u64>) {
     if stop.changed().await.is_err() {
         std::future::pending().await
+    }
+}
+
+async fn steered(steer: &mut Option<&mut watch::Receiver<u64>>) {
+    match steer {
+        Some(rx) => stopped(rx).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -585,11 +593,14 @@ impl Session {
         prompt: Option<Response>,
         options: &Options,
         stop: &mut watch::Receiver<u64>,
+        steer: Option<&mut watch::Receiver<u64>>,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<End, ProviderError> {
-        let result = self.finish_turn(prompt, options, stop, news, on).await;
-        if !matches!(&result, Ok(End::Open)) {
+        let result = self
+            .finish_turn(prompt, options, stop, steer, news, on)
+            .await;
+        if !matches!(&result, Ok(End::Open | End::Steered)) {
             self.subagents.clear_turn();
         }
         result
@@ -600,11 +611,13 @@ impl Session {
         mut prompt: Option<Response>,
         options: &Options,
         stop: &mut watch::Receiver<u64>,
+        mut steer: Option<&mut watch::Receiver<u64>>,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<End, ProviderError> {
         let mut last_sign = Instant::now();
         let mut cancelled = false;
+        let mut steered_turn = false;
         for notice in std::mem::take(&mut self.held) {
             self.take(&notice, on);
         }
@@ -617,7 +630,7 @@ impl Session {
             }
             let only_commands = prompt.is_none() && self.activity.waits_only_for_commands();
             let (limit, early) = match self.activity.waits() {
-                _ if cancelled => (CANCEL_GRACE, Early::Cancelled),
+                _ if cancelled || steered_turn => (CANCEL_GRACE, Early::Cancelled),
                 _ if only_commands => (options.command_wait, Early::Background),
                 true => (options.background_timeout, Early::Background),
                 false => (options.turn_idle_timeout, Early::Silent),
@@ -635,8 +648,16 @@ impl Session {
                         return Ok(End::Cancelled);
                     }
                 }
+                () = steered(&mut steer), if !cancelled && !steered_turn => {
+                    if prompt.is_none() {
+                        return Ok(End::Open);
+                    }
+                    steered_turn = true;
+                    last_sign = Instant::now();
+                    self.connection.notify("session/cancel", json!({ "sessionId": self.id }));
+                }
                 Some(notice) = self.notices.recv() => {
-                    if !cancelled {
+                    if !cancelled && !steered_turn {
                         last_sign = Instant::now();
                     }
                     self.take(&notice, on);
@@ -647,6 +668,11 @@ impl Session {
                     }
                     if cancelled {
                         return Ok(End::Cancelled);
+                    }
+                    if steered_turn {
+                        self.activity.refused = false;
+                        self.activity.speaking = false;
+                        return Ok(End::Steered);
                     }
                     check_reason(&reply?)?;
                     prompt = None;
@@ -668,7 +694,7 @@ impl Session {
                     self.activity.left = None;
                 }
                 () = sleep_until(deadline) => {
-                    if cancelled {
+                    if cancelled || steered_turn {
                         return Ok(End::Cancelled);
                     }
                     if !only_commands {

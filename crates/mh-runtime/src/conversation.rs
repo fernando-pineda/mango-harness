@@ -58,7 +58,7 @@ impl Heard {
     fn is_answer(&self, end: &Result<End, ProviderError>) -> bool {
         let words = self.words.trim();
         match end {
-            Ok(End::Done | End::Open) => true,
+            Ok(End::Done | End::Open | End::Steered) => true,
             _ if self.shared => false,
             Err(ProviderError::EndedEarly(Early::Refused) | ProviderError::SignIn) => false,
             Err(ProviderError::Refused { message, .. }) => !message.contains(words),
@@ -149,12 +149,14 @@ impl Conversation {
         asked: Option<(Need, Input)>,
         notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
+        steer: Option<&mut watch::Receiver<u64>>,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
-        let result = self.run(asked, notice, stop, news, on).await;
+        let result = self.run(asked, notice, stop, steer, news, on).await;
         self.idle_since = Instant::now();
-        self.thread.record.in_flight = matches!(&result, Ok(turn) if turn.end == End::Open);
+        self.thread.record.in_flight =
+            matches!(&result, Ok(turn) if matches!(turn.end, End::Open | End::Steered));
         let saved = self.thread.save().map_err(stored);
         if saved.is_err() || !matches!(&result, Ok(turn) if turn.end != End::Cancelled) {
             self.live = None;
@@ -180,6 +182,7 @@ impl Conversation {
         asked: Option<(Need, Input)>,
         notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
+        steer: Option<&mut watch::Receiver<u64>>,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
@@ -279,7 +282,7 @@ impl Conversation {
         let options = &self.host.options;
         let end = live
             .session
-            .finish(prompt, options, stop, news, &mut observe)
+            .finish(prompt, options, stop, steer, news, &mut observe)
             .await;
         if !heard.acted && heard.is_answer(&end) {
             on(Step::Acted);
@@ -294,7 +297,7 @@ impl Conversation {
             }
             (end, _) => end?,
         };
-        if end != End::Open && !kept_commands {
+        if !matches!(end, End::Open | End::Steered) && !kept_commands {
             self.compact_if_full(compacted, usage)?;
         }
         Ok(Turn {
