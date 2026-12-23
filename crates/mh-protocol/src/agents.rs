@@ -195,6 +195,8 @@ pub struct Group {
     pub chief: Option<AgentId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,
     #[serde(default)]
@@ -307,7 +309,7 @@ impl State {
     }
 
     pub fn agent_in_group(&self, group: &Group, agent: &Agent) -> bool {
-        if agent.group.as_deref() == Some(group.id.as_str()) || group.matches_member(agent) {
+        if agent.group.as_deref() == Some(group.id.as_str()) {
             return true;
         }
         let mut parent = agent.parent.as_deref();
@@ -320,7 +322,7 @@ impl State {
             let Some(above) = self.agents.iter().find(|item| item.id == id) else {
                 return false;
             };
-            if above.group.as_deref() == Some(group.id.as_str()) || group.matches_member(above) {
+            if above.group.as_deref() == Some(group.id.as_str()) {
                 return true;
             }
             parent = above.parent.as_deref();
@@ -347,25 +349,36 @@ impl State {
         {
             return Some(group);
         }
-        self.groups
-            .iter()
-            .find(|group| group.matches_chief(agent))
-            .or_else(|| {
-                self.groups
-                    .iter()
-                    .find(|group| self.agent_in_group(group, agent))
-            })
+        let mut parent = agent.parent.as_deref();
+        let mut seen = 0usize;
+        while let Some(id) = parent {
+            seen += 1;
+            if seen > self.agents.len() {
+                return None;
+            }
+            let above = self.agents.iter().find(|item| item.id == id)?;
+            if let Some(gid) = &above.group
+                && let Some(group) = self.groups.iter().find(|group| &group.id == gid)
+            {
+                return Some(group);
+            }
+            parent = above.parent.as_deref();
+        }
+        None
     }
 
     pub fn agent_is_group_chief(&self, agent: &Agent, group: &Group) -> bool {
-        group.matches_chief(agent)
+        self.agent_in_group(group, agent) && group.matches_chief(agent)
     }
 
     pub fn group_chief_for(&self, group: &Group) -> Option<&Agent> {
-        group
-            .chief
-            .as_deref()
-            .and_then(|chief| self.member_agent(chief))
+        let chief = group.chief.as_deref()?;
+        self.agents
+            .iter()
+            .filter(|agent| {
+                agent.group.as_deref() == Some(group.id.as_str()) && member_matches(agent, chief)
+            })
+            .max_by_key(|agent| matches!(agent.status, Status::Planning | Status::Running))
     }
 
     pub fn apply(&mut self, event: &Event) {
@@ -535,6 +548,8 @@ pub enum Command {
         chief: Option<AgentId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rules: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
     },
     RemoveGroup {
         id: GroupId,
@@ -635,21 +650,44 @@ mod tests {
         }"#;
         let saved = serde_json::from_str::<Group>(group).unwrap();
         assert_eq!(saved.chief, None);
+        assert_eq!(saved.project, None);
         assert_eq!(saved.members, ["builder", "architect-1"]);
         let mut value = serde_json::to_value(&saved).unwrap();
         assert!(value.get("chief").is_none());
+        assert!(value.get("project").is_none());
         value["chief"] = "architect-1".into();
+        value["project"] = "medstone".into();
         let with_chief = serde_json::from_value::<Group>(value).unwrap();
         assert_eq!(with_chief.chief.as_deref(), Some("architect-1"));
-        let Event::AgentUpserted(agent) = agent("architect-1", None) else {
+        assert_eq!(with_chief.project.as_deref(), Some("medstone"));
+        let Event::AgentUpserted(mut agent) = agent("architect-1", None) else {
             unreachable!()
         };
         let saved = serde_json::to_value(&agent).unwrap();
         assert!(saved.get("group").is_none());
         let mut state = State::default();
         state.apply(&Event::GroupUpserted(Box::new(with_chief)));
+        state.apply(&Event::AgentUpserted(agent.clone()));
+        assert!(!state.agent_in_group(&state.groups[0], &state.agents[0]));
+        assert!(!state.belongs_to_group(&state.agents[0]));
+        assert_eq!(state.agent_group(&state.agents[0]), None);
+        assert_eq!(state.group_chief_for(&state.groups[0]), None);
+        assert!(state.group_agents(&state.groups[0]).is_empty());
+
+        agent.group = Some("mango-harness".into());
         state.apply(&Event::AgentUpserted(agent));
         assert!(state.agent_in_group(&state.groups[0], &state.agents[0]));
+        assert!(state.belongs_to_group(&state.agents[0]));
+        assert_eq!(
+            state.agent_group(&state.agents[0]).map(|g| g.id.as_str()),
+            Some("mango-harness")
+        );
+        assert_eq!(
+            state
+                .group_chief_for(&state.groups[0])
+                .map(|a| a.id.as_str()),
+            Some("architect-1")
+        );
         assert_eq!(state.group_agents(&state.groups[0]).len(), 1);
     }
 
@@ -718,6 +756,7 @@ mod tests {
                 members: vec!["builder".to_owned()],
                 chief: None,
                 rules: None,
+                project: None,
             }
         );
         let wire = serde_json::to_value(Command::UpsertGroup {
@@ -726,10 +765,60 @@ mod tests {
             members: vec!["builder".to_owned()],
             chief: Some("builder".to_owned()),
             rules: Some("Keep PRs small.".to_owned()),
+            project: Some("medstone".to_owned()),
         })
         .unwrap();
         assert_eq!(wire["data"]["chief"], "builder");
         assert_eq!(wire["data"]["rules"], "Keep PRs small.");
+        assert_eq!(wire["data"]["project"], "medstone");
+    }
+
+    #[test]
+    fn loose_recipe_agent_stays_outside_group_while_subagent_inherits() {
+        let mut state = State::default();
+        state.apply(&Event::GroupUpserted(Box::new(Group {
+            id: "medstone-crew".to_owned(),
+            name: "Medstone Crew".to_owned(),
+            members: vec!["builder".to_owned(), "architect".to_owned()],
+            chief: Some("architect".to_owned()),
+            rules: String::new(),
+            project: Some("medstone".to_owned()),
+            created_at: 1,
+            updated_at: 2,
+            messages: Vec::new(),
+        })));
+        let Event::AgentUpserted(mut loose_builder) = agent("builder-loose", None) else {
+            unreachable!()
+        };
+        loose_builder.profile_id = Some("builder".to_owned());
+        state.apply(&Event::AgentUpserted(loose_builder));
+
+        let Event::AgentUpserted(mut group_arch) = agent("arch-group", None) else {
+            unreachable!()
+        };
+        group_arch.profile_id = Some("architect".to_owned());
+        group_arch.group = Some("medstone-crew".to_owned());
+        state.apply(&Event::AgentUpserted(group_arch));
+
+        let Event::AgentUpserted(sub) = agent("sub-1", Some("arch-group")) else {
+            unreachable!()
+        };
+        state.apply(&Event::AgentUpserted(sub));
+
+        let group = &state.groups[0];
+        let ids: Vec<_> = state
+            .group_agents(group)
+            .into_iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(ids, ["arch-group", "sub-1"]);
+        assert!(!state.belongs_to_group(&state.agents[0]));
+        assert_eq!(
+            state.agent_group(&state.agents[2]).map(|g| g.id.as_str()),
+            Some("medstone-crew")
+        );
+        assert!(!state.agent_is_group_chief(&state.agents[0], group));
+        assert!(state.agent_is_group_chief(&state.agents[1], group));
     }
 
     #[test]

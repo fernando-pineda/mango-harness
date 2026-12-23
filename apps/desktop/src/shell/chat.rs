@@ -279,7 +279,8 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
         Role::Chief => {
             let chat = &s.client.state().chat;
             let last = chat.messages.iter().rfind(|m| m.role == Role::Chief);
-            let writing = chat.chief_busy && last.is_some_and(|last| last.id == message.id);
+            let is_last = last.is_some_and(|last| last.id == message.id);
+            let writing = chat.chief_busy && is_last;
             let media = (!message.attachments.is_empty())
                 .then(|| attachments::chat_media(s, t, &message.attachments, false).mb(6.0));
             let body = (!message.text.is_empty() || writing || message.attachments.is_empty())
@@ -580,7 +581,15 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
                 texts::open_agent(t.lang, &agent.name, &agent.folder),
                 active,
             )
-            .child(avatar::deployed(agent, &s.client.state().settings, 16.0))
+            .child(avatar::deployed_live(
+                agent,
+                &s.client.state().settings,
+                16.0,
+                &s.avatar_live,
+                s.frozen_now.is_none()
+                    && !s.disconnected()
+                    && super::working::is_agent_working(agent),
+            ))
             .child(
                 text(agent.name.clone())
                     .font(ui::caption_1_medium())

@@ -121,6 +121,12 @@ pub const NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
 pub const EDIT_GROUP: Text = Text::new("Edit group", "Editar grupo");
 pub const GROUP_NAME: Text = Text::new("Group name", "Nombre del grupo");
 pub const GROUP_NAME_EXAMPLE: Text = Text::new("Release crew", "Equipo de release");
+pub const GROUP_PROJECT: Text = Text::new("Project", "Proyecto");
+pub const SELECT_GROUP_PROJECT: Text = Text::new("Select project", "Elegir proyecto");
+pub const NO_GROUP_PROJECTS: Text = Text::new(
+    "No projects in Settings > Projects yet.",
+    "Todavía no hay proyectos en Settings > Projects.",
+);
 pub const GROUP_RULES: Text = Text::new("Group rules", "Reglas del grupo");
 pub const GROUP_RULES_ABOUT: Text = Text::new(
     "Instructions shared with every member of this group.",

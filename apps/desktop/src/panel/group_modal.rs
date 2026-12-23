@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use mh_protocol::agents::{Command as AgentsCommand, Group};
-use mh_protocol::{Command as Workspace, GroupId};
+use mh_protocol::{Command as Workspace, GroupId, ProjectId};
 use rune::{Color, Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 
 use super::texts;
@@ -9,7 +9,7 @@ use crate::app::AppState;
 use crate::avatar;
 use crate::theme::Tokens;
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, CloseSize, POPOVERS, body_2_regular, body_medium, body_regular,
+    Button, ButtonKind, ButtonSize, CloseSize, Select, body_2_regular, body_medium, body_regular,
     close_button, icons, modal, modal_backdrop, modal_header, modal_title, provider_label,
     text_area, text_field,
 };
@@ -20,16 +20,20 @@ pub struct GroupModal {
     pub editing_id: Option<GroupId>,
     pub name: TextEdit,
     pub rules: TextEdit,
+    pub project: Option<ProjectId>,
+    pub project_open: bool,
     pub members: HashSet<String>,
     pub chief: Option<String>,
 }
 
 impl GroupModal {
-    pub fn open_new(&mut self, initial_member: Option<String>) {
+    pub fn open_new(&mut self, initial_member: Option<String>, default_project: Option<ProjectId>) {
         self.open = true;
         self.editing_id = None;
         self.name = TextEdit::default();
         self.rules = TextEdit::default();
+        self.project = default_project;
+        self.project_open = false;
         self.members.clear();
         if let Some(m) = &initial_member {
             self.members.insert(m.clone());
@@ -42,6 +46,8 @@ impl GroupModal {
         self.editing_id = Some(group.id.clone());
         self.name = TextEdit::new(group.name.clone());
         self.rules = TextEdit::new(group.rules.clone());
+        self.project = group.project.clone();
+        self.project_open = false;
         self.members = group.members.iter().cloned().collect();
         self.chief = group.chief.clone();
     }
@@ -51,6 +57,8 @@ impl GroupModal {
         self.open = false;
         self.editing_id = None;
         self.rules = TextEdit::default();
+        self.project = None;
+        self.project_open = false;
         self.chief = None;
         was
     }
@@ -90,6 +98,45 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
         |s: &mut AppState| &mut s.panel.group_modal.name,
     );
 
+    let state = s.client.state();
+    let project_control = if state.settings.projects.is_empty() {
+        text(texts::NO_GROUP_PROJECTS.get(t.lang))
+            .font(body_2_regular())
+            .color(b.text_tertiary)
+    } else {
+        let options: Vec<(String, String)> = state
+            .settings
+            .projects
+            .iter()
+            .map(|p| (p.id.clone(), format!("#{}", p.id)))
+            .collect();
+        let current = gm
+            .project
+            .clone()
+            .unwrap_or_else(|| texts::SELECT_GROUP_PROJECT.get(t.lang).to_owned());
+        Select::new(
+            "group-modal-project",
+            texts::GROUP_PROJECT.get(t.lang),
+            current,
+            options,
+            |s: &mut AppState, _| {
+                s.panel.group_modal.project_open = !s.panel.group_modal.project_open;
+            },
+            |s: &mut AppState, chosen, _| {
+                s.panel.group_modal.project = Some(chosen.to_owned());
+                s.panel.group_modal.project_open = false;
+            },
+        )
+        .open(gm.project_open)
+        .menu_width(240.0)
+        .leading_icon(|_, t| {
+            icon(&icons::FOLDER, 14.0)
+                .color(t.board.foreground_icon_secondary)
+                .a11y_hidden()
+        })
+        .build(t)
+    };
+
     let rules_input = text_area(
         t,
         "group-modal-rules",
@@ -101,7 +148,6 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
     )
     .border_layout();
 
-    let state = s.client.state();
     let mut member_list = col()
         .grow(1.0)
         .min_h(0.0)
@@ -275,6 +321,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                     }
                     let id = s.panel.group_modal.editing_id.clone();
                     let rules = s.panel.group_modal.rules.text.trim().to_owned();
+                    let project = s
+                        .panel
+                        .group_modal
+                        .project
+                        .clone()
+                        .filter(|p| !p.trim().is_empty());
                     s.panel.group_modal.close();
                     s.client.send(Workspace::Agents(AgentsCommand::UpsertGroup {
                         id,
@@ -282,6 +334,7 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                         members,
                         chief,
                         rules: Some(rules),
+                        project,
                     }));
                 }),
         );
@@ -289,8 +342,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
     let dialog = modal(t, "group-modal", title)
         .size(
             (win_w * 0.52).clamp(400.0, 520.0),
-            (win_h * 0.72).clamp(440.0, 600.0),
+            (win_h * 0.76).clamp(480.0, 660.0),
         )
+        .modal_tx(true, |s: &mut AppState, _| {
+            s.panel.group_modal.close();
+        })
+        .modal_scope(crate::app::BELOW_TOPBAR)
         .on_escape(|s: &mut AppState, _| {
             s.panel.group_modal.close();
         })
@@ -312,6 +369,16 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                                     .color(b.text_secondary),
                             )
                             .child(name_input),
+                    )
+                    .child(
+                        col()
+                            .gap(6.0)
+                            .child(
+                                text(texts::GROUP_PROJECT.get(t.lang))
+                                    .font(body_regular())
+                                    .color(b.text_secondary),
+                            )
+                            .child(project_control),
                     )
                     .child(
                         col()
@@ -355,12 +422,7 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
         el().key("group-modal-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
-            .child(
-                modal_backdrop("group-modal-scrim").on_press(|s: &mut AppState| {
-                    s.panel.group_modal.close();
-                }),
-            )
-            .child(dialog)
-            .portal(POPOVERS, el()),
+            .child(modal_backdrop("group-modal-scrim"))
+            .child(dialog),
     )
 }

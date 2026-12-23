@@ -315,9 +315,9 @@ impl Runtime {
             .ok_or(Refusal::NoGroup)
     }
 
-    fn group_chief_agent(&self, chief: &str) -> Option<Agent> {
+    fn group_chief_agent(&self, group: &Group, chief: &str) -> Option<Agent> {
         let state = self.host.ctx.hub.snapshot().agents;
-        if let Some(agent) = state.member_agent(chief) {
+        if let Some(agent) = state.group_chief_for(group) {
             return Some(agent.clone());
         }
         let settings = self.host.settings();
@@ -328,10 +328,12 @@ impl Runtime {
         state
             .agents
             .iter()
-            .find(|agent| {
-                agent.profile_id.as_deref() == Some(profile.id.as_str())
-                    || agent.name.eq_ignore_ascii_case(&profile.name)
+            .filter(|agent| {
+                agent.group.as_deref() == Some(group.id.as_str())
+                    && (agent.profile_id.as_deref() == Some(profile.id.as_str())
+                        || agent.name.eq_ignore_ascii_case(&profile.name))
             })
+            .max_by_key(|agent| matches!(agent.status, Status::Planning | Status::Running))
             .cloned()
     }
 
@@ -475,7 +477,7 @@ impl Runtime {
                                 .groups
                                 .iter()
                                 .find(|group| {
-                                    group.matches_chief(&sender_agent)
+                                    state.agent_is_group_chief(&sender_agent, group)
                                         && state.agent_in_group(group, &target)
                                 })
                                 .map(|group| group.id.clone())
@@ -640,6 +642,7 @@ impl Runtime {
                 members,
                 chief,
                 rules,
+                project,
             } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
@@ -667,6 +670,19 @@ impl Runtime {
                         }),
                 };
                 let rules_text = rules.map(|r| r.trim().to_owned());
+                let resolved_project = match project {
+                    Some(p) => {
+                        let trimmed = p.trim();
+                        if trimmed.is_empty() {
+                            Some(None)
+                        } else {
+                            let settings = self.host.settings();
+                            let found = routing::resolve(&settings.projects, trimmed)?;
+                            Some(Some(found.id.clone()))
+                        }
+                    }
+                    None => None,
+                };
                 let group = match existing {
                     Some(mut g) => {
                         g.name = name;
@@ -674,6 +690,9 @@ impl Runtime {
                         g.chief = chief;
                         if let Some(rules_text) = rules_text {
                             g.rules = rules_text;
+                        }
+                        if let Some(project_id) = resolved_project {
+                            g.project = project_id;
                         }
                         g.updated_at = now;
                         g
@@ -688,6 +707,7 @@ impl Runtime {
                             members,
                             chief,
                             rules: rules_text.unwrap_or_default(),
+                            project: resolved_project.flatten(),
                             created_at: now,
                             updated_at: now,
                             messages: Vec::new(),
@@ -717,9 +737,10 @@ impl Runtime {
                 };
                 if let Sender::Agent(id) = &sender
                     && id.as_str() != CHIEF
-                    && !sender_agent
-                        .as_ref()
-                        .is_some_and(|agent| group.matches_chief(agent))
+                    && !sender_agent.as_ref().is_some_and(|agent| {
+                        agent.group.as_deref() == Some(group.id.as_str())
+                            && group.matches_chief(agent)
+                    })
                 {
                     return Err(Refusal::NotGroupChief);
                 }
@@ -747,9 +768,9 @@ impl Runtime {
                     group: group.id.clone(),
                     message: Box::new(msg),
                 });
-                let sender_is_chief = sender_agent
-                    .as_ref()
-                    .is_some_and(|agent| group.matches_chief(agent));
+                let sender_is_chief = sender_agent.as_ref().is_some_and(|agent| {
+                    agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
+                });
                 if !sender_is_chief && let Some(chief_id) = group.chief.as_deref() {
                     let prompt_text = if group.rules.trim().is_empty() {
                         format!("[Group: {}]\n{}", group.name, text)
@@ -761,7 +782,7 @@ impl Runtime {
                             text
                         )
                     };
-                    if let Some(chief) = self.group_chief_agent(chief_id)
+                    if let Some(chief) = self.group_chief_agent(&group, chief_id)
                         && let Ok(handle) = self.handle(&chief.id)
                     {
                         let _ = self.deliver_live_note(
@@ -777,10 +798,17 @@ impl Runtime {
                             .agents
                             .iter()
                             .find(|p| p.id == chief_id || p.name.eq_ignore_ascii_case(chief_id))
-                            && let Some(project) = profile
-                                .default_project
+                            && let Some(project) = group
+                                .project
                                 .as_deref()
-                                .and_then(|pid| settings.projects.iter().find(|p| p.id == pid))
+                                .and_then(|pid| {
+                                    mh_protocol::agents::find_project(&settings.projects, pid)
+                                })
+                                .or_else(|| {
+                                    profile.default_project.as_deref().and_then(|pid| {
+                                        settings.projects.iter().find(|p| p.id == pid)
+                                    })
+                                })
                                 .or_else(|| settings.projects.first())
                         {
                             let note = Note {
@@ -863,24 +891,11 @@ impl Runtime {
             .map(|p| p.instructions.clone())
             .unwrap_or_default();
         let profile_id = profile.as_ref().map(|p| p.id.clone());
-        let group = parent_agent
-            .as_ref()
-            .and_then(|agent| self.inherited_group(agent))
-            .or_else(|| {
-                let profile_id = profile_id.as_deref()?;
-                let state = self.host.ctx.hub.snapshot().agents;
-                state
-                    .groups
-                    .iter()
-                    .find(|group| {
-                        group.chief.as_deref() == Some(profile_id)
-                            || group
-                                .members
-                                .iter()
-                                .any(|member| member.eq_ignore_ascii_case(profile_id))
-                    })
-                    .map(|group| group.id.clone())
-            });
+        let group = task.group.clone().or_else(|| {
+            parent_agent
+                .as_ref()
+                .and_then(|agent| self.inherited_group(agent))
+        });
         let profile_face = profile.as_ref().map(|p| {
             (
                 p.name.clone(),

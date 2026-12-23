@@ -76,7 +76,6 @@ private struct LearningLine: View {
                 ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 19)
                 Pulse(color: Theme.blue)
                 Text("Learning · \(tasks) tasks").type(13.5, .semibold).foregroundStyle(Theme.text2)
-                Text(learning.model).mono(11.5).foregroundStyle(Theme.muted)
             }
             .lineLimit(1)
             .padding(.leading, 6)
@@ -88,7 +87,7 @@ private struct LearningLine: View {
         .buttonStyle(.plain)
         .padding(.leading, 4)
         .accessibilityLabel(
-            "Learning in the background, \(Text("\(tasks) tasks")), \(learning.model). Open memories and wiki"
+            "Learning in the background, \(Text("\(tasks) tasks")). Open memories and wiki"
         )
     }
 }

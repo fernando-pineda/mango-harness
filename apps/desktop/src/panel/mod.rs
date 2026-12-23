@@ -210,6 +210,7 @@ pub mod scenes {
                     id: "mango-harness".into(),
                     name: "Mango Harness".into(),
                     rules: String::new(),
+                    project: Some("mango-harness".into()),
                     members: vec![
                         "milo".into(),
                         "brisa".into(),
@@ -224,10 +225,16 @@ pub mod scenes {
                 },
             );
             let keep = ["milo", "brisa", "nori", "tito", "duna", "rolo"];
+            let crew = ["milo", "brisa", "nori", "tito"];
             state
                 .agents
                 .agents
                 .retain(|agent| keep.contains(&agent.id.as_str()));
+            for agent in &mut state.agents.agents {
+                if crew.contains(&agent.id.as_str()) {
+                    agent.group = Some("mango-harness".into());
+                }
+            }
         });
         s.panel.expanded_groups.insert("mango-harness".into());
     }

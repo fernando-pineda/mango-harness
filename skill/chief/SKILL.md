@@ -41,7 +41,7 @@ mh resume NAME ["follow-up message"]       recover a finished agent to the activ
 mh send NAME "message"                     send a live note to a working, idle or finished agent
 mh answer NAME                             read the whole last message of an agent
 mh group list                              list persistent agent groups
-mh group save "Group name" --chief NAME --member A --member B [--rules "..."] [--id ID]
+mh group save "Group name" --chief NAME --member A --member B [--project '#folder'] [--rules "..."] [--id ID]
 mh group send GROUP "message"              send a message to a group (only the Group Chief wakes)
 mh group messages GROUP                    read group chat history
 mh group remove ID

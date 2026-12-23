@@ -314,6 +314,7 @@ fn group(id: &str, members: &[&str], chief: Option<&str>) -> Command {
         members: members.iter().map(|m| (*m).to_owned()).collect(),
         chief: chief.map(str::to_owned),
         rules: None,
+        project: None,
     }
 }
 
@@ -349,6 +350,17 @@ async fn a_group_message_only_wakes_its_chief_and_ignores_mentions() {
         ))
         .await
         .unwrap();
+    let chief_id = chief.id.clone();
+    let member_id = member.id.clone();
+    let world = world
+        .restart(move |state| {
+            for agent in &mut state.agents.agents {
+                if agent.id == chief_id || agent.id == member_id {
+                    agent.group = Some("mango-harness".to_owned());
+                }
+            }
+        })
+        .await;
     let member_messages = world.agent_messages(&member.id);
     let text = format!("{} please review the PR", member.name);
     world
@@ -439,6 +451,17 @@ async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
         ))
         .await
         .unwrap();
+    let chief_id = chief.id.clone();
+    let member_id = member.id.clone();
+    let world = world
+        .restart(move |state| {
+            for agent in &mut state.agents.agents {
+                if agent.id == chief_id || agent.id == member_id {
+                    agent.group = Some("mango-harness".to_owned());
+                }
+            }
+        })
+        .await;
     let refused = world
         .agents_from(
             Sender::Agent(member.id.clone()),
@@ -575,11 +598,22 @@ async fn a_saved_member_activated_for_the_group_belongs_to_it_and_wakes_as_chief
         })
         .await;
     let ready = ready_agent(&world, &agent.id).await;
-    assert_eq!(ready.group.as_deref(), Some("mango"));
+    assert_eq!(ready.group, None);
     world
         .agents(group_send("mango", "Please check the PR"))
         .await
         .unwrap();
+    let group_chief = world
+        .until("the isolated group chief session", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.group.as_deref() == Some("mango"))
+                .cloned()
+        })
+        .await;
+    assert_ne!(group_chief.id, ready.id);
     world
         .until("the saved chief to answer", |state| {
             let group = state.agents.groups.iter().find(|g| g.id == "mango")?;
@@ -587,7 +621,7 @@ async fn a_saved_member_activated_for_the_group_belongs_to_it_and_wakes_as_chief
                 .messages
                 .iter()
                 .find(|message| {
-                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &agent.id)
+                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &group_chief.id)
                         && message.text.contains("Please check the PR")
                 })
                 .cloned()
@@ -623,6 +657,7 @@ async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
         members: vec!["builder".to_owned(), "reviewer".to_owned()],
         chief: None,
         rules: None,
+        project: None,
     };
     world.agents(old_client).await.unwrap();
     assert_eq!(chief(&world.state()).as_deref(), Some("builder"));
@@ -632,9 +667,111 @@ async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
         members: vec!["reviewer".to_owned()],
         chief: None,
         rules: None,
+        project: None,
     };
     world.agents(removed).await.unwrap();
     assert_eq!(chief(&world.state()), None);
+}
+
+#[tokio::test]
+async fn group_spawns_isolated_session_in_selected_project_without_capturing_loose_agents() {
+    let second_dir = tempfile::tempdir().unwrap();
+    let second_repo = second_dir.path().join("medstone");
+    std::fs::create_dir_all(&second_repo).unwrap();
+    std::fs::write(second_repo.join("README.md"), "medstone\n").unwrap();
+    let second_path = second_repo.display().to_string();
+
+    let world = World::with("resume", options(), |state| {
+        state
+            .settings
+            .projects
+            .push(mh_protocol::settings::Project {
+                id: "medstone".to_owned(),
+                name: "Medstone".to_owned(),
+                path: second_path.clone(),
+                instructions: "Medstone rules".to_owned(),
+            });
+        state
+            .settings
+            .agents
+            .push(mh_protocol::settings::AgentProfile {
+                id: "builder".to_owned(),
+                name: "Builder".to_owned(),
+                provider: "anthropic".to_owned(),
+                model: String::new(),
+                effort: String::new(),
+                instructions: "Build carefully.".to_owned(),
+                avatar: mh_protocol::settings::Avatar {
+                    shape: "star".to_owned(),
+                    color: "#b494f0".to_owned(),
+                    expression: "neutral".to_owned(),
+                },
+                default_project: None,
+            });
+    })
+    .await;
+
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("medstone-crew".to_owned()),
+            name: "Medstone Crew".to_owned(),
+            members: vec!["builder".to_owned()],
+            chief: Some("builder".to_owned()),
+            rules: Some("Stay in medstone.".to_owned()),
+            project: Some("medstone".to_owned()),
+        })
+        .await
+        .unwrap();
+
+    world
+        .agents(Command::Dispatch {
+            project: "shield".to_owned(),
+            task: "!say Loose builder ready.".to_owned(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: Some("builder".to_owned()),
+            parent: None,
+        })
+        .await
+        .unwrap();
+    let loose = world
+        .until("loose builder to finish", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.folder == "shield" && a.status == Status::Done)
+                .cloned()
+        })
+        .await;
+    assert_eq!(loose.group, None);
+    let state = world.state();
+    assert!(!state.agents.belongs_to_group(&loose));
+    assert!(
+        state
+            .agents
+            .group_agents(&state.agents.groups[0])
+            .is_empty()
+    );
+
+    world
+        .agents(group_send("medstone-crew", "!say Group builder ready."))
+        .await
+        .unwrap();
+    let group_agent = world
+        .until("group builder to spawn in medstone", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.group.as_deref() == Some("medstone-crew"))
+                .cloned()
+        })
+        .await;
+    assert_ne!(group_agent.id, loose.id);
+    assert_eq!(group_agent.folder, "medstone");
+    assert_eq!(group_agent.group.as_deref(), Some("medstone-crew"));
 }
 
 #[tokio::test]

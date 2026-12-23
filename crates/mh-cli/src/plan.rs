@@ -48,13 +48,10 @@ pub fn plan(
     );
     let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
         state.agents.groups.iter().any(|group| {
-            group.chief.as_deref() == Some(me)
-                || state
-                    .agents
-                    .agents
-                    .iter()
-                    .find(|agent| agent.id == me)
-                    .is_some_and(|agent| group.matches_chief(agent))
+            match state.agents.agents.iter().find(|agent| agent.id == me) {
+                Some(agent) => state.agents.agent_is_group_chief(agent, group),
+                None => group.chief.as_deref() == Some(me),
+            }
         })
     });
     let group_chief_verb = matches!(
@@ -253,8 +250,13 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             let out = groups
                 .iter()
                 .map(|g| {
+                    let project = g
+                        .project
+                        .as_deref()
+                        .map(|p| format!("  project: #{p}"))
+                        .unwrap_or_default();
                     format!(
-                        "{}  {}  [{}]  chief: {}  {} messages",
+                        "{}  {}  [{}]  chief: {}{project}  {} messages",
                         g.id,
                         g.name,
                         g.members.join(", "),
@@ -272,6 +274,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             chief,
             members,
             rules,
+            project: wanted_project,
         } => {
             let resolved: Vec<String> = members.into_iter().map(|m| member_id(state, &m)).collect();
             let existing = id
@@ -292,6 +295,10 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             {
                 bail!("the Group Chief has to be one of the members");
             }
+            let project_id = match wanted_project {
+                Some(raw) => Some(project(state, &raw)?.id.clone()),
+                None => None,
+            };
             Ok(send(
                 Command::UpsertGroup {
                     id,
@@ -299,6 +306,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     members: resolved,
                     chief,
                     rules,
+                    project: project_id,
                 },
                 format!("Group {name} saved."),
             ))
@@ -1132,6 +1140,7 @@ mod tests {
                 members: vec!["nori-1".to_owned(), "builder".to_owned()],
                 chief: Some("nori-1".to_owned()),
                 rules: None,
+                project: None,
             }
         );
         let mut state = state();
@@ -1141,6 +1150,7 @@ mod tests {
             members: vec!["nori-1".to_owned(), "builder".to_owned()],
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
+            project: None,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -1171,6 +1181,7 @@ mod tests {
                 members: vec!["nori-1".to_owned(), "builder".to_owned()],
                 chief: Some("nori-1".to_owned()),
                 rules: None,
+                project: None,
             }
         );
         let removed = run_in(
@@ -1199,12 +1210,20 @@ mod tests {
     #[test]
     fn a_group_chief_can_message_its_members_but_not_manage_groups() {
         let mut state = state();
+        state
+            .agents
+            .agents
+            .iter_mut()
+            .find(|a| a.id == "nori-1")
+            .unwrap()
+            .group = Some("mango".to_owned());
         state.agents.groups.push(mh_protocol::agents::Group {
             id: "mango".to_owned(),
             name: "Mango Harness".to_owned(),
             members: vec!["nori-1".to_owned(), "builder".to_owned()],
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
+            project: None,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),

@@ -308,11 +308,11 @@ pub fn learning(lang: Lang, tasks: usize) -> String {
     format!("{}{}", LEARNING.get(lang), count(lang, tasks))
 }
 
-pub fn open_learning(lang: Lang, tasks: usize, model: &str) -> String {
+pub fn open_learning(lang: Lang, tasks: usize) -> String {
     let tasks = count(lang, tasks);
     match lang {
-        En => format!("Learning in the background{tasks} · {model} · open memories and wiki"),
-        Es => format!("Aprendiendo en segundo plano{tasks} · {model} · abrir memorias y wiki"),
+        En => format!("Learning in the background{tasks} · open memories and wiki"),
+        Es => format!("Aprendiendo en segundo plano{tasks} · abrir memorias y wiki"),
     }
 }
 
@@ -330,6 +330,7 @@ pub const EMPTY_GROUP_CHAT: Text = Text::new(
     "Inicia la conversación grupal. El Group Chief responde y coordina al equipo.",
 );
 pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
+pub const EDIT_GROUP: Text = Text::new("Edit group", "Editar grupo");
 pub const CHIEF_DEFAULT_NAME: Text = Text::new("Chief", "Chief");
 pub const GROUP_CHIEF: Text = Text::new("Group Chief", "Group Chief");
 pub const NO_GROUP_CHIEF: Text = Text::new("No Group Chief", "Sin Group Chief");

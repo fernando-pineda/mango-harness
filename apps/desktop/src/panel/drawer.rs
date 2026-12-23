@@ -77,7 +77,13 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             row()
                 .gap(10.0)
                 .center_y()
-                .child(avatar::deployed(agent, &s.client.state().settings, 32.0))
+                .child(avatar::deployed_live(
+                    agent,
+                    &s.client.state().settings,
+                    32.0,
+                    &s.avatar_live,
+                    s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
+                ))
                 .child(
                     text(agent.name.clone())
                         .font(body_medium())
@@ -350,13 +356,28 @@ impl Chat<'_> {
 
 fn head_line(s: &AppState, t: &Tokens, agent: &Agent, sender: AgentMessageSender) -> El {
     let state = s.client.state();
+    let live = s.frozen_now.is_none() && !s.disconnected();
     let (face, name) = match sender {
         AgentMessageSender::Chief => {
             let chief = &state.settings.chief;
-            (avatar::chief(&chief.avatar, 20.0), chief.name.clone())
+            (
+                avatar::chief_live(
+                    &chief.avatar,
+                    20.0,
+                    &s.avatar_live,
+                    live && state.chat.chief_busy,
+                ),
+                chief.name.clone(),
+            )
         }
         _ => (
-            avatar::deployed(agent, &state.settings, 20.0),
+            avatar::deployed_live(
+                agent,
+                &state.settings,
+                20.0,
+                &s.avatar_live,
+                live && working::is_agent_working(agent),
+            ),
             agent.name.clone(),
         ),
     };

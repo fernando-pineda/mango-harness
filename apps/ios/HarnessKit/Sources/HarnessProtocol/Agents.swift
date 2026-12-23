@@ -182,6 +182,7 @@ public enum Agents {
         public var id: String
         @Default public var name: String
         @Default public var rules: String
+        public var project: String?
         @Default public var members: [String]
         public var chief: String?
         @Default public var createdAt: Int
@@ -255,13 +256,13 @@ public enum Agents {
         }
 
         public func agentInGroup(_ group: Group, _ agent: Agent) -> Bool {
-            if agent.group == group.id || group.matchesMember(agent) { return true }
+            if agent.group == group.id { return true }
             var parent = agent.parent
             var seen = 0
             while let id = parent, seen <= agents.count {
                 seen += 1
                 guard let above = agents.first(where: { $0.id == id }) else { return false }
-                if above.group == group.id || group.matchesMember(above) { return true }
+                if above.group == group.id { return true }
                 parent = above.parent
             }
             return false
@@ -279,16 +280,32 @@ public enum Agents {
             if let id = agent.group, let group = groups.first(where: { $0.id == id }) {
                 return group
             }
-            return groups.first(where: { $0.matchesChief(agent) })
-                ?? groups.first(where: { agentInGroup($0, agent) })
+            var parent = agent.parent
+            var seen = 0
+            while let id = parent, seen <= agents.count {
+                seen += 1
+                guard let above = agents.first(where: { $0.id == id }) else { return nil }
+                if let gid = above.group, let group = groups.first(where: { $0.id == gid }) {
+                    return group
+                }
+                parent = above.parent
+            }
+            return nil
         }
 
         public func agentIsGroupChief(_ agent: Agent, _ group: Group) -> Bool {
-            group.matchesChief(agent)
+            agentInGroup(group, agent) && group.matchesChief(agent)
         }
 
         public func groupChief(for group: Group) -> Agent? {
-            group.chief.flatMap { memberAgent($0) }
+            guard let chief = group.chief else { return nil }
+            let matching = agents.filter { agent in
+                agent.group == group.id
+                    && (agent.id == chief || agent.profileId == chief
+                        || agent.name.compare(chief, options: .caseInsensitive) == .orderedSame)
+            }
+            return matching.first { $0.status == .planning || $0.status == .running }
+                ?? matching.first
         }
 
         public var ungroupedTopLevel: [Agent] {
@@ -304,7 +321,8 @@ public enum Agents {
         case dismiss(agent: String)
         case resume(agent: String, text: String? = nil)
         case upsertGroup(
-            id: String?, name: String, rules: String? = nil, members: [String], chief: String?)
+            id: String?, name: String, rules: String? = nil, project: String? = nil,
+            members: [String], chief: String?)
         case removeGroup(id: String)
         case sendGroupMessage(group: String, text: String)
 
@@ -326,12 +344,12 @@ public enum Agents {
             case .dismiss(let agent): TaggedCommand("dismiss", ["agent": agent])
             case .resume(let agent, let text):
                 TaggedCommand("resume", ["agent": agent, "text": text])
-            case .upsertGroup(let id, let name, let rules, let members, let chief):
+            case .upsertGroup(let id, let name, let rules, let project, let members, let chief):
                 TaggedCommand(
                     "upsert_group",
                     [
-                        "id": id, "name": name, "rules": rules, "members": members,
-                        "chief": chief,
+                        "id": id, "name": name, "rules": rules, "project": project,
+                        "members": members, "chief": chief,
                     ])
             case .removeGroup(let id): TaggedCommand("remove_group", ["id": id])
             case .sendGroupMessage(let group, let text):

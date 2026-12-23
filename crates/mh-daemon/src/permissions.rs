@@ -161,13 +161,10 @@ fn refusal_to_deployed(
 }
 
 fn is_group_chief(state: &WorkspaceState, sender: &str, group: &agents::Group) -> bool {
-    group.chief.as_deref() == Some(sender)
-        || state
-            .agents
-            .agents
-            .iter()
-            .find(|agent| agent.id == sender)
-            .is_some_and(|agent| group.matches_chief(agent))
+    match state.agents.agents.iter().find(|agent| agent.id == sender) {
+        Some(agent) => state.agents.agent_is_group_chief(agent, group),
+        None => group.chief.as_deref() == Some(sender),
+    }
 }
 
 fn group_chief_of(state: &WorkspaceState, sender: &str, group: &str) -> bool {
@@ -179,22 +176,29 @@ fn group_chief_of(state: &WorkspaceState, sender: &str, group: &str) -> bool {
 
 fn group_chief_may_message(state: &WorkspaceState, sender: &str, target: &str) -> bool {
     let agents = &state.agents;
-    let target_agent = agents
-        .agents
-        .iter()
-        .find(|agent| agent.id == target || agent.name.eq_ignore_ascii_case(target));
     agents.groups.iter().any(|group| {
-        is_group_chief(state, sender, group)
-            && match target_agent {
-                Some(agent) => agents.agent_in_group(group, agent),
-                None => {
-                    group
-                        .members
-                        .iter()
-                        .any(|member| member.eq_ignore_ascii_case(target))
-                        || group.chief.as_deref() == Some(target)
-                }
+        if !is_group_chief(state, sender, group) {
+            return false;
+        }
+        let target_agent = agents
+            .agents
+            .iter()
+            .find(|agent| agent.id == target)
+            .or_else(|| {
+                agents.agents.iter().find(|agent| {
+                    agents.agent_in_group(group, agent) && agent.name.eq_ignore_ascii_case(target)
+                })
+            });
+        match target_agent {
+            Some(agent) => agents.agent_in_group(group, agent),
+            None => {
+                group
+                    .members
+                    .iter()
+                    .any(|member| member.eq_ignore_ascii_case(target))
+                    || group.chief.as_deref() == Some(target)
             }
+        }
     })
 }
 
@@ -489,6 +493,7 @@ mod tests {
             members: vec!["architect".into(), "builder".into(), "reviewer".into()],
             chief: Some("architect".into()),
             rules: String::new(),
+            project: None,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
