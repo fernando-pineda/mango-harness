@@ -2,7 +2,9 @@ use std::cell::Cell;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::rc::Rc;
 
-use rune::{Color, Cursor, El, LiveRev, Shape, canvas_with, canvas_with_live, col, el, icon, row, text};
+use rune::{
+    Color, Cursor, El, LiveRev, Shape, canvas_with, canvas_with_live, col, el, icon, row, text,
+};
 
 use super::{icons, sans};
 use crate::theme::Tokens;

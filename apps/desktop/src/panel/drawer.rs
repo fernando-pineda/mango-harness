@@ -1,5 +1,3 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::rc::Rc;
 use mh_i18n::Text;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
@@ -10,6 +8,8 @@ use rune::{
     Align, Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el,
     icon, memo, row, spacer, text,
 };
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use super::{ProgressPopover, actions, agent_cards, list, options, progress, texts};
 use crate::app::{AppState, Drawer};
@@ -1020,17 +1020,10 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
                                 .on_press(recording::start),
                             )
                             .children(is_working.then(|| {
-                                ui::composer_stop(
-                                    t,
-                                    AGENT_STOP_KEY,
-                                    texts::STOP.get(t.lang),
-                                    false,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState, tx: &mut Tx| {
+                                ui::composer_stop(t, AGENT_STOP_KEY, texts::STOP.get(t.lang), false)
+                                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
                                         actions::stop(s, aid_stop.clone(), tx);
-                                    },
-                                )
+                                    })
                             }))
                             .children((!is_working || has_draft).then(|| {
                                 ui::composer_send(
