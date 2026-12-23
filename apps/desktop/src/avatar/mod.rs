@@ -95,32 +95,54 @@ pub fn agent(avatar: &AgentAvatar, size: f32) -> El {
     icon(&agent_of(avatar).art, size).a11y_hidden()
 }
 
-pub fn deployed(
+fn deployed_profile_avatar(
     agent: &mh_protocol::agents::Agent,
     settings: &mh_protocol::settings::State,
-    size: f32,
-) -> El {
+) -> Option<Avatar> {
     if let Some(pid) = &agent.profile_id
         && let Some(profile) = settings.agents.iter().find(|p| &p.id == pid)
     {
-        return chief(&profile.avatar, size);
+        return Some(profile.avatar.clone());
     }
     if let Some(profile) = settings
         .agents
         .iter()
         .find(|p| p.name.eq_ignore_ascii_case(&agent.name))
     {
-        return chief(&profile.avatar, size);
+        return Some(profile.avatar.clone());
     }
     if FoldShape::ALL.iter().any(|s| s.id() == agent.avatar.shape) {
-        let av = Avatar {
+        return Some(Avatar {
             expression: "neutral".into(),
             shape: agent.avatar.shape.clone(),
             color: agent.avatar.color.clone(),
-        };
-        return chief(&av, size);
+        });
     }
-    self::agent(&agent.avatar, size)
+    None
+}
+
+pub fn deployed(
+    agent: &mh_protocol::agents::Agent,
+    settings: &mh_protocol::settings::State,
+    size: f32,
+) -> El {
+    match deployed_profile_avatar(agent, settings) {
+        Some(av) => chief(&av, size),
+        None => self::agent(&agent.avatar, size),
+    }
+}
+
+pub fn deployed_live(
+    agent: &mh_protocol::agents::Agent,
+    settings: &mh_protocol::settings::State,
+    size: f32,
+    live: &AvatarLive,
+    animated: bool,
+) -> El {
+    match deployed_profile_avatar(agent, settings) {
+        Some(av) => chief_live(&av, size, live, animated),
+        None => self::agent(&agent.avatar, size),
+    }
 }
 
 pub fn rainbow_fill(target: El) -> El {

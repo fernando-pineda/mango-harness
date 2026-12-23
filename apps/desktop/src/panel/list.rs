@@ -108,7 +108,16 @@ fn title_row(t: &Tokens) -> El {
         .size(ButtonSize::Xs)
         .leading_icon(&icons::PLUS)
         .build(t)
-        .on_press(|s: &mut AppState| s.panel.group_modal.open_new(None));
+        .on_press(|s: &mut AppState| {
+            let default_project = s
+                .client
+                .state()
+                .settings
+                .projects
+                .first()
+                .map(|p| p.id.clone());
+            s.panel.group_modal.open_new(None, default_project);
+        });
     row()
         .h(26.0)
         .px(2.0)
@@ -365,6 +374,7 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
                                 .color(t.text)
                                 .truncate(),
                         )
+                        .children(group.project.as_deref().map(|p| folder(t, p, 10.0)))
                         .children((agent_count > 0).then(|| group_toggle(t, s, group, agent_count)))
                         .child(spacer())
                         .child(
@@ -515,7 +525,13 @@ fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
         .pl(18.0)
         .child(avatar_with_status(
             t,
-            avatar::deployed(agent, &s.client.state().settings, SUB_AVATAR),
+            avatar::deployed_live(
+                agent,
+                &s.client.state().settings,
+                SUB_AVATAR,
+                &s.avatar_live,
+                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
+            ),
             SUB_AVATAR,
             agent.status,
         ))
@@ -619,7 +635,23 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                                         .map(|p| p.id.clone())
                                 })
                             });
-                        s.panel.group_modal.open_new(initial);
+                        let default_project = s
+                            .client
+                            .state()
+                            .agents
+                            .agents
+                            .iter()
+                            .find(|a| a.id == aid)
+                            .map(|a| a.folder.clone())
+                            .or_else(|| {
+                                s.client
+                                    .state()
+                                    .settings
+                                    .projects
+                                    .first()
+                                    .map(|p| p.id.clone())
+                            });
+                        s.panel.group_modal.open_new(initial, default_project);
                     }
                     "settings" => settings::open(s, crate::app::SettingsSection::Agents),
                     "copy_id" => {
@@ -677,7 +709,13 @@ fn agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64, cx: &mut Cx<AppS
         .center_y()
         .child(avatar_with_status(
             t,
-            avatar::deployed(agent, &s.client.state().settings, AVATAR),
+            avatar::deployed_live(
+                agent,
+                &s.client.state().settings,
+                AVATAR,
+                &s.avatar_live,
+                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
+            ),
             AVATAR,
             agent.status,
         ))
@@ -813,7 +851,13 @@ fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64) -> El {
         .pl(axis(branch.lasts.len() - 1) + REACH)
         .child(avatar_with_status(
             t,
-            avatar::deployed(agent, &s.client.state().settings, SUB_AVATAR),
+            avatar::deployed_live(
+                agent,
+                &s.client.state().settings,
+                SUB_AVATAR,
+                &s.avatar_live,
+                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
+            ),
             SUB_AVATAR,
             agent.status,
         ))

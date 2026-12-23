@@ -183,6 +183,9 @@ pub enum GroupVerb {
         /// Group rules or instructions shared with every member
         #[arg(long)]
         rules: Option<String>,
+        /// Project folder id or name for this group (for example '#medstone')
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Remove a persistent group
     Remove { id: String },

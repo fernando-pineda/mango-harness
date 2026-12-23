@@ -207,3 +207,62 @@ fn the_line_describes_live_chief_activity_in_both_languages() {
             .is_ok()
     );
 }
+
+#[test]
+fn learning_indicator_hides_the_model_name() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| w.learning.model = "secret-learning-model-xyz".into());
+        scenes::chief_learning_bg(s);
+    });
+    rt.frame(FRAME);
+    let label = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(LEARNING))
+        .and_then(|e| e.label)
+        .unwrap_or_default();
+    assert!(!label.contains("secret-learning-model-xyz"), "{label}");
+    for el in rt.elements() {
+        for s in [el.text, el.label, el.help].into_iter().flatten() {
+            assert!(
+                !s.contains("secret-learning-model-xyz"),
+                "leaked model name: {s}"
+            );
+        }
+    }
+}
+
+#[test]
+fn working_agent_indicator_advances_step_only_when_visible() {
+    let mut state = AppState::demo();
+    state.frozen_now = None;
+    state.nav.panel_open = false;
+    state.nav.drawer = None;
+    state.edit_offline(|w| {
+        w.chat.chief_busy = false;
+        w.learning.active_tasks.clear();
+        for a in &mut w.agents.agents {
+            a.status = mh_protocol::agents::Status::Done;
+            a.archived = true;
+        }
+    });
+    let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.shell.working.agent_step, 0);
+    rt.frame(0.5);
+    assert_eq!(rt.state.shell.working.agent_step, 0);
+
+    rt.update(|s, _| {
+        s.nav.panel_open = true;
+        s.edit_offline(|w| {
+            let a = &mut w.agents.agents[0];
+            a.status = mh_protocol::agents::Status::Running;
+            a.archived = false;
+            a.finished_at = None;
+        });
+    });
+    rt.frame(0.0);
+    let before = rt.state.shell.working.agent_step;
+    rt.frame(0.2);
+    assert!(rt.state.shell.working.agent_step > before);
+}

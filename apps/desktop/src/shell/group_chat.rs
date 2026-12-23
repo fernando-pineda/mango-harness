@@ -1,14 +1,24 @@
-use mh_protocol::agents::{Command as AgentsCommand, Group, GroupSender, Status};
+use mh_i18n::Text;
+use mh_protocol::agents::{Command as AgentsCommand, Group, GroupMessage, GroupSender};
 use mh_protocol::{Command as Workspace, GroupId, UnixMs};
-use rune::{Color, Cursor, Cx, El, ScrollSpec, Tx, auto_grow, col, el, icon, row, text};
+use rune::{
+    Align, Color, Cursor, Cx, El, Icon, ScrollSpec, Side, Tx, auto_grow, col, el, icon, row, text,
+};
 
-use super::{attachments, chat, mentions, texts, time, working};
+use super::{attachments, chat, composer, mentions, texts, time, working};
 use crate::app::{ActiveChat, AppState};
 use crate::avatar;
+use crate::theme::Tokens;
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, ContextEntry, body_2_regular, body_medium, body_regular,
-    context_menu, icons, mono, sans,
+    self, Button, ButtonKind, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem,
+    body_2_regular, body_medium, body_regular, context_menu, icons, mono, sans,
 };
+
+const CONTENT_W: f32 = 652.0;
+const PROSE_W: f32 = 632.0;
+const MAX_LINES: usize = 10;
+const GROUP_COMPOSER: &str = "group-composer-input";
+const GROUP_SCROLL: &str = "group-chat-scroll";
 
 fn member_name(s: &AppState, id: &str) -> String {
     let state = s.client.state();
@@ -33,6 +43,7 @@ fn member_name(s: &AppState, id: &str) -> String {
 
 pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
     let state = s.client.state();
+    let live_enabled = s.frozen_now.is_none() && !s.disconnected();
     let mut stack = row().center_y();
     let mut shown: Vec<(String, El)> = Vec::new();
     let add = |key: String, avatar: El, shown: &mut Vec<(String, El)>| {
@@ -49,16 +60,23 @@ pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
             ordered.push(member.clone());
         }
     }
+    let group_agents = state.agents.group_agents(group);
     for member_id in &ordered {
         if shown.len() >= 3 {
             break;
         }
-        if let Some(agent) = state.agents.agents.iter().find(|a| {
+        if let Some(agent) = group_agents.iter().find(|a| {
             a.id == *member_id
                 || a.profile_id.as_deref() == Some(member_id.as_str())
                 || a.name.eq_ignore_ascii_case(member_id)
         }) {
-            let avatar = avatar::deployed(agent, &state.settings, size);
+            let avatar = avatar::deployed_live(
+                agent,
+                &state.settings,
+                size,
+                &s.avatar_live,
+                live_enabled && working::is_agent_working(agent),
+            );
             add(agent.id.clone(), avatar, &mut shown);
         } else if let Some(profile) = state
             .settings
@@ -70,15 +88,26 @@ pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
             add(profile.id.clone(), avatar, &mut shown);
         }
     }
-    for agent in state.agents.group_agents(group) {
+    for agent in group_agents {
         if shown.len() >= 3 {
             break;
         }
-        let avatar = avatar::deployed(agent, &state.settings, size);
+        let avatar = avatar::deployed_live(
+            agent,
+            &state.settings,
+            size,
+            &s.avatar_live,
+            live_enabled && working::is_agent_working(agent),
+        );
         add(agent.id.clone(), avatar, &mut shown);
     }
     if shown.is_empty() {
-        stack = stack.child(avatar::chief(&state.settings.chief.avatar, size));
+        stack = stack.child(avatar::chief_live(
+            &state.settings.chief.avatar,
+            size,
+            &s.avatar_live,
+            live_enabled && state.chat.chief_busy,
+        ));
     } else {
         for (at, (_, avatar)) in shown.into_iter().enumerate() {
             let overlap = if at > 0 { -(size * 0.28) } else { 0.0 };
@@ -107,8 +136,195 @@ fn send_group(s: &mut AppState, group_id: GroupId, tx: &mut Tx) {
         }));
     s.shell.group_composers.remove(&group_id);
     s.shell.attachments.clear_staged(&target);
-    tx.focus("group-composer-input", false);
-    tx.scroll_to_bottom("group-chat-scroll");
+    tx.focus(GROUP_COMPOSER, false);
+    tx.scroll_to_bottom(GROUP_SCROLL);
+}
+
+fn copy_text(s: &mut AppState, text: String, tx: &mut Tx) {
+    if text.is_empty() {
+        return;
+    }
+    tx.copy_then(text, |s: &mut AppState, result, tx| {
+        if let Err(rune::CopyError::Failed(error)) = result {
+            s.notify_error(texts::failed(s.lang(), &error), tx);
+        }
+    });
+    s.notify(texts::COPIED.get(s.lang()), tx);
+}
+
+fn quoted(content: &str) -> String {
+    content
+        .lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn plain_text(msg: &GroupMessage) -> String {
+    let error = msg
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    if !msg.text.is_empty() {
+        match error {
+            Some(err) => format!("{}\n\n{err}", msg.text),
+            None => msg.text.clone(),
+        }
+    } else if let Some(err) = error {
+        err.to_owned()
+    } else if !msg.attachments.is_empty() {
+        msg.attachments
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        String::new()
+    }
+}
+
+fn failure(t: &Tokens, msg: &GroupMessage) -> Option<El> {
+    let error = msg.error.as_ref()?;
+    Some(
+        text(error.clone())
+            .key(format!("group-msg-{}-error", msg.id))
+            .role("alert")
+            .font(sans(11.5, 400.0, 17.0, 0.0))
+            .color(t.red)
+            .max_w(PROSE_W)
+            .mt(4.0)
+            .wrap()
+            .wrap_anywhere(),
+    )
+}
+
+fn actions_slot(shown: bool, build: impl FnOnce() -> El) -> El {
+    let slot = el().h(26.0);
+    if shown {
+        slot.child(build())
+    } else {
+        slot.a11y_hidden()
+    }
+}
+
+fn action(t: &Tokens, id: &str, name: &str, label: Text, glyph: &'static Icon) -> El {
+    LinkButton::new(format!("group-msg-{id}-{name}"), label.get(t.lang))
+        .kind(LinkKind::Secondary)
+        .size(ButtonSize::Xs)
+        .leading_icon(glyph)
+        .build(t)
+        .h(24.0)
+        .px(4.0)
+}
+
+fn message_actions(s: &AppState, t: &Tokens, group_id: &str, msg: &GroupMessage) -> El {
+    let id = &msg.id;
+    let content = plain_text(msg);
+    let copied = content.clone();
+    let gid_reuse = group_id.to_owned();
+    let more = id.clone();
+    let more_key = format!("group-msg-{id}-more");
+    let mut trigger = ui::icon_button(
+        t,
+        more_key.clone(),
+        texts::MORE.get(t.lang),
+        &icons::MORE,
+        16.0,
+        24.0,
+    )
+    .ml(-6.0)
+    .expanded(s.shell.group_more.as_deref() == Some(id.as_str()))
+    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+        if s.shell.group_more.is_some() {
+            s.shell.close_group_more(true);
+        } else {
+            s.shell.group_more = Some(more.clone());
+            tx.focus_when_shown("group-msg-more-quote", tx.by_keys());
+        }
+    });
+    if s.shell.group_more.as_deref() == Some(id.as_str()) {
+        trigger = trigger.portal(ui::POPOVERS, more_menu(t, &more_key, gid_reuse, content));
+    }
+    row()
+        .key(format!("group-msg-{id}-actions"))
+        .role("group")
+        .label(texts::MESSAGE_ACTIONS.get(t.lang))
+        .mt(2.0)
+        .h(24.0)
+        .px(6.0)
+        .center_y()
+        .gap(12.0)
+        .child(
+            action(t, id, "copy", texts::COPY, &icons::COPY)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| copy_text(s, copied.clone(), tx)),
+        )
+        .child(
+            action(t, id, "reply", texts::REPLY, &icons::REPLY)
+                .on_press(|_: &mut AppState, tx: &mut Tx| tx.focus(GROUP_COMPOSER, false)),
+        )
+        .child(trigger)
+}
+
+fn more_menu(t: &Tokens, trigger: &str, group_id: String, content: String) -> El {
+    let quote = content.clone();
+    let item = |key: &str, label: Text| {
+        MenuItem::new(key, label.get(t.lang))
+            .build(t)
+            .role("menuitem")
+    };
+    let menu = ui::menu(t, "group-msg-more", texts::MORE.get(t.lang))
+        .child(item("group-msg-more-quote", texts::COPY_QUOTE).on_press(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.shell.close_group_more(true);
+                copy_text(s, quoted(&quote), tx);
+            },
+        ))
+        .child(item("group-msg-more-reuse", texts::REUSE).on_press(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.shell.close_group_more(false);
+                composer::add_below(s.shell.group_composer_mut(&group_id), &content);
+                tx.focus(GROUP_COMPOSER, false);
+            },
+        ));
+    let menu = ui::attach(menu, trigger, Side::Bottom, Align::Start, ui::MENU_GAP);
+    ui::dismissable(menu, trigger, |s: &mut AppState, tx| {
+        s.shell.close_group_more(tx.by_keys())
+    })
+}
+
+fn empty_welcome(s: &AppState, t: &Tokens, group: &Group) -> El {
+    col()
+        .key("group-chat-welcome")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .items_center()
+        .justify_center()
+        .px(chat::COLUMN_PX)
+        .pb(34.0)
+        .child(el().mb(18.0).child(stacked_avatars(s, group, 44.0)))
+        .child(
+            text(group.name.clone())
+                .font(sans(24.0, 600.0, 30.0, -0.025))
+                .color(t.text),
+        )
+        .child(
+            text(texts::EMPTY_GROUP_CHAT.get(t.lang))
+                .font(sans(13.5, 400.0, 22.275, 0.0))
+                .color(t.muted)
+                .mt(10.0)
+                .max_w(430.0)
+                .wrap()
+                .align(Align::Center),
+        )
+        .children(group.project.as_deref().map(|project| {
+            row().mt(16.0).center_y().gap(8.0).child(ui::chip(
+                t,
+                format!("#{project}"),
+                ChipColor::Neutral,
+            ))
+        }))
 }
 
 pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El {
@@ -126,11 +342,14 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     };
 
     let gid_delete = group.id.clone();
+    let gid_edit = group.id.clone();
+    let gid_edit_btn = group.id.clone();
     let gid_send = group.id.clone();
     let gid_btn = group.id.clone();
     let lang = t.lang;
     let chief_name = group.chief.as_deref().map(|id| member_name(s, id));
     let chief_line = texts::group_chief_line(t.lang, chief_name.as_deref());
+    let live_enabled = s.frozen_now.is_none() && !s.disconnected();
 
     let back = row()
         .key("group-back-to-chief")
@@ -156,6 +375,28 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                 .a11y_hidden(),
         )
         .on_press(|s: &mut AppState| s.nav.active_chat = ActiveChat::Chief);
+
+    let edit_btn = ui::icon_button(
+        &t,
+        "group-header-edit",
+        texts::EDIT_GROUP.get(t.lang),
+        &icons::EDIT,
+        15.0,
+        28.0,
+    )
+    .on_press(move |s: &mut AppState| {
+        if let Some(group) = s
+            .client
+            .state()
+            .agents
+            .groups
+            .iter()
+            .find(|g| g.id == gid_edit_btn)
+            .cloned()
+        {
+            s.panel.group_modal.open_edit(&group);
+        }
+    });
 
     let header = row()
         .w_full()
@@ -183,6 +424,15 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                                         .font(body_medium())
                                         .color(b.text_primary),
                                 )
+                                .children(group.project.as_deref().map(|project| {
+                                    text(format!("#{project}"))
+                                        .font(mono(10.0, 400.0, 14.0, -0.02))
+                                        .color(t.chip_text)
+                                        .px(5.0)
+                                        .py(1.0)
+                                        .radius(4.0)
+                                        .fill(t.chip)
+                                }))
                                 .child(
                                     text(format!(
                                         "· {}",
@@ -199,12 +449,15 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                                 b.text_secondary
                             },
                         )),
-                ),
+                )
+                .child(edit_btn),
         )
         .on_secondary_press(move |s: &mut AppState, press, tx| {
             let gid = gid_delete.clone();
+            let edit_gid = gid_edit.clone();
             let entries = vec![
                 ContextEntry::item("back", texts::BACK_TO_CHIEF.get(lang)).icon(&icons::BACK),
+                ContextEntry::item("edit", texts::EDIT_GROUP.get(lang)).icon(&icons::EDIT),
                 ContextEntry::Separator,
                 ContextEntry::item("delete", texts::DELETE_GROUP.get(lang))
                     .icon(&icons::DELETE)
@@ -217,6 +470,19 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                 entries,
                 move |s, picked, _| match picked {
                     "back" => s.nav.active_chat = ActiveChat::Chief,
+                    "edit" => {
+                        if let Some(group) = s
+                            .client
+                            .state()
+                            .agents
+                            .groups
+                            .iter()
+                            .find(|g| g.id == edit_gid)
+                            .cloned()
+                        {
+                            s.panel.group_modal.open_edit(&group);
+                        }
+                    }
                     "delete" => {
                         s.nav.active_chat = ActiveChat::Chief;
                         s.client.send(Workspace::Agents(AgentsCommand::RemoveGroup {
@@ -229,231 +495,285 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
             );
         });
 
-    let mut stream = col()
-        .w_full()
-        .max_w(chat::COLUMN_W)
-        .px(chat::COLUMN_PX)
-        .gap(14.0);
-
-    if group.messages.is_empty() {
-        stream = stream.child(
-            el().py(48.0).self_center().child(
-                text(texts::EMPTY_GROUP_CHAT.get(t.lang))
-                    .font(body_regular())
-                    .color(b.text_secondary),
-            ),
-        );
+    let stream = if group.messages.is_empty() {
+        empty_welcome(s, &t, group)
     } else {
+        let mut column = col()
+            .key("group-chat-messages")
+            .role("list")
+            .label(texts::CONVERSATION.get(t.lang))
+            .focus_group()
+            .w_full()
+            .max_w(chat::COLUMN_W)
+            .px(chat::COLUMN_PX);
         let today = time::day(now, s.local_time(now));
         let mut last_day = None;
-        for msg in &group.messages {
+        let total = group.messages.len();
+        for (index, msg) in group.messages.iter().enumerate() {
             let local = s.local_time(msg.at);
             let day = time::day(msg.at, local);
             if last_day.replace(day) != Some(day) {
-                stream = stream.child(
+                column = column.child(
                     text(time::date_marker(t.lang, local, today - day))
                         .font(sans(11.0, 400.0, 16.0, 0.02))
                         .color(t.muted)
-                        .self_center(),
+                        .self_center()
+                        .mb(16.0),
                 );
             }
-            let copy_body = msg.text.clone();
-            let msg_el =
-                match &msg.sender {
-                    GroupSender::Owner => col()
-                        .w_full()
-                        .items_end()
-                        .gap(6.0)
-                        .children(
-                            (!msg.attachments.is_empty())
-                                .then(|| attachments::chat_media(s, &t, &msg.attachments, true)),
-                        )
-                        .child(
-                            row()
-                                .max_w(652.0 * 0.82)
-                                .pt(11.0)
-                                .px(15.0)
-                                .pb(12.0)
-                                .corners([16.0, 16.0, 5.0, 16.0])
-                                .fill(t.bubble)
-                                .child(mentions::render_owner_text(s, &t, &msg.text)),
-                        ),
-                    GroupSender::Chief => col()
-                        .w_full()
-                        .items_start()
-                        .gap(4.0)
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(6.0)
-                                .child(avatar::chief(&state.settings.chief.avatar, 20.0))
-                                .child(
-                                    text(state.settings.chief.name.clone())
-                                        .font(sans(12.0, 600.0, 18.0, -0.004))
-                                        .color(b.text_primary),
-                                ),
-                        )
-                        .children(
-                            (!msg.attachments.is_empty())
-                                .then(|| attachments::chat_media(s, &t, &msg.attachments, false)),
-                        )
-                        .child(mentions::render_prose(s, &t, &msg.text, false, 632.0)),
-                    GroupSender::Agent {
-                        id,
-                        name,
-                        folder,
-                        avatar: av,
-                    } => {
-                        let av_el = state
-                            .agents
-                            .agents
-                            .iter()
-                            .find(|a| a.id == *id)
-                            .map(|a| avatar::deployed(a, &state.settings, 22.0))
-                            .unwrap_or_else(|| avatar::agent(av, 22.0));
-                        row().w_full().items_start().gap(10.0).child(av_el).child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(3.0)
-                                .child(
-                                    row()
-                                        .center_y()
-                                        .gap(8.0)
-                                        .child(
-                                            text(name.clone())
-                                                .font(sans(12.5, 600.0, 18.0, -0.004))
-                                                .color(b.text_primary),
-                                        )
-                                        .children((!folder.is_empty()).then(|| {
-                                            text(folder.clone())
-                                                .font(mono(11.0, 400.0, 15.0, 0.0))
-                                                .color(b.text_secondary)
-                                                .px(6.0)
-                                                .py(1.0)
-                                                .radius(4.0)
-                                                .fill(b.background_tertiary_default)
-                                        })),
-                                )
-                                .children((!msg.attachments.is_empty()).then(|| {
-                                    attachments::chat_media(s, &t, &msg.attachments, false)
-                                }))
-                                .child(mentions::render_prose(s, &t, &msg.text, false, 600.0)),
-                        )
-                    }
-                };
-            stream = stream.child(
-                msg_el.on_secondary_press(move |s: &mut AppState, press, tx| {
+            let gap = match &msg.sender {
+                GroupSender::Owner => 2.0,
+                _ if index + 1 < total => 6.0,
+                _ => 0.0,
+            };
+            let plain = plain_text(msg);
+            let label = match &msg.sender {
+                GroupSender::Owner => texts::your_message(t.lang, &plain),
+                GroupSender::Chief => {
+                    texts::message_from(t.lang, &state.settings.chief.name, &ui::plain(&plain))
+                }
+                GroupSender::Agent { name, .. } => {
+                    texts::message_from(t.lang, name, &ui::plain(&plain))
+                }
+            };
+            let shown = s.shell.group_message_active(&msg.id);
+            let hover_id = msg.id.clone();
+            let focus_id = msg.id.clone();
+            let copy_body = plain.clone();
+            let reuse_gid = group.id.clone();
+            let reuse_body = msg.text.clone();
+            let mut item = col()
+                .key(format!("group-msg-{}", msg.id))
+                .role("listitem")
+                .label(label)
+                .w_full()
+                .radius(8.0)
+                .focusable(true)
+                .focus_ring(2.0, 4.0, t.blue)
+                .on_focus_within_change(move |s: &mut AppState, inside, _| {
+                    s.shell.focus_group_message(&focus_id, inside);
+                })
+                .on_hover_change(move |s: &mut AppState, inside, _| {
+                    s.shell.hover_group_message(&hover_id, inside);
+                })
+                .on_secondary_press(move |s: &mut AppState, press, tx| {
                     let text_to_copy = copy_body.clone();
+                    let text_to_reuse = reuse_body.clone();
+                    let gid = reuse_gid.clone();
                     let entries = vec![
                         ContextEntry::item("copy", texts::COPY.get(lang))
                             .icon(&icons::COPY)
                             .symbol("doc.on.doc"),
+                        ContextEntry::item("reuse", texts::REUSE.get(lang))
+                            .icon(&icons::REPLY)
+                            .symbol("arrowshape.turn.up.left"),
                     ];
                     context_menu::open(
                         s,
                         press,
                         entries,
-                        move |s, picked, tx| {
-                            if picked == "copy" && !text_to_copy.is_empty() {
-                                tx.copy_then(text_to_copy.clone(), |_: &mut AppState, _, _| {});
-                                s.notify(texts::COPIED.get(s.lang()), tx);
+                        move |s, picked, tx| match picked {
+                            "copy" => copy_text(s, text_to_copy.clone(), tx),
+                            "reuse" => {
+                                composer::add_below(
+                                    s.shell.group_composer_mut(&gid),
+                                    &text_to_reuse,
+                                );
+                                tx.focus(GROUP_COMPOSER, false);
                             }
+                            _ => {}
                         },
                         tx,
                     );
-                }),
-            );
+                });
+            item = match &msg.sender {
+                GroupSender::Owner => {
+                    let media = (!msg.attachments.is_empty())
+                        .then(|| attachments::chat_media(s, &t, &msg.attachments, true));
+                    let bubble = (!msg.text.is_empty() || msg.attachments.is_empty()).then(|| {
+                        row()
+                            .max_w(CONTENT_W * 0.82)
+                            .pt(11.0)
+                            .px(15.0)
+                            .pb(12.0)
+                            .corners([16.0, 16.0, 5.0, 16.0])
+                            .fill(t.bubble)
+                            .child(mentions::render_owner_text(s, &t, &msg.text))
+                    });
+                    item.items_end()
+                        .child(col().items_end().gap(6.0).children(media).children(bubble))
+                        .children(failure(&t, msg))
+                        .child(actions_slot(shown, || {
+                            message_actions(s, &t, &group.id, msg).pr(1.0)
+                        }))
+                }
+                GroupSender::Chief => {
+                    let last = group
+                        .messages
+                        .iter()
+                        .rfind(|m| matches!(m.sender, GroupSender::Chief));
+                    let writing = state.chat.chief_busy && last.is_some_and(|l| l.id == msg.id);
+                    let media = (!msg.attachments.is_empty())
+                        .then(|| attachments::chat_media(s, &t, &msg.attachments, false).mb(6.0));
+                    let body = (!msg.text.is_empty() || writing || msg.attachments.is_empty())
+                        .then(|| mentions::render_prose(s, &t, &msg.text, writing, PROSE_W));
+                    item.items_start()
+                        .child(
+                            row()
+                                .h(21.0)
+                                .center_y()
+                                .gap(5.0)
+                                .mb(2.0)
+                                .child(avatar::chief_live(
+                                    &state.settings.chief.avatar,
+                                    20.0,
+                                    &s.avatar_live,
+                                    live_enabled && writing,
+                                ))
+                                .child(
+                                    text(state.settings.chief.name.clone())
+                                        .font(sans(11.5, 600.0, 20.0, -0.004))
+                                        .color(t.text_2),
+                                ),
+                        )
+                        .children(media)
+                        .children(body)
+                        .children(failure(&t, msg))
+                        .child(actions_slot(shown, || {
+                            message_actions(s, &t, &group.id, msg)
+                        }))
+                }
+                GroupSender::Agent {
+                    id,
+                    name,
+                    folder,
+                    avatar: av,
+                } => {
+                    let matched = state.agents.agents.iter().find(|a| a.id == *id);
+                    let working_now = matched.is_some_and(working::is_agent_working);
+                    let av_el = matched
+                        .map(|a| {
+                            avatar::deployed_live(
+                                a,
+                                &state.settings,
+                                20.0,
+                                &s.avatar_live,
+                                live_enabled && working_now,
+                            )
+                        })
+                        .unwrap_or_else(|| avatar::agent(av, 20.0));
+                    let media = (!msg.attachments.is_empty())
+                        .then(|| attachments::chat_media(s, &t, &msg.attachments, false).mb(6.0));
+                    let body = (!msg.text.is_empty() || msg.attachments.is_empty())
+                        .then(|| mentions::render_prose(s, &t, &msg.text, false, PROSE_W));
+                    item.items_start()
+                        .child(
+                            row()
+                                .h(21.0)
+                                .center_y()
+                                .gap(6.0)
+                                .mb(2.0)
+                                .child(av_el)
+                                .child(
+                                    text(name.clone())
+                                        .font(sans(11.5, 600.0, 20.0, -0.004))
+                                        .color(t.text_2),
+                                )
+                                .children((!folder.is_empty()).then(|| {
+                                    text(folder.clone())
+                                        .font(mono(10.0, 400.0, 14.0, -0.02))
+                                        .color(t.chip_text)
+                                        .px(5.0)
+                                        .py(1.0)
+                                        .radius(4.0)
+                                        .fill(t.chip)
+                                })),
+                        )
+                        .children(media)
+                        .children(body)
+                        .children(failure(&t, msg))
+                        .child(actions_slot(shown, || {
+                            message_actions(s, &t, &group.id, msg)
+                        }))
+                }
+            };
+            column = column.child(item.focus_selected(index + 1 == total).mb(gap));
         }
-    }
+        col()
+            .key(GROUP_SCROLL)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .items_center()
+            .pt(28.0)
+            .pb(8.0)
+            .scroll(ScrollSpec::stick_bottom())
+            .scroll_anchor()
+            .child(column)
+    };
 
     let mut group_agents = state.agents.group_agents(group);
     group_agents.sort_by_key(|agent| !state.agents.agent_is_group_chief(agent, group));
     let working_members: Vec<_> = group_agents
         .into_iter()
-        .filter(|agent| matches!(agent.status, Status::Planning | Status::Running))
+        .filter(|agent| working::is_agent_working(agent))
         .collect();
-    let mut activity_bar = col().w_full().gap(4.0);
+    let mut activity_bar = col().w_full();
     for m in working_members {
-        activity_bar = activity_bar.child(el().pb(6.0).pl(4.0).child(working::agent_activity_row(
-            s,
-            &t,
-            &m.name,
-            m.activity.as_ref(),
-            true,
-        )));
+        activity_bar = activity_bar.child(row().h(24.0).mb(8.0).pl(4.0).center_y().child(
+            working::agent_activity_row(s, &t, &m.name, m.activity.as_ref(), false),
+        ));
     }
 
     let ph = texts::message_group_placeholder(t.lang, &group.name);
     let target = attachments::ComposerTarget::Group(group.id.clone());
-    let gid_edit = group.id.clone();
+    let edit_state = s.shell.group_composer(&group.id);
+    let gid_edit_input = group.id.clone();
     let target_paste = target.clone();
     let target_add = target.clone();
     let target_drop = target.clone();
     let target_col_paste = target.clone();
     let prompt = ui::input(
         &t,
-        s.shell.group_composer(&group.id),
+        edit_state,
         body_regular(),
         texts::MESSAGE.get(t.lang),
         "",
     )
-    .key("group-composer-input")
+    .key(GROUP_COMPOSER)
     .placeholder(ph, b.text_tertiary)
     .caret_color(b.accent_500)
     .wrap_anywhere()
     .w_full()
-    .on_edit(move |s: &mut AppState| s.shell.group_composer_mut(&gid_edit))
+    .on_edit(move |s: &mut AppState| s.shell.group_composer_mut(&gid_edit_input))
     .on_input_paste(move |s: &mut AppState, content, tx| {
         attachments::on_input_paste_for(&target_paste, s, content, tx)
     })
     .on_submit(move |s: &mut AppState, tx: &mut Tx| send_group(s, gid_send.clone(), tx));
+    let prompt = ui::with_tokens(&t, prompt, edit_state);
 
-    let composer = ui::composer_card(&t).child(
+    let composer = ui::composer_card(&t).key("group-composer").child(
         col()
             .pt(2.0)
-            .gap(14.0)
+            .gap(16.0)
             .children(attachments::composer_strip_for(s, &t, &target))
-            .child(row().w_full().px(4.0).child(auto_grow(prompt, 1, 8)))
+            .child(
+                row()
+                    .w_full()
+                    .px(4.0)
+                    .child(auto_grow(prompt, 1, MAX_LINES)),
+            )
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .justify_between()
+                    .gap(8.0)
                     .child(
-                        row()
-                            .center_y()
-                            .gap(10.0)
-                            .child(
-                                ui::composer_add(
-                                    &t,
-                                    "group-composer-add",
-                                    texts::ATTACH_FILES.get(t.lang),
-                                )
-                                .on_press(
-                                    move |s: &mut AppState, tx: &mut Tx| {
-                                        attachments::pick_files_for(target_add.clone(), s, tx);
-                                    },
-                                ),
-                            )
-                            .child(
-                                row()
-                                    .center_y()
-                                    .gap(5.0)
-                                    .child(
-                                        icon(&icons::NAV_AGENTS, 14.0)
-                                            .color(b.foreground_icon_tertiary)
-                                            .a11y_hidden(),
-                                    )
-                                    .child(
-                                        text(texts::group_members_count(
-                                            t.lang,
-                                            group.members.len(),
-                                        ))
-                                        .font(body_2_regular())
-                                        .color(b.text_secondary),
-                                    ),
-                            ),
+                        ui::composer_add(&t, "group-composer-add", texts::ATTACH_FILES.get(t.lang))
+                            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                                attachments::pick_files_for(target_add.clone(), s, tx);
+                            }),
                     )
                     .child(
                         ui::composer_send(
@@ -493,19 +813,7 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                         .color(t.board.status_dot_yellow),
                 )
         }))
-        .child(
-            col()
-                .key("group-chat-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .items_center()
-                .pt(12.0)
-                .pb(8.0)
-                .scroll(ScrollSpec::stick_bottom())
-                .scroll_anchor()
-                .child(stream),
-        )
+        .child(stream)
         .child(
             col()
                 .w_full()

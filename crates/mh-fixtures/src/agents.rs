@@ -159,6 +159,7 @@ pub fn demo() -> State {
                 members: vec!["reviewer".into(), "ui-designer".into(), "docs-writer".into()],
                 chief: Some("reviewer".into()),
                 rules: "Coordinate pre-release reviews, visual evidence checks and merge readiness.".into(),
+                project: Some("kinal-web".into()),
                 created_at: seconds_ago(3600),
                 updated_at: seconds_ago(120),
                 messages: vec![
@@ -226,6 +227,7 @@ pub fn demo() -> State {
                 members: vec!["test-runner".into(), "ui-designer".into()],
                 chief: Some("test-runner".into()),
                 rules: "Keep iOS and Android builds green and verify mobile UI parity.".into(),
+                project: Some("mango-ios".into()),
                 created_at: seconds_ago(7200),
                 updated_at: seconds_ago(1080),
                 messages: vec![GroupMessage {

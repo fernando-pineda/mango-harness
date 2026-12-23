@@ -6,7 +6,7 @@ use rune::{Align, Cursor, El, Side, Tx, col, row, text};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, CloseSize, mono, sans};
+use crate::ui::{self, CloseSize, sans};
 
 const INDICATOR: &str = "learning-indicator";
 const VISIBLE_ENTRIES: usize = 3;
@@ -33,11 +33,11 @@ pub fn indicator(s: &AppState, t: &Tokens, now: UnixMs) -> El {
     let state = s.client.state();
     let open = s.shell.learning_open;
     let tasks = state.learning.active_tasks.len();
-    let model = state.learning.model.clone();
+    let animated = s.frozen_now.is_none() && !s.disconnected() && tasks > 0;
     let indicator = row()
         .key(INDICATOR)
         .role("button")
-        .label(texts::open_learning(t.lang, tasks, &model))
+        .label(texts::open_learning(t.lang, tasks))
         .help(texts::LEARNING_ABOUT.get(t.lang))
         .expanded(open)
         .self_start()
@@ -58,25 +58,18 @@ pub fn indicator(s: &AppState, t: &Tokens, now: UnixMs) -> El {
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 2.0, t.blue)
-        .child(crate::avatar::chief(&state.settings.chief.avatar, 17.0))
+        .child(crate::avatar::chief_live(
+            &state.settings.chief.avatar,
+            17.0,
+            &s.avatar_live,
+            animated,
+        ))
         .child(ui::dot(t.blue, 5.0).outline(2.0, 0.0, t.blue.alpha(0.18)))
         .child(
             text(texts::learning(t.lang, tasks))
                 .font(sans(11.0, 600.0, 14.0, -0.002))
                 .color(if open { t.text } else { t.text_2 })
                 .group_color(t.text)
-                .a11y_hidden(),
-        )
-        .child(
-            text("·")
-                .font(sans(11.0, 400.0, 14.0, 0.0))
-                .color(t.muted.alpha(0.6))
-                .a11y_hidden(),
-        )
-        .child(
-            text(model)
-                .font(mono(9.8, 400.0, 14.0, -0.02))
-                .color(t.muted)
                 .a11y_hidden(),
         )
         .on_press(toggle);

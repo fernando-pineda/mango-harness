@@ -572,7 +572,7 @@ fn clicking_the_composer_closes_the_learning_popover_and_types_there() {
 #[test]
 fn the_learning_title_has_no_count_without_reviews() {
     let rt = demo(|s| s.shell.learning_open = true);
-    let title = "Learning in the background · gemini-3-flash · open memories and wiki";
+    let title = "Learning in the background · open memories and wiki";
     assert!(rt.find_by_role("button", title).is_ok());
 }
 

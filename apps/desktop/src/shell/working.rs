@@ -1,8 +1,9 @@
+use mh_protocol::agents::{Agent, Status};
 use mh_protocol::chat::ChiefActivity;
 use rune::{Anim, Curve, El, Transition, Tx, col, el, row, text};
 
 use super::texts;
-use crate::app::AppState;
+use crate::app::{ActiveChat, AppState, Drawer};
 use crate::theme::Tokens;
 use crate::ui::{self, mono};
 
@@ -26,20 +27,71 @@ pub struct Working {
     pub elapsed: f64,
     pub step: u64,
     pub last_activity: Option<ChiefActivity>,
+    pub agent_since: Option<f64>,
+    pub agent_elapsed: f64,
+    pub agent_step: u64,
+}
+
+pub fn is_agent_working(agent: &Agent) -> bool {
+    matches!(agent.status, Status::Planning | Status::Running)
+}
+
+pub fn has_visible_working_agent(s: &AppState) -> bool {
+    if s.frozen_now.is_some()
+        || !s.visible
+        || !s.ready
+        || s.nav.settings.is_some()
+        || s.disconnected()
+    {
+        return false;
+    }
+    let state = s.client.state();
+    if s.nav.panel_open
+        && state
+            .agents
+            .agents
+            .iter()
+            .any(|a| a.is_active_in_panel() && is_agent_working(a))
+    {
+        return true;
+    }
+    if let Some(Drawer::Inspector(id)) = &s.nav.drawer
+        && state
+            .agents
+            .agents
+            .iter()
+            .any(|a| &a.id == id && is_agent_working(a))
+    {
+        return true;
+    }
+    if let ActiveChat::Group(gid) = &s.nav.active_chat
+        && let Some(group) = state.agents.groups.iter().find(|g| &g.id == gid)
+        && state
+            .agents
+            .group_agents(group)
+            .into_iter()
+            .any(is_agent_working)
+    {
+        return true;
+    }
+    false
 }
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     let chat = &s.client.state().chat;
     let busy = chat.chief_busy && !s.disconnected();
     let activity = chat.chief_activity.clone();
+    let agent_busy = has_visible_working_agent(s);
+    let frozen = s.frozen_now.is_some();
     let working = &mut s.shell.working;
     let was_shown = working.shown;
     let old_step = working.step;
     let old_tenths = (working.elapsed * 10.0) as u64;
+    let old_agent_step = working.agent_step;
     let activity_changed = working.last_activity != activity;
+    let now = tx.clock();
     if busy {
         working.last_activity = activity;
-        let now = tx.clock();
         let since = *working.since.get_or_insert(now);
         let due = since + PATIENCE_SECS;
         working.shown = now >= due;
@@ -49,17 +101,37 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
             let shown_at = *working.shown_at.get_or_insert(now);
             working.elapsed = (now - shown_at).max(0.0);
             working.step = (working.elapsed / DOTS_TICK_SECS).floor() as u64;
-            if s.frozen_now.is_none() {
+            if !frozen {
                 tx.wake_at(shown_at + (working.step + 1) as f64 * DOTS_TICK_SECS);
             }
         }
     } else {
-        *working = Working::default();
+        working.since = None;
+        working.shown = false;
+        working.shown_at = None;
+        working.elapsed = 0.0;
+        working.step = 0;
+        working.last_activity = None;
+    }
+    if agent_busy {
+        let since = *working.agent_since.get_or_insert(now);
+        if since.is_finite() {
+            working.agent_elapsed = (now - since).max(0.0);
+            working.agent_step = (working.agent_elapsed / DOTS_TICK_SECS).floor() as u64;
+            if !frozen {
+                tx.wake_at(since + (working.agent_step + 1) as f64 * DOTS_TICK_SECS);
+            }
+        }
+    } else {
+        working.agent_since = None;
+        working.agent_elapsed = 0.0;
+        working.agent_step = 0;
     }
     let new_tenths = (working.elapsed * 10.0) as u64;
     working.shown != was_shown
         || working.step != old_step
         || new_tenths != old_tenths
+        || working.agent_step != old_agent_step
         || (working.shown && activity_changed)
 }
 
@@ -164,9 +236,9 @@ pub fn agent_activity_row(
     compact: bool,
 ) -> El {
     let label = texts::working(t.lang, name, activity);
-    let animated = s.frozen_now.is_none();
-    let elapsed = s.avatar_live.clock();
-    let step = (elapsed / DOTS_TICK_SECS).floor() as u64;
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let elapsed = s.shell.working.agent_elapsed;
+    let step = s.shell.working.agent_step;
     let opacities = dot_opacities(step, animated);
     let font = if compact {
         ui::body_2_medium()

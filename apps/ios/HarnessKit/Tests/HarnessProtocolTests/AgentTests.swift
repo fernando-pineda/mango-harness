@@ -40,6 +40,12 @@ struct AgentTests {
             Agents.Group.self,
             from: Data(#"{"id":"mango","name":"Mango","members":["builder"]}"#.utf8))
         #expect(group.chief == nil)
+        #expect(group.project == nil)
+        let withProject = try Wire.decoder().decode(
+            Agents.Group.self,
+            from: Data(
+                #"{"id":"mango","name":"Mango","project":"medstone","members":["builder"]}"#.utf8))
+        #expect(withProject.project == "medstone")
         let agent = try Wire.decoder().decode(
             Agents.Agent.self,
             from: Data(#"{"id":"architect-1","status":"running"}"#.utf8))
@@ -60,11 +66,12 @@ struct AgentTests {
         let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
         let group = try #require(state.groups.first)
         #expect(state.groupChief(for: group)?.id == "architect-1")
-        #expect(state.ungroupedTopLevel.map(\.id) == ["outsider"])
+        #expect(state.ungroupedTopLevel.map(\.id) == ["builder-1", "outsider"])
         #expect(
             Set(state.groupAgents(group).map(\.id))
-                == Set(["architect-1", "child-1", "builder-1"]))
+                == Set(["architect-1", "child-1"]))
         #expect(state.memberAgent("builder")?.id == "builder-1")
         #expect(state.agentIsGroupChief(state.memberAgent("architect")!, group))
+        #expect(!state.agentIsGroupChief(state.memberAgent("builder")!, group))
     }
 }

@@ -128,7 +128,7 @@ struct ContractTests {
             .agents(
                 .upsertGroup(
                     id: nil, name: "Release crew", rules: "Coordinate releases cleanly",
-                    members: ["reviewer", "builder"], chief: "reviewer")),
+                    project: "mango-harness", members: ["reviewer", "builder"], chief: "reviewer")),
             .agents(.removeGroup(id: "release-crew")),
             .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR")),
             .providers(.refreshUsage),

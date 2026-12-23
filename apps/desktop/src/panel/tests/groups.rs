@@ -73,6 +73,7 @@ fn the_group_modal_requires_a_group_chief_to_create_a_group() {
             rules,
             members,
             chief,
+            project,
         }),
     ] = ui.sent()
     else {
@@ -83,6 +84,61 @@ fn the_group_modal_requires_a_group_chief_to_create_a_group() {
     assert_eq!(rules.as_deref(), Some("Coordinate releases"));
     assert!(members.iter().any(|member| member == "reviewer"));
     assert_eq!(chief.as_deref(), Some("reviewer"));
+    assert!(project.is_some());
+}
+
+#[test]
+fn clicking_inside_the_group_modal_keeps_it_open_and_scrim_closes_it() {
+    let mut ui = Harness::new(|_| ());
+    ui.click("agents-new-group");
+    assert!(ui.shows("group-modal"));
+
+    let [x, y, w, h] =
+        ui.0.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("group-modal"))
+            .unwrap()
+            .rect;
+    ui.click_at(x + 12.0, y + 12.0);
+    assert!(ui.shows("group-modal"));
+    ui.click_at(x + w - 20.0, y + h / 2.0);
+    assert!(ui.shows("group-modal"));
+
+    ui.click_at(x - 40.0, y + h / 2.0);
+    assert!(!ui.shows("group-modal"));
+}
+
+#[test]
+fn group_modal_project_selector_persists_choice() {
+    let mut ui = Harness::new(|_| ());
+    ui.click("agents-new-group");
+    assert!(ui.shows("group-modal-project"));
+    let second = ui
+        .state()
+        .client
+        .state()
+        .settings
+        .projects
+        .get(1)
+        .unwrap()
+        .id
+        .clone();
+    ui.click("group-modal-project");
+    ui.click(&format!("group-modal-project-{second}"));
+    assert!(ui.shows("group-modal"));
+    assert_eq!(
+        ui.state().panel.group_modal.project.as_deref(),
+        Some(second.as_str())
+    );
+    ui.click("group-modal-name");
+    ui.type_text("Medstone Crew");
+    ui.click("group-member-reviewer");
+    ui.click("group-chief-reviewer");
+    ui.click("group-modal-save");
+    let [Command::Agents(AgentCommand::UpsertGroup { project, .. })] = ui.sent() else {
+        panic!("not a group save: {:?}", ui.sent());
+    };
+    assert_eq!(project.as_deref(), Some(second.as_str()));
 }
 
 #[test]
@@ -154,6 +210,15 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
         &["milo", "sora", "beto", "nori", "reviewer"],
         Some("milo"),
     );
+    ui.update(|s| {
+        s.edit_offline(|state| {
+            for agent in &mut state.agents.agents {
+                if ["milo", "sora", "beto", "nori"].contains(&agent.id.as_str()) {
+                    agent.group = Some("release-crew".into());
+                }
+            }
+        });
+    });
     assert!(!ui.shows(&list::row_key("sora")));
     assert!(!ui.shows(&list::row_key("beto")));
     assert!(!ui.shows(&list::row_key("nori")));
@@ -199,6 +264,7 @@ fn a_saved_member_deployed_later_shows_working_inside_its_group() {
                 .find(|agent| agent.id == "paco")
                 .unwrap();
             paco.profile_id = Some("reviewer".into());
+            paco.group = Some("release-crew".into());
             paco.status = Status::Running;
             paco.archived = false;
             paco.finished_at = None;
@@ -220,4 +286,27 @@ fn a_saved_member_deployed_later_shows_working_inside_its_group() {
     );
     ui.click(&list::row_key("paco"));
     assert_eq!(inspected(&ui), Some("paco"));
+}
+
+#[test]
+fn a_loose_agent_sharing_a_group_recipe_stays_outside_the_group() {
+    let mut ui = Harness::new(|_| ());
+    ui.update(|s| {
+        s.edit_offline(|state| {
+            let paco = state
+                .agents
+                .agents
+                .iter_mut()
+                .find(|agent| agent.id == "paco")
+                .unwrap();
+            paco.profile_id = Some("reviewer".into());
+            paco.group = None;
+            paco.status = Status::Running;
+            paco.archived = false;
+            paco.finished_at = None;
+        });
+    });
+    assert!(ui.shows(&list::row_key("paco")));
+    assert!(!ui.shows("group-expand-release-crew"));
+    assert!(!ui.shows("group-agents-release-crew"));
 }

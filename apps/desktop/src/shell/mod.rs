@@ -32,6 +32,9 @@ pub struct ShellState {
     pub(crate) composer: TextEdit,
     pub group_composers: HashMap<GroupId, TextEdit>,
     empty_composer: TextEdit,
+    pub(crate) group_hovered: Option<String>,
+    pub(crate) group_focused: Option<String>,
+    pub(crate) group_more: Option<String>,
     pub attachments: attachments::AttachmentsState,
     pub file_viewer: file_viewer::FileViewerState,
     draft: draft::DraftFile,
@@ -62,6 +65,9 @@ impl Default for ShellState {
             composer: TextEdit::default(),
             group_composers: HashMap::new(),
             empty_composer: TextEdit::default(),
+            group_hovered: None,
+            group_focused: None,
+            group_more: None,
             attachments: attachments::AttachmentsState::default(),
             file_viewer: file_viewer::FileViewerState::default(),
             draft: draft::DraftFile::default(),
@@ -95,6 +101,43 @@ impl ShellState {
 
     pub fn group_composer_mut(&mut self, id: &str) -> &mut TextEdit {
         self.group_composers.entry(id.to_owned()).or_default()
+    }
+
+    pub(crate) fn hover_group_message(&mut self, id: &str, inside: bool) {
+        if inside {
+            self.group_hovered = Some(id.to_owned());
+        } else if self.group_hovered.as_deref() == Some(id) {
+            self.group_hovered = None;
+        }
+    }
+
+    pub(crate) fn focus_group_message(&mut self, id: &str, inside: bool) {
+        if inside {
+            self.group_focused = Some(id.to_owned());
+        } else if self.group_focused.as_deref() == Some(id) {
+            self.group_focused = None;
+        }
+    }
+
+    pub(crate) fn group_message_active(&self, id: &str) -> bool {
+        if let Some(more) = &self.group_more {
+            return more == id;
+        }
+        self.group_hovered.as_deref() == Some(id) || self.group_focused.as_deref() == Some(id)
+    }
+
+    pub(crate) fn close_group_more(&mut self, keep_actions: bool) {
+        let closed = self.group_more.take();
+        if !keep_actions {
+            if self.group_hovered == closed {
+                self.group_hovered = None;
+            }
+            if self.group_focused == closed {
+                self.group_focused = None;
+            }
+        } else if let Some(id) = closed {
+            self.group_focused = Some(id);
+        }
     }
 
     fn hover_message(&mut self, id: &MessageId, inside: bool) {

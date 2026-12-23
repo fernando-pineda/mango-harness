@@ -276,7 +276,8 @@
               "builder"
             ],
             "chief": "reviewer",
-            "rules": "Coordinate releases cleanly"
+            "rules": "Coordinate releases cleanly",
+            "project": "mango-harness"
           }
         }
       }
@@ -1081,6 +1082,7 @@
               ],
               "chief": "nori",
               "rules": "Coordinate releases cleanly",
+              "project": "mango-harness",
               "created_at": 1798360800000,
               "updated_at": 1798360950000,
               "messages": [

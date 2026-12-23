@@ -77,7 +77,7 @@ struct AgentFilterTests {
     @Test func groupedAgentsLeaveTheTopLevelListAndItsCounts() throws {
         let json = #"""
             {"agents":{"agents":[
-              {"id":"milo","name":"Milo","folder":"kinal-app","provider":"google","status":"running"},
+              {"id":"milo","name":"Milo","folder":"kinal-app","group":"g","provider":"google","status":"running"},
               {"id":"tito","name":"Tito","folder":"medstone-web","provider":"google","status":"done"}
             ],"groups":[
               {"id":"g","name":"Group","members":["milo","reviewer"],"chief":"milo"}

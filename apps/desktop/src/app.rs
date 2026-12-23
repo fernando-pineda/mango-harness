@@ -333,13 +333,21 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
 }
 
 fn needs_live_animation(s: &AppState) -> bool {
-    s.frozen_now.is_none()
-        && s.visible
-        && s.ready
-        && s.nav.settings.is_none()
-        && !s.disconnected()
-        && matches!(s.nav.active_chat, ActiveChat::Chief)
-        && s.client.state().chat.chief_busy
+    if s.frozen_now.is_some()
+        || !s.visible
+        || !s.ready
+        || s.nav.settings.is_some()
+        || s.disconnected()
+    {
+        return false;
+    }
+    let state = s.client.state();
+    if matches!(s.nav.active_chat, ActiveChat::Chief)
+        && (state.chat.chief_busy || !state.learning.active_tasks.is_empty())
+    {
+        return true;
+    }
+    shell::working::has_visible_working_agent(s)
 }
 
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
@@ -757,8 +765,15 @@ mod tests {
     fn idle_workspace_schedules_no_avatar_animation_ticks() {
         let mut state = AppState::demo();
         state.frozen_now = None;
+        state.nav.panel_open = false;
+        state.nav.drawer = None;
         state.edit_offline(|w| {
             w.chat.chief_busy = false;
+            w.learning.active_tasks.clear();
+            for agent in &mut w.agents.agents {
+                agent.status = mh_protocol::agents::Status::Done;
+                agent.archived = true;
+            }
         });
         assert!(!needs_live_animation(&state));
         let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
@@ -772,7 +787,68 @@ mod tests {
         rt.frame(0.1);
         assert!(rt.state.avatar_live.clock() > clock_before);
 
+        let clock_after_chief = rt.state.avatar_live.clock();
+        rt.state.edit_offline(|w| {
+            w.chat.chief_busy = false;
+            w.agents.groups.push(mh_protocol::agents::Group {
+                id: "g1".into(),
+                name: "Crew".into(),
+                members: vec!["a1".into()],
+                chief: Some("a1".into()),
+                rules: String::new(),
+                project: None,
+                created_at: 0,
+                updated_at: 0,
+                messages: Vec::new(),
+            });
+            w.agents.agents.push(mh_protocol::agents::Agent {
+                id: "a1".into(),
+                name: "Architect".into(),
+                folder: "medstone".into(),
+                provider: "anthropic".into(),
+                model: None,
+                effort: None,
+                task: "Plan".into(),
+                status: mh_protocol::agents::Status::Running,
+                started_at: 0,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: None,
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "star".into(),
+                    color: "#b494f0".into(),
+                },
+                inspector: None,
+                profile_id: Some("architect".into()),
+                group: Some("g1".into()),
+                activity: None,
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+            });
+        });
+
         rt.state.nav.active_chat = ActiveChat::Group("g1".into());
+        assert!(needs_live_animation(&rt.state));
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > clock_after_chief);
+
+        let clock_after_group = rt.state.avatar_live.clock();
+        rt.state.nav.active_chat = ActiveChat::Group("other".into());
         assert!(!needs_live_animation(&rt.state));
+        rt.state.nav.panel_open = true;
+        assert!(needs_live_animation(&rt.state));
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > clock_after_group);
+
+        let clock_after_panel = rt.state.avatar_live.clock();
+        rt.state.nav.panel_open = false;
+        rt.state.nav.drawer = Some(Drawer::Inspector("a1".into()));
+        assert!(needs_live_animation(&rt.state));
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > clock_after_panel);
     }
 }
