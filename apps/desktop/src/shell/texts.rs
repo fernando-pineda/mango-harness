@@ -84,6 +84,7 @@ pub const SEARCH_MODELS: Text = Text::new("Search models...", "Buscar modelos...
 pub const CLEAR_SEARCH: Text = Text::new("Clear search", "Limpiar búsqueda");
 pub const NO_MATCHING_MODELS: Text = Text::new("No matching models", "Sin modelos que coincidan");
 pub const SEND_MESSAGE: Text = Text::new("Send message", "Enviar mensaje");
+pub const STOP: Text = Text::new("Stop", "Detener");
 pub const SEND_AUDIO: Text = Text::new("Send voice message", "Enviar audio");
 pub const REPLYING_TO_CHIEF: Text =
     Text::new("Replying to Mango Harness", "Respondiendo a Mango Harness");

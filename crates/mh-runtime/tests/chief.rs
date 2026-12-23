@@ -364,6 +364,52 @@ async fn stop_cancels_the_turn_and_keeps_what_was_said() {
 }
 
 #[tokio::test]
+async fn stop_kills_a_hung_chief_command_tree_without_touching_agents() {
+    let world = World::new("resume").await;
+    let agent = world.dispatch("!run true\n!wait").await;
+    world.agent(&agent.id, Status::Running).await;
+    let provider = |key: &str| {
+        let record = world.data().join("sessions").join(key).join("session.json");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+        let session = record["session"].as_str().unwrap();
+        session.split('-').next().unwrap().to_owned()
+    };
+    let agent_pid = provider(&agent.id);
+    assert!(alive(&agent_pid));
+
+    let pid_file = world.data().join("chief-hung.pid");
+    let task = format!(
+        "!run bash -c 'set -m; sleep 300 & echo $! > \"{}\"; wait'",
+        pid_file.display()
+    );
+    world.send(&task).await;
+    let hung_pid = world
+        .until("the hung child process", |_| {
+            let pid = std::fs::read_to_string(&pid_file).ok()?;
+            pid.ends_with('\n').then(|| pid.trim().to_owned())
+        })
+        .await;
+    let chief_pid = provider("chief");
+    assert!(alive(&chief_pid) && alive(&hung_pid));
+
+    world.chat(Command::Stop).await;
+    world
+        .until("the chief to become idle", |state| {
+            (!state.chat.chief_busy).then_some(())
+        })
+        .await;
+    world.gone(&chief_pid).await;
+    world.gone(&hung_pid).await;
+
+    assert!(alive(&agent_pid));
+    assert_eq!(world.state().agents.agents[0].status, Status::Running);
+    assert_eq!(world.ask("sigue").await.text, "got: sigue");
+    world.stop().await;
+    world.gone(&agent_pid).await;
+}
+
+#[tokio::test]
 async fn an_edit_drops_what_followed_and_asks_again_with_the_earlier_context() {
     let world = World::new("resume").await;
     world.ask("uno").await;

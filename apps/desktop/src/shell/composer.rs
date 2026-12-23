@@ -13,6 +13,8 @@ use crate::ui::{self, CloseSize, sans};
 
 pub const COMPOSER: &str = "composer-input";
 pub const COMPOSER_BOX: &str = "composer";
+pub const COMPOSER_SEND: &str = "composer-send";
+pub const COMPOSER_STOP: &str = "composer-stop";
 pub const PROVIDER_TRIGGER: &str = "composer-provider";
 pub const PROVIDER_MENU: &str = "composer-provider-menu";
 pub const MODEL_SEARCH: &str = "composer-model-search";
@@ -79,6 +81,18 @@ fn send(s: &mut AppState, tx: &mut Tx) {
     s.shell.picker = None;
     s.shell.dismissed_query = None;
     tx.scroll_to_bottom("chat-scroll");
+}
+
+fn stop(s: &mut AppState, tx: &mut Tx) {
+    if !can_send(s, tx) {
+        return;
+    }
+    s.client.send(Workspace::Chat(Command::Stop));
+    tx.focus(COMPOSER, false);
+}
+
+fn shows_stop(s: &AppState) -> bool {
+    s.client.state().chat.chief_busy && !s.disconnected()
 }
 
 pub fn area(s: &AppState, now: UnixMs) -> El {
@@ -186,10 +200,13 @@ fn toolbar(s: &AppState, t: &Tokens) -> El {
                     ui::composer_mic(t, "composer-mic", texts::SEND_AUDIO.get(t.lang))
                         .on_press(recording::start),
                 )
-                .child(
-                    ui::composer_send(t, "composer-send", texts::SEND_MESSAGE.get(t.lang), false)
-                        .on_press(send),
-                ),
+                .child(if shows_stop(s) {
+                    ui::composer_stop(t, COMPOSER_STOP, texts::STOP.get(t.lang), false)
+                        .on_press(stop)
+                } else {
+                    ui::composer_send(t, COMPOSER_SEND, texts::SEND_MESSAGE.get(t.lang), false)
+                        .on_press(send)
+                }),
         )
 }
 
