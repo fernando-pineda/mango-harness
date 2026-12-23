@@ -467,6 +467,36 @@ mod tests {
     }
 
     #[test]
+    fn connectors_allow_owner_and_chief_and_reject_deployed_agents() {
+        let commands = [
+            Command::Connectors(connectors::Command::AddServer {
+                name: Some("Remote MCP".into()),
+                target: "https://mcp.example.com/mcp".into(),
+                credentials: connectors::Credentials::default(),
+            }),
+            Command::Connectors(connectors::Command::AddServer {
+                name: Some("Stdio MCP".into()),
+                target: "postgres-mcp --access-mode=restricted".into(),
+                credentials: connectors::Credentials::default(),
+            }),
+            Command::Connectors(connectors::Command::Connect {
+                server: "slack".into(),
+                credentials: connectors::Credentials::default(),
+            }),
+            Command::Connectors(connectors::Command::SetExposed {
+                server: "slack".into(),
+                exposed: false,
+            }),
+            Command::Connectors(connectors::Command::Disconnect {
+                server: "slack".into(),
+            }),
+        ];
+        assert_eq!(refused(&Sender::Owner, &commands), 0);
+        assert_eq!(refused(&agent(CHIEF), &commands), 0);
+        assert_eq!(refused(&agent("nico"), &commands), commands.len());
+    }
+
+    #[test]
     fn a_deployed_agent_only_reports_its_own_work() {
         assert_eq!(refused(&agent(CHIEF), &decisions()), 0);
         assert_eq!(refused(&agent(CHIEF), &reports("nico")), 0);

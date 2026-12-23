@@ -15,6 +15,7 @@ const REPLY_LIMIT: Duration = Duration::from_secs(120);
 
 pub struct Link {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    next_id: u64,
     pub state: WorkspaceState,
 }
 
@@ -34,6 +35,7 @@ impl Link {
             .with_context(|| format!("cannot connect to {url}"))?;
         let mut link = Self {
             socket,
+            next_id: 1,
             state: WorkspaceState::default(),
         };
         link.send(&ClientMsg::Hello {
@@ -59,10 +61,16 @@ impl Link {
     }
 
     pub async fn run(&mut self, command: Command) -> anyhow::Result<()> {
-        const ID: u64 = 1;
-        self.send(&ClientMsg::Command { id: ID, command }).await?;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&ClientMsg::Command { id, command }).await?;
         loop {
-            if let ServerMsg::Reply { id: ID, error } = self.next().await? {
+            if let ServerMsg::Reply {
+                id: reply_id,
+                error,
+            } = self.next().await?
+                && reply_id == id
+            {
                 return error.map_or(Ok(()), |error| Err(anyhow::Error::msg(error)));
             }
         }
