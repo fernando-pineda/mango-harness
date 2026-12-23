@@ -1220,9 +1220,66 @@ fn chat_renders_image_video_and_file_attachments_and_opens_lightbox() {
     rt.click("chat-img-img1.png");
     rt.frame(FRAME);
     assert!(shown(&rt, "attachment-lightbox"));
+    let [sx, sy, sw, sh] = element(&rt, "lightbox-scrim").rect;
+    assert_eq!((sx, sy, sw, sh), (0.0, 0.0, 1440.0, 900.0));
+    let modal = element(&rt, "attachment-lightbox").rect;
+    let [mx, my, mw, mh] = modal;
+    assert!(
+        mx >= 31.0 && my >= 31.0,
+        "modal top-left clipped: {modal:?}"
+    );
+    assert!(
+        mx + mw <= 1440.0 - 31.0 && my + mh <= 900.0 - 31.0,
+        "modal bottom-right clipped: {modal:?}"
+    );
+    assert!(
+        ((mx + mw / 2.0) - 720.0).abs() <= 2.0 && ((my + mh / 2.0) - 450.0).abs() <= 2.0,
+        "modal not centered in 1440x900 viewport: {modal:?}"
+    );
+    let preview = element(&rt, "lightbox-preview").rect;
+    let [px, py, pw, ph] = preview;
+    assert!(
+        px >= mx && py >= my && px + pw <= mx + mw + 0.5 && py + ph <= my + mh + 0.5,
+        "preview outside modal: preview={preview:?} modal={modal:?}"
+    );
     press(&mut rt, Key::Escape);
     rt.frame(FRAME);
     assert!(!shown(&rt, "attachment-lightbox"));
+}
+
+#[test]
+fn attachment_lightbox_fits_and_centers_in_compact_viewport() {
+    let png = include_bytes!("../panel/assets/rls.png");
+    let mut state = AppState::demo();
+    state
+        .shell
+        .attachments
+        .stage_demo_bytes("/v1/chat/attachments/big.png", png.to_vec());
+    state.shell.attachments.lightbox = Some(mh_protocol::chat::Attachment {
+        id: "big.png".into(),
+        kind: mh_protocol::chat::AttachmentKind::Image,
+        name: "tall-screen.png".into(),
+        mime: "image/png".into(),
+        size: png.len() as u64,
+        path: "/v1/chat/attachments/big.png".into(),
+    });
+    let mut rt = crate::app_with(state).headless_runtime((980.0, 620.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.1);
+    let modal = element(&rt, "attachment-lightbox").rect;
+    let [mx, my, mw, mh] = modal;
+    assert!(
+        mx >= 31.0 && my >= 31.0,
+        "compact clipped top-left: {modal:?}"
+    );
+    assert!(
+        mx + mw <= 980.0 - 31.0 && my + mh <= 620.0 - 31.0,
+        "compact clipped bottom-right: {modal:?}"
+    );
+    assert!(
+        ((mx + mw / 2.0) - 490.0).abs() <= 2.0 && ((my + mh / 2.0) - 310.0).abs() <= 2.0,
+        "compact modal not centered: {modal:?}"
+    );
 }
 
 #[test]

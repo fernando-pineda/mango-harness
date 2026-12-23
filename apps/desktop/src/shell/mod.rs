@@ -21,7 +21,7 @@ use std::path::Path;
 
 use mh_protocol::learning::Store;
 use mh_protocol::{Command, GroupId, MessageId};
-use rune::{Cx, El, TextEdit, Tx, col, el};
+use rune::{Cx, El, TextEdit, Tx, col};
 
 use crate::app::AppState;
 
@@ -162,9 +162,9 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
 }
 
-pub fn overlays(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
     let t = s.tokens();
-    el().children(attachments::lightbox(s, &t))
+    attachments::lightbox(s, cx, &t)
 }
 
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {

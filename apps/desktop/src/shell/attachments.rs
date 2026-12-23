@@ -7,7 +7,7 @@ use std::thread;
 
 use mh_protocol::chat::{Attachment, AttachmentKind};
 use rune::{
-    ClipboardContent, Color, Cursor, El, FileDialogFilesResult, FileDialogOptions, Icon, Image,
+    ClipboardContent, Color, Cursor, Cx, El, FileDialogFilesResult, FileDialogOptions, Icon, Image,
     ImageError, ImageId, Key, KeyEvent, SurfaceFit, Tx, col, el, icon, row, text,
 };
 
@@ -840,20 +840,40 @@ fn file_chip(t: &Tokens, attachment: &Attachment) -> El {
         .on_press(move |s: &mut AppState, tx: &mut Tx| open_attachment(s, &clicked, tx))
 }
 
-pub fn lightbox(s: &AppState, t: &Tokens) -> Option<El> {
+pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
+    const VIEWPORT_MARGIN: f32 = 32.0;
+    const MODAL_PAD: f32 = 16.0;
+    const MODAL_GAP: f32 = 12.0;
+    const HEADER_H: f32 = 32.0;
+    const MAX_IMAGE_W: f32 = 1120.0;
+    const MAX_IMAGE_H: f32 = 760.0;
+    const MIN_MODAL_W: f32 = 320.0;
+
     let attachment = s.shell.attachments.lightbox.as_ref()?;
     let b = t.board;
     let image = hold(s, &attachment.path, WHOLE);
-    let (width, height) = match image.size() {
+    let (win_w, win_h) = cx.window_size();
+    let max_modal_w = (win_w - VIEWPORT_MARGIN * 2.0).max(240.0);
+    let max_modal_h = (win_h - VIEWPORT_MARGIN * 2.0).max(200.0);
+    let chrome_w = MODAL_PAD * 2.0 + 2.0;
+    let chrome_h = MODAL_PAD * 2.0 + HEADER_H + MODAL_GAP + 2.0;
+    let max_img_w = (max_modal_w - chrome_w).clamp(160.0, MAX_IMAGE_W);
+    let max_img_h = (max_modal_h - chrome_h).clamp(120.0, MAX_IMAGE_H);
+    let (img_w, img_h) = match image.size() {
         Some([w, h]) if w > 0 && h > 0 => {
-            let scale = (920.0 / w as f32).min(640.0 / h as f32).min(1.0);
-            ((w as f32 * scale).max(160.0), (h as f32 * scale).max(120.0))
+            let (w, h) = (w as f32, h as f32);
+            let scale = (max_img_w / w).min(max_img_h / h).min(1.0);
+            ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
         }
-        _ => (640.0, 420.0),
+        _ => (max_img_w.min(640.0), max_img_h.min(420.0)),
     };
+    let modal_w = (img_w + chrome_w)
+        .max(MIN_MODAL_W.min(max_modal_w))
+        .min(max_modal_w);
     let opened = attachment.clone();
     let header = row()
         .w_full()
+        .h(HEADER_H)
         .center_y()
         .justify_between()
         .gap(12.0)
@@ -896,23 +916,34 @@ pub fn lightbox(s: &AppState, t: &Tokens) -> Option<El> {
                 ),
         );
     let preview = if !image.is_ready() {
-        ui::skeleton(t).size(width, height).radius(12.0)
+        ui::skeleton(t)
+            .key("lightbox-preview")
+            .size(img_w, img_h)
+            .radius(12.0)
     } else {
-        el().size(width, height)
+        el().key("lightbox-preview")
+            .size(img_w, img_h)
             .radius(12.0)
             .clip_rounded(12.0)
             .pixels_fit(image.pixels(), SurfaceFit::Fit)
             .a11y_hidden()
     };
-    let modal = col()
+    let modal = ui::shadowed(col(), &b.shadow_xs)
         .key("attachment-lightbox")
         .role("dialog")
         .label(attachment.name.clone())
-        .padding(16.0)
-        .gap(12.0)
+        .w(modal_w)
+        .max_w(max_modal_w)
+        .max_h(max_modal_h)
+        .padding(MODAL_PAD)
+        .gap(MODAL_GAP)
         .radius(16.0)
         .fill(b.background_primary_default)
         .border(1.0, b.separator_border)
+        .modal(true, |s: &mut AppState| {
+            s.shell.attachments.lightbox = None;
+        })
+        .on_escape(|s: &mut AppState, _| s.shell.attachments.lightbox = None)
         .focusable(true)
         .on_key(|s: &mut AppState, event: &KeyEvent, _| {
             if event.key == Key::Escape {
@@ -922,13 +953,12 @@ pub fn lightbox(s: &AppState, t: &Tokens) -> Option<El> {
             false
         })
         .child(header)
-        .child(preview);
+        .child(el().w_full().center().child(preview));
     Some(
-        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        el().key("lightbox-layer")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
-            .modal(true, |s: &mut AppState| {
-                s.shell.attachments.lightbox = None;
-            })
+            .paint_order(1)
             .child(
                 ui::modal_backdrop("lightbox-scrim")
                     .on_press(|s: &mut AppState| s.shell.attachments.lightbox = None),

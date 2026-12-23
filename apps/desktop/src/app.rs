@@ -400,10 +400,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .pt(theme::TOPBAR_H)
                 .child(body)
                 .child(panel::overlays(s, cx))
-                .child(shell::overlays(s, cx))
                 .child(journeys::view(s, cx))
                 .child(settings::view(s, cx)),
         )
+        .children(shell::overlays(s, cx))
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .overlay_target(ui::POPOVERS)
