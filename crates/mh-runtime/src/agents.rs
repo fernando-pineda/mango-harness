@@ -437,6 +437,11 @@ impl Runtime {
                 agent_profile,
                 parent,
             } => {
+                if matches!(&sender, Sender::Agent(id) if id != CHIEF)
+                    || parent.as_deref().is_some_and(|p| p != CHIEF)
+                {
+                    return Err(Refusal::NoSubagentDispatch);
+                }
                 let task = Note::new(&sender, task);
                 self.dispatch(
                     &project,
@@ -1231,10 +1236,7 @@ impl Runtime {
         } else if desk.papers.pending.is_empty() {
             desk.agent.status = status;
             desk.agent.finished_at = Some(now_ms());
-            if status == Status::Done {
-                desk.agent.archived = true;
-                desk.agent.recovered = false;
-            }
+            desk.agent.archived = false;
         } else {
             desk.agent.status = Status::Running;
             desk.agent.archived = false;
@@ -1819,6 +1821,9 @@ impl Worker {
             Step::Subagent { id, title, state } => {
                 runtime.follow(&desk, children, id, title, state);
             }
+            Step::SubagentActivity { id, activity } => {
+                runtime.follow_activity(&desk, children, id, activity);
+            }
             Step::Background(true) => runtime.advance(&desk, Status::Running, None),
             Step::Said(text) if !text.is_empty() => {
                 runtime.update(&desk, |desk| runtime.hear_answer(desk, text));
@@ -1869,9 +1874,37 @@ impl Runtime {
                 self.emit_agent(Event::AgentUpserted(Box::new(Agent {
                     status,
                     finished_at: Some(now_ms()),
+                    activity: None,
                     ..child
                 })));
             }
+        }
+    }
+
+    fn follow_activity(
+        &self,
+        desk: &Mutex<Desk>,
+        children: &mut HashMap<String, Agent>,
+        session: &str,
+        activity: ChiefActivity,
+    ) {
+        let desk = lock(desk);
+        if desk.dismissed {
+            return;
+        }
+        let Some(child) = children.get_mut(session) else {
+            return;
+        };
+        if child.status != Status::Running || child.activity.as_ref() == Some(&activity) {
+            return;
+        }
+        child.activity = Some(activity.clone());
+        let child_id = child.id.clone();
+        if self.still_shown(&desk, child) {
+            self.emit_agent(Event::AgentActivity {
+                id: child_id,
+                activity: Some(activity),
+            });
         }
     }
 
@@ -1901,7 +1934,7 @@ impl Runtime {
             let child = Agent {
                 id: unique(&names::slug(&name, 24)),
                 name,
-                task: title.unwrap_or("Subtarea").to_owned(),
+                task: title.unwrap_or("Subagent").to_owned(),
                 status: initial_status,
                 started_at: now_ms(),
                 finished_at: (initial_status != Status::Running).then(now_ms),
@@ -1915,6 +1948,8 @@ impl Runtime {
                 profile_id: None,
                 group,
                 activity: None,
+                archived: false,
+                recovered: false,
                 messages: Vec::new(),
                 ..desk.agent.clone()
             };
@@ -1936,6 +1971,9 @@ impl Runtime {
         }
         child.status = status;
         child.task = task;
+        if status != Status::Running {
+            child.activity = None;
+        }
         child.finished_at = match status {
             Status::Running => None,
             _ => child.finished_at.or_else(|| Some(now_ms())),

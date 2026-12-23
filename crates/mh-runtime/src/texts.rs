@@ -94,6 +94,10 @@ pub fn refusal(refusal: &Refusal) -> Text {
             "that agent works inside another one",
             "ese agente trabaja dentro de otro",
         ),
+        Refusal::NoSubagentDispatch => Text::new(
+            "deployed agents cannot dispatch subagents; run subagents natively inside the same session",
+            "los agentes desplegados no pueden lanzar subagentes; usa subagentes nativos dentro de la misma sesión",
+        ),
         Refusal::NoChanges => Text::new(
             "those files have no changes; make the change in your worktree and open the gate again",
             "esos archivos no tienen cambios; haz el cambio en tu worktree y abre el gate de nuevo",
@@ -371,7 +375,7 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 35] = [
+    const REFUSALS: [Refusal; 36] = [
         Refusal::NoAgent,
         Refusal::NoGroup,
         Refusal::EmptyGroupName,
@@ -398,6 +402,7 @@ mod tests {
         Refusal::Ended,
         Refusal::AgentStopped,
         Refusal::Nested,
+        Refusal::NoSubagentDispatch,
         Refusal::NoChanges,
         Refusal::NoDiff,
         Refusal::NoPullRequest,

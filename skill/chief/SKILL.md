@@ -59,8 +59,9 @@ mh wiki add '#folder' "text"               add a wiki entry to a project
 ```
 
 Only the Group Chief is activated by messages in a group chat. The Group Chief coordinates the
-other members of its group with `mh send MEMBER "task"` and `mh dispatch '#folder' "task"`; their
-replies show up in the group chat.
+other members of its group with `mh send MEMBER "task"`; their replies show up in the group chat.
+`mh dispatch` deploys top-level agents only (Chief or owner); deployed agents cannot dispatch
+subagents via `mh dispatch`.
 
 Check `mh agent list` when assigning work. Reuse saved agents with `--agent ID` instead of random
 throwaway agents. When no reusable agent exists or fits the task, offer to create one for the owner
@@ -102,12 +103,9 @@ mh resume NAME ["note"]              recover a finished agent back to Deployed a
 mh dismiss NAME                      permanently remove an agent and its worktree
 ```
 
-Finished agents automatically leave the active Deployed agents list once their task completes,
-while staying persisted with their full session, thread, and worktree intact:
-- List them with `mh status --all` (active + finished) or `mh status --finished` (finished only).
-- Read their final answer with `mh answer NAME`.
-- Recover them back into the active panel with `mh resume NAME`.
-- Resume their session with a follow-up task using `mh resume NAME "follow-up note"` or `mh send NAME "follow-up note"`.
+Finished agents remain visible in Deployed agents until the owner closes them manually with
+`Close` (or `mh dismiss NAME`). Archived agents persisted from earlier runs can still be listed
+with `mh status --all` or `mh status --finished` and recovered with `mh resume NAME`.
 
 `mh status` shows the ID of an open gate. Pass the one the owner decided on; a decision for an older
 gate is refused, and then you ask the owner about the new one. A decision is also refused until the

@@ -25,7 +25,8 @@ const DELETE_COMMENT: &str = "only the owner deletes a journey comment";
 const CHAT: &str = "only the owner writes in the chat";
 const DECISION: &str = "only the owner and the Chief decide on an agent's work";
 const OTHER_AGENT: &str = "an agent only reports its own work";
-const OTHER_PARENT: &str = "an agent only dispatches agents under itself";
+const NO_SUBAGENT_DISPATCH: &str =
+    "deployed agents cannot dispatch subagents; mh dispatch only deploys top-level agents";
 const GROUP_CHIEF: &str = "only the Group Chief can message the members of its group";
 
 pub async fn limit_agents(
@@ -135,8 +136,8 @@ fn refusal_to_deployed(
 ) -> Option<&'static str> {
     use agents::Command;
     let reported = match command {
-        Command::Dispatch { parent, .. } => {
-            return (parent.as_ref() != Some(sender)).then_some(OTHER_PARENT);
+        Command::Dispatch { .. } => {
+            return Some(NO_SUBAGENT_DISPATCH);
         }
         Command::SendMessage { agent, .. } => {
             return (!group_chief_may_message(state, sender, agent)).then_some(GROUP_CHIEF);
@@ -507,11 +508,18 @@ mod tests {
     }
 
     #[test]
-    fn a_deployed_agent_only_dispatches_under_itself() {
-        let anyone = [None, Some("chief"), Some("lara"), Some("Nico")].map(dispatch);
+    fn a_deployed_agent_cannot_dispatch_subagents() {
+        let anyone = [
+            None,
+            Some("chief"),
+            Some("lara"),
+            Some("nico"),
+            Some("Nico"),
+        ]
+        .map(dispatch);
         assert_eq!(refused(&agent("nico"), &anyone), anyone.len());
-        assert_eq!(refused(&agent("nico"), &[dispatch(Some("nico"))]), 0);
         assert_eq!(refused(&agent(CHIEF), &anyone), 0);
+        assert_eq!(refused(&Sender::Owner, &anyone), 0);
     }
 
     #[test]

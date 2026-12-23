@@ -596,6 +596,21 @@ impl Fake {
                     }
                     update(&session, payload);
                 }
+                "subact" => {
+                    let mut parts = rest.splitn(2, ' ');
+                    let id = parts.next().unwrap_or("sub-1");
+                    let path = parts.next().unwrap_or("/repo/lib.rs");
+                    update(
+                        id,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": format!("read-{id}"),
+                            "name": "read",
+                            "kind": "read",
+                            "rawInput": { "path": path },
+                        }),
+                    );
+                }
                 "spawn" => {
                     let command = rest.to_owned();
                     std::thread::spawn(move || Command::new("sh").args(["-c", &command]).output());

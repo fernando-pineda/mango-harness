@@ -48,7 +48,7 @@ fn dismiss_everyone(s: &mut AppState) {
 }
 
 #[test]
-fn finished_agents_leave_the_active_panel_and_can_be_recovered() {
+fn finished_agents_stay_in_the_active_panel_and_archived_ones_can_be_recovered() {
     let mut ui = Harness::new(|_| ());
     assert_eq!(rows(&ui), ["nori", "milo", "sora", "beto", "nico"]);
     assert!(!ui.shows("agents-filter"));
@@ -58,10 +58,14 @@ fn finished_agents_leave_the_active_panel_and_can_be_recovered() {
         s.edit_offline(|state| {
             let paco = agent(&mut state.agents, "paco");
             paco.archived = false;
-            paco.recovered = true;
+            paco.recovered = false;
+            let tito = agent(&mut state.agents, "tito");
+            tito.archived = true;
+            tito.recovered = true;
         });
     });
     assert!(ui.shows(&list::row_key("paco")));
+    assert!(ui.shows(&list::row_key("tito")));
 }
 
 #[test]
@@ -121,15 +125,78 @@ fn subagents_expand_and_collapse_without_opening_the_drawer() {
 }
 
 #[test]
-fn a_subagent_at_a_gate_is_found_and_opened() {
+fn subagents_are_read_only_activity_rows() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
-            agent(&mut state.agents, "duna").status = Status::Gate;
+            let duna = agent(&mut state.agents, "duna");
+            duna.status = Status::Running;
+            duna.activity = Some(mh_protocol::chat::ChiefActivity {
+                kind: mh_protocol::chat::ActivityKind::Reading,
+                target: Some("build.gradle".into()),
+            });
         });
     });
     ui.click("agent-subs-milo");
+    assert!(ui.shows(&list::row_key("duna")));
+    assert!(ui.shows("agent-activity-duna"));
+    assert!(!ui.shows("agent-stop-duna"));
+    assert!(!ui.shows("agent-close-duna"));
     ui.click(&list::row_key("duna"));
-    assert_eq!(inspected(&ui), Some("duna"));
+    assert_eq!(inspected(&ui), None);
+    assert!(ui.sent().is_empty());
+}
+
+#[test]
+fn inline_stop_and_close_buttons_act_without_opening_the_drawer() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let tito = agent(&mut state.agents, "tito");
+            tito.archived = false;
+            let beto = agent(&mut state.agents, "beto");
+            beto.status = Status::Failed;
+            beto.archived = false;
+        });
+    });
+    assert!(ui.shows("agent-stop-milo"));
+    assert!(!ui.shows("agent-close-milo"));
+    assert!(ui.shows("agent-close-tito"));
+    assert!(!ui.shows("agent-stop-tito"));
+    assert!(ui.shows("agent-close-beto"));
+    assert!(!ui.shows("agent-stop-nori"));
+    assert!(!ui.shows("agent-close-nori"));
+
+    ui.click("agent-stop-milo");
+    assert_eq!(inspected(&ui), None);
+    assert_eq!(
+        ui.sent(),
+        [Command::Agents(AgentCommand::Stop {
+            agent: "milo".into()
+        })]
+    );
+
+    ui.click("agent-close-tito");
+    assert_eq!(inspected(&ui), None);
+    assert_eq!(
+        ui.sent(),
+        [
+            Command::Agents(AgentCommand::Stop {
+                agent: "milo".into()
+            }),
+            Command::Agents(AgentCommand::Dismiss {
+                agent: "tito".into()
+            }),
+        ]
+    );
+    assert_eq!(
+        ui.state().toasts.last().map(|t| t.text.as_str()),
+        Some("Removing Tito. Its branch stays.")
+    );
+
+    ui.update(|s| {
+        s.edit_offline(|state| state.settings.general.language = Lang::Es.code().into());
+    });
+    assert!(ui.labels().contains("Detener a Milo"));
+    assert!(ui.labels().contains("Cerrar a Tito"));
 }
 
 #[test]
