@@ -17,12 +17,162 @@
         }
       }
     },
+    "%@ is browsing the web" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está consultando la web"
+          }
+        }
+      }
+    },
+    "%@ is checking %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está consultando %2$@"
+          }
+        }
+      }
+    },
+    "%@ is delegating a task" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está delegando una tarea"
+          }
+        }
+      }
+    },
+    "%@ is delegating to %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está delegando en %2$@"
+          }
+        }
+      }
+    },
+    "%@ is editing %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está editando %2$@"
+          }
+        }
+      }
+    },
+    "%@ is editing files" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está editando archivos"
+          }
+        }
+      }
+    },
+    "%@ is reading %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está leyendo %2$@"
+          }
+        }
+      }
+    },
+    "%@ is reading files" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está leyendo archivos"
+          }
+        }
+      }
+    },
+    "%@ is replying" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está respondiendo"
+          }
+        }
+      }
+    },
+    "%@ is running %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está ejecutando %2$@"
+          }
+        }
+      }
+    },
+    "%@ is running a command" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está ejecutando un comando"
+          }
+        }
+      }
+    },
+    "%@ is searching files" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está buscando archivos"
+          }
+        }
+      }
+    },
+    "%@ is searching for %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está buscando %2$@"
+          }
+        }
+      }
+    },
+    "%@ is thinking" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está pensando"
+          }
+        }
+      }
+    },
     "%@ is using the browser" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ está usando el browser"
+          }
+        }
+      }
+    },
+    "%@ is working" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está trabajando"
           }
         }
       }
@@ -306,6 +456,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld gates"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld groups" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld group"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld groups"
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld grupo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld grupos"
                 }
               }
             }
@@ -1215,6 +1405,46 @@
         }
       }
     },
+    "Choose a Group Chief" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige un Group Chief"
+          }
+        }
+      }
+    },
+    "Choose a Group Chief in Edit group so messages reach the team." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige un Group Chief en Editar grupo para que los mensajes lleguen al equipo."
+          }
+        }
+      }
+    },
+    "Choose a group name" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe un nombre para el grupo"
+          }
+        }
+      }
+    },
+    "Choose one of the members as Group Chief." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige a uno de los miembros como Group Chief."
+          }
+        }
+      }
+    },
     "Clear filter" : {
       "localizations" : {
         "es" : {
@@ -1785,6 +2015,16 @@
         }
       }
     },
+    "Delete group" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar grupo"
+          }
+        }
+      }
+    },
     "Deployed agents" : {
       "localizations" : {
         "es" : {
@@ -1881,6 +2121,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Editar"
+          }
+        }
+      }
+    },
+    "Edit group" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editar grupo"
           }
         }
       }
@@ -2075,6 +2325,76 @@
         }
       }
     },
+    "Group Chief" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group Chief"
+          }
+        }
+      }
+    },
+    "Group Chief · %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group Chief · %@"
+          }
+        }
+      }
+    },
+    "Group conversation" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversación grupal"
+          }
+        }
+      }
+    },
+    "Group members" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Miembros del grupo"
+          }
+        }
+      }
+    },
+    "Group name" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre del grupo"
+          }
+        }
+      }
+    },
+    "Group removed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupo eliminado"
+          }
+        }
+      }
+    },
+    "Group saved" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupo guardado"
+          }
+        }
+      }
+    },
     "Happy" : {
       "localizations" : {
         "es" : {
@@ -2091,6 +2411,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Encabezado"
+          }
+        }
+      }
+    },
+    "Hide group agents" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar agentes del grupo"
           }
         }
       }
@@ -2365,6 +2695,16 @@
         }
       }
     },
+    "Make %@ Group Chief" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hacer Group Chief a %@"
+          }
+        }
+      }
+    },
     "Manage" : {
       "localizations" : {
         "es" : {
@@ -2445,6 +2785,16 @@
         }
       }
     },
+    "Message the group" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe al grupo"
+          }
+        }
+      }
+    },
     "Mint" : {
       "localizations" : {
         "es" : {
@@ -2515,12 +2865,32 @@
         }
       }
     },
+    "New group" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo grupo"
+          }
+        }
+      }
+    },
     "New project" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nuevo proyecto"
+          }
+        }
+      }
+    },
+    "No Group Chief" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin Group Chief"
           }
         }
       }
@@ -2571,6 +2941,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sin conflictos con %@"
+          }
+        }
+      }
+    },
+    "No deployed or saved agents available yet." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todavía no hay agentes disponibles."
           }
         }
       }
@@ -2755,6 +3135,16 @@
         }
       }
     },
+    "Open Deployed agents, %@, %@, %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir Deployed agents, %1$@, %2$@, %3$@"
+          }
+        }
+      }
+    },
     "Open PR" : {
       "localizations" : {
         "es" : {
@@ -2781,6 +3171,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir Ajustes"
+          }
+        }
+      }
+    },
+    "Open group chat" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir chat grupal"
           }
         }
       }
@@ -3275,6 +3675,16 @@
         }
       }
     },
+    "Save group" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar grupo"
+          }
+        }
+      }
+    },
     "Scan code" : {
       "localizations" : {
         "es" : {
@@ -3525,6 +3935,16 @@
         }
       }
     },
+    "Show group agents" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar agentes del grupo"
+          }
+        }
+      }
+    },
     "Show the subagents of %@" : {
       "localizations" : {
         "es" : {
@@ -3591,6 +4011,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Empezar otra vez"
+          }
+        }
+      }
+    },
+    "Start the group conversation. The Group Chief answers and coordinates the team." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicia la conversación grupal. El Group Chief responde y coordina al equipo."
           }
         }
       }
@@ -3851,6 +4281,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este dispositivo no puede escanear. Pega el enlace."
+          }
+        }
+      }
+    },
+    "This group no longer exists." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este grupo ya no existe."
           }
         }
       }
@@ -4151,6 +4591,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ayer · %@"
+          }
+        }
+      }
+    },
+    "You" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tú"
           }
         }
       }

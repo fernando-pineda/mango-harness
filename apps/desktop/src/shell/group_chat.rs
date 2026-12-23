@@ -10,37 +10,80 @@ use crate::ui::{
     context_menu, icons, mono, sans,
 };
 
+fn member_name(s: &AppState, id: &str) -> String {
+    let state = s.client.state();
+    state
+        .agents
+        .agents
+        .iter()
+        .find(|a| {
+            a.id == id || a.profile_id.as_deref() == Some(id) || a.name.eq_ignore_ascii_case(id)
+        })
+        .map(|a| a.name.clone())
+        .or_else(|| {
+            state
+                .settings
+                .agents
+                .iter()
+                .find(|p| p.id == id || p.name.eq_ignore_ascii_case(id))
+                .map(|p| p.name.clone())
+        })
+        .unwrap_or_else(|| id.to_owned())
+}
+
 pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
     let state = s.client.state();
     let mut stack = row().center_y();
-    let mut shown = 0usize;
-    for member_id in &group.members {
-        if shown >= 3 {
+    let mut shown: Vec<(String, El)> = Vec::new();
+    let add = |key: String, avatar: El, shown: &mut Vec<(String, El)>| {
+        if shown.len() < 3 && !shown.iter().any(|(seen, _)| seen == &key) {
+            shown.push((key, avatar));
+        }
+    };
+    let mut ordered = Vec::new();
+    if let Some(chief) = &group.chief {
+        ordered.push(chief.clone());
+    }
+    for member in &group.members {
+        if !ordered.iter().any(|id| id.eq_ignore_ascii_case(member)) {
+            ordered.push(member.clone());
+        }
+    }
+    for member_id in &ordered {
+        if shown.len() >= 3 {
             break;
         }
-        let av = if let Some(agent) = state
-            .agents
-            .agents
-            .iter()
-            .find(|a| &a.id == member_id || a.name.eq_ignore_ascii_case(member_id))
-        {
-            avatar::deployed(agent, &state.settings, size)
+        if let Some(agent) = state.agents.agents.iter().find(|a| {
+            a.id == *member_id
+                || a.profile_id.as_deref() == Some(member_id.as_str())
+                || a.name.eq_ignore_ascii_case(member_id)
+        }) {
+            let avatar = avatar::deployed(agent, &state.settings, size);
+            add(agent.id.clone(), avatar, &mut shown);
         } else if let Some(profile) = state
             .settings
             .agents
             .iter()
-            .find(|p| &p.id == member_id || p.name.eq_ignore_ascii_case(member_id))
+            .find(|p| p.id == *member_id || p.name.eq_ignore_ascii_case(member_id))
         {
-            avatar::chief(&profile.avatar, size)
-        } else {
-            continue;
-        };
-        let overlap = if shown > 0 { -(size * 0.28) } else { 0.0 };
-        stack = stack.child(el().ml(overlap).child(av));
-        shown += 1;
+            let avatar = avatar::chief(&profile.avatar, size);
+            add(profile.id.clone(), avatar, &mut shown);
+        }
     }
-    if shown == 0 {
+    for agent in state.agents.group_agents(group) {
+        if shown.len() >= 3 {
+            break;
+        }
+        let avatar = avatar::deployed(agent, &state.settings, size);
+        add(agent.id.clone(), avatar, &mut shown);
+    }
+    if shown.is_empty() {
         stack = stack.child(avatar::chief(&state.settings.chief.avatar, size));
+    } else {
+        for (at, (_, avatar)) in shown.into_iter().enumerate() {
+            let overlap = if at > 0 { -(size * 0.28) } else { 0.0 };
+            stack = stack.child(el().ml(overlap).child(avatar));
+        }
     }
     stack
 }
@@ -85,6 +128,8 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     let gid_send = group.id.clone();
     let gid_btn = group.id.clone();
     let lang = t.lang;
+    let chief_name = group.chief.as_deref().map(|id| member_name(s, id));
+    let chief_line = texts::group_chief_line(t.lang, chief_name.as_deref());
 
     let back = row()
         .key("group-back-to-chief")
@@ -126,17 +171,33 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                 .gap(8.0)
                 .child(stacked_avatars(s, group, 22.0))
                 .child(
-                    text(group.name.clone())
-                        .font(body_medium())
-                        .color(b.text_primary),
-                )
-                .child(
-                    text(format!(
-                        "· {}",
-                        texts::group_members_count(t.lang, group.members.len())
-                    ))
-                    .font(body_2_regular())
-                    .color(b.text_secondary),
+                    col()
+                        .gap(1.0)
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(6.0)
+                                .child(
+                                    text(group.name.clone())
+                                        .font(body_medium())
+                                        .color(b.text_primary),
+                                )
+                                .child(
+                                    text(format!(
+                                        "· {}",
+                                        texts::group_members_count(t.lang, group.members.len())
+                                    ))
+                                    .font(body_2_regular())
+                                    .color(b.text_secondary),
+                                ),
+                        )
+                        .child(text(chief_line).font(body_2_regular()).color(
+                            if chief_name.is_some() {
+                                b.accent_500
+                            } else {
+                                b.text_secondary
+                            },
+                        )),
                 ),
         )
         .on_secondary_press(move |s: &mut AppState, press, tx| {
@@ -305,16 +366,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
         }
     }
 
-    let working_members: Vec<_> =
-        group
-            .members
-            .iter()
-            .filter_map(|mid| {
-                state.agents.agents.iter().find(|a| {
-                    &a.id == mid && matches!(a.status, Status::Planning | Status::Running)
-                })
-            })
-            .collect();
+    let mut group_agents = state.agents.group_agents(group);
+    group_agents.sort_by_key(|agent| !state.agents.agent_is_group_chief(agent, group));
+    let working_members: Vec<_> = group_agents
+        .into_iter()
+        .filter(|agent| matches!(agent.status, Status::Planning | Status::Running))
+        .collect();
     let mut activity_bar = col().w_full().gap(4.0);
     for m in working_members {
         activity_bar = activity_bar.child(el().pb(6.0).pl(4.0).child(working::agent_activity_row(
@@ -408,6 +465,17 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
         .on_drop_files(attachments::attach_paths)
         .on_paste_content(attachments::on_paste)
         .child(header)
+        .children(group.chief.is_none().then(|| {
+            el().w_full()
+                .max_w(chat::COLUMN_W)
+                .px(chat::COLUMN_PX)
+                .pb(6.0)
+                .child(
+                    text(texts::NO_GROUP_CHIEF_HINT.get(t.lang))
+                        .font(body_2_regular())
+                        .color(t.board.status_dot_yellow),
+                )
+        }))
         .child(
             col()
                 .key("group-chat-scroll")

@@ -10,7 +10,7 @@ use crate::avatar;
 use crate::theme::Tokens;
 use crate::ui::{
     Button, ButtonKind, ButtonSize, CloseSize, POPOVERS, body_2_regular, body_medium, body_regular,
-    close_button, icons, modal, modal_backdrop, modal_header, modal_title, text_field,
+    close_button, icons, modal, modal_backdrop, modal_header, modal_title, radio_dot, text_field,
 };
 
 #[derive(Default)]
@@ -19,6 +19,7 @@ pub struct GroupModal {
     pub editing_id: Option<GroupId>,
     pub name: TextEdit,
     pub members: HashSet<String>,
+    pub chief: Option<String>,
 }
 
 impl GroupModal {
@@ -27,9 +28,10 @@ impl GroupModal {
         self.editing_id = None;
         self.name = TextEdit::default();
         self.members.clear();
-        if let Some(m) = initial_member {
-            self.members.insert(m);
+        if let Some(m) = &initial_member {
+            self.members.insert(m.clone());
         }
+        self.chief = initial_member;
     }
 
     pub fn open_edit(&mut self, group: &Group) {
@@ -37,12 +39,14 @@ impl GroupModal {
         self.editing_id = Some(group.id.clone());
         self.name = TextEdit::new(group.name.clone());
         self.members = group.members.iter().cloned().collect();
+        self.chief = group.chief.clone();
     }
 
     pub fn close(&mut self) -> bool {
         let was = self.open;
         self.open = false;
         self.editing_id = None;
+        self.chief = None;
         was
     }
 }
@@ -121,9 +125,27 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
             ),
         );
     } else {
-        for (cid, cname, sub, av) in candidates {
+        let mut selected = Vec::new();
+        let mut rest = Vec::new();
+        for candidate in candidates {
+            if gm.members.contains(&candidate.0) {
+                selected.push(candidate);
+            } else {
+                rest.push(candidate);
+            }
+        }
+        if let Some(chief) = &gm.chief
+            && let Some(at) = selected.iter().position(|(cid, ..)| cid == chief)
+        {
+            let first = selected.remove(at);
+            selected.insert(0, first);
+        }
+        for (cid, cname, sub, av) in selected.into_iter().chain(rest) {
             let checked = gm.members.contains(&cid);
             let toggle_id = cid.clone();
+            let chief_id = cid.clone();
+            let chief_name = cname.clone();
+            let is_chief = gm.chief.as_deref() == Some(cid.as_str());
             member_list = member_list.child(
                 row()
                     .key(format!("group-member-{cid}"))
@@ -152,6 +174,37 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                             .truncate(),
                     )
                     .child(text(sub).font(body_2_regular()).color(b.text_secondary))
+                    .children(checked.then(|| {
+                        row()
+                            .key(format!("group-chief-{cid}"))
+                            .role("radio")
+                            .checked(is_chief)
+                            .label(texts::group_chief_for(t.lang, &chief_name))
+                            .h(26.0)
+                            .px(6.0)
+                            .gap(5.0)
+                            .center_y()
+                            .radius(6.0)
+                            .cursor(Cursor::Pointer)
+                            .fill(if is_chief {
+                                t.selected
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .hover_fill(b.background_primary_hover)
+                            .focusable(true)
+                            .press_on_space_release()
+                            .focus_ring(2.0, 0.0, b.border_focus_ring)
+                            .child(radio_dot(t, is_chief))
+                            .children(is_chief.then(|| {
+                                text(texts::GROUP_CHIEF.get(t.lang))
+                                    .font(body_2_regular())
+                                    .color(b.accent_500)
+                            }))
+                            .on_press(move |s: &mut AppState| {
+                                s.panel.group_modal.chief = Some(chief_id.clone());
+                            })
+                    }))
                     .children(
                         checked
                             .then(|| icon(&icons::CHECK, 15.0).color(b.accent_500).a11y_hidden()),
@@ -159,6 +212,8 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                     .on_press(move |s: &mut AppState| {
                         if !s.panel.group_modal.members.remove(&toggle_id) {
                             s.panel.group_modal.members.insert(toggle_id.clone());
+                        } else if s.panel.group_modal.chief.as_deref() == Some(toggle_id.as_str()) {
+                            s.panel.group_modal.chief = None;
                         }
                     }),
             );
@@ -192,14 +247,25 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                         s.notify(texts::NEEDS_GROUP_NAME.get(s.lang()), tx);
                         return;
                     }
-                    let id = s.panel.group_modal.editing_id.clone();
                     let members: Vec<String> =
                         s.panel.group_modal.members.iter().cloned().collect();
+                    let chief = s
+                        .panel
+                        .group_modal
+                        .chief
+                        .clone()
+                        .filter(|chief| members.contains(chief));
+                    if chief.is_none() {
+                        s.notify(texts::NEEDS_GROUP_CHIEF.get(s.lang()), tx);
+                        return;
+                    }
+                    let id = s.panel.group_modal.editing_id.clone();
                     s.panel.group_modal.close();
                     s.client.send(Workspace::Agents(AgentsCommand::UpsertGroup {
                         id,
                         name,
                         members,
+                        chief,
                     }));
                 }),
         );
@@ -237,6 +303,19 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                             .color(b.text_secondary),
                     )
                     .child(member_list)
+                    .child(
+                        text(if gm.chief.is_some() {
+                            texts::GROUP_CHIEF_HINT.get(t.lang)
+                        } else {
+                            texts::NEEDS_GROUP_CHIEF.get(t.lang)
+                        })
+                        .font(body_2_regular())
+                        .color(if gm.chief.is_some() {
+                            b.text_secondary
+                        } else {
+                            b.status_dot_yellow
+                        }),
+                    )
                     .child(footer),
             ),
         );

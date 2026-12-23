@@ -46,6 +46,13 @@ pub fn toggle_subagents(s: &mut AppState, agent: &str, tx: &mut Tx) {
     }
 }
 
+pub fn toggle_group(s: &mut AppState, group: &str, tx: &mut Tx) {
+    tx.motion_curve(UNFOLD);
+    if !s.panel.expanded_groups.remove(group) {
+        s.panel.expanded_groups.insert(group.to_string());
+    }
+}
+
 pub fn open_agent(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
     s.panel.menu_open = false;
     s.nav.drawer = Some(Drawer::Inspector(agent));

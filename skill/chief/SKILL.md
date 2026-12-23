@@ -40,11 +40,15 @@ mh status                                  list the agents and what each one is 
 mh send NAME "message"                     send a live note to a working or idle agent
 mh answer NAME                             read the whole last message of an agent
 mh group list                              list persistent agent groups
-mh group save "Group name" --member A --member B [--id ID]
-mh group send GROUP "message"              send a message to a group (even while members work)
+mh group save "Group name" --chief NAME --member A --member B [--id ID]
+mh group send GROUP "message"              send a message to a group (only the Group Chief wakes)
 mh group messages GROUP                    read group chat history
 mh group remove ID
 ```
+
+Only the Group Chief is activated by messages in a group chat. The Group Chief coordinates the
+other members of its group with `mh send MEMBER "task"` and `mh dispatch '#folder' "task"`; their
+replies show up in the group chat.
 
 Check `mh agent list` when assigning work. Reuse saved agents with `--agent ID` instead of random
 throwaway agents. When no reusable agent exists or fits the task, offer to create one for the owner

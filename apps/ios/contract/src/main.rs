@@ -176,6 +176,7 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         },
         inspector,
         profile_id: None,
+        group: (id == "brisa").then(|| s("mango-harness")),
         activity: None,
         messages: Vec::new(),
     })))
@@ -240,6 +241,26 @@ fn agent_events() -> Vec<Event> {
             output: s("81%"),
         }),
         agent("nori", Status::Running, None),
+        Event::Agents(agents::Event::GroupUpserted(Box::new(agents::Group {
+            id: s("mango-harness"),
+            name: s("Mango Harness"),
+            members: vec![s("nori"), s("brisa")],
+            chief: Some(s("nori")),
+            created_at: 1_798_360_800_000,
+            updated_at: 1_798_360_950_000,
+            messages: Vec::new(),
+        }))),
+        Event::Agents(agents::Event::GroupMessageUpserted {
+            group: s("mango-harness"),
+            message: Box::new(agents::GroupMessage {
+                id: s("gm-1"),
+                sender: agents::GroupSender::Owner,
+                text: s("Check the PR before I merge"),
+                at: 1_798_360_950_000,
+                attachments: Vec::new(),
+                error: None,
+            }),
+        }),
         Event::Agents(agents::Event::AgentRemoved { id: s("milo") }),
         Event::Agents(agents::Event::AgentRemoved { id: s("missing") }),
     ]
@@ -660,6 +681,20 @@ fn commands() -> Vec<Command> {
                 after: shot_file("Después"),
                 notes: vec![],
             })),
+            agents::Command::UpsertGroup {
+                id: None,
+                name: s("Release crew"),
+                members: vec![s("reviewer"), s("builder")],
+                chief: Some(s("reviewer")),
+            },
+            agents::Command::RemoveGroup {
+                id: s("release-crew"),
+            },
+            agents::Command::SendGroupMessage {
+                group: s("release-crew"),
+                text: s("Check the PR"),
+                attachments: vec![],
+            },
         ]
         .map(Command::Agents),
     );

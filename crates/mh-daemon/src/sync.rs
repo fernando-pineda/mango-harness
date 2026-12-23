@@ -331,7 +331,7 @@ async fn run_lane(
 fn refusal(app: &App, caller: &Caller, command: &Command) -> Result<Option<String>, StoreError> {
     let sender = caller.sender();
     Ok(if app.allows(caller)? {
-        permissions::refusal(&sender, command).map(Into::into)
+        permissions::refusal(&sender, command, &app.hub.snapshot()).map(Into::into)
     } else {
         Some(match sender {
             Sender::Owner => texts::REVOKED.get(app.hub.lang()).into(),

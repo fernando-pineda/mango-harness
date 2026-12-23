@@ -140,6 +140,9 @@ pub enum GroupVerb {
         /// Optional existing group id to update
         #[arg(long)]
         id: Option<String>,
+        /// Group Chief id or name (required for a new group)
+        #[arg(long)]
+        chief: Option<String>,
         /// Member agent ids or names (repeat for multiple)
         #[arg(long = "member")]
         members: Vec<String>,

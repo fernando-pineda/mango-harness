@@ -191,10 +191,34 @@ pub struct Group {
     pub name: String,
     #[serde(default)]
     pub members: Vec<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chief: Option<AgentId>,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,
     #[serde(default)]
     pub messages: Vec<GroupMessage>,
+}
+
+impl Group {
+    pub fn matches_member(&self, agent: &Agent) -> bool {
+        self.matches_chief(agent)
+            || self
+                .members
+                .iter()
+                .any(|member| member_matches(agent, member))
+    }
+
+    pub fn matches_chief(&self, agent: &Agent) -> bool {
+        self.chief
+            .as_deref()
+            .is_some_and(|member| member_matches(agent, member))
+    }
+}
+
+fn member_matches(agent: &Agent, member: &str) -> bool {
+    agent.id == member
+        || agent.profile_id.as_deref() == Some(member)
+        || agent.name.eq_ignore_ascii_case(member)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +245,8 @@ pub struct Agent {
     pub inspector: Option<Inspector>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ChiefActivity>,
     #[serde(default)]
@@ -252,6 +278,80 @@ impl State {
         self.agents
             .iter()
             .filter(move |a| a.parent.as_deref() == Some(parent))
+    }
+
+    pub fn member_agent(&self, member: &str) -> Option<&Agent> {
+        self.agents
+            .iter()
+            .find(|agent| agent.id == member || agent.profile_id.as_deref() == Some(member))
+            .or_else(|| {
+                self.agents
+                    .iter()
+                    .filter(|agent| agent.name.eq_ignore_ascii_case(member))
+                    .max_by_key(|agent| matches!(agent.status, Status::Planning | Status::Running))
+            })
+    }
+
+    pub fn agent_in_group(&self, group: &Group, agent: &Agent) -> bool {
+        if agent.group.as_deref() == Some(group.id.as_str()) || group.matches_member(agent) {
+            return true;
+        }
+        let mut parent = agent.parent.as_deref();
+        let mut seen = 0usize;
+        while let Some(id) = parent {
+            seen += 1;
+            if seen > self.agents.len() {
+                return false;
+            }
+            let Some(above) = self.agents.iter().find(|item| item.id == id) else {
+                return false;
+            };
+            if above.group.as_deref() == Some(group.id.as_str()) || group.matches_member(above) {
+                return true;
+            }
+            parent = above.parent.as_deref();
+        }
+        false
+    }
+
+    pub fn group_agents<'a>(&'a self, group: &Group) -> Vec<&'a Agent> {
+        self.agents
+            .iter()
+            .filter(|agent| self.agent_in_group(group, agent))
+            .collect()
+    }
+
+    pub fn belongs_to_group(&self, agent: &Agent) -> bool {
+        self.groups
+            .iter()
+            .any(|group| self.agent_in_group(group, agent))
+    }
+
+    pub fn agent_group(&self, agent: &Agent) -> Option<&Group> {
+        if let Some(id) = &agent.group
+            && let Some(group) = self.groups.iter().find(|group| &group.id == id)
+        {
+            return Some(group);
+        }
+        self.groups
+            .iter()
+            .find(|group| group.matches_chief(agent))
+            .or_else(|| {
+                self.groups
+                    .iter()
+                    .find(|group| self.agent_in_group(group, agent))
+            })
+    }
+
+    pub fn agent_is_group_chief(&self, agent: &Agent, group: &Group) -> bool {
+        group.matches_chief(agent)
+    }
+
+    pub fn group_chief_for(&self, group: &Group) -> Option<&Agent> {
+        group
+            .chief
+            .as_deref()
+            .and_then(|chief| self.member_agent(chief))
     }
 
     pub fn apply(&mut self, event: &Event) {
@@ -412,6 +512,8 @@ pub enum Command {
         name: String,
         #[serde(default)]
         members: Vec<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chief: Option<AgentId>,
     },
     RemoveGroup {
         id: GroupId,
@@ -492,9 +594,40 @@ mod tests {
             },
             inspector: None,
             profile_id: None,
+            group: None,
             activity: None,
             messages: Vec::new(),
         }))
+    }
+
+    #[test]
+    fn a_group_and_agent_saved_before_the_group_chief_still_load() {
+        let group = r#"{
+            "id":"mango-harness",
+            "name":"Mango Harness",
+            "members":["builder","architect-1"],
+            "created_at":1,
+            "updated_at":2,
+            "messages":[]
+        }"#;
+        let saved = serde_json::from_str::<Group>(group).unwrap();
+        assert_eq!(saved.chief, None);
+        assert_eq!(saved.members, ["builder", "architect-1"]);
+        let mut value = serde_json::to_value(&saved).unwrap();
+        assert!(value.get("chief").is_none());
+        value["chief"] = "architect-1".into();
+        let with_chief = serde_json::from_value::<Group>(value).unwrap();
+        assert_eq!(with_chief.chief.as_deref(), Some("architect-1"));
+        let Event::AgentUpserted(agent) = agent("architect-1", None) else {
+            unreachable!()
+        };
+        let saved = serde_json::to_value(&agent).unwrap();
+        assert!(saved.get("group").is_none());
+        let mut state = State::default();
+        state.apply(&Event::GroupUpserted(Box::new(with_chief)));
+        state.apply(&Event::AgentUpserted(agent));
+        assert!(state.agent_in_group(&state.groups[0], &state.agents[0]));
+        assert_eq!(state.group_agents(&state.groups[0]).len(), 1);
     }
 
     #[test]
@@ -547,6 +680,30 @@ mod tests {
                 gate: None,
             }
         );
+    }
+
+    #[test]
+    fn an_old_group_command_keeps_the_chief_omitted() {
+        let old =
+            r#"{"type":"upsert_group","data":{"name":"Mango Harness","members":["builder"]}}"#;
+        let parsed = serde_json::from_str::<Command>(old).unwrap();
+        assert_eq!(
+            parsed,
+            Command::UpsertGroup {
+                id: None,
+                name: "Mango Harness".to_owned(),
+                members: vec!["builder".to_owned()],
+                chief: None,
+            }
+        );
+        let wire = serde_json::to_value(Command::UpsertGroup {
+            id: None,
+            name: "Mango Harness".to_owned(),
+            members: vec!["builder".to_owned()],
+            chief: Some("builder".to_owned()),
+        })
+        .unwrap();
+        assert_eq!(wire["data"]["chief"], "builder");
     }
 
     #[test]

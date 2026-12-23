@@ -1102,6 +1102,7 @@ fn a_route_chip_opens_its_agent() {
                 },
                 inspector: None,
                 profile_id: None,
+                group: None,
                 activity: None,
                 messages: Vec::new(),
             }];

@@ -22,6 +22,14 @@ pub fn refusal(refusal: &Refusal) -> Text {
         Refusal::EmptyGroupName => {
             Text::new("the group name is empty", "falta el nombre del grupo")
         }
+        Refusal::ChiefNotMember => Text::new(
+            "the Group Chief has to be a member of the group",
+            "el Group Chief tiene que ser miembro del grupo",
+        ),
+        Refusal::NotGroupChief => Text::new(
+            "only the Group Chief can message the members of its group",
+            "solo el Group Chief puede escribir a los miembros de su grupo",
+        ),
         Refusal::NoFolder => Text::new(
             "that project folder does not exist",
             "esa carpeta de proyecto no existe",
@@ -363,8 +371,12 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 31] = [
+    const REFUSALS: [Refusal; 35] = [
         Refusal::NoAgent,
+        Refusal::NoGroup,
+        Refusal::EmptyGroupName,
+        Refusal::ChiefNotMember,
+        Refusal::NotGroupChief,
         Refusal::NoFolder,
         Refusal::FolderWithAt,
         Refusal::NoMessage,

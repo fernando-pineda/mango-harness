@@ -86,6 +86,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             q.is_empty()
                 || g.name.to_lowercase().contains(&q)
                 || g.members.iter().any(|m| m.to_lowercase().contains(&q))
+                || g.chief
+                    .as_ref()
+                    .is_some_and(|c| c.to_lowercase().contains(&q))
+                || agents.group_agents(g).iter().any(|a| {
+                    format!("{} {} {}", a.name, a.folder, a.task)
+                        .to_lowercase()
+                        .contains(&q)
+                })
         })
         .collect();
     let pane = pane.child(
@@ -114,6 +122,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     for group in shown_groups {
         rows.push(group_row(&t, s, group, now));
+        if s.panel.expanded_groups.contains(&group.id) {
+            rows.push(group_agents(&t, s, group, now));
+        }
     }
     pane.child(
         col()
@@ -302,31 +313,99 @@ pub fn separator(t: &Tokens, size: f32, opacity: f32) -> El {
         .a11y_hidden()
 }
 
+fn member_name(s: &AppState, id: &str) -> String {
+    let state = s.client.state();
+    state
+        .agents
+        .agents
+        .iter()
+        .find(|a| {
+            a.id == id || a.profile_id.as_deref() == Some(id) || a.name.eq_ignore_ascii_case(id)
+        })
+        .map(|a| a.name.clone())
+        .or_else(|| {
+            state
+                .settings
+                .agents
+                .iter()
+                .find(|p| p.id == id || p.name.eq_ignore_ascii_case(id))
+                .map(|p| p.name.clone())
+        })
+        .unwrap_or_else(|| id.to_owned())
+}
+
+fn group_toggle(t: &Tokens, s: &AppState, group: &Group, count: usize) -> El {
+    let open = s.panel.expanded_groups.contains(&group.id);
+    let help = if open {
+        texts::HIDE_GROUP_AGENTS
+    } else {
+        texts::SHOW_GROUP_AGENTS
+    };
+    let id = group.id.clone();
+    row()
+        .key(format!("group-expand-{}", group.id))
+        .role("button")
+        .label(texts::toggle_group_agents(t.lang, open, count, &group.name))
+        .help(help.get(t.lang))
+        .expanded(open)
+        .h(18.0)
+        .pl(1.0)
+        .pr(5.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .hover_group()
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| actions::toggle_group(s, &id, tx))
+        .child(
+            icon(&icons::CHEVRON_RIGHT, 16.0)
+                .color(t.board.text_secondary)
+                .group_color(t.board.foreground_icon_primary)
+                .icon_rotation(if open {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
+                })
+                .a11y_hidden(),
+        )
+        .child(
+            text(texts::agents(t.lang, count))
+                .font(caption_1_regular())
+                .color(t.board.text_secondary)
+                .group_color(t.board.text_primary)
+                .a11y_hidden(),
+        )
+}
+
 fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
     let state = s.client.state();
     let selected = matches!(&s.nav.active_chat, ActiveChat::Group(id) if id == &group.id);
     let member_names: Vec<String> = group
         .members
         .iter()
-        .map(|mid| {
-            state
-                .agents
-                .agents
-                .iter()
-                .find(|a| &a.id == mid)
-                .map(|a| a.name.clone())
-                .or_else(|| {
-                    state
-                        .settings
-                        .agents
-                        .iter()
-                        .find(|p| &p.id == mid)
-                        .map(|p| p.name.clone())
-                })
-                .unwrap_or_else(|| mid.clone())
-        })
+        .filter(|mid| group.chief.as_deref() != Some(mid.as_str()))
+        .map(|mid| member_name(s, mid))
         .collect();
     let names_line = member_names.join(" · ");
+    let chief_name = group.chief.as_deref().map(|id| member_name(s, id));
+    let chief_line = texts::group_chief_line(t.lang, chief_name.as_deref());
+    let group_agents = state.agents.group_agents(group);
+    let live = group_agents
+        .iter()
+        .copied()
+        .find(|agent| {
+            state.agents.agent_is_group_chief(agent, group)
+                && matches!(agent.status, Status::Planning | Status::Running)
+        })
+        .or_else(|| {
+            group_agents
+                .iter()
+                .copied()
+                .find(|agent| matches!(agent.status, Status::Planning | Status::Running))
+        });
     let count_str = texts::agents(t.lang, group.members.len());
     let snippet = match group.messages.last() {
         Some(last) => {
@@ -344,11 +423,33 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
     let open_id = group.id.clone();
     let ctx_group = group.clone();
     let lang = t.lang;
+    let agent_count = group_agents.len();
+    let mut meta = row().h(16.0).gap(6.0).center_y().child(
+        text(chief_line.clone())
+            .font(sans(11.75, 500.0, 16.0, 0.001))
+            .color(if chief_name.is_some() {
+                t.board.accent_500
+            } else {
+                t.muted
+            })
+            .shrink()
+            .truncate(),
+    );
+    if !names_line.is_empty() {
+        meta = meta.child(separator(t, 11.0, 0.7)).child(
+            text(names_line.clone())
+                .font(sans(11.75, 400.0, 16.0, 0.001))
+                .color(t.text_2)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
 
     row()
         .key(format!("group-row-{}", group.id))
         .role("button")
-        .label(format!("{}, {}", group.name, names_line))
+        .label(format!("{}, {}, {}", group.name, chief_line, names_line))
         .a11y_selected(selected)
         .w_full()
         .h(ROW_H)
@@ -383,6 +484,7 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
                                 .color(t.text)
                                 .truncate(),
                         )
+                        .children((agent_count > 0).then(|| group_toggle(t, s, group, agent_count)))
                         .child(spacer())
                         .child(
                             text(when)
@@ -390,18 +492,22 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
                                 .color(t.muted),
                         ),
                 )
-                .child(
-                    text(names_line)
-                        .font(sans(11.75, 400.0, 16.0, 0.001))
-                        .color(t.text_2)
-                        .truncate(),
-                )
-                .child(
-                    text(snippet)
-                        .font(sans(10.75, 400.0, 15.0, 0.002))
-                        .color(t.text_3)
-                        .truncate(),
-                ),
+                .child(meta)
+                .child(match live {
+                    Some(agent) => row().h(15.0).center_y().child(working::agent_activity_row(
+                        s,
+                        t,
+                        &agent.name,
+                        agent.activity.as_ref(),
+                        true,
+                    )),
+                    None => row().h(15.0).center_y().child(
+                        text(snippet)
+                            .font(sans(10.75, 400.0, 15.0, 0.002))
+                            .color(t.text_3)
+                            .truncate(),
+                    ),
+                }),
         )
         .on_press(move |s: &mut AppState| {
             s.nav.drawer = None;
@@ -445,6 +551,108 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
                 tx,
             );
         })
+}
+
+fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
+    let state = s.client.state();
+    let found = state.agents.group_agents(group);
+    let mut ordered: Vec<&Agent> = Vec::new();
+    if let Some(chief) = state.agents.group_chief_for(group)
+        && found.iter().any(|agent| agent.id == chief.id)
+    {
+        ordered.push(chief);
+    }
+    for agent in found {
+        if !ordered.iter().any(|seen| seen.id == agent.id) {
+            ordered.push(agent);
+        }
+    }
+    let rows = ordered
+        .into_iter()
+        .map(|agent| group_agent_row(t, s, agent, now));
+    col()
+        .key(format!("group-agents-{}", group.id))
+        .role("list")
+        .label(group.name.clone())
+        .w_full()
+        .gap(LIST_GAP)
+        .pl(12.0)
+        .pb(2.0)
+        .children(rows)
+}
+
+fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
+    let working = matches!(agent.status, Status::Planning | Status::Running);
+    let head = row()
+        .h(18.0)
+        .gap(7.0)
+        .center_y()
+        .child(
+            text(agent.name.clone())
+                .font(sans(12.5, 600.0, 18.0, -0.004))
+                .color(t.text),
+        )
+        .child(folder(t, &agent.folder, 10.0))
+        .child(spacer())
+        .child(
+            text(time::elapsed(agent, now))
+                .font(mono(10.5, 400.0, 16.0, -0.03))
+                .color(t.muted),
+        );
+    let meta = if working {
+        row().h(16.0).center_y().child(working::agent_activity_row(
+            s,
+            t,
+            &agent.name,
+            agent.activity.as_ref(),
+            true,
+        ))
+    } else {
+        row()
+            .h(15.0)
+            .gap(6.0)
+            .center_y()
+            .child(ui::status_dot(t, status_tone(agent.status)))
+            .child(
+                text(status_line(s, agent))
+                    .font(sans(10.75, 400.0, 15.0, 0.002))
+                    .color(t.text_3)
+                    .truncate(),
+            )
+            .child(separator(t, 10.75, 0.7))
+            .child(
+                text(agent.provider.clone())
+                    .font(mono(10.0, 400.0, 15.0, -0.02))
+                    .color(t.muted),
+            )
+    };
+    pressable_row(t, s, agent)
+        .w_full()
+        .items_start()
+        .gap(10.0)
+        .pt(4.0)
+        .pr(8.0)
+        .pb(4.0)
+        .pl(18.0)
+        .child(avatar::deployed(
+            agent,
+            &s.client.state().settings,
+            SUB_AVATAR,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(head)
+                .child(
+                    text(agent.task.clone())
+                        .font(sans(11.5, 400.0, 15.0, 0.0))
+                        .color(t.text_2)
+                        .truncate(),
+                )
+                .child(meta),
+        )
 }
 
 fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {

@@ -182,6 +182,7 @@ public enum Agents {
         public var id: String
         @Default public var name: String
         @Default public var members: [String]
+        public var chief: String?
         @Default public var createdAt: Int
         @Default public var updatedAt: Int
         @Default public var messages: [GroupMessage]
@@ -206,6 +207,7 @@ public enum Agents {
         @Default public var avatar: Avatar
         public var inspector: Inspector?
         public var profileId: String?
+        public var group: String?
         public var activity: Chat.ChiefActivity?
         @Default public var messages: [Message]
 
@@ -239,6 +241,54 @@ public enum Agents {
             agents.filter { $0.parent == parent && $0.id != parent }
                 .flatMap { [$0] + subagents(of: $0.id) }
         }
+
+        public func memberAgent(_ member: String) -> Agent? {
+            agents.first { $0.id == member || $0.profileId == member }
+                ?? agents.first {
+                    $0.name.compare(member, options: .caseInsensitive) == .orderedSame
+                }
+        }
+
+        public func agentInGroup(_ group: Group, _ agent: Agent) -> Bool {
+            if agent.group == group.id || group.matchesMember(agent) { return true }
+            var parent = agent.parent
+            var seen = 0
+            while let id = parent, seen <= agents.count {
+                seen += 1
+                guard let above = agents.first(where: { $0.id == id }) else { return false }
+                if above.group == group.id || group.matchesMember(above) { return true }
+                parent = above.parent
+            }
+            return false
+        }
+
+        public func groupAgents(_ group: Group) -> [Agent] {
+            agents.filter { agentInGroup(group, $0) }
+        }
+
+        public func belongsToGroup(_ agent: Agent) -> Bool {
+            groups.contains { agentInGroup($0, agent) }
+        }
+
+        public func agentGroup(_ agent: Agent) -> Group? {
+            if let id = agent.group, let group = groups.first(where: { $0.id == id }) {
+                return group
+            }
+            return groups.first(where: { $0.matchesChief(agent) })
+                ?? groups.first(where: { agentInGroup($0, agent) })
+        }
+
+        public func agentIsGroupChief(_ agent: Agent, _ group: Group) -> Bool {
+            group.matchesChief(agent)
+        }
+
+        public func groupChief(for group: Group) -> Agent? {
+            group.chief.flatMap { memberAgent($0) }
+        }
+
+        public var ungroupedTopLevel: [Agent] {
+            topLevel.filter { !belongsToGroup($0) }
+        }
     }
 
     public enum Command: Encodable, Sendable {
@@ -247,6 +297,9 @@ public enum Agents {
         case requestChangesAudio(agent: String, gate: String?, mime: String, dataB64: String)
         case stop(agent: String)
         case dismiss(agent: String)
+        case upsertGroup(id: String?, name: String, members: [String], chief: String?)
+        case removeGroup(id: String)
+        case sendGroupMessage(group: String, text: String)
 
         public func encode(to encoder: any Encoder) throws {
             try wire.encode(to: encoder)
@@ -264,6 +317,15 @@ public enum Agents {
                     ["agent": agent, "gate": gate, "mime": mime, "dataB64": dataB64])
             case .stop(let agent): TaggedCommand("stop", ["agent": agent])
             case .dismiss(let agent): TaggedCommand("dismiss", ["agent": agent])
+            case .upsertGroup(let id, let name, let members, let chief):
+                TaggedCommand(
+                    "upsert_group",
+                    ["id": id, "name": name, "members": members, "chief": chief])
+            case .removeGroup(let id): TaggedCommand("remove_group", ["id": id])
+            case .sendGroupMessage(let group, let text):
+                TaggedCommand(
+                    "send_group_message",
+                    ["group": group, "text": text, "attachments": [Chat.Attachment]()])
             }
         }
     }
@@ -330,6 +392,22 @@ public enum Agents {
             default: throw UnknownVariant(name: tagged.type)
             }
         }
+    }
+}
+
+extension Agents.Group {
+    public func matchesMember(_ agent: Agents.Agent) -> Bool {
+        matchesChief(agent)
+            || members.contains { member in
+                agent.id == member || agent.profileId == member
+                    || agent.name.compare(member, options: .caseInsensitive) == .orderedSame
+            }
+    }
+
+    public func matchesChief(_ agent: Agents.Agent) -> Bool {
+        guard let chief else { return false }
+        return agent.id == chief || agent.profileId == chief
+            || agent.name.compare(chief, options: .caseInsensitive) == .orderedSame
     }
 }
 

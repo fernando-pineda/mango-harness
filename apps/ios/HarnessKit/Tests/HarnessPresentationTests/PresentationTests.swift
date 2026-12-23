@@ -74,6 +74,48 @@ struct AgentFilterTests {
         #expect(live.map(\.id) == ["milo"])
     }
 
+    @Test func groupedAgentsLeaveTheTopLevelListAndItsCounts() throws {
+        let json = #"""
+            {"agents":{"agents":[
+              {"id":"milo","name":"Milo","folder":"kinal-app","provider":"google","status":"running"},
+              {"id":"tito","name":"Tito","folder":"medstone-web","provider":"google","status":"done"}
+            ],"groups":[
+              {"id":"g","name":"Group","members":["milo","reviewer"],"chief":"milo"}
+            ]}}
+            """#
+        let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
+        let filter = AgentFilter()
+        #expect(filter.apply(to: state).map(\.id) == ["tito"])
+        #expect(AgentFilter.count(.all, in: state) == 1)
+        #expect(AgentFilter.count(provider: "google", in: state) == 1)
+        let group = try #require(state.groups.first)
+        #expect(GroupRoster.agents(in: group, of: state).map(\.id) == ["milo"])
+        #expect(GroupRoster.chiefName(for: group, state: state, profiles: []) == "Milo")
+    }
+
+    @Test func theGroupDraftNeedsAChiefAmongItsMembers() throws {
+        var draft = GroupDraft()
+        #expect(draft.problem == .name)
+        draft.name = " Mango Harness "
+        #expect(draft.problem == .chief)
+        draft.toggleMember("reviewer")
+        #expect(draft.problem == .chief)
+        draft.setChief("reviewer")
+        #expect(draft.problem == nil)
+        #expect(draft.command != nil)
+        draft.toggleMember("reviewer")
+        #expect(draft.chief == nil)
+        #expect(draft.problem == .chief)
+        let existing = try Wire.decoder().decode(
+            Agents.Group.self,
+            from: Data(
+                #"{"id":"mango","name":"Mango","members":["reviewer"],"chief":"reviewer"}"#.utf8))
+        draft = GroupDraft(group: existing)
+        #expect(draft.problem == nil)
+        draft.toggleMember("reviewer")
+        #expect(draft.problem == .chief)
+    }
+
     @Test func countsLeaveSubagentsOut() throws {
         let agents = try workspace().agents
         #expect(

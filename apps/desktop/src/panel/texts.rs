@@ -264,9 +264,42 @@ pub const EDIT_GROUP: Text = Text::new("Edit group", "Editar grupo");
 pub const GROUP_NAME: Text = Text::new("Group name", "Nombre del grupo");
 pub const GROUP_NAME_EXAMPLE: Text = Text::new("Release crew", "Equipo de release");
 pub const GROUP_MEMBERS: Text = Text::new("Members", "Miembros");
+pub const GROUP_CHIEF: Text = Text::new("Group Chief", "Group Chief");
+pub const NO_GROUP_CHIEF: Text = Text::new("No Group Chief", "Sin Group Chief");
+pub const NEEDS_GROUP_CHIEF: Text = Text::new("Choose a Group Chief", "Elige un Group Chief");
+pub const GROUP_CHIEF_HINT: Text = Text::new(
+    "Choose one of the members as Group Chief.",
+    "Elige a uno de los miembros como Group Chief.",
+);
+pub const SHOW_GROUP_AGENTS: Text = Text::new("Show group agents", "Mostrar agentes del grupo");
+pub const HIDE_GROUP_AGENTS: Text = Text::new("Hide group agents", "Ocultar agentes del grupo");
 pub const SAVE_GROUP: Text = Text::new("Save group", "Guardar grupo");
 pub const NEEDS_GROUP_NAME: Text =
     Text::new("Enter a group name", "Escribe un nombre para el grupo");
+
+pub fn group_chief_for(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Make {name} Group Chief"),
+        Es => format!("Hacer Group Chief a {name}"),
+    }
+}
+
+pub fn group_chief_line(lang: Lang, chief: Option<&str>) -> String {
+    match chief {
+        Some(name) => format!("{} · {name}", GROUP_CHIEF.get(lang)),
+        None => NO_GROUP_CHIEF.get(lang).to_owned(),
+    }
+}
+
+pub fn toggle_group_agents(lang: Lang, open: bool, n: usize, name: &str) -> String {
+    let agents = agents(lang, n);
+    match (lang, open) {
+        (En, true) => format!("Hide {name}'s {agents}"),
+        (En, false) => format!("Show {name}'s {agents}"),
+        (Es, true) => format!("Ocultar {agents} de {name}"),
+        (Es, false) => format!("Mostrar {agents} de {name}"),
+    }
+}
 pub const NO_GROUP_MEMBERS: Text = Text::new(
     "No deployed or saved agents available yet.",
     "Todavía no hay agentes disponibles.",

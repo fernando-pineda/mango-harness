@@ -321,11 +321,24 @@ pub fn category(category: Category) -> Text {
 
 pub const BACK_TO_CHIEF: Text = Text::new("Back to Chief", "Volver al Chief");
 pub const EMPTY_GROUP_CHAT: Text = Text::new(
-    "Start the group conversation. Every member can reply here.",
-    "Inicia la conversación grupal. Todos los miembros pueden responder aquí.",
+    "Start the group conversation. The Group Chief answers and coordinates the team.",
+    "Inicia la conversación grupal. El Group Chief responde y coordina al equipo.",
 );
 pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
 pub const CHIEF_DEFAULT_NAME: Text = Text::new("Chief", "Chief");
+pub const GROUP_CHIEF: Text = Text::new("Group Chief", "Group Chief");
+pub const NO_GROUP_CHIEF: Text = Text::new("No Group Chief", "Sin Group Chief");
+pub const NO_GROUP_CHIEF_HINT: Text = Text::new(
+    "Choose a Group Chief in Edit group so messages reach the team.",
+    "Elige un Group Chief en Editar grupo para que los mensajes lleguen al equipo.",
+);
+
+pub fn group_chief_line(lang: Lang, chief: Option<&str>) -> String {
+    match chief {
+        Some(name) => format!("{} · {name}", GROUP_CHIEF.get(lang)),
+        None => NO_GROUP_CHIEF.get(lang).to_owned(),
+    }
+}
 
 pub fn message_group_placeholder(lang: Lang, name: &str) -> String {
     match lang {

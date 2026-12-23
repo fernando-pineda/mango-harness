@@ -6,10 +6,10 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use mh_core::Hub;
+use mh_core::{Hub, Sender};
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, Command, Event, EvidenceRequest, GateRequest, Inspector, LineKind,
-    ShotFile, Status,
+    AGENT_SHAPES, Agent, Command, Event, EvidenceRequest, GateRequest, GroupSender, Inspector,
+    LineKind, ShotFile, Status,
 };
 use mh_protocol::{Event as AnyEvent, WorkspaceState};
 use mh_runtime::{Options, Told};
@@ -305,6 +305,333 @@ async fn answered(world: &World, answer: &str) -> Agent {
             (agent.status == Status::Done && agent.answer == answer).then(|| agent.clone())
         })
         .await
+}
+
+fn group(id: &str, members: &[&str], chief: Option<&str>) -> Command {
+    Command::UpsertGroup {
+        id: Some(id.to_owned()),
+        name: "Mango Harness".to_owned(),
+        members: members.iter().map(|m| (*m).to_owned()).collect(),
+        chief: chief.map(str::to_owned),
+    }
+}
+
+fn group_send(group: &str, text: &str) -> Command {
+    Command::SendGroupMessage {
+        group: group.to_owned(),
+        text: text.to_owned(),
+        attachments: Vec::new(),
+    }
+}
+
+async fn ready_agent(world: &World, id: &str) -> Agent {
+    world
+        .until(id, |state| {
+            let agent = state.agents.agents.iter().find(|agent| agent.id == id)?;
+            (agent.status == Status::Done).then(|| agent.clone())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_group_message_only_wakes_its_chief_and_ignores_mentions() {
+    let world = World::new("resume").await;
+    let chief = world.dispatch("!say Chief ready.").await;
+    ready_agent(&world, &chief.id).await;
+    let member = world.dispatch("!say Member ready.").await;
+    ready_agent(&world, &member.id).await;
+    world
+        .agents(group(
+            "mango-harness",
+            &[&chief.id, &member.id],
+            Some(&chief.id),
+        ))
+        .await
+        .unwrap();
+    let member_messages = world.agent_messages(&member.id);
+    let text = format!("{} please review the PR", member.name);
+    world
+        .agents(group_send("mango-harness", &text))
+        .await
+        .unwrap();
+    world
+        .until("the chief to answer in the group", |state| {
+            let group = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == "mango-harness")?;
+            group
+                .messages
+                .iter()
+                .find(|message| {
+                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &chief.id)
+                })
+                .cloned()
+        })
+        .await;
+    let state = world.state();
+    let group = state
+        .agents
+        .groups
+        .iter()
+        .find(|g| g.id == "mango-harness")
+        .unwrap();
+    assert_eq!(group.messages.len(), 2);
+    assert!(
+        !group
+            .messages
+            .iter()
+            .any(|m| matches!(&m.sender, GroupSender::Agent { id, .. } if id == &member.id))
+    );
+    assert_eq!(world.agent_messages(&member.id), member_messages);
+    assert_eq!(
+        state
+            .agents
+            .agents
+            .iter()
+            .find(|a| a.id == member.id)
+            .unwrap()
+            .status,
+        Status::Done
+    );
+}
+
+#[tokio::test]
+async fn a_group_without_a_chief_keeps_messages_without_waking_anyone() {
+    let world = World::new("resume").await;
+    let member = world.dispatch("!say Ready.").await;
+    ready_agent(&world, &member.id).await;
+    world
+        .agents(group("legacy", &[&member.id], None))
+        .await
+        .unwrap();
+    let before = world.agent_messages(&member.id);
+    world
+        .agents(group_send("legacy", &format!("{} hola", member.name)))
+        .await
+        .unwrap();
+    let state = world.state();
+    let legacy = state
+        .agents
+        .groups
+        .iter()
+        .find(|g| g.id == "legacy")
+        .unwrap();
+    assert_eq!(legacy.chief, None);
+    assert_eq!(legacy.messages.len(), 1);
+    assert_eq!(world.agent_messages(&member.id), before);
+}
+
+#[tokio::test]
+async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
+    let world = World::new("resume").await;
+    let chief = world.dispatch("!say Chief ready.").await;
+    ready_agent(&world, &chief.id).await;
+    let member = world.dispatch("!say Member ready.").await;
+    ready_agent(&world, &member.id).await;
+    world
+        .agents(group(
+            "mango-harness",
+            &[&chief.id, &member.id],
+            Some(&chief.id),
+        ))
+        .await
+        .unwrap();
+    let refused = world
+        .agents_from(
+            Sender::Agent(member.id.clone()),
+            Command::SendMessage {
+                agent: chief.id.clone(),
+                text: "not mine".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("Group Chief"), "{refused}");
+    world
+        .agents_from(
+            Sender::Agent(chief.id.clone()),
+            Command::SendMessage {
+                agent: member.id.clone(),
+                text: "Check the PR".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    world
+        .until("the member to reply in the group", |state| {
+            let group = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == "mango-harness")?;
+            group
+                .messages
+                .iter()
+                .find(|message| {
+                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &member.id)
+                })
+                .cloned()
+        })
+        .await;
+    world
+        .agents_from(
+            Sender::Agent(chief.id.clone()),
+            Command::Dispatch {
+                project: "shield".to_owned(),
+                task: "!say Deployed by chief".to_owned(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some(chief.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    let child = world
+        .until("the dispatched group agent", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|agent| {
+                    agent.parent.as_deref() == Some(chief.id.as_str())
+                        && agent.group.as_deref() == Some("mango-harness")
+                })
+                .cloned()
+        })
+        .await;
+    ready_agent(&world, &child.id).await;
+    world
+        .until("the dispatched answer in the group", |state| {
+            let group = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == "mango-harness")?;
+            group
+                .messages
+                .iter()
+                .find(|message| {
+                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &child.id)
+                })
+                .cloned()
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_saved_member_activated_for_the_group_belongs_to_it_and_wakes_as_chief() {
+    let world = World::with("resume", options(), |state| {
+        state
+            .settings
+            .agents
+            .push(mh_protocol::settings::AgentProfile {
+                id: "builder".to_owned(),
+                name: "Builder".to_owned(),
+                avatar: mh_protocol::settings::Avatar {
+                    expression: "neutral".to_owned(),
+                    shape: "bean".to_owned(),
+                    color: "durazno".to_owned(),
+                },
+                provider: "anthropic".to_owned(),
+                model: String::new(),
+                effort: String::new(),
+                instructions: String::new(),
+                default_project: None,
+            });
+    })
+    .await;
+    world
+        .agents(group("mango", &["builder", "reviewer"], Some("builder")))
+        .await
+        .unwrap();
+    world
+        .agents(Command::Dispatch {
+            project: "shield".to_owned(),
+            task: "!say Ready.".to_owned(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: Some("builder".to_owned()),
+            parent: None,
+        })
+        .await
+        .unwrap();
+    let agent = world
+        .until("the saved member deployed", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|agent| agent.profile_id.as_deref() == Some("builder"))
+                .cloned()
+        })
+        .await;
+    let ready = ready_agent(&world, &agent.id).await;
+    assert_eq!(ready.group.as_deref(), Some("mango"));
+    world
+        .agents(group_send("mango", "Please check the PR"))
+        .await
+        .unwrap();
+    world
+        .until("the saved chief to answer", |state| {
+            let group = state.agents.groups.iter().find(|g| g.id == "mango")?;
+            group
+                .messages
+                .iter()
+                .find(|message| {
+                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &agent.id)
+                        && message.text.contains("Please check the PR")
+                })
+                .cloned()
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
+    let world = World::new("resume").await;
+    let refused = world
+        .agents(group("mango", &["builder", "reviewer"], Some("architect")))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("Group Chief"), "{refused}");
+    world
+        .agents(group("mango", &["builder", "reviewer"], Some("builder")))
+        .await
+        .unwrap();
+    let chief = |state: &WorkspaceState| {
+        state
+            .agents
+            .groups
+            .iter()
+            .find(|g| g.id == "mango")
+            .and_then(|g| g.chief.clone())
+    };
+    assert_eq!(chief(&world.state()).as_deref(), Some("builder"));
+    let old_client = Command::UpsertGroup {
+        id: Some("mango".to_owned()),
+        name: "Mango Harness".to_owned(),
+        members: vec!["builder".to_owned(), "reviewer".to_owned()],
+        chief: None,
+    };
+    world.agents(old_client).await.unwrap();
+    assert_eq!(chief(&world.state()).as_deref(), Some("builder"));
+    let removed = Command::UpsertGroup {
+        id: Some("mango".to_owned()),
+        name: "Mango Harness".to_owned(),
+        members: vec!["reviewer".to_owned()],
+        chief: None,
+    };
+    world.agents(removed).await.unwrap();
+    assert_eq!(chief(&world.state()), None);
 }
 
 #[tokio::test]

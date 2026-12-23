@@ -4,7 +4,9 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mh_core::Sender;
-use mh_protocol::{AgentId, Command, Event, ServerMsg, agents, connectors, journeys, learning};
+use mh_protocol::{
+    AgentId, Command, Event, ServerMsg, WorkspaceState, agents, connectors, journeys, learning,
+};
 use percent_encoding::percent_decode_str;
 
 use crate::auth::Caller;
@@ -24,6 +26,7 @@ const CHAT: &str = "only the owner writes in the chat";
 const DECISION: &str = "only the owner and the Chief decide on an agent's work";
 const OTHER_AGENT: &str = "an agent only reports its own work";
 const OTHER_PARENT: &str = "an agent only dispatches agents under itself";
+const GROUP_CHIEF: &str = "only the Group Chief can message the members of its group";
 
 pub async fn limit_agents(
     Extension(caller): Extension<Caller>,
@@ -85,7 +88,7 @@ pub fn hide_logins(message: &mut ServerMsg) {
     }
 }
 
-pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
+pub fn refusal(sender: &Sender, command: &Command, state: &WorkspaceState) -> Option<&'static str> {
     let Sender::Agent(sender) = sender else {
         return None;
     };
@@ -120,31 +123,77 @@ pub fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
             | journeys::Command::Resolve { .. }
             | journeys::Command::Reopen { .. } => None,
         },
-        Command::Agents(command) => refusal_to_deployed(sender, command),
+        Command::Agents(command) => refusal_to_deployed(sender, command, state),
     }
 }
 
-fn refusal_to_deployed(sender: &AgentId, command: &agents::Command) -> Option<&'static str> {
+fn refusal_to_deployed(
+    sender: &AgentId,
+    command: &agents::Command,
+    state: &WorkspaceState,
+) -> Option<&'static str> {
     use agents::Command;
     let reported = match command {
         Command::Dispatch { parent, .. } => {
             return (parent.as_ref() != Some(sender)).then_some(OTHER_PARENT);
         }
+        Command::SendMessage { agent, .. } => {
+            return (!group_chief_may_message(state, sender, agent)).then_some(GROUP_CHIEF);
+        }
+        Command::SendGroupMessage { group, .. } => {
+            return (!group_chief_of(state, sender, group)).then_some(GROUP_CHIEF);
+        }
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
         | Command::RequestChangesAudio { .. }
-        | Command::SendMessage { .. }
         | Command::SetEffort { .. }
         | Command::Stop { .. }
         | Command::Dismiss { .. }
         | Command::UpsertGroup { .. }
-        | Command::RemoveGroup { .. }
-        | Command::SendGroupMessage { .. } => return Some(DECISION),
+        | Command::RemoveGroup { .. } => return Some(DECISION),
         Command::Report { agent, .. } | Command::AttachPr { agent } => agent,
         Command::OpenGate(request) => &request.agent,
         Command::AttachEvidence(request) => &request.agent,
     };
     (reported != sender).then_some(OTHER_AGENT)
+}
+
+fn is_group_chief(state: &WorkspaceState, sender: &str, group: &agents::Group) -> bool {
+    group.chief.as_deref() == Some(sender)
+        || state
+            .agents
+            .agents
+            .iter()
+            .find(|agent| agent.id == sender)
+            .is_some_and(|agent| group.matches_chief(agent))
+}
+
+fn group_chief_of(state: &WorkspaceState, sender: &str, group: &str) -> bool {
+    state.agents.groups.iter().any(|item| {
+        is_group_chief(state, sender, item)
+            && (item.id == group || item.name.eq_ignore_ascii_case(group))
+    })
+}
+
+fn group_chief_may_message(state: &WorkspaceState, sender: &str, target: &str) -> bool {
+    let agents = &state.agents;
+    let target_agent = agents
+        .agents
+        .iter()
+        .find(|agent| agent.id == target || agent.name.eq_ignore_ascii_case(target));
+    agents.groups.iter().any(|group| {
+        is_group_chief(state, sender, group)
+            && match target_agent {
+                Some(agent) => agents.agent_in_group(group, agent),
+                None => {
+                    group
+                        .members
+                        .iter()
+                        .any(|member| member.eq_ignore_ascii_case(target))
+                        || group.chief.as_deref() == Some(target)
+                }
+            }
+    })
 }
 
 #[cfg(test)]
@@ -303,6 +352,10 @@ mod tests {
         ]
     }
 
+    fn refusal(sender: &Sender, command: &Command) -> Option<&'static str> {
+        super::refusal(sender, command, &WorkspaceState::default())
+    }
+
     fn refused(sender: &Sender, commands: &[Command]) -> usize {
         let refused = commands.iter().filter(|c| refusal(sender, c).is_some());
         refused.count()
@@ -423,6 +476,94 @@ mod tests {
         assert_eq!(refused(&agent("nico"), &anyone), anyone.len());
         assert_eq!(refused(&agent("nico"), &[dispatch(Some("nico"))]), 0);
         assert_eq!(refused(&agent(CHIEF), &anyone), 0);
+    }
+
+    #[test]
+    fn only_the_group_chief_may_message_its_own_members() {
+        let mut state = WorkspaceState::default();
+        let mut group = agents::Group {
+            id: "mango-harness".into(),
+            name: "Mango Harness".into(),
+            members: vec!["architect".into(), "builder".into(), "reviewer".into()],
+            chief: Some("architect".into()),
+            created_at: 0,
+            updated_at: 0,
+            messages: Vec::new(),
+        };
+        state.agents.groups.push(group.clone());
+        let mut deployed = agents::Agent {
+            id: "architect-1".into(),
+            name: "Architect".into(),
+            folder: "mango-harness".into(),
+            provider: "google".into(),
+            model: None,
+            effort: None,
+            task: String::new(),
+            status: agents::Status::Running,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: agents::AgentAvatar {
+                shape: "star".into(),
+                color: "menta".into(),
+            },
+            inspector: None,
+            profile_id: Some("architect".into()),
+            group: Some("mango-harness".into()),
+            activity: None,
+            messages: Vec::new(),
+        };
+        state.agents.agents.push(deployed.clone());
+        deployed.id = "builder-1".into();
+        deployed.name = "Builder".into();
+        deployed.profile_id = Some("builder".into());
+        state.agents.agents.push(deployed.clone());
+        deployed.id = "outsider-1".into();
+        deployed.name = "Outsider".into();
+        deployed.profile_id = None;
+        deployed.group = None;
+        state.agents.agents.push(deployed);
+
+        let architect = Sender::Agent("architect".into());
+        let builder = Sender::Agent("builder".into());
+        let message = |target: &str| {
+            Command::Agents(agents::Command::SendMessage {
+                agent: target.into(),
+                text: "fix it".into(),
+                attachments: Vec::new(),
+            })
+        };
+        assert_eq!(
+            super::refusal(&architect, &message("builder-1"), &state),
+            None
+        );
+        assert_eq!(
+            super::refusal(&architect, &message("Architect"), &state),
+            None
+        );
+        assert!(super::refusal(&architect, &message("outsider-1"), &state).is_some());
+        assert!(super::refusal(&builder, &message("builder-1"), &state).is_some());
+        assert!(super::refusal(&builder, &message("architect-1"), &state).is_some());
+        let group_send = |group: &str| {
+            Command::Agents(agents::Command::SendGroupMessage {
+                group: group.into(),
+                text: "hi".into(),
+                attachments: Vec::new(),
+            })
+        };
+        assert_eq!(
+            super::refusal(&architect, &group_send("mango-harness"), &state),
+            None
+        );
+        assert!(super::refusal(&builder, &group_send("mango-harness"), &state).is_some());
+        assert!(super::refusal(&architect, &group_send("other"), &state).is_some());
+        group.chief = None;
+        state.agents.groups = vec![group];
+        assert!(super::refusal(&architect, &group_send("mango-harness"), &state).is_some());
     }
 
     #[tokio::test]

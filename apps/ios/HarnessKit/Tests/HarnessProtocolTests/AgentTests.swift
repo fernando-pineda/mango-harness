@@ -34,4 +34,37 @@ struct AgentTests {
         let agent = try agent("running", parent: "milo", inspector: inspector)
         #expect(agent.hasReview && agent.takesMessages)
     }
+
+    @Test func oldGroupsAndAgentsLoadWithoutChiefOrGroup() throws {
+        let group = try Wire.decoder().decode(
+            Agents.Group.self,
+            from: Data(#"{"id":"mango","name":"Mango","members":["builder"]}"#.utf8))
+        #expect(group.chief == nil)
+        let agent = try Wire.decoder().decode(
+            Agents.Agent.self,
+            from: Data(#"{"id":"architect-1","status":"running"}"#.utf8))
+        #expect(agent.group == nil)
+    }
+
+    @Test func theGroupChiefAndRosterResolveProfileMembers() throws {
+        let json = #"""
+            {"agents":{"agents":[
+              {"id":"architect-1","name":"Architect","profileId":"architect","status":"running","group":"mango"},
+              {"id":"child-1","name":"Child","parent":"architect-1","status":"done"},
+              {"id":"builder-1","name":"Builder","profileId":"builder","status":"done"},
+              {"id":"outsider","name":"Outsider","status":"done"}
+            ],"groups":[
+              {"id":"mango","name":"Mango Harness","members":["architect","builder"],"chief":"architect"}
+            ]}}
+            """#
+        let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
+        let group = try #require(state.groups.first)
+        #expect(state.groupChief(for: group)?.id == "architect-1")
+        #expect(state.ungroupedTopLevel.map(\.id) == ["outsider"])
+        #expect(
+            Set(state.groupAgents(group).map(\.id))
+                == Set(["architect-1", "child-1", "builder-1"]))
+        #expect(state.memberAgent("builder")?.id == "builder-1")
+        #expect(state.agentIsGroupChief(state.memberAgent("architect")!, group))
+    }
 }

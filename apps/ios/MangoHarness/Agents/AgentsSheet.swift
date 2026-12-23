@@ -10,7 +10,12 @@ struct AgentsSheet: View {
         @Bindable var app = app
         NavigationStack(path: $app.agentPath) {
             AgentList()
-                .navigationDestination(for: String.self) { AgentDetail(id: $0) }
+                .navigationDestination(for: AppModel.AgentRoute.self) { route in
+                    switch route {
+                    case .agent(let id): AgentDetail(id: id)
+                    case .group(let id): GroupChatView(id: id)
+                    }
+                }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -27,22 +32,29 @@ struct AgentsSheet: View {
 struct AgentList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @State private var editor: GroupEditor?
 
     var body: some View {
         @Bindable var app = app
         let agents = client.workspace.agents
+        let profiles = client.workspace.settings.agents
         let rows = app.agentFilter.apply(to: agents)
+        let groups = GroupRoster.groups(
+            agents.groups, query: app.agentFilter.query, state: agents, profiles: profiles)
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Deployed agents").type(20, .bold).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
+                IconButton(icon: "plus", label: "New group", size: 18, width: 36) {
+                    editor = GroupEditor(draft: GroupDraft())
+                }
                 FilterButton(isOpen: $app.isFilterOpen, label: app.agentFilter.label(for: agents))
             }
             .frame(minHeight: 40)
             .padding(.top, 22)
             .padding(.horizontal, 16)
-            if agents.topLevel.isEmpty {
+            if agents.ungroupedTopLevel.isEmpty && groups.isEmpty {
                 NoAgents()
             } else {
                 SearchField(prompt: "Filter by folder…", text: $app.agentFilter.query)
@@ -51,6 +63,11 @@ struct AgentList: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(rows) { AgentRow(agent: $0) }
+                        ForEach(groups) { group in
+                            GroupRow(group: group) {
+                                editor = GroupEditor(draft: GroupDraft(group: group))
+                            }
+                        }
                         if app.agentFilter.isSet { FilterFoot() }
                     }
                     .padding(.top, 8)
@@ -62,6 +79,9 @@ struct AgentList: View {
         }
         .overlay(alignment: .topTrailing) {
             if app.isFilterOpen { FilterMenu() }
+        }
+        .sheet(item: $editor) { editor in
+            GroupModalSheet(draft: editor.draft)
         }
         .animation(.easeOut(duration: 0.16), value: app.isFilterOpen)
         .background(Theme.panel)

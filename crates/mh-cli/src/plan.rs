@@ -45,7 +45,23 @@ pub fn plan(
             | Verb::Group(_)
             | Verb::Project(_)
     );
-    if owner_only && me.is_some_and(|me| me != "chief") {
+    let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
+        state.agents.groups.iter().any(|group| {
+            group.chief.as_deref() == Some(me)
+                || state
+                    .agents
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == me)
+                    .is_some_and(|agent| group.matches_chief(agent))
+        })
+    });
+    let group_chief_verb = matches!(
+        &verb,
+        Verb::Send { .. }
+            | Verb::Group(GroupVerb::List | GroupVerb::Messages { .. } | GroupVerb::Send { .. })
+    );
+    if owner_only && me.is_some_and(|me| me != "chief") && !(is_group_chief && group_chief_verb) {
         bail!("only the owner decides this; end your turn and wait for their decision");
     }
     let own = || {
@@ -213,10 +229,11 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 .iter()
                 .map(|g| {
                     format!(
-                        "{}  {}  [{}]  {} messages",
+                        "{}  {}  [{}]  chief: {}  {} messages",
                         g.id,
                         g.name,
                         g.members.join(", "),
+                        g.chief.as_deref().unwrap_or("none"),
                         g.messages.len()
                     )
                 })
@@ -224,16 +241,37 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 .join("\n");
             Ok(Plan::Print(out))
         }
-        GroupVerb::Save { name, id, members } => {
-            let resolved: Vec<String> = members
-                .into_iter()
-                .map(|m| named(state, &m).map(|a| a.id.clone()).unwrap_or(m))
-                .collect();
+        GroupVerb::Save {
+            name,
+            id,
+            chief,
+            members,
+        } => {
+            let resolved: Vec<String> = members.into_iter().map(|m| member_id(state, &m)).collect();
+            let existing = id
+                .as_ref()
+                .and_then(|id| state.agents.groups.iter().find(|group| &group.id == id));
+            let chief = match chief {
+                Some(chief) => Some(member_id(state, &chief)),
+                None => existing
+                    .and_then(|group| group.chief.clone())
+                    .filter(|c| resolved.iter().any(|m| m.eq_ignore_ascii_case(c))),
+            };
+            let had_chief = existing.is_some_and(|group| group.chief.is_some());
+            if chief.is_none() && (existing.is_none() || had_chief) {
+                bail!("choose a Group Chief with --chief");
+            }
+            if let Some(chief) = &chief
+                && !resolved.iter().any(|m| m.eq_ignore_ascii_case(chief))
+            {
+                bail!("the Group Chief has to be one of the members");
+            }
             Ok(send(
                 Command::UpsertGroup {
                     id,
                     name: name.clone(),
                     members: resolved,
+                    chief,
                 },
                 format!("Group {name} saved."),
             ))
@@ -340,7 +378,15 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
             .agents
             .groups
             .iter()
-            .map(|g| format!("{} ({}, {} members)", g.name, g.id, g.members.len()))
+            .map(|g| {
+                format!(
+                    "{} ({}, {} members, chief {})",
+                    g.name,
+                    g.id,
+                    g.members.len(),
+                    g.chief.as_deref().unwrap_or("none")
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -472,6 +518,27 @@ fn named<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Agen
                 .find(|agent| agent.name.to_lowercase() == wanted.to_lowercase())
         })
         .with_context(|| format!("there is no agent {wanted}"))
+}
+
+fn member_id(state: &WorkspaceState, wanted: &str) -> String {
+    let agents = &state.agents.agents;
+    if let Some(agent) = agents.iter().find(|agent| agent.id == wanted).or_else(|| {
+        agents
+            .iter()
+            .find(|agent| agent.name.eq_ignore_ascii_case(wanted))
+    }) {
+        return agent.id.clone();
+    }
+    let profiles = &state.settings.agents;
+    profiles
+        .iter()
+        .find(|profile| profile.id == wanted)
+        .or_else(|| {
+            profiles
+                .iter()
+                .find(|profile| profile.name.eq_ignore_ascii_case(wanted))
+        })
+        .map_or_else(|| wanted.to_owned(), |profile| profile.id.clone())
 }
 
 fn answer(agent: &Agent) -> String {
@@ -634,6 +701,7 @@ mod tests {
                 requested_at: 0,
             })),
             profile_id: None,
+            group: None,
             activity: None,
             messages: Vec::new(),
         });
@@ -650,9 +718,13 @@ mod tests {
         state
     }
 
-    fn run(me: Option<&str>, args: &[&str]) -> anyhow::Result<Plan> {
+    fn run_in(state: &WorkspaceState, me: Option<&str>, args: &[&str]) -> anyhow::Result<Plan> {
         let cli = Cli::try_parse_from(std::iter::once(&"mh").chain(args))?;
-        plan(cli.verb, &state(), me, 165_000)
+        plan(cli.verb, state, me, 165_000)
+    }
+
+    fn run(me: Option<&str>, args: &[&str]) -> anyhow::Result<Plan> {
+        run_in(&state(), me, args)
     }
 
     fn agents_command(plan: Plan) -> Command {
@@ -872,5 +944,161 @@ mod tests {
             panic!("no evidence");
         };
         assert!(Path::new(&evidence.after.file).is_absolute());
+    }
+
+    #[test]
+    fn saving_a_group_requires_and_preserves_its_chief() {
+        let refused = run(
+            None,
+            &["group", "save", "Mango Harness", "--member", "Nori"],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("Group Chief"), "{refused}");
+        let created = agents_command(
+            run(
+                None,
+                &[
+                    "group",
+                    "save",
+                    "Mango Harness",
+                    "--chief",
+                    "Nori",
+                    "--member",
+                    "Nori",
+                    "--member",
+                    "builder",
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            created,
+            Command::UpsertGroup {
+                id: None,
+                name: "Mango Harness".to_owned(),
+                members: vec!["nori-1".to_owned(), "builder".to_owned()],
+                chief: Some("nori-1".to_owned()),
+            }
+        );
+        let mut state = state();
+        state.agents.groups.push(mh_protocol::agents::Group {
+            id: "mango".to_owned(),
+            name: "Mango Harness".to_owned(),
+            members: vec!["nori-1".to_owned(), "builder".to_owned()],
+            chief: Some("nori-1".to_owned()),
+            created_at: 0,
+            updated_at: 0,
+            messages: Vec::new(),
+        });
+        let old_client = agents_command(
+            run_in(
+                &state,
+                None,
+                &[
+                    "group",
+                    "save",
+                    "Mango Harness",
+                    "--id",
+                    "mango",
+                    "--member",
+                    "Nori",
+                    "--member",
+                    "builder",
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            old_client,
+            Command::UpsertGroup {
+                id: Some("mango".to_owned()),
+                name: "Mango Harness".to_owned(),
+                members: vec!["nori-1".to_owned(), "builder".to_owned()],
+                chief: Some("nori-1".to_owned()),
+            }
+        );
+        let removed = run_in(
+            &state,
+            None,
+            &[
+                "group",
+                "save",
+                "Mango Harness",
+                "--id",
+                "mango",
+                "--member",
+                "builder",
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(removed.contains("Group Chief"), "{removed}");
+        let shown = match run_in(&state, None, &["group", "list"]).unwrap() {
+            Plan::Print(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert!(shown.contains("chief: nori-1"), "{shown}");
+    }
+
+    #[test]
+    fn a_group_chief_can_message_its_members_but_not_manage_groups() {
+        let mut state = state();
+        state.agents.groups.push(mh_protocol::agents::Group {
+            id: "mango".to_owned(),
+            name: "Mango Harness".to_owned(),
+            members: vec!["nori-1".to_owned(), "builder".to_owned()],
+            chief: Some("nori-1".to_owned()),
+            created_at: 0,
+            updated_at: 0,
+            messages: Vec::new(),
+        });
+        let sent =
+            agents_command(run_in(&state, Some("nori-1"), &["send", "Nori", "hola"]).unwrap());
+        assert_eq!(
+            sent,
+            Command::SendMessage {
+                agent: "nori-1".to_owned(),
+                text: "hola".to_owned(),
+                attachments: Vec::new(),
+            }
+        );
+        let group_sent = agents_command(
+            run_in(
+                &state,
+                Some("nori-1"),
+                &["group", "send", "Mango Harness", "hola"],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            group_sent,
+            Command::SendGroupMessage {
+                group: "mango".to_owned(),
+                text: "hola".to_owned(),
+                attachments: Vec::new(),
+            }
+        );
+        assert!(matches!(
+            run_in(
+                &state,
+                Some("nori-1"),
+                &["group", "messages", "Mango Harness"]
+            )
+            .unwrap(),
+            Plan::Print(_)
+        ));
+        assert!(
+            run_in(
+                &state,
+                Some("nori-1"),
+                &[
+                    "group", "save", "Mango", "--id", "mango", "--chief", "Nori", "--member",
+                    "Nori"
+                ],
+            )
+            .is_err()
+        );
+        assert!(run_in(&state, Some("builder"), &["send", "Nori", "hola"]).is_err());
     }
 }

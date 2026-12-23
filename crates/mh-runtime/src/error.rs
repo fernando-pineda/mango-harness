@@ -84,6 +84,8 @@ pub enum Refusal {
     NoAgent,
     NoGroup,
     EmptyGroupName,
+    ChiefNotMember,
+    NotGroupChief,
     NoFolder,
     FolderWithAt,
     NoMessage,

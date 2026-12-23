@@ -17,18 +17,24 @@ final class AppModel {
         case journey(String)
     }
 
+    enum AgentRoute: Hashable {
+        case agent(String)
+        case group(String)
+    }
+
     private(set) var client: SyncClient?
     private(set) var language: String
     private(set) var toast: String?
     private(set) var failure: LocalizedStringResource?
     var pages: [Page] = []
     var sheet: Sheet?
-    var agentPath: [String] = []
+    var agentPath: [AgentRoute] = []
     var settingsPath: [SettingsPage] = []
     var browser: String?
     var agentFilter = AgentFilter()
     var isFilterOpen = false
     var expandedAgents: Set<String> = []
+    var expandedGroups: Set<String> = []
     var pushToken: String?
     let chat = ChatModel()
 
@@ -92,6 +98,8 @@ final class AppModel {
         client?.stop()
         client = nil
         (pages, sheet, agentPath, settingsPath, browser) = ([], nil, [], [], nil)
+        expandedAgents = []
+        expandedGroups = []
         do {
             try vault.clear()
             try LocalStore(directory: storage).clear()
@@ -137,7 +145,7 @@ final class AppModel {
             leave(agent: agent.id)
         } catch {
             let isExplained =
-                sheet == .agents && agentPath.last == agent.id
+                sheet == .agents && agentPath.last == .agent(agent.id)
                 && client.requests[agent.id]?.problem != nil
             if !isExplained { show(words(for: error)) }
         }
@@ -186,12 +194,17 @@ final class AppModel {
     }
 
     func show(agent: String) {
-        agentPath = [agent]
+        agentPath = [.agent(agent)]
+        sheet = .agents
+    }
+
+    func show(group: String) {
+        agentPath = [.group(group)]
         sheet = .agents
     }
 
     func leave(agent: String) {
-        if agentPath.last == agent { agentPath = [] }
+        if agentPath.last == .agent(agent) { agentPath = [] }
     }
 
     func leave(_ page: SettingsPage) {
