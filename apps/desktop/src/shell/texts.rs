@@ -366,6 +366,64 @@ pub fn localize_window_label(lang: Lang, source: &str) -> String {
         .replace("Monthly", "Mensual")
 }
 
+pub const FILE_VIEWER: Text = Text::new("File viewer", "Visualizador de archivo");
+pub const COPY_PATH: Text = Text::new("Copy path", "Copiar ruta");
+pub const PATH_COPIED: Text = Text::new("Path copied", "Ruta copiada");
+pub const LOADING_FILE: Text = Text::new("Loading file...", "Cargando archivo...");
+pub const BINARY_FILE_TITLE: Text = Text::new("Binary file", "Archivo binario");
+pub const BINARY_FILE_BODY: Text = Text::new(
+    "This file is binary and cannot be displayed as text.",
+    "Este archivo es binario y no se puede mostrar como texto.",
+);
+pub const EMPTY_FILE: Text = Text::new("This file is empty.", "Este archivo está vacío.");
+pub const FILE_NOT_FOUND: Text = Text::new("File not found.", "Archivo no encontrado.");
+pub const FILE_OUTSIDE_ALLOWED: Text = Text::new(
+    "Access denied: this path is outside allowed folders.",
+    "Acceso denegado: la ruta está fuera de las carpetas permitidas.",
+);
+pub const FILE_PERMISSION_DENIED: Text = Text::new(
+    "Permission denied while reading this file.",
+    "Permiso denegado al leer este archivo.",
+);
+pub const FILE_IS_DIRECTORY: Text = Text::new(
+    "This path points to a folder, not a file.",
+    "Esta ruta apunta a una carpeta, no a un archivo.",
+);
+pub const FILE_INVALID_PATH: Text = Text::new("Invalid file path.", "Ruta de archivo no válida.");
+pub const FILE_READ_ONLY: Text = Text::new("Read-only", "Solo lectura");
+pub const FILE_PLAIN_TEXT: Text = Text::new("Plain text", "Texto plano");
+pub const FILE_ENCODING: Text = Text::new("UTF-8", "UTF-8");
+
+pub fn file_truncated(lang: Lang, shown: u64, total: u64) -> String {
+    let shown = format_size(shown);
+    let total = format_size(total);
+    match lang {
+        En => format!("Large file: showing the first {shown} of {total}."),
+        Es => format!("Archivo grande: mostrando los primeros {shown} de {total}."),
+    }
+}
+
+pub fn file_lines_count(lang: Lang, count: usize) -> String {
+    match (lang, count) {
+        (En, 1) => "1 line".into(),
+        (En, _) => format!("{count} lines"),
+        (Es, 1) => "1 línea".into(),
+        (Es, _) => format!("{count} líneas"),
+    }
+}
+
+pub fn file_unreadable(lang: Lang, detail: &str) -> String {
+    match lang {
+        En => format!("Could not read file: {detail}"),
+        Es => format!("No se pudo leer el archivo: {detail}"),
+    }
+}
+
+pub const DEMO_FILE_LINKS_MSG: Text = Text::new(
+    "Updated [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) and [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) to parse local links.\n\n- Inline range: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Bare path fallback: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Literal in code span stays untouched: `[tree.rs](file:///home/fernando/tree.rs)`",
+    "Actualicé [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) y [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) para renderizar links locales.\n\n- Rango en línea: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Enlace sin etiqueta: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Código literal intacto: `[tree.rs](file:///home/fernando/tree.rs)`",
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

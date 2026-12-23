@@ -220,12 +220,114 @@ fn links_open_in_the_browser() {
     for source in [
         "[a](src/a.rs)",
         "[a](javascript:alert(1))",
-        "[a](file:///etc/hosts)",
+        "[a](file://relative/path.rs)",
     ] {
         let rt = chat(source, false);
         assert_eq!(lines(&rt), [source]);
         assert!(drawn(&rt).iter().all(|e| e.role != "link"), "{source}");
     }
+}
+
+#[test]
+fn file_links_render_only_label_hide_raw_url_and_open_viewer() {
+    let cases = [
+        (
+            "mira [tree.rs](file:///home/fernando/src/tree.rs)",
+            "mira tree.rs",
+            "tree.rs",
+            "/home/fernando/src/tree.rs",
+            None,
+            None,
+        ),
+        (
+            "mira [session.rs](file:///home/fernando/src/session.rs#L547-L553)",
+            "mira session.rs",
+            "session.rs",
+            "/home/fernando/src/session.rs",
+            Some(547),
+            Some(553),
+        ),
+        (
+            "mira [notas](file:///home/fernando/mis%20docs/notas.md#L12)",
+            "mira notas",
+            "notas",
+            "/home/fernando/mis docs/notas.md",
+            Some(12),
+            None,
+        ),
+        (
+            "mira [](file:///home/fernando/src/session.rs#L10-L20)",
+            "mira session.rs:10-20",
+            "session.rs:10-20",
+            "/home/fernando/src/session.rs",
+            Some(10),
+            Some(20),
+        ),
+        (
+            "mira [file:///home/fernando/src/tree.rs](file:///home/fernando/src/tree.rs)",
+            "mira tree.rs",
+            "tree.rs",
+            "/home/fernando/src/tree.rs",
+            None,
+            None,
+        ),
+        (
+            "mira <file:///home/fernando/src/tree.rs#L8>",
+            "mira tree.rs:8",
+            "tree.rs:8",
+            "/home/fernando/src/tree.rs",
+            Some(8),
+            None,
+        ),
+        (
+            "mira file:///home/fernando/src/tree.rs#L4-L9.",
+            "mira tree.rs:4-9.",
+            "tree.rs:4-9",
+            "/home/fernando/src/tree.rs",
+            Some(4),
+            Some(9),
+        ),
+    ];
+    for (source, expected_text, link_name, path, start, end) in cases {
+        let mut rt = chat(source, false);
+        assert_eq!(lines(&rt), [expected_text], "{source}");
+        assert!(
+            !lines(&rt).iter().any(|l| l.contains("file://")),
+            "raw file:// leaked for {source}: {:?}",
+            lines(&rt)
+        );
+        rt.click_by_role("link", link_name);
+        rt.frame(FRAME);
+        assert!(rt.take_url_requests().is_empty(), "{source}");
+        assert!(rt.state.shell.file_viewer.open, "{source}");
+        let target = rt.state.shell.file_viewer.target.as_ref().unwrap();
+        assert_eq!(target.path, path, "{source}");
+        assert_eq!(target.line_start, start, "{source}");
+        assert_eq!(target.line_end, end, "{source}");
+    }
+
+    let code_span = "usa `[tree.rs](file:///home/fernando/tree.rs)` y `file:///home/fernando/a.rs`";
+    let rt = chat(code_span, false);
+    assert_eq!(
+        lines(&rt),
+        ["usa [tree.rs](file:///home/fernando/tree.rs) y file:///home/fernando/a.rs"]
+    );
+    assert!(drawn(&rt).iter().all(|e| e.role != "link"));
+
+    let mut owner_state = AppState::demo();
+    owner_state.edit_offline(|w| {
+        let owner = w.chat.messages.iter_mut().find(|m| m.role == Role::Owner);
+        owner.unwrap().text = "mira [tree.rs](file:///home/fernando/tree.rs)".into();
+    });
+    let mut owner_rt =
+        crate::app_with(owner_state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+    owner_rt.frame(0.0);
+    assert!(
+        owner_rt
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("mira [tree.rs](file:///home/fernando/tree.rs)"))
+    );
 }
 
 #[test]

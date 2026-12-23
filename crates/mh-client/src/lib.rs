@@ -1,4 +1,5 @@
 mod config;
+mod fs;
 mod link;
 mod outbox;
 mod texts;
@@ -13,6 +14,7 @@ use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
+pub use fs::{FsReadError, FsReadFile};
 use outbox::{Outbox, Shelf, waits_forever};
 pub use texts::Problem;
 use update::Outdated;
@@ -154,6 +156,15 @@ impl Client {
             Backend::Offline { sent } => sent,
             Backend::Online { .. } => &[],
         }
+    }
+
+    pub fn file_reader(
+        &self,
+        path: &str,
+    ) -> impl FnOnce() -> Result<FsReadFile, FsReadError> + Send + 'static + use<> {
+        let endpoint = self.endpoint().cloned();
+        let path = path.to_owned();
+        move || fs::read_from(endpoint, path)
     }
 
     pub fn fetcher(
