@@ -53,6 +53,7 @@ extension Int: DefaultValue { public static var defaultValue: Int { 0 } }
 extension Double: DefaultValue { public static var defaultValue: Double { 0 } }
 extension Bool: DefaultValue { public static var defaultValue: Bool { false } }
 extension Array: DefaultValue { public static var defaultValue: [Element] { [] } }
+extension Dictionary: DefaultValue { public static var defaultValue: [Key: Value] { [:] } }
 
 struct AnyKey: CodingKey {
     let stringValue: String
