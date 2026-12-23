@@ -2565,12 +2565,12 @@
         }
       }
     },
-    "Learning in the background, %@, %@. Open memories and wiki" : {
+    "Learning in the background, %@. Open memories and wiki" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aprendiendo en segundo plano, %1$@, %2$@. Abrir memorias y wiki"
+            "value" : "Aprendiendo en segundo plano, %@. Abrir memorias y wiki"
           }
         }
       }
