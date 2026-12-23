@@ -1,7 +1,9 @@
 mod support;
 
+use std::time::Duration;
+
 use mh_core::{Domain, Hub};
-use mh_curator::Service;
+use mh_curator::{ChatConfig, Service};
 use mh_protocol::agents::Status;
 use mh_protocol::learning::{Command, Event, Store};
 use mh_protocol::settings::Event as SettingsEvent;
@@ -183,4 +185,135 @@ async fn a_review_cut_by_a_restart_runs_again() {
             (state.learning.entries.len() == 2).then_some(())
         })
         .await;
+}
+
+#[tokio::test]
+async fn main_chat_saves_scoped_and_global_lessons_and_skips_history_after_restart() {
+    let chat_review = r#"{"memories":[{"folder":"shield","category":"decision","text":"Keep RLS strict in #shield"}],
+"wiki":[{"folder":"global","category":"lesson","text":"Write PR descriptions in English"}]}"#;
+    let first = World::with("resume", options(), learning).await;
+    std::fs::write(first.dir.path().join("fake/review"), chat_review).unwrap();
+    let config = ChatConfig {
+        message_threshold: 4,
+        idle_timeout: Duration::from_secs(600),
+    };
+    let service = Service::with_chat_config(first.ctx(), options(), config);
+    service.start().await.unwrap();
+
+    first.ask("For #shield keep RLS strict").await;
+    first.ask("Always write PR descriptions in English").await;
+
+    let entries = first
+        .until("main chat learning entries", |state| {
+            (state.learning.entries.len() == 2 && state.learning.active_tasks.is_empty())
+                .then(|| state.learning.entries.clone())
+        })
+        .await;
+    assert_eq!(entries[0].store, Store::Memorias);
+    assert_eq!(entries[0].folder, "shield");
+    assert_eq!(entries[0].agent.as_deref(), Some("chief"));
+    assert_eq!(entries[1].store, Store::Wiki);
+    assert_eq!(entries[1].folder, "global");
+    assert_eq!(entries[1].agent.as_deref(), Some("chief"));
+
+    let prompts = first.prompts();
+    let chat_prompt = prompts
+        .iter()
+        .find(|p| p.contains("Review one segment of the main chat"))
+        .expect("expected a main-chat review prompt");
+    assert!(
+        chat_prompt.contains("Detected scope: shield"),
+        "{chat_prompt}"
+    );
+
+    let cursor_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(first.data().join("learning/main-chat-cursor.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(cursor_json["last_id"].is_string(), "{cursor_json}");
+    assert!(
+        first
+            .data()
+            .join("learning/shield/memorias")
+            .join(format!("{}.md", entries[0].id))
+            .is_file()
+    );
+    assert!(
+        first
+            .data()
+            .join("learning/global/wiki")
+            .join(format!("{}.md", entries[1].id))
+            .is_file()
+    );
+
+    service.stop().await;
+    drop(service);
+
+    let second = first
+        .restart(|state| {
+            learning(state);
+            state.learning.active_tasks.push("chief".to_owned());
+        })
+        .await;
+    std::fs::write(second.dir.path().join("fake/review"), chat_review).unwrap();
+    let service = Service::with_chat_config(
+        second.ctx(),
+        options(),
+        ChatConfig {
+            message_threshold: 2,
+            idle_timeout: Duration::from_millis(50),
+        },
+    );
+    service.start().await.unwrap();
+
+    second
+        .until("stale chief indicator cleared", |state| {
+            state.learning.active_tasks.is_empty().then_some(())
+        })
+        .await;
+    let prompts_before = second.prompts().len();
+    second.ask("New turn after restart").await;
+    let prompt = second
+        .until("review for new turn only", |_| {
+            let prompts = second.prompts();
+            prompts[prompts_before..]
+                .iter()
+                .find(|p| p.contains("Review one segment of the main chat"))
+                .cloned()
+        })
+        .await;
+    assert!(prompt.contains("New turn after restart"), "{prompt}");
+    assert!(!prompt.contains("For #shield keep RLS strict"), "{prompt}");
+
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn main_chat_idle_trigger_fires_after_exchange_settles() {
+    let chat_review =
+        r#"{"memories":[{"category":"decision","text":"Use English for commits"}],"wiki":[]}"#;
+    let world = World::with("resume", options(), learning).await;
+    std::fs::write(world.dir.path().join("fake/review"), chat_review).unwrap();
+    let service = Service::with_chat_config(
+        world.ctx(),
+        options(),
+        ChatConfig {
+            message_threshold: 12,
+            idle_timeout: Duration::from_millis(120),
+        },
+    );
+    service.start().await.unwrap();
+
+    world.ask("Use English for commits").await;
+    let entries = world
+        .until("idle main chat entry", |state| {
+            (state.learning.entries.len() == 1 && state.learning.active_tasks.is_empty())
+                .then(|| state.learning.entries.clone())
+        })
+        .await;
+    assert_eq!(entries[0].store, Store::Memorias);
+    assert_eq!(entries[0].folder, "global");
+    assert_eq!(entries[0].text, "Use English for commits");
+
+    service.stop().await;
 }
