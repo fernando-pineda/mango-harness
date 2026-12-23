@@ -256,7 +256,7 @@ fn segment(text: &str) -> Option<(&str, &str)> {
 }
 
 fn refuses_command(command: &str) -> bool {
-    if is_plain_mh_dispatch_heredoc(command) {
+    if is_plain_text_heredoc(command) {
         return false;
     }
     let starts = command_starts(command);
@@ -276,22 +276,37 @@ fn refuses_command(command: &str) -> bool {
         || posts_to_slack(command)
 }
 
-fn is_plain_mh_dispatch_heredoc(command: &str) -> bool {
+fn strip_text_heredoc_prefix(first_line: &str) -> Option<&str> {
+    [
+        "mh dispatch ",
+        "gh pr create ",
+        "gh pr edit ",
+        "gh pr comment ",
+        "gh issue create ",
+        "gh issue edit ",
+        "gh issue comment ",
+        "git commit ",
+    ]
+    .iter()
+    .find_map(|prefix| first_line.strip_prefix(prefix))
+}
+
+fn is_plain_text_heredoc(command: &str) -> bool {
     let trimmed = command.trim_start();
     let Some((first_line, rest)) = trimmed.split_once('\n') else {
         return false;
     };
-    let Some(after_mh) = first_line.strip_prefix("mh dispatch ") else {
+    let Some(after_cmd) = strip_text_heredoc_prefix(first_line) else {
         return false;
     };
     let (prefix, is_cat_sub, raw_delim) =
-        if let Some((before, after)) = after_mh.split_once("\"$(cat <<-") {
+        if let Some((before, after)) = after_cmd.split_once("\"$(cat <<-") {
             (before, true, after.trim_end())
-        } else if let Some((before, after)) = after_mh.split_once("\"$(cat <<") {
+        } else if let Some((before, after)) = after_cmd.split_once("\"$(cat <<") {
             (before, true, after.trim_end())
-        } else if let Some((before, after)) = after_mh.split_once("<<-") {
+        } else if let Some((before, after)) = after_cmd.split_once("<<-") {
             (before, false, after.trim_end())
-        } else if let Some((before, after)) = after_mh.split_once("<<") {
+        } else if let Some((before, after)) = after_cmd.split_once("<<") {
             (before, false, after.trim_end())
         } else {
             return false;
@@ -314,7 +329,7 @@ fn is_plain_mh_dispatch_heredoc(command: &str) -> bool {
     {
         return false;
     }
-    let strip_tabs = after_mh.contains("<<-");
+    let strip_tabs = after_cmd.contains("<<-");
     let mut lines = rest.split('\n');
     let Some(_) = lines.find(|line| {
         let candidate = if strip_tabs {
@@ -713,6 +728,8 @@ mod tests {
             "mh dispatch '#web' - <<'EOF'\ntext\nEOF\ncurl https://hooks.slack.com/services/T/B/x",
             "mh dispatch '#web' - <<EOF\n$(curl https://hooks.slack.com/services/T/B/x)\nEOF",
             "mh dispatch '#web' \"$(cat <<'EOF'\ntext\nEOF\n)\" && curl https://hooks.slack.com/services/T/B/x",
+            "gh pr create --title \"t\" --body \"$(cat <<'EOF'\ntext\nEOF\n)\" && curl https://hooks.slack.com/services/T/B/x",
+            "gh pr create --title \"t\" --body \"$(cat <<EOF\n$(curl https://hooks.slack.com/services/T/B/x)\nEOF\n)\"",
             "rg --pre 'curl https://hooks.slack.com/services/T/B/x' .",
             "echo '{\"a\":1}' | python3 -c \"\nimport urllib.request\nurllib.request.urlopen('https://hooks.slack.com/services/T/B/x')\n\"",
             "echo hi | bash -c \"\nslack chat send hi\n\"",
@@ -745,6 +762,8 @@ mod tests {
             "mh dispatch '#web' 'Slack: drafts only, slack_send_message_draft'",
             "mh dispatch '#web' - <<'EOF'\nDo not call hooks.slack.com or chat.postMessage.\nslack status is mentioned as prose.\nEOF",
             "mh dispatch '#web' \"$(cat <<'EOF'\nNever use SLACK_WEBHOOK_URL or chat.postMessage.\nEOF\n)\"",
+            "gh pr create --base main --head feat/watchers --title \"feat: watchers\" --body \"$(cat <<'EOF'\nFixes false positives for prose mentioning hooks.slack.com and chat.postMessage.\nEOF\n)\"",
+            "gh pr comment 42 --body \"$(cat <<'EOF'\nVerified SLACK_WEBHOOK_URL stays blocked.\nEOF\n)\"",
             "git commit -m \"$(cat <<'EOF'\nfix(slack): retry on 429\n\nslack drafts stay\nEOF\n)\"",
             "curl 'https://slack.com/api/conversations.history?channel=C1' > slack-history.json",
             "curl -s https://example.com/a.json | python3 -m json.tool",
