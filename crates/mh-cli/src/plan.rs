@@ -6,7 +6,7 @@ use mh_protocol::agents::{
     find_project,
 };
 use mh_protocol::journeys;
-use mh_protocol::learning::Store;
+use mh_protocol::learning::{self, Category, Store};
 use mh_protocol::settings::{self, AgentProfile, Avatar, Project};
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
@@ -74,8 +74,18 @@ pub fn plan(
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status { all, finished } => Plan::Print(status(state, now, all, finished)),
         Verb::Journey(verb) => journey(verb, state)?,
-        Verb::Memories { folder } => Plan::Print(entries(state, &folder, Store::Memorias)?),
-        Verb::Wiki { folder } => Plan::Print(entries(state, &folder, Store::Wiki)?),
+        Verb::Memories {
+            first,
+            folder,
+            text,
+            category,
+        } => learning_plan(state, Store::Memorias, first, folder, text, &category)?,
+        Verb::Wiki {
+            first,
+            folder,
+            text,
+            category,
+        } => learning_plan(state, Store::Wiki, first, folder, text, &category)?,
         Verb::Dispatch {
             folder,
             task,
@@ -338,6 +348,52 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 .join("\n");
             Ok(Plan::Print(out))
         }
+    }
+}
+
+fn learning_plan(
+    state: &WorkspaceState,
+    store: Store,
+    first: String,
+    folder: Option<String>,
+    text: Option<String>,
+    category: &str,
+) -> anyhow::Result<Plan> {
+    if first.eq_ignore_ascii_case("add") {
+        let folder = folder.context("missing project folder (for example '#shield')")?;
+        let text = text.context("missing entry text")?;
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            bail!("entry text cannot be empty");
+        }
+        let category = parse_category(category)?;
+        let folder = project(state, &folder)?.id.clone();
+        let label = match store {
+            Store::Memorias => "Memory saved.",
+            Store::Wiki => "Wiki entry saved.",
+        };
+        return Ok(Plan::Send {
+            command: AnyCommand::Learning(learning::Command::Add {
+                store,
+                folder,
+                category,
+                text,
+            }),
+            done: label.to_owned(),
+        });
+    }
+    if folder.is_some() || text.is_some() {
+        bail!("use `add '#folder' \"text\"` to add an entry, or pass only `'#folder'` to read");
+    }
+    Ok(Plan::Print(entries(state, &first, store)?))
+}
+
+fn parse_category(raw: &str) -> anyhow::Result<Category> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "decision" => Ok(Category::Decision),
+        "avoided_mistake" | "avoided-mistake" => Ok(Category::AvoidedMistake),
+        "lesson" => Ok(Category::Lesson),
+        other => bail!("unknown category {other:?}; use decision, avoided_mistake or lesson"),
     }
 }
 
@@ -953,6 +1009,48 @@ mod tests {
         );
         assert_eq!(shown(&["wiki", "Shield"]), "#shield has no entries yet.");
         assert!(run(None, &["memories", "#shild"]).is_err());
+        assert_eq!(
+            run(
+                None,
+                &[
+                    "memory",
+                    "add",
+                    "#shield",
+                    "Keep RLS strict",
+                    "--category",
+                    "decision",
+                ]
+            )
+            .unwrap(),
+            Plan::Send {
+                command: AnyCommand::Learning(learning::Command::Add {
+                    store: Store::Memorias,
+                    folder: "shield".into(),
+                    category: Category::Decision,
+                    text: "Keep RLS strict".into(),
+                }),
+                done: "Memory saved.".into(),
+            }
+        );
+        assert_eq!(
+            run(None, &["wiki", "add", "#shield", "Feed path"]).unwrap(),
+            Plan::Send {
+                command: AnyCommand::Learning(learning::Command::Add {
+                    store: Store::Wiki,
+                    folder: "shield".into(),
+                    category: Category::Lesson,
+                    text: "Feed path".into(),
+                }),
+                done: "Wiki entry saved.".into(),
+            }
+        );
+        assert!(
+            run(
+                None,
+                &["memory", "add", "#shield", "x", "--category", "bad"]
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -709,6 +709,12 @@ fn commands() -> Vec<Command> {
         .map(Command::Agents),
     );
     all.push(Command::Providers(providers::Command::RefreshUsage));
+    all.push(Command::Learning(learning::Command::Add {
+        store: learning::Store::Memorias,
+        folder: s("shield"),
+        category: learning::Category::Decision,
+        text: s("Use strict RLS policies"),
+    }));
     all.push(Command::Learning(learning::Command::Forget {
         id: s("mem-1"),
     }));

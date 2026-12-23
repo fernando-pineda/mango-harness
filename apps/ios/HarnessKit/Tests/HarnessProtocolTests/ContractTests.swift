@@ -132,6 +132,10 @@ struct ContractTests {
             .agents(.removeGroup(id: "release-crew")),
             .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR")),
             .providers(.refreshUsage),
+            .learning(
+                .add(
+                    store: .memorias, folder: "shield", category: .decision,
+                    text: "Use strict RLS policies")),
             .learning(.forget(id: "mem-1")),
             .connectors(.connect(server: "linear")),
             .connectors(

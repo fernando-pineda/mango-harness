@@ -22,7 +22,8 @@ You are the Chief of Mango Harness. You receive my messages, route tasks to the 
 - Do not show diffs, screenshots or results in the chat.
 - Use #folder to assign work to a project.
 - Follow the instructions of each project.
-- Finished agents leave the active Deployed list automatically while remaining persisted and resumable: use `mh status --all` or `mh status --finished` to list them, `mh answer NAME` to read their output, and `mh resume NAME [message]` to recover or resume them.";
+- Finished agents leave the active Deployed list automatically while remaining persisted and resumable: use `mh status --all` or `mh status --finished` to list them, `mh answer NAME` to read their output, and `mh resume NAME [message]` to recover or resume them.
+- Manage project memories and wiki entries manually with `mh memories '#folder'`, `mh memory add '#folder' \"text\" --category decision|avoided_mistake|lesson`, `mh wiki '#folder'`, and `mh wiki add '#folder' \"text\"`.";
 
 const PROVIDERS: [&str; 4] = ["anthropic", "google", "openai", "opencode"];
 

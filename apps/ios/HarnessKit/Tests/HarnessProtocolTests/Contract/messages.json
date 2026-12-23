@@ -325,6 +325,22 @@
       "command": {
         "domain": "learning",
         "command": {
+          "type": "add",
+          "data": {
+            "store": "memorias",
+            "folder": "shield",
+            "category": "decision",
+            "text": "Use strict RLS policies"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 22,
+      "command": {
+        "domain": "learning",
+        "command": {
           "type": "forget",
           "data": {
             "id": "mem-1"
@@ -334,7 +350,7 @@
     },
     {
       "type": "command",
-      "id": 22,
+      "id": 23,
       "command": {
         "domain": "connectors",
         "command": {
@@ -347,7 +363,7 @@
     },
     {
       "type": "command",
-      "id": 23,
+      "id": 24,
       "command": {
         "domain": "connectors",
         "command": {
@@ -367,7 +383,7 @@
     },
     {
       "type": "command",
-      "id": 24,
+      "id": 25,
       "command": {
         "domain": "connectors",
         "command": {
@@ -380,7 +396,7 @@
     },
     {
       "type": "command",
-      "id": 25,
+      "id": 26,
       "command": {
         "domain": "connectors",
         "command": {
@@ -393,7 +409,7 @@
     },
     {
       "type": "command",
-      "id": 26,
+      "id": 27,
       "command": {
         "domain": "connectors",
         "command": {
@@ -407,7 +423,7 @@
     },
     {
       "type": "command",
-      "id": 27,
+      "id": 28,
       "command": {
         "domain": "connectors",
         "command": {
@@ -430,7 +446,7 @@
     },
     {
       "type": "command",
-      "id": 28,
+      "id": 29,
       "command": {
         "domain": "connectors",
         "command": {
@@ -444,7 +460,7 @@
     },
     {
       "type": "command",
-      "id": 29,
+      "id": 30,
       "command": {
         "domain": "connectors",
         "command": {
@@ -459,7 +475,7 @@
     },
     {
       "type": "command",
-      "id": 30,
+      "id": 31,
       "command": {
         "domain": "browser",
         "command": {
@@ -472,7 +488,7 @@
     },
     {
       "type": "command",
-      "id": 31,
+      "id": 32,
       "command": {
         "domain": "browser",
         "command": {
@@ -485,7 +501,7 @@
     },
     {
       "type": "command",
-      "id": 32,
+      "id": 33,
       "command": {
         "domain": "browser",
         "command": {
@@ -499,7 +515,7 @@
     },
     {
       "type": "command",
-      "id": 33,
+      "id": 34,
       "command": {
         "domain": "browser",
         "command": {
@@ -512,7 +528,7 @@
     },
     {
       "type": "command",
-      "id": 34,
+      "id": 35,
       "command": {
         "domain": "settings",
         "command": {
@@ -528,7 +544,7 @@
     },
     {
       "type": "command",
-      "id": 35,
+      "id": 36,
       "command": {
         "domain": "settings",
         "command": {
@@ -554,7 +570,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 37,
       "command": {
         "domain": "settings",
         "command": {
@@ -570,7 +586,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 38,
       "command": {
         "domain": "settings",
         "command": {
@@ -583,7 +599,7 @@
     },
     {
       "type": "command",
-      "id": 38,
+      "id": 39,
       "command": {
         "domain": "settings",
         "command": {
@@ -600,7 +616,7 @@
     },
     {
       "type": "command",
-      "id": 39,
+      "id": 40,
       "command": {
         "domain": "settings",
         "command": {
@@ -617,7 +633,7 @@
     },
     {
       "type": "command",
-      "id": 40,
+      "id": 41,
       "command": {
         "domain": "settings",
         "command": {
@@ -631,7 +647,7 @@
     },
     {
       "type": "command",
-      "id": 41,
+      "id": 42,
       "command": {
         "domain": "settings",
         "command": {
@@ -644,7 +660,7 @@
     },
     {
       "type": "command",
-      "id": 42,
+      "id": 43,
       "command": {
         "domain": "journeys",
         "command": {
@@ -663,7 +679,7 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 44,
       "command": {
         "domain": "journeys",
         "command": {
@@ -678,7 +694,7 @@
     },
     {
       "type": "command",
-      "id": 44,
+      "id": 45,
       "command": {
         "domain": "journeys",
         "command": {
@@ -692,7 +708,7 @@
     },
     {
       "type": "command",
-      "id": 45,
+      "id": 46,
       "command": {
         "domain": "journeys",
         "command": {
@@ -706,7 +722,7 @@
     },
     {
       "type": "command",
-      "id": 46,
+      "id": 47,
       "command": {
         "domain": "journeys",
         "command": {
@@ -720,7 +736,7 @@
     },
     {
       "type": "command",
-      "id": 47,
+      "id": 48,
       "command": {
         "domain": "journeys",
         "command": {
@@ -733,7 +749,7 @@
     },
     {
       "type": "command",
-      "id": 48,
+      "id": 49,
       "command": {
         "domain": "journeys",
         "command": {
@@ -746,7 +762,7 @@
     },
     {
       "type": "command",
-      "id": 49,
+      "id": 50,
       "command": {
         "domain": "push",
         "command": {
@@ -761,7 +777,7 @@
     },
     {
       "type": "command",
-      "id": 50,
+      "id": 51,
       "command": {
         "domain": "push",
         "command": {
