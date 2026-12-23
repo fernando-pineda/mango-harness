@@ -8,7 +8,8 @@ use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    DotTone, body_regular, provider_icon, provider_label, segment, segmented_control, status_dot,
+    DotTone, body_regular, canonical_provider_id, provider_icon, provider_label, segment,
+    segmented_control, status_dot,
 };
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
@@ -193,14 +194,30 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
         .child(badge)
 }
 
+fn deduplicated_providers(providers: &[Provider]) -> Vec<&Provider> {
+    let mut out: Vec<(&Provider, bool)> = Vec::with_capacity(providers.len());
+    for provider in providers {
+        let canonical = canonical_provider_id(&provider.id);
+        let is_canonical = provider.id == canonical;
+        if let Some((existing, existing_canonical)) = out
+            .iter_mut()
+            .find(|(p, _)| canonical_provider_id(&p.id) == canonical)
+        {
+            if is_canonical && !*existing_canonical {
+                *existing = provider;
+                *existing_canonical = true;
+            }
+        } else {
+            out.push((provider, is_canonical));
+        }
+    }
+    out.into_iter().map(|(p, _)| p).collect()
+}
+
 pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let now = s.now_ms(cx);
-    let rows = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
+    let rows = deduplicated_providers(&s.client.state().providers.providers)
+        .into_iter()
         .map(|provider| provider_row(t, provider, now));
     page(
         "settings-providers",

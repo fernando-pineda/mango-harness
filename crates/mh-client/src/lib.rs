@@ -108,7 +108,8 @@ impl Client {
         client
     }
 
-    fn new(state: WorkspaceState, backend: Backend) -> Self {
+    fn new(mut state: WorkspaceState, backend: Backend) -> Self {
+        state.normalize();
         Self {
             state,
             confirmed: None,
@@ -288,7 +289,10 @@ impl Client {
         for update in updates {
             match update {
                 Update::Online(online) => self.online = online,
-                Update::Snapshot(state) => *self.daemon_state() = *state,
+                Update::Snapshot(mut state) => {
+                    state.normalize();
+                    *self.daemon_state() = *state;
+                }
                 Update::Event(event) => {
                     self.daemon_state().apply(&event);
                     events.push(*event);

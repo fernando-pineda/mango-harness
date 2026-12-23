@@ -175,15 +175,48 @@ pub enum Event {
     DeviceRevoked { id: String },
 }
 
+fn normalize_provider_id(id: &mut String) {
+    let canonical = crate::providers::canonical_id(id);
+    if canonical != id {
+        *id = canonical.to_owned();
+    }
+}
+
+fn normalize_provider_config(mut config: ProviderConfig) -> ProviderConfig {
+    normalize_provider_id(&mut config.id);
+    config
+}
+
+fn merge_provider_config(target: &mut ProviderConfig, fallback: &ProviderConfig) {
+    if target.command.is_empty() && !fallback.command.is_empty() {
+        target.command = fallback.command.clone();
+    }
+    if target.default_model.is_empty() && !fallback.default_model.is_empty() {
+        target.default_model = fallback.default_model.clone();
+    }
+    if target.default_effort.is_empty() && !fallback.default_effort.is_empty() {
+        target.default_effort = fallback.default_effort.clone();
+    }
+}
+
 impl State {
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::General(g) => self.general = g.clone(),
-            Event::Chief(c) => self.chief = c.clone(),
-            Event::AgentUpserted(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
-                Some(x) => *x = (**a).clone(),
-                None => self.agents.push((**a).clone()),
-            },
+            Event::Chief(c) => {
+                let mut chief = c.clone();
+                normalize_provider_id(&mut chief.provider);
+                normalize_provider_id(&mut chief.self_learning.provider);
+                self.chief = chief;
+            }
+            Event::AgentUpserted(a) => {
+                let mut agent = (**a).clone();
+                normalize_provider_id(&mut agent.provider);
+                match self.agents.iter_mut().find(|x| x.id == agent.id) {
+                    Some(x) => *x = agent,
+                    None => self.agents.push(agent),
+                }
+            }
             Event::AgentRemoved { id } => self.agents.retain(|a| &a.id != id),
             Event::ProjectUpserted(p) => match self.projects.iter_mut().find(|x| x.id == p.id) {
                 Some(x) => *x = p.clone(),
@@ -191,10 +224,25 @@ impl State {
             },
             Event::ProjectRemoved { id } => self.projects.retain(|p| &p.id != id),
             Event::Rules(r) => self.rules = r.clone(),
-            Event::Provider(p) => match self.providers.iter_mut().find(|x| x.id == p.id) {
-                Some(x) => *x = p.clone(),
-                None => self.providers.push(p.clone()),
-            },
+            Event::Provider(p) => {
+                let normalized = normalize_provider_config(p.clone());
+                let mut replaced = false;
+                let mut next = Vec::with_capacity(self.providers.len() + 1);
+                for existing in self.providers.drain(..) {
+                    if crate::providers::canonical_id(&existing.id) == normalized.id {
+                        if !replaced {
+                            next.push(normalized.clone());
+                            replaced = true;
+                        }
+                    } else {
+                        next.push(existing);
+                    }
+                }
+                if !replaced {
+                    next.push(normalized);
+                }
+                self.providers = next;
+            }
             Event::Browser(b) => self.browser = b.clone(),
             Event::DevicePaired(d) => match self.devices.iter_mut().find(|x| x.id == d.id) {
                 Some(x) => *x = d.clone(),
@@ -202,5 +250,84 @@ impl State {
             },
             Event::DeviceRevoked { id } => self.devices.retain(|d| &d.id != id),
         }
+    }
+
+    pub fn normalize(&mut self) {
+        normalize_provider_id(&mut self.chief.provider);
+        normalize_provider_id(&mut self.chief.self_learning.provider);
+        for agent in &mut self.agents {
+            normalize_provider_id(&mut agent.provider);
+        }
+        let mut out: Vec<(ProviderConfig, bool)> = Vec::with_capacity(self.providers.len());
+        for raw in self.providers.drain(..) {
+            let is_canonical = raw.id == crate::providers::canonical_id(&raw.id);
+            let config = normalize_provider_config(raw);
+            if let Some((existing, existing_canonical)) =
+                out.iter_mut().find(|(x, _)| x.id == config.id)
+            {
+                if is_canonical && !*existing_canonical {
+                    let mut merged = config;
+                    merge_provider_config(&mut merged, existing);
+                    *existing = merged;
+                    *existing_canonical = true;
+                } else {
+                    merge_provider_config(existing, &config);
+                }
+            } else {
+                out.push((config, is_canonical));
+            }
+        }
+        self.providers = out.into_iter().map(|(p, _)| p).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_deduplicates_fireworks_and_opencode_configs() {
+        let mut state = State {
+            chief: Chief {
+                provider: "fireworks".into(),
+                self_learning: SelfLearning {
+                    enabled: true,
+                    provider: "fireworks".into(),
+                    model: "m1".into(),
+                },
+                ..Chief::default()
+            },
+            agents: vec![AgentProfile {
+                id: "builder".into(),
+                provider: "fireworks".into(),
+                ..AgentProfile::default()
+            }],
+            providers: vec![
+                ProviderConfig {
+                    id: "fireworks".into(),
+                    enabled: true,
+                    command: "opencode acp".into(),
+                    default_model: "legacy-model".into(),
+                    default_effort: "medium".into(),
+                },
+                ProviderConfig {
+                    id: "opencode".into(),
+                    enabled: true,
+                    command: String::new(),
+                    default_model: "new-model".into(),
+                    default_effort: String::new(),
+                },
+            ],
+            ..State::default()
+        };
+        state.normalize();
+        assert_eq!(state.chief.provider, "opencode");
+        assert_eq!(state.chief.self_learning.provider, "opencode");
+        assert_eq!(state.agents[0].provider, "opencode");
+        assert_eq!(state.providers.len(), 1);
+        assert_eq!(state.providers[0].id, "opencode");
+        assert_eq!(state.providers[0].command, "opencode acp");
+        assert_eq!(state.providers[0].default_model, "new-model");
+        assert_eq!(state.providers[0].default_effort, "medium");
     }
 }

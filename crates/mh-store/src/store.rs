@@ -466,6 +466,7 @@ fn read_state(db: &Connection) -> Result<Option<StoredState>, StoreError> {
     for (_, event) in &pending {
         state.apply(event);
     }
+    state.normalize();
     Ok(Some(StoredState {
         state,
         seq: pending.last().map_or(seq, |(seq, _)| *seq),
@@ -812,5 +813,73 @@ mod tests {
         assert!(live.try_recv().is_err());
         assert!(store.snapshot().chat.messages.is_empty());
         assert!(store.failed().await.contains("events"));
+    }
+
+    #[test]
+    fn loading_a_legacy_snapshot_deduplicates_fireworks_into_opencode() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let mut legacy = store.snapshot();
+        legacy
+            .providers
+            .providers
+            .push(mh_protocol::providers::Provider {
+                id: "fireworks".into(),
+                label: "Fireworks".into(),
+                available: false,
+                models: Vec::new(),
+                model_names: Default::default(),
+                efforts: Vec::new(),
+                usage: None,
+            });
+        legacy
+            .providers
+            .providers
+            .push(mh_protocol::providers::Provider {
+                id: "opencode".into(),
+                label: "OpenCode".into(),
+                available: true,
+                models: vec!["openai/gpt-5".into()],
+                model_names: Default::default(),
+                efforts: Vec::new(),
+                usage: None,
+            });
+        legacy.settings.providers.push(settings::ProviderConfig {
+            id: "fireworks".into(),
+            enabled: true,
+            command: "opencode acp".into(),
+            default_model: "legacy-model".into(),
+            default_effort: "high".into(),
+        });
+        let encoded = serde_json::to_string(&legacy).unwrap();
+        store
+            .log()
+            .db
+            .execute(
+                "UPDATE snapshot SET state = ?1 WHERE id = 0",
+                params![encoded],
+            )
+            .unwrap();
+        drop(store);
+
+        let reopened = open(&dir).snapshot();
+        let opencode_providers: Vec<_> = reopened
+            .providers
+            .providers
+            .iter()
+            .filter(|p| p.id == "opencode" || p.id == "fireworks")
+            .collect();
+        assert_eq!(opencode_providers.len(), 1);
+        assert_eq!(opencode_providers[0].id, "opencode");
+        assert!(opencode_providers[0].available);
+
+        let opencode_configs: Vec<_> = reopened
+            .settings
+            .providers
+            .iter()
+            .filter(|p| p.id == "opencode" || p.id == "fireworks")
+            .collect();
+        assert_eq!(opencode_configs.len(), 1);
+        assert_eq!(opencode_configs[0].id, "opencode");
     }
 }
