@@ -2,6 +2,7 @@ pub mod attachments;
 mod chat;
 pub(crate) mod composer;
 mod draft;
+pub mod file_viewer;
 pub mod group_chat;
 mod learning;
 mod look;
@@ -32,6 +33,7 @@ pub struct ShellState {
     pub group_composers: HashMap<GroupId, TextEdit>,
     empty_composer: TextEdit,
     pub attachments: attachments::AttachmentsState,
+    pub file_viewer: file_viewer::FileViewerState,
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
     picker: Option<picker::Picker>,
@@ -61,6 +63,7 @@ impl Default for ShellState {
             group_composers: HashMap::new(),
             empty_composer: TextEdit::default(),
             attachments: attachments::AttachmentsState::default(),
+            file_viewer: file_viewer::FileViewerState::default(),
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
             picker: None,
@@ -162,9 +165,12 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
 }
 
-pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
+pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
     let t = s.tokens();
     attachments::lightbox(s, cx, &t)
+        .into_iter()
+        .chain(file_viewer::view(s, cx, &t))
+        .collect()
 }
 
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
@@ -216,7 +222,11 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     }
     look::keep(s);
     chat::forget_removed_message(s);
-    draft::poll(s, tx) | recording::poll(s, tx) | working::poll(s, tx) | attachments::poll(s, tx)
+    draft::poll(s, tx)
+        | recording::poll(s, tx)
+        | working::poll(s, tx)
+        | attachments::poll(s, tx)
+        | file_viewer::poll(s, tx)
 }
 
 pub mod scenes {
@@ -227,6 +237,59 @@ pub mod scenes {
     use crate::app::AppState;
 
     pub fn main_chat(_s: &mut AppState) {}
+
+    pub fn chat_file_links(s: &mut AppState) {
+        let lang = s.lang();
+        let body = super::texts::DEMO_FILE_LINKS_MSG.get(lang).to_owned();
+        let sample = include_str!("../ui/file_link.rs");
+        let path =
+            "/home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs";
+        s.shell.file_viewer.stage_demo(mh_client::FsReadFile {
+            path: path.into(),
+            name: "file_link.rs".into(),
+            size: sample.len() as u64,
+            shown_bytes: sample.len() as u64,
+            total_lines: sample.lines().count(),
+            truncated: false,
+            binary: false,
+            content: sample.into(),
+        });
+        s.edit_offline(|state| {
+            if let Some(last) = state
+                .chat
+                .messages
+                .iter_mut()
+                .rfind(|m| m.role == mh_protocol::chat::Role::Chief)
+            {
+                last.text = body;
+            }
+        });
+    }
+
+    pub fn file_viewer(s: &mut AppState) {
+        chat_file_links(s);
+        let sample = include_str!("../ui/file_link.rs");
+        let path =
+            "/home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs";
+        let target = crate::ui::FileTarget {
+            path: path.into(),
+            line_start: Some(44),
+            line_end: Some(60),
+        };
+        s.shell.file_viewer.open_demo(
+            target,
+            Ok(mh_client::FsReadFile {
+                path: path.into(),
+                name: "file_link.rs".into(),
+                size: sample.len() as u64,
+                shown_bytes: sample.len() as u64,
+                total_lines: sample.lines().count(),
+                truncated: false,
+                binary: false,
+                content: sample.into(),
+            }),
+        );
+    }
 
     pub fn composer_dispatch(s: &mut AppState) {
         let text = "#kinal-web";

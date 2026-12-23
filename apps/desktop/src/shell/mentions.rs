@@ -466,6 +466,7 @@ fn is_rich_inline(line: &str) -> bool {
         || line.contains("<http")
         || line.contains("https://")
         || line.contains("http://")
+        || line.contains("file://")
         || line.contains('*')
         || line.contains('_')
 }

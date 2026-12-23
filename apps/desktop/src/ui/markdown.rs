@@ -8,6 +8,7 @@ use rune_kit_core::markdown::{
 };
 use rune_markdown::{Event, LinkType, Options, Parser, Tag};
 
+use super::file_link::{escape_markdown_label, find_bare_file_urls, parse_file_url};
 use super::{mono, sans};
 use crate::app::AppState;
 use crate::settings::NO_BROWSER;
@@ -57,12 +58,18 @@ pub fn markdown(t: &Tokens, source: &str, writing: bool) -> El {
             _ => card,
         })
         .code_frame_key(label_key)
+        .link_help(|url| parse_file_url(url).map(|target| target.tooltip()))
+        .link_help_key(0u8)
         .on_link_tx(open)
         .render(&style(t))
         .min_h(LINE_H)
 }
 
 fn open(s: &mut AppState, url: &str, tx: &mut Tx) {
+    if let Some(target) = parse_file_url(url) {
+        crate::shell::file_viewer::open(s, target, tx);
+        return;
+    }
     let url = if !url.contains("://") && !url.starts_with("mailto:") {
         format!("mailto:{url}")
     } else {
@@ -246,10 +253,49 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
                 ..
             }) if is_web(dest_url.as_ref()) => {}
             Event::Start(Tag::Link {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) if parse_file_url(dest_url.as_ref()).is_some() => {
+                if let Some(target) = parse_file_url(dest_url.as_ref())
+                    && let Some(label_range) = inline_link_label_range(source, &range)
+                {
+                    let label = source[label_range.clone()].trim();
+                    if label.is_empty()
+                        || label
+                            .get(..7)
+                            .is_some_and(|head| head.eq_ignore_ascii_case("file://"))
+                    {
+                        edits.push(InputEdit::new(
+                            label_range,
+                            escape_markdown_label(&target.display_label()),
+                        ));
+                        done = range.end;
+                    }
+                }
+            }
+            Event::Start(Tag::Link {
                 link_type: LinkType::Autolink,
                 dest_url,
                 ..
             }) if is_web(dest_url.as_ref()) => done = range.end,
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink,
+                dest_url,
+                ..
+            }) if parse_file_url(dest_url.as_ref()).is_some() => {
+                if let Some(target) = parse_file_url(dest_url.as_ref()) {
+                    edits.push(InputEdit::new(
+                        range.clone(),
+                        format!(
+                            "[{}]({})",
+                            escape_markdown_label(&target.display_label()),
+                            target.canonical_url()
+                        ),
+                    ));
+                    done = range.end;
+                }
+            }
             Event::Start(Tag::Link {
                 link_type: LinkType::Email,
                 ..
@@ -273,7 +319,41 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
                     text.end = text.start + at;
                     done = source.len();
                 }
-                edits.extend(loose_marks(source, text, writing).map(escape));
+                let bare_files = find_bare_file_urls(&source[text.clone()]);
+                if bare_files.is_empty() {
+                    edits.extend(loose_marks(source, text, writing).map(escape));
+                } else {
+                    let mut cursor = text.start;
+                    for (rel, target) in bare_files {
+                        let abs_start = text.start + rel.start;
+                        let abs_end = text.start + rel.end;
+                        let before = &source[..abs_start];
+                        let pending_link = writing
+                            && (before.ends_with("](")
+                                || before.ends_with("](<")
+                                || before.ends_with('<'));
+                        if pending_link {
+                            continue;
+                        }
+                        if cursor < abs_start {
+                            edits.extend(
+                                loose_marks(source, cursor..abs_start, writing).map(escape),
+                            );
+                        }
+                        edits.push(InputEdit::new(
+                            abs_start..abs_end,
+                            format!(
+                                "[{}]({})",
+                                escape_markdown_label(&target.display_label()),
+                                target.canonical_url()
+                            ),
+                        ));
+                        cursor = abs_end;
+                    }
+                    if cursor < text.end {
+                        edits.extend(loose_marks(source, cursor..text.end, writing).map(escape));
+                    }
+                }
             }
             _ => {}
         }
@@ -290,6 +370,35 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
         edits.push(InputEdit::delete(line..source.len()));
     }
     edits
+}
+
+fn inline_link_label_range(source: &str, range: &Range<usize>) -> Option<Range<usize>> {
+    let slice = source.get(range.clone())?;
+    if !slice.starts_with('[') {
+        return None;
+    }
+    let bytes = slice.as_bytes();
+    let mut i = 1usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                if depth == 0 {
+                    return (bytes.get(i + 1) == Some(&b'('))
+                        .then_some(range.start + 1..range.start + i);
+                }
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 fn with_bold_closed(source: &str) -> String {

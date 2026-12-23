@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod domains;
+mod fs_read;
 mod hub;
 mod info;
 mod pairing;
@@ -220,6 +221,7 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .route("/v1/ws", get(sync::upgrade))
         .route("/v1/machines", get(info::machines))
         .route("/v1/fs/list", get(info::fs_list))
+        .route("/v1/fs/read", get(fs_read::read_file))
         .with_state(app.clone())
         .nest_service("/v1/update", ServeDir::new(feed))
         .merge(app.domains.routes())

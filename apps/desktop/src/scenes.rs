@@ -26,6 +26,8 @@ fn show(s: &mut AppState, theme: Theme, apply: fn(&mut AppState)) {
 
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
+    "chat-file-links" => shell::scenes::chat_file_links,
+    "file-viewer" => shell::scenes::file_viewer,
     "chat-attachments" => shell::scenes::chat_attachments,
     "composer-dispatch" => shell::scenes::composer_dispatch,
     "composer-provider" => shell::scenes::composer_provider,

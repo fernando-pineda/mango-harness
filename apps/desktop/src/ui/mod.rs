@@ -6,6 +6,7 @@ pub mod context_menu;
 mod drawer;
 mod effort;
 mod field;
+pub mod file_link;
 pub mod gallery;
 pub mod icons;
 mod kbd;
@@ -20,6 +21,7 @@ mod skeleton;
 mod status_dot;
 mod surface;
 mod switch;
+pub mod syntax;
 mod tabs;
 mod text;
 mod toast;
@@ -53,6 +55,7 @@ pub use effort::{effort_label, effort_levels, effort_slider};
 pub use field::{
     FieldSize, area_box, field_label, input, search_field, secret_field, text_area, text_field,
 };
+pub use file_link::FileTarget;
 pub use kbd::kbd;
 pub use markdown::{markdown, plain};
 pub use menu::{MenuItem, menu_divider, menu_item, menu_label, radio_dot};
