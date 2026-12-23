@@ -28,4 +28,9 @@ impl WorkspaceState {
             Event::Journeys(e) => self.journeys.apply(e),
         }
     }
+
+    pub fn normalize(&mut self) {
+        self.providers.normalize();
+        self.settings.normalize();
+    }
 }

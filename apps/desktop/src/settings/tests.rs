@@ -742,6 +742,33 @@ fn providers_screen_explains_without_selections() {
 }
 
 #[test]
+fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
+    let mut state = AppState::demo();
+    state.edit_offline(|ws| {
+        ws.providers
+            .providers
+            .push(mh_protocol::providers::Provider {
+                id: "fireworks".into(),
+                label: "Fireworks".into(),
+                available: false,
+                models: Vec::new(),
+                model_names: Default::default(),
+                efforts: Vec::new(),
+                usage: None,
+            });
+    });
+    open(&mut state, SettingsSection::Providers);
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let opencode_rows = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some("OpenCode"))
+        .count();
+    assert_eq!(opencode_rows, 1);
+}
+
+#[test]
 fn rules_switches_and_threshold_are_sent() {
     let mut rt = at(SettingsSection::Rules);
     click(&mut rt, "skill-toggle");
