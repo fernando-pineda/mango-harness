@@ -274,7 +274,7 @@ impl Agent {
     }
 
     pub fn is_active_in_panel(&self) -> bool {
-        !self.archived && (self.status != Status::Done || self.recovered)
+        !self.archived || self.recovered
     }
 }
 

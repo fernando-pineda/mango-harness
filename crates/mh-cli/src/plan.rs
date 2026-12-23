@@ -129,18 +129,25 @@ fn plan_with_io(
             model,
             effort,
             agent,
-        } => Plan::Dispatch {
-            task: task.clone(),
-            command: AnyCommand::Agents(Command::Dispatch {
-                project: project(state, &folder)?.id.clone(),
-                task,
-                provider,
-                model,
-                effort,
-                agent_profile: agent,
-                parent: me.map(str::to_owned),
-            }),
-        },
+        } => {
+            if me.is_some_and(|me| me != "chief") {
+                bail!(
+                    "deployed agents cannot dispatch subagents via mh dispatch; run subagents natively inside your own session"
+                );
+            }
+            Plan::Dispatch {
+                task: task.clone(),
+                command: AnyCommand::Agents(Command::Dispatch {
+                    project: project(state, &folder)?.id.clone(),
+                    task,
+                    provider,
+                    model,
+                    effort,
+                    agent_profile: agent,
+                    parent: me.map(str::to_owned),
+                }),
+            }
+        }
         Verb::Send { agent, text } => {
             let found = named(state, &agent)?;
             let done = format!("Message sent to {}.", found.name);
@@ -1277,6 +1284,39 @@ mod tests {
             let refused = run(Some("chief"), &["dispatch", folder, "x"]).unwrap_err();
             assert!(refused.to_string().contains("mh projects"), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_deployed_agent_cannot_dispatch_subagents() {
+        let refused = run(Some("nori-1"), &["dispatch", "#shield", "subtask"])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("cannot dispatch subagents"), "{refused}");
+
+        let mut group_state = state();
+        group_state.agents.groups.push(mh_protocol::agents::Group {
+            id: "grp".to_owned(),
+            name: "Grp".to_owned(),
+            members: vec!["nori-1".to_owned()],
+            chief: Some("nori-1".to_owned()),
+            rules: String::new(),
+            project: Some("shield".to_owned()),
+            created_at: 0,
+            updated_at: 0,
+            messages: Vec::new(),
+        });
+        group_state.agents.agents[0].group = Some("grp".to_owned());
+        let refused = run_in(
+            &group_state,
+            Some("nori-1"),
+            &["dispatch", "#shield", "child"],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("cannot dispatch subagents"), "{refused}");
+
+        assert!(run(None, &["dispatch", "#shield", "top-level"]).is_ok());
+        assert!(run(Some("chief"), &["dispatch", "#shield", "top-level"]).is_ok());
     }
 
     #[test]

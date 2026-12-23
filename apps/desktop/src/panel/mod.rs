@@ -234,9 +234,19 @@ pub mod scenes {
                 if crew.contains(&agent.id.as_str()) {
                     agent.group = Some("mango-harness".into());
                 }
+                if agent.id == "tito" {
+                    agent.archived = false;
+                }
+                if agent.id == "duna" {
+                    agent.activity = Some(mh_protocol::chat::ChiefActivity {
+                        kind: mh_protocol::chat::ActivityKind::Thinking,
+                        target: None,
+                    });
+                }
             }
         });
         s.panel.expanded_groups.insert("mango-harness".into());
+        s.panel.expanded.insert("milo".into());
     }
 
     pub fn group_chief(s: &mut AppState) {

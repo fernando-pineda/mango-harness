@@ -96,7 +96,14 @@ impl Subagents {
         let Some(session_id) = update["sessionId"].as_str() else {
             return;
         };
-        let title = update["title"].as_str();
+        let title = update["title"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                update["description"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+            });
         let state = subagent_state(&update["state"]);
         let linked_tool = ["toolCallId", "parentToolCallId"]
             .iter()
@@ -152,6 +159,37 @@ impl Subagents {
             title,
             state,
         });
+    }
+
+    fn observe_child_activity(
+        &self,
+        session_id: &str,
+        update: &Value,
+        on: &mut (dyn FnMut(Step<'_>) + Send),
+    ) {
+        if !self.real.contains(session_id) {
+            return;
+        }
+        let id = self
+            .aliases
+            .get(session_id)
+            .map_or(session_id, String::as_str);
+        let activity = match update["sessionUpdate"].as_str() {
+            Some("agent_thought_chunk") => Some(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            }),
+            Some("tool_call") => describe_tool(update),
+            Some("tool_call_update")
+                if !matches!(update["status"].as_str(), Some("completed" | "failed")) =>
+            {
+                describe_tool(update)
+            }
+            _ => None,
+        };
+        if let Some(activity) = activity {
+            on(Step::SubagentActivity { id, activity });
+        }
     }
 
     fn observe_tool(&mut self, update: &Value, on: &mut (dyn FnMut(Step<'_>) + Send)) {
@@ -350,6 +388,10 @@ pub(crate) enum Step<'a> {
         id: &'a str,
         title: Option<&'a str>,
         state: SubagentState,
+    },
+    SubagentActivity {
+        id: &'a str,
+        activity: ChiefActivity,
     },
     Compacted,
     Background(bool),
@@ -743,6 +785,9 @@ impl Session {
         }
         if is_root {
             self.subagents.observe_tool(update, on);
+        } else if let Some(session_id) = notice.params["sessionId"].as_str() {
+            self.subagents
+                .observe_child_activity(session_id, update, on);
         }
     }
 }
@@ -770,7 +815,14 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
     if kind == "subagent_update" {
         return Some(Step::Subagent {
             id: update["sessionId"].as_str()?,
-            title: update["title"].as_str(),
+            title: update["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    update["description"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                }),
             state: subagent_state(&update["state"]),
         });
     }
@@ -1129,9 +1181,18 @@ fn is_subagent_tool(update: &Value) -> bool {
 
 fn subagent_title(update: &Value, max_chars: usize) -> Option<String> {
     let raw = &update["rawInput"];
-    ["Role", "role", "description", "project"]
-        .iter()
-        .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)))
+    [
+        "Role",
+        "role",
+        "description",
+        "TypeName",
+        "subagent_type",
+        "name",
+        "title",
+        "project",
+    ]
+    .iter()
+    .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)))
 }
 
 fn normalized_title(raw: &str) -> Option<String> {
@@ -1664,6 +1725,78 @@ mod tests {
                 state: SubagentState::Running,
             })
         );
+        let desc_only = json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "claude-child",
+            "description": "Explore codebase",
+            "state": { "state": "running" },
+        });
+        assert_eq!(
+            step("root", &update("root", desc_only)),
+            Some(Step::Subagent {
+                id: "claude-child",
+                title: Some("Explore codebase"),
+                state: SubagentState::Running,
+            })
+        );
+    }
+
+    #[test]
+    fn real_subagent_sessions_emit_live_activity_through_aliases() {
+        let mut tracker = Subagents::default();
+        let mut seen = Vec::new();
+        let mut on = |step: Step<'_>| seen.push(format!("{step:?}"));
+
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tool-1",
+                "name": "task",
+                "status": "pending",
+                "rawInput": { "subagent_type": "researcher" },
+            }),
+            &mut on,
+        );
+        tracker.observe_real(
+            &json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "ses-1",
+                "toolCallId": "tool-1",
+                "description": "Researcher",
+                "state": { "state": "running" },
+            }),
+            &mut on,
+        );
+        tracker.observe_child_activity(
+            "ses-1",
+            &json!({
+                "sessionUpdate": "tool_call",
+                "name": "read",
+                "kind": "read",
+                "rawInput": { "path": "/repo/src/lib.rs" },
+            }),
+            &mut on,
+        );
+        tracker.observe_child_activity(
+            "unknown-ses",
+            &json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": { "text": "thinking" },
+            }),
+            &mut on,
+        );
+        assert!(
+            seen.iter()
+                .any(|s| s.contains("subagent_type") || s.contains("researcher")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|s| s.contains("SubagentActivity")
+                && s.contains("tool-1")
+                && s.contains("lib.rs")),
+            "{seen:?}"
+        );
+        assert!(!seen.iter().any(|s| s.contains("unknown-ses")), "{seen:?}");
     }
 
     #[test]

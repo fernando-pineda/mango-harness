@@ -107,6 +107,7 @@ pub enum Refusal {
     Ended,
     AgentStopped,
     Nested,
+    NoSubagentDispatch,
     NoChanges,
     NoDiff,
     NoPullRequest,

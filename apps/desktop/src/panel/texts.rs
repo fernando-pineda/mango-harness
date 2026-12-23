@@ -90,6 +90,20 @@ pub fn options_of(lang: Lang, agent: &str) -> String {
 
 pub const STOP: Text = Text::new("Stop", "Detener");
 pub const REMOVE: Text = Text::new("Remove", "Quitar");
+
+pub fn stop_agent(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Stop {agent}"),
+        Es => format!("Detener a {agent}"),
+    }
+}
+
+pub fn close_agent(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Close {agent}"),
+        Es => format!("Cerrar a {agent}"),
+    }
+}
 pub const REMOVE_ABOUT: Text = Text::new(
     "Its worktree is deleted. Its branch stays, and so does a worktree with uncommitted changes.",
     "Se borra su worktree. Su rama se conserva, y también un worktree con cambios sin commit.",

@@ -502,7 +502,7 @@ async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
                 .cloned()
         })
         .await;
-    world
+    let refused_dispatch = world
         .agents_from(
             Sender::Agent(chief.id.clone()),
             Command::Dispatch {
@@ -516,37 +516,20 @@ async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
             },
         )
         .await
-        .unwrap();
-    let child = world
-        .until("the dispatched group agent", |state| {
-            state
-                .agents
-                .agents
-                .iter()
-                .find(|agent| {
-                    agent.parent.as_deref() == Some(chief.id.as_str())
-                        && agent.group.as_deref() == Some("mango-harness")
-                })
-                .cloned()
-        })
-        .await;
-    ready_agent(&world, &child.id).await;
-    world
-        .until("the dispatched answer in the group", |state| {
-            let group = state
-                .agents
-                .groups
-                .iter()
-                .find(|g| g.id == "mango-harness")?;
-            group
-                .messages
-                .iter()
-                .find(|message| {
-                    matches!(&message.sender, GroupSender::Agent { id, .. } if id == &child.id)
-                })
-                .cloned()
-        })
-        .await;
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused_dispatch.contains("cannot dispatch subagents"),
+        "{refused_dispatch}"
+    );
+    assert!(
+        world
+            .state()
+            .agents
+            .agents
+            .iter()
+            .all(|agent| agent.parent.is_none())
+    );
 }
 
 #[tokio::test]
@@ -2035,6 +2018,61 @@ async fn hanging_synthetic_subagent_fails_when_parent_is_stopped() {
         })
         .await;
     assert!(child.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn finished_agents_stay_active_in_panel_until_dismissed() {
+    let world = World::new("resume").await;
+    let agent = world.dispatch("!say All done.").await;
+    let done = world.agent(&agent.id, Status::Done).await;
+    assert!(!done.archived);
+    assert!(done.is_active_in_panel());
+    assert!(done.finished_at.is_some());
+
+    world
+        .agents(Command::Dismiss {
+            agent: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(world.state().agents.agents.is_empty());
+}
+
+#[tokio::test]
+async fn real_subagent_activity_streams_and_clears_on_completion() {
+    let world = World::new("resume").await;
+    let agent = world
+        .dispatch("!realsub sub-act running Reviewer\n!subact sub-act /repo/src/auth.rs\n!wait")
+        .await;
+    let child = world
+        .until("subagent with live activity", |state| {
+            state
+                .agents
+                .subagents(&agent.id)
+                .find(|c| c.task == "Reviewer" && c.activity.is_some())
+                .cloned()
+        })
+        .await;
+    assert_eq!(
+        child.activity.as_ref().and_then(|a| a.target.as_deref()),
+        Some("auth.rs")
+    );
+    world
+        .agents(Command::Stop {
+            agent: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    let settled = world
+        .until("subagent activity cleared", |state| {
+            state
+                .agents
+                .subagents(&agent.id)
+                .find(|c| c.id == child.id && c.status == Status::Failed && c.activity.is_none())
+                .cloned()
+        })
+        .await;
+    assert!(settled.finished_at.is_some());
 }
 
 #[tokio::test]
