@@ -817,30 +817,98 @@ fn receive(rt: &mut Runtime<AppState>, change: impl FnOnce(&mut WorkspaceState))
 #[test]
 fn a_window_that_already_reset_shows_only_its_length() {
     let expected = [
-        ("5-hour 68% · Weekly 34%", "Gemini · 5-hour 42%"),
-        ("5 horas 68% · Semanal 34%", "Gemini · 5 horas 42%"),
+        ("5-hour", "Weekly", "Gemini · 5-hour", "resets"),
+        ("5 horas", "Semanal", "Gemini · 5 horas", "reinicia"),
     ];
-    for (lang, (anthropic_line, google_line)) in Lang::ALL.into_iter().zip(expected) {
+    for (lang, (five_hour, weekly, gemini_five_hour, reset_word)) in
+        Lang::ALL.into_iter().zip(expected)
+    {
         let mut state = AppState::demo_in(lang);
         let now = state.frozen_now.unwrap();
         state.edit_offline(|state| {
-            let anthropic = &mut state.providers.providers[0];
-            anthropic.usage.as_mut().unwrap().resets_at = Some(now - 1);
+            let usage = state.providers.providers[0].usage.as_mut().unwrap();
+            usage.resets_at = Some(now - 1);
+            usage.windows[0].resets_at = Some(now - 1);
         });
         open(&mut state, SettingsSection::Providers);
         let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let all_text: String = rt
+
+        assert!(rt.find("provider-usage-anthropic").is_some());
+        assert!(rt.find("provider-usage-bar-anthropic-0").is_some());
+        assert!(rt.find("provider-usage-bar-anthropic-1").is_some());
+        assert!(rt.find("provider-usage-google").is_some());
+
+        let bar0_texts: Vec<String> = rt
             .elements()
             .into_iter()
+            .filter(|e| e.path.contains("/provider-usage-bar-anthropic-0/"))
             .filter_map(|e| e.text)
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
+        assert!(bar0_texts.iter().any(|t| t == five_hour), "{bar0_texts:?}");
+        assert!(bar0_texts.iter().any(|t| t == "68%"), "{bar0_texts:?}");
         assert!(
-            all_text.contains(anthropic_line) && all_text.contains(google_line),
-            "{lang:?}: {all_text}"
+            !bar0_texts
+                .iter()
+                .any(|t| t.to_ascii_lowercase().contains(reset_word)),
+            "reset note should be omitted after reset: {bar0_texts:?}"
         );
+
+        let bar1_texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/provider-usage-bar-anthropic-1/"))
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(bar1_texts.iter().any(|t| t == weekly), "{bar1_texts:?}");
+        assert!(bar1_texts.iter().any(|t| t == "34%"), "{bar1_texts:?}");
+        assert!(
+            bar1_texts
+                .iter()
+                .any(|t| t.to_ascii_lowercase().contains(reset_word)),
+            "future window should display reset note: {bar1_texts:?}"
+        );
+
+        let google_texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/provider-usage-google/"))
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(
+            google_texts.iter().any(|t| t == gemini_five_hour),
+            "{google_texts:?}"
+        );
+        assert!(google_texts.iter().any(|t| t == "42%"), "{google_texts:?}");
     }
+}
+
+#[test]
+fn providers_usage_bars_scale_fill_proportionally_to_track_width() {
+    let rt = at(SettingsSection::Providers);
+    let bars: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.path.contains("/provider-usage-bar-anthropic-0/")
+                && (e.rect[3] - 4.0).abs() < 0.5
+                && e.rect[2] > 0.0
+        })
+        .collect();
+    let track_w = bars.iter().map(|e| e.rect[2]).fold(0.0_f32, f32::max);
+    assert!(
+        track_w > 200.0,
+        "expected wide usage bar track, got {track_w}"
+    );
+    let fill_w = bars
+        .iter()
+        .find(|e| e.rect[2] < track_w - 1.0 && (e.rect[2] / track_w - 0.68).abs() < 0.03)
+        .map(|e| e.rect[2]);
+    assert!(
+        fill_w.is_some(),
+        "expected ~68% fill bar inside track {track_w}, saw {:?}",
+        bars.iter().map(|e| e.rect).collect::<Vec<_>>()
+    );
 }
 
 #[test]

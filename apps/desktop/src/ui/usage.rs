@@ -1,7 +1,8 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use rune::{Color, El, Icon, LineCap, Path, Shape, canvas, el, icon};
+use rune::{Color, El, Icon, LineCap, Path, Shape, canvas, col, el, icon, row, text};
 
+use super::{body_2_medium, caption_1_regular};
 use crate::theme::Tokens;
 
 static ANTHROPIC_LOGO: Icon = Icon::svg(
@@ -221,6 +222,88 @@ impl RingSize {
             Self::Lg => 15.0,
         }
     }
+}
+
+fn usage_bar_color(t: &Tokens, provider: &str, used_pct: u8) -> Color {
+    if used_pct >= 90 {
+        t.red
+    } else if used_pct >= 70 {
+        t.amber
+    } else {
+        t.provider(provider)
+    }
+}
+
+pub fn usage_window_bar(
+    t: &Tokens,
+    provider: &str,
+    label: impl Into<String>,
+    reset: Option<String>,
+    used_pct: u8,
+) -> El {
+    let b = t.board;
+    let pct = used_pct.min(100);
+    let pct_text = format!("{pct}%");
+    let pct_color = if pct >= 90 {
+        b.text_destructive
+    } else if pct >= 70 {
+        t.amber
+    } else {
+        b.text_primary
+    };
+    let mut track = row()
+        .w_full()
+        .h(4.0)
+        .radius(2.0)
+        .fill(b.background_secondary_default)
+        .clip_rounded(2.0)
+        .a11y_hidden();
+    if pct > 0 {
+        let color = usage_bar_color(t, provider, pct);
+        if pct >= 100 {
+            track = track.child(el().grow(1.0).h(4.0).radius(2.0).fill(color));
+        } else {
+            track = track
+                .child(
+                    el().w(0.0)
+                        .grow(f32::from(pct))
+                        .min_w(4.0)
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(color),
+                )
+                .child(el().w(0.0).grow(f32::from(100 - pct)).h(4.0));
+        }
+    }
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .items_baseline()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(label.into())
+                        .font(body_2_medium())
+                        .color(b.text_secondary)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .shrink()
+                        .center_y()
+                        .gap(6.0)
+                        .children(
+                            reset
+                                .filter(|r| !r.is_empty())
+                                .map(|r| text(r).font(caption_1_regular()).color(b.text_tertiary)),
+                        )
+                        .child(text(pct_text).font(body_2_medium()).color(pct_color)),
+                ),
+        )
+        .child(track)
 }
 
 pub fn usage_ring(t: &Tokens, provider: &str, used_pct: u8, size: RingSize) -> El {
