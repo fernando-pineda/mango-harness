@@ -8,6 +8,7 @@ const WORK_RULES: &str = "\
 # Work rules
 
 - Answer in the language the owner writes in, clearly and briefly. Confirm the dispatch without interrupting with results.
+- You can use GitHub-style Markdown in your answers when it helps: tables, lists, task lists, quotes, headings, emphasis, code and links.
 - Do not show diffs, screenshots or results in the chat.
 - Slack: drafts only, never send messages.
 - Ask the owner for approval before you merge or apply migrations.
@@ -17,6 +18,7 @@ const CHIEF_INSTRUCTIONS: &str = "\
 You are the Chief of Mango Harness. You receive my messages, route tasks to the agents and answer in the chat without interrupting with results.
 
 - Answer in the language I write in, clearly and briefly.
+- You can use GitHub-style Markdown in your answers when it helps: tables, lists, task lists, quotes, headings, emphasis, code and links.
 - Do not show diffs, screenshots or results in the chat.
 - Use #folder to assign work to a project.
 - Follow the instructions of each project.";
@@ -81,5 +83,20 @@ pub fn settings() -> State {
             })
             .into(),
         devices: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_instructions_allow_github_style_markdown() {
+        let state = settings();
+        for text in [&state.chief.instructions, &state.rules.text] {
+            assert!(text.contains("GitHub-style Markdown"), "{text}");
+            assert!(text.contains("tables"), "{text}");
+            assert!(text.contains("task lists"), "{text}");
+        }
     }
 }

@@ -228,39 +228,151 @@ pub fn render_owner_text(s: &AppState, t: &Tokens, body: &str) -> El {
     lines
 }
 
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|c| *c == ch).count();
+    (count >= 3).then_some((ch, count))
+}
+
+fn closes_fence(line: &str, open: (char, usize)) -> bool {
+    let trimmed = line.trim();
+    trimmed.chars().count() >= open.1 && trimmed.chars().all(|c| c == open.0)
+}
+
+fn is_ordered_item(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return false;
+    }
+    let rest = &line[digits..];
+    let Some(after) = rest.strip_prefix(['.', ')']) else {
+        return false;
+    };
+    after.chars().next().is_some_and(char::is_whitespace)
+}
+
+fn is_rule_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(first) = trimmed.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '-' | '*' | '_') {
+        return false;
+    }
+    let mut marks = 0;
+    for c in trimmed.chars() {
+        if c == first {
+            marks += 1;
+        } else if c != ' ' && c != '\t' {
+            return false;
+        }
+    }
+    marks >= 3
+}
+
+fn is_table_line(lines: &[&str], index: usize) -> bool {
+    let line = lines[index].trim_start();
+    if line.starts_with('|') {
+        return true;
+    }
+    if !line.contains('|') {
+        return false;
+    }
+    let delim = |line: &str| {
+        let trimmed = line.trim();
+        !trimmed.is_empty()
+            && trimmed.contains('|')
+            && trimmed
+                .chars()
+                .all(|c| matches!(c, '|' | ':' | '-' | ' ' | '\t'))
+    };
+    delim(line)
+        && (lines.get(index + 1).is_some_and(|next| next.contains('|'))
+            || index
+                .checked_sub(1)
+                .is_some_and(|prev| lines[prev].contains('|')))
+        || lines.get(index + 1).is_some_and(|next| delim(next))
+        || index.checked_sub(1).is_some_and(|prev| delim(lines[prev]))
+}
+
+fn is_rich_inline(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    line.contains('`')
+        || line.contains("~~")
+        || line.contains('[')
+        || line.contains("](")
+        || line.contains("<http")
+        || line.contains("https://")
+        || line.contains("http://")
+        || line.contains('*')
+        || line.contains('_')
+}
+
 pub fn render_prose(s: &AppState, t: &Tokens, body: &str, writing: bool, max_w: f32) -> El {
     let all = targets(s.client.state());
     if !has_mentions(body, &all) {
         return ui::markdown(t, body, writing).max_w(max_w);
     }
     let mut blocks = col().w_full().max_w(max_w).gap(8.0);
-    let mut in_fence = false;
+    let mut fence: Option<(char, usize)> = None;
     let mut md_buf = String::new();
-    let flush_md = |blocks: El, buf: &mut String| -> El {
+    let mut in_list = false;
+    let flush_md = |blocks: El, buf: &mut String, streaming: bool| -> El {
         if buf.trim().is_empty() {
             buf.clear();
             return blocks;
         }
         let chunk = std::mem::take(buf);
-        blocks.child(ui::markdown(t, &chunk, writing).max_w(max_w))
+        blocks.child(ui::markdown(t, &chunk, streaming).max_w(max_w))
     };
 
-    for line in body.lines() {
+    let lines: Vec<&str> = body.lines().collect();
+    let last_line = lines.len().saturating_sub(1);
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
+        if let Some(open) = fence {
+            md_buf.push_str(line);
+            md_buf.push('\n');
+            if closes_fence(line, open) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(open) = fence_marker(line) {
+            fence = Some(open);
+            in_list = false;
             md_buf.push_str(line);
             md_buf.push('\n');
             continue;
         }
-        let is_structured = in_fence
-            || trimmed.starts_with('#')
-            || trimmed.starts_with('|')
+        let item = trimmed.starts_with("- ")
+            || trimmed.starts_with("* ")
+            || trimmed.starts_with("+ ")
+            || is_ordered_item(trimmed);
+        let indented_item = in_list && (line.starts_with("  ") || line.starts_with('\t'));
+        let is_structured = trimmed.starts_with('#')
             || trimmed.starts_with('>')
-            || trimmed.starts_with("- ")
-            || trimmed.starts_with("* ");
-        if !is_structured && has_mentions(line, &all) {
-            blocks = flush_md(blocks, &mut md_buf);
+            || item
+            || indented_item
+            || is_rule_line(trimmed)
+            || is_table_line(&lines, index);
+        if is_structured {
+            if item {
+                in_list = true;
+            } else if !indented_item && !trimmed.is_empty() && !is_table_line(&lines, index) {
+                in_list = false;
+            }
+        }
+        let rich = is_rich_inline(line);
+        if !is_structured && has_mentions(line, &all) && !rich && !(writing && index == last_line) {
+            blocks = flush_md(blocks, &mut md_buf, false);
             let clean = line.replace("**", "");
             blocks = blocks.child(render_inline_line(s, t, &clean, &all, 14.0, 22.0));
         } else {
@@ -268,13 +380,31 @@ pub fn render_prose(s: &AppState, t: &Tokens, body: &str, writing: bool, max_w: 
             md_buf.push('\n');
         }
     }
-    blocks = flush_md(blocks, &mut md_buf);
+    blocks = flush_md(blocks, &mut md_buf, writing);
     el().w_full().max_w(max_w).child(blocks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_blocks_with_mentions_stay_structured() {
+        assert_eq!(fence_marker("```rust"), Some(('`', 3)));
+        assert_eq!(fence_marker("~~~"), Some(('~', 3)));
+        assert!(closes_fence("```", ('`', 3)));
+        assert!(is_ordered_item("12. listo"));
+        assert!(!is_ordered_item("1234567890. no"));
+        assert!(is_rule_line("---"));
+        let table = ["| a | b |", "|---|---|", "| 1 | 2 |"];
+        assert!(is_table_line(&table, 0));
+        let outerless = ["a | b", "--- | ---", "1 | 2"];
+        assert!(is_table_line(&outerless, 0));
+        assert!(is_table_line(&outerless, 1));
+        assert!(is_table_line(&outerless, 2));
+        assert!(is_rich_inline("mira [el PR](https://a.mx)"));
+        assert!(!is_rich_inline("hola Chief"));
+    }
 
     #[test]
     fn mentions_match_whole_words_and_skip_code_spans() {

@@ -6,11 +6,13 @@ import Testing
 struct MarkdownTests {
     private func run(
         _ text: String, bold: Bool = false, italic: Bool = false, code: Bool = false,
-        link: String? = nil
+        link: String? = nil, strike: Bool = false
     ) -> Markdown.Run {
         let link = link.flatMap(URL.init(string:))
         return .init(
-            text: text, style: .init(isBold: bold, isItalic: italic, isCode: code, link: link))
+            text: text,
+            style: .init(
+                isBold: bold, isItalic: italic, isCode: code, link: link, isStrike: strike))
     }
 
     private func runs(_ source: String, isArriving: Bool = false) -> [Markdown.Run] {
@@ -19,7 +21,26 @@ struct MarkdownTests {
         return runs
     }
 
-    @Test func drawsBoldItalicAndCode() {
+    private func visible(_ blocks: [Markdown.Block]) -> [String] {
+        blocks.flatMap { block -> [String] in
+            switch block {
+            case .paragraph(let runs), .heading(let runs):
+                return [runs.map(\.text).joined()]
+            case .item(_, _, let runs), .task(_, _, let runs):
+                return [runs.map(\.text).joined()]
+            case .code(_, let code):
+                return [code]
+            case .quote(let inner):
+                return visible(inner)
+            case .rule:
+                return []
+            case .table(_, let head, let rows):
+                return ([head] + rows).flatMap { $0.map { $0.map(\.text).joined() } }
+            }
+        }
+    }
+
+    @Test func drawsBoldItalicCodeAndStrike() {
         #expect(
             runs("**Frida** espera *tu* _visto_ en `a**b**.ts`.") == [
                 run("Frida", bold: true), run(" espera "), run("tu", italic: true), run(" "),
@@ -32,16 +53,17 @@ struct MarkdownTests {
                 run("cuatro", bold: true, code: true),
             ])
         #expect(runs("**Nota:**listo") == [run("Nota:", bold: true), run("listo")])
+        #expect(runs("~~no~~ y ~5~") == [run("no", strike: true), run(" y ~5~")])
+        #expect(runs("~500") == [run("~500")])
     }
 
     @Test(arguments: [
         "2 * 3 * 4", "2*3*4", "2 ** 3 ** 4", "snake_case_name", "src/*.ts y lib/*.ts", "*.ts",
-        "un **resto sin cerrar", "un `resto sin cerrar", "a * b", "***", "[x] hecho", "lista[0](1)",
-        "[abre](javascript:alert(1))", "[a](/ruta)", "![foto](https://a.mx/b.png)", "~~no~~",
-        "src/**/*.ts y lib/**/*.ts", "(src/**, lib/**)", "x**2 + y**2 = z**2",
-        "__init__.py",
-        "\"*\" y \"*.ts\"", "mh-*-a y mh-*-b", "[](/a)", "~/bin", "| a | b |\n|---|---|", "> cita",
-        "#web-app", "<b>hola</b>", "5 < 6 & 7",
+        "un **resto sin cerrar", "un `resto sin cerrar", "a * b", "***x", "[x] hecho",
+        "lista[0](1)", "[abre](javascript:alert(1))", "[a](/ruta)", "![foto](https://a.mx/b.png)",
+        "~5~", "~500", "src/**/*.ts y lib/**/*.ts", "(src/**, lib/**)", "x**2 + y**2 = z**2",
+        "__init__.py", "\"*\" y \"*.ts\"", "mh-*-a y mh-*-b", "[](/a)", "~/bin",
+        "a | b y c ~ d", "#web-app", "<b>hola</b>", "<javascript:alert(1)>", "5 < 6 & 7",
     ])
     func leavesTheRestAsWritten(_ source: String) {
         #expect(Markdown.blocks(source) == [.paragraph([run(source)])])
@@ -51,7 +73,7 @@ struct MarkdownTests {
         #expect(runs(#"\*no\* C:\Users \[x\](y)"#) == [run(#"*no* C:\Users [x](y)"#)])
     }
 
-    @Test func drawsLinks() {
+    @Test func drawsLinksAndAutolinks() {
         #expect(
             runs("Mira [el **PR**](https://a.mx/pull/1_2 \"t\") o https://a.mx/x_y_z.") == [
                 run("Mira "), run("el ", link: "https://a.mx/pull/1_2"),
@@ -61,6 +83,16 @@ struct MarkdownTests {
         #expect(runs("[a](mailto:a@a.mx)") == [run("a", link: "mailto:a@a.mx")])
         let wiki = "https://es.wikipedia.org/wiki/A_(b)"
         #expect(runs("(\(wiki))") == [run("("), run(wiki, link: wiki), run(")")])
+        #expect(
+            runs("mira www.ejemplo.com/a y <https://a.mx/b>") == [
+                run("mira "), run("www.ejemplo.com/a", link: "http://www.ejemplo.com/a"),
+                run(" y "), run("https://a.mx/b", link: "https://a.mx/b"),
+            ])
+        #expect(
+            runs("mira <mailto:a@a.mx> y <frida@a.mx>") == [
+                run("mira "), run("mailto:a@a.mx", link: "mailto:a@a.mx"), run(" y "),
+                run("frida@a.mx", link: "mailto:frida@a.mx"),
+            ])
     }
 
     @Test func drawsHeadingsListsAndCode() {
@@ -92,15 +124,101 @@ struct MarkdownTests {
                 .item(marker: "2.", depth: 1, [run("otra")]),
                 .item(marker: "•", depth: 0, [run("tres")]),
                 .item(marker: "3.", depth: 0, [run("sigue el número")]),
-                .code("let a = \"**no**\"\n\n  - ni esto"),
+                .code(
+                    language: "swift", "let a = \"**no**\"\n\n  - ni esto"),
                 .paragraph([run("Fin")]),
             ])
+    }
+
+    @Test func drawsTablesWithAlignmentAndInlineFormat() {
+        let source = """
+            | Name | Score | Status |
+            |:-----|:-----:|-------:|
+            | **alpha** | `98` | [ok](https://a.mx) |
+            | beta | 100 | - |
+            """
+        #expect(
+            Markdown.blocks(source) == [
+                .table(
+                    align: [.leading, .center, .trailing],
+                    head: [[run("Name")], [run("Score")], [run("Status")]],
+                    rows: [
+                        [
+                            [run("alpha", bold: true)], [run("98", code: true)],
+                            [run("ok", link: "https://a.mx")],
+                        ],
+                        [[run("beta")], [run("100")], [run("-")]],
+                    ])
+            ])
+        #expect(
+            Markdown.blocks("a | b\n--- | ---\n1 | 2") == [
+                .table(
+                    align: [.leading, .leading],
+                    head: [[run("a")], [run("b")]],
+                    rows: [[[run("1")], [run("2")]]])
+            ])
+        #expect(Markdown.plain("| a | b |\n|---|---|\n| 1 | 2 |") == "a\tb\n1\t2")
+        #expect(
+            Markdown.blocks("| a | b |\n|---|---|\n| 1 |") == [
+                .table(
+                    align: [.leading, .leading], head: [[run("a")], [run("b")]],
+                    rows: [[[run("1")]]])
+            ])
+    }
+
+    @Test func drawsQuotesRulesTasksAndNestedContent() {
+        #expect(
+            Markdown.blocks("> cita **fuerte**\n> - uno\n> - dos") == [
+                .quote([
+                    .paragraph([run("cita "), run("fuerte", bold: true)]),
+                    .item(marker: "•", depth: 0, [run("uno")]),
+                    .item(marker: "•", depth: 0, [run("dos")]),
+                ])
+            ])
+        #expect(
+            Markdown.blocks("> > dentro") == [
+                .quote([.quote([.paragraph([run("dentro")])])])
+            ])
+        #expect(
+            Markdown.blocks("> cita\nusa a->b") == [
+                .quote([.paragraph([run("cita\nusa a->b")])])
+            ])
+        #expect(runs("a \\| b") == [run("a | b")])
+        #expect(
+            Markdown.blocks("a\n\n---\n\nb") == [
+                .paragraph([run("a")]), .rule, .paragraph([run("b")]),
+            ])
+        #expect(Markdown.blocks("***") == [.rule])
+        #expect(
+            Markdown.blocks("- [ ] uno\n- [x] dos\n  - [ ] tres") == [
+                .task(checked: false, depth: 0, [run("uno")]),
+                .task(checked: true, depth: 0, [run("dos")]),
+                .task(checked: false, depth: 1, [run("tres")]),
+            ])
+        #expect(
+            Markdown.blocks("- [ ] uno\n- [X] dos") == [
+                .task(checked: false, depth: 0, [run("uno")]),
+                .task(checked: true, depth: 0, [run("dos")]),
+            ])
+        #expect(
+            Markdown.blocks("```\nlet a = 1\n```") == [
+                .code(language: nil, "let a = 1")
+            ])
+        #expect(
+            Markdown.blocks("~~~python\nprint(1)\n~~~") == [
+                .code(language: "python", "print(1)")
+            ])
+        #expect(Markdown.blocks("```swift\nlet a = 1\n```") == [.code(language: "swift", "let a = 1")])
     }
 
     @Test func aNumberInsideAParagraphIsNotAList() {
         #expect(
             Markdown.blocks("Fue en\n2026. Luego\n\n---\nya") == [
-                .paragraph([run("Fue en\n2026. Luego")]), .paragraph([run("---\nya")]),
+                .paragraph([run("Fue en\n2026. Luego")]), .rule, .paragraph([run("ya")]),
+            ])
+        #expect(
+            Markdown.blocks("antes\n---\ndespués") == [
+                .paragraph([run("antes\n---\ndespués")])
             ])
     }
 
@@ -116,13 +234,7 @@ struct MarkdownTests {
             ```
             """
         for end in source.indices {
-            let shown = Markdown.blocks(String(source[..<end]), isArriving: true).map { block in
-                switch block {
-                case .paragraph(let runs), .heading(let runs), .item(_, _, let runs):
-                    runs.map(\.text).joined()
-                case .code(let code): code
-                }
-            }
+            let shown = visible(Markdown.blocks(String(source[..<end]), isArriving: true))
             #expect(!shown.joined().contains { "*`[]#".contains($0) }, "\(shown)")
         }
         #expect(
@@ -130,11 +242,32 @@ struct MarkdownTests {
         #expect(runs("un **resto\n\notro", isArriving: true) == [run("un **resto")])
         #expect(runs("![foto](/a", isArriving: true) == [run("![foto](/a")])
         #expect(runs("~500", isArriving: true) == [run("~500")])
+        #expect(
+            runs("~~casi", isArriving: true) == [run("casi", strike: true)])
+    }
+
+    @Test func neverShowsMarksWhileTablesQuotesAndTasksArrive() {
+        let source = "| Caso | Antes | Ahora |\n|---|:---:|---:|\n| **uno** | `1` | ~~no~~ |\n\n> cita **fuerte**\n- [ ] pendiente\n- [x] listo\n\n---\n"
+        for end in source.indices {
+            let shown = visible(Markdown.blocks(String(source[..<end]), isArriving: true))
+            #expect(!shown.joined().contains { "*`[]#~|>".contains($0) }, "\(shown)")
+        }
+        let complete = Markdown.blocks(source)
+        #expect(complete.contains { if case .table = $0 { return true } else { return false } })
+        #expect(complete.contains { if case .quote = $0 { return true } else { return false } })
+        #expect(complete.contains { if case .task = $0 { return true } else { return false } })
+        #expect(complete.contains { if case .rule = $0 { return true } else { return false } })
     }
 
     @Test func plainTextHasNoMarks() {
         #expect(
             Markdown.plain("## Plan\n- **uno** `a`\n1. [dos](https://a.mx)")
                 == "Plan\n• uno a\n1. dos")
+        #expect(
+            Markdown.plain("| a | **b** |\n|---|---|\n| `1` | ~~2~~ |")
+                == "a\tb\n1\t2")
+        #expect(
+            Markdown.plain("> cita\n- [x] listo") == "cita\n• listo")
+        #expect(Markdown.plain("a\n\n---\n\nb") == "a\nb")
     }
 }

@@ -1,11 +1,12 @@
 use std::ops::Range;
 
-use rune::{Color, El, Tx};
+use rune::{Color, El, Tx, col, text};
 use rune_kit_core::Markdown;
 use rune_kit_core::markdown::{
-    Block, Dialect, InputEdit, InputTransform, MarkdownStyle, parse_cached_with_transform,
+    Block, Dialect, InputEdit, InputTransform, MarkdownStyle, TableShrink,
+    parse_cached_with_transform,
 };
-use rune_markdown::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
+use rune_markdown::{Event, LinkType, Options, Parser, Tag};
 
 use super::{mono, sans};
 use crate::app::AppState;
@@ -17,11 +18,22 @@ const BLOCK_GAP: f32 = 12.0;
 const WEB: [&str; 3] = ["https://", "http://", "mailto:"];
 const CLOSING: [char; 9] = [':', '.', ',', ';', '!', '?', ')', '…', '»'];
 const SAME_SIZE_MARKS: [&str; 4] = [".", "¡", "…", "𐄀"];
-const TASKS: [&str; 4] = ["[ ]", "[x]", "[X]", "[~]"];
+const PARSE_OPTS: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TABLES)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::TABLES_INTERRUPT_PARAGRAPH);
 pub(super) const PADDING: [char; 4] = ['\u{200b}', '\u{202f}', '\u{2066}', '\u{2069}'];
 pub(super) const DIALECT: Dialect = Dialect::new().hard_breaks(true).html_as_text(true);
 
 pub fn markdown(t: &Tokens, source: &str, writing: bool) -> El {
+    let label_color = t.muted;
+    let label_font = mono(10.5, 500.0, 14.0, 0.02);
+    let label_key = (
+        label_color.r.to_bits(),
+        label_color.g.to_bits(),
+        label_color.b.to_bits(),
+        label_color.a.to_bits(),
+    );
     Markdown::new(source)
         .dialect(DIALECT)
         .input_transform(only_listed_marks(writing))
@@ -31,13 +43,32 @@ pub fn markdown(t: &Tokens, source: &str, writing: bool) -> El {
         .wrap_anywhere(true)
         .selectable(true)
         .link_menu(false)
+        .tasks_read_only()
+        .code_frame(move |card, frame| match frame.language {
+            Some(lang) if !lang.trim().is_empty() => col()
+                .gap(4.0)
+                .child(
+                    text(lang.trim().to_owned())
+                        .font(label_font)
+                        .color(label_color)
+                        .a11y_hidden(),
+                )
+                .child(card),
+            _ => card,
+        })
+        .code_frame_key(label_key)
         .on_link_tx(open)
         .render(&style(t))
         .min_h(LINE_H)
 }
 
 fn open(s: &mut AppState, url: &str, tx: &mut Tx) {
-    let opened = tx.open_url_then(url, |s: &mut AppState, result, tx| {
+    let url = if !url.contains("://") && !url.starts_with("mailto:") {
+        format!("mailto:{url}")
+    } else {
+        url.to_owned()
+    };
+    let opened = tx.open_url_then(&url, |s: &mut AppState, result, tx| {
         if result.is_err() {
             s.notify_error(NO_BROWSER.get(s.lang()), tx);
         }
@@ -48,23 +79,58 @@ fn open(s: &mut AppState, url: &str, tx: &mut Tx) {
 }
 
 fn style(t: &Tokens) -> MarkdownStyle {
+    let dark = t.board.text_primary.premul_srgb(1.0)[0] > 0.5;
     let heading = sans(13.5, 600.0, LINE_H, 0.001);
-    let style = MarkdownStyle::neutral(true)
+    let style = MarkdownStyle::neutral(dark)
         .text(t.text)
-        .muted(t.text)
+        .muted(t.text_3)
+        .heading_color(t.text)
         .link(t.blue)
         .body_font(sans(13.5, 400.0, LINE_H, 0.001))
         .strong_weight(600.0)
         .selection(t.board.accent_500.alpha(0.28))
         .paragraph_margin(0.0, BLOCK_GAP)
         .list(22.0, 4.0)
+        .list_margin(4.0, BLOCK_GAP)
         .inline_code_bg(t.chip)
         .inline_code_font(0.9, 400.0)
         .shortcut_keycaps(false)
-        .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
+        .code_block(t.canvas.alpha(0.0), Color::TRANSPARENT)
         .code_block_padding(0.0, 0.0)
+        .code_block_radius(0.0)
         .code_block_font(mono(12.0, 400.0, 19.0, 0.0))
-        .code_margin(BLOCK_GAP, BLOCK_GAP);
+        .code_margin(BLOCK_GAP, BLOCK_GAP)
+        .diff(t.diff_add_bg, t.diff_del_bg)
+        .diff_text(t.text, t.text)
+        .diff_hunk(t.muted)
+        .quote(t.line_strong, 2.0, 12.0, t.text_2)
+        .quote_margin(BLOCK_GAP, BLOCK_GAP)
+        .rule(t.line)
+        .rule_margin(16.0, 16.0)
+        .task_checkbox(
+            14.0,
+            4.0,
+            2.0,
+            None,
+            t.board.accent_500,
+            t.board.text_white,
+            Color::TRANSPARENT,
+            t.board.border_checkbox_default,
+        )
+        .table_outline(None)
+        .table_rules(t.line_soft)
+        .table_header_rule(t.line_strong)
+        .table_header_fill(Color::TRANSPARENT)
+        .table_header_text(t.text_2)
+        .table_header_weight(600.0)
+        .table_font(sans(12.5, 400.0, 19.0, 0.001))
+        .table_cell_padding(10.0, 6.0)
+        .table_flush_left(true)
+        .table_full_width(true)
+        .table_shrink(TableShrink::WidestFirst)
+        .table_min_column(72.0)
+        .table_column_align(true)
+        .table_margin(BLOCK_GAP, BLOCK_GAP);
     (1..=3).fold(style, |style, level| {
         style
             .heading_font(level, heading)
@@ -84,7 +150,19 @@ fn lines(blocks: &[Block]) -> Vec<String> {
             Block::Para(inline) | Block::Heading(_, inline) => {
                 vec![inline.text.replace(PADDING, "")]
             }
-            Block::Code(code) => vec![code.trim_end().to_string()],
+            Block::Code(code) | Block::Diff(code) | Block::Mermaid(code) => {
+                vec![code.trim_end().to_string()]
+            }
+            Block::Quote(inner) => lines(inner),
+            Block::Table(table) => std::iter::once(&table.head)
+                .chain(&table.rows)
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.replace(PADDING, ""))
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                })
+                .collect(),
             Block::List { start, items } => items
                 .iter()
                 .zip(0..)
@@ -99,7 +177,7 @@ fn lines(blocks: &[Block]) -> Vec<String> {
                     lines
                 })
                 .collect(),
-            _ => Vec::new(),
+            Block::Rule | Block::Image { .. } => Vec::new(),
         })
         .collect()
 }
@@ -110,51 +188,34 @@ pub(super) fn only_listed_marks(writing: bool) -> InputTransform {
 
 fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
     let text = with_bold_closed(source);
-    let parser = Parser::new_ext(&text, Options::empty());
+    let parser = Parser::new_ext(&text, PARSE_OPTS);
     let definitions = parser.reference_definitions().iter();
     let mut edits: Vec<InputEdit> = definitions
         .flat_map(|(_, definition)| as_written(source, definition.span.clone()))
         .collect();
     let mut lists: Vec<usize> = Vec::new();
     let mut numbers: Vec<Numbers> = Vec::new();
-    let (mut done, mut literal) = (0, 0);
+    let mut done = 0;
+    let is_web = |url: &str| WEB.iter().any(|w| url.starts_with(w));
     for (event, range) in parser.into_offset_iter() {
         if range.start < done {
             continue;
         }
         match event {
-            Event::Start(Tag::BlockQuote(_)) => {
-                literal = literal.max(range.end);
-                edits.extend(apart(source, *lists.last().unwrap_or(&0), range.start));
-                edits.extend(quote_marks(source, range).map(escape));
-            }
-            Event::Rule => {
-                literal = range.end;
-                edits.extend(apart(source, *lists.last().unwrap_or(&0), range.start));
-                edits.extend(as_written(source, range));
-            }
-            Event::Start(Tag::CodeBlock(_)) if range.start < literal => {
+            Event::Start(Tag::CodeBlock(_)) => {
                 done = range.end;
-                edits.extend(as_written(source, range));
-            }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                done = range.end;
-                if let CodeBlockKind::Fenced(_) = kind {
-                    edits.push(InputEdit::delete(language(source, range.start)));
-                }
             }
             Event::Start(Tag::Heading { .. }) => {
                 let underline = source[range.clone()].trim_end().rfind('\n');
                 let underline = underline.map_or(range.end, |at| range.start + at);
                 edits.extend(as_written(source, underline..range.end));
             }
-            Event::Start(Tag::List(_)) if range.start >= literal => {
-                edits.extend(apart(source, literal, range.start));
+            Event::Start(Tag::List(_)) => {
                 lists.retain(|end| *end > range.start);
                 lists.push(range.end);
                 numbers.resize_with(numbers.len().max(lists.len()), Numbers::default);
             }
-            Event::Start(Tag::Item) if range.start >= literal => {
+            Event::Start(Tag::Item) => {
                 lists.retain(|end| *end > range.start);
                 edits.extend(numbers[lists.len() - 1].keep(source, range.start));
             }
@@ -172,11 +233,27 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
             Event::Start(Tag::Strong) if source[range.end..].starts_with(char::is_alphanumeric) => {
                 edits.push(InputEdit::insert(range.end, "&#8203;"));
             }
+            Event::Start(Tag::Strikethrough)
+                if range.len() <= 4
+                    || !source[range.clone()].starts_with("~~")
+                    || !source[range.clone()].ends_with("~~") =>
+            {
+                edits.extend([range.start, range.end - 1].map(escape));
+            }
             Event::Start(Tag::Link {
                 link_type: LinkType::Inline,
                 dest_url,
                 ..
-            }) if WEB.iter().any(|w| dest_url.starts_with(w)) => {}
+            }) if is_web(dest_url.as_ref()) => {}
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink,
+                dest_url,
+                ..
+            }) if is_web(dest_url.as_ref()) => done = range.end,
+            Event::Start(Tag::Link {
+                link_type: LinkType::Email,
+                ..
+            }) => done = range.end,
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
                 done = range.end;
                 edits.extend(as_written(source, range));
@@ -205,7 +282,8 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
     edits.dedup();
     let line = line_start(source, source.len());
     let last = source[line..].trim();
-    let is_fence = !last.is_empty() && last.chars().all(|c| matches!(c, '`' | '~'));
+    let stripped = block_line(last);
+    let is_fence = !stripped.is_empty() && stripped.chars().all(|c| matches!(c, '`' | '~'));
     let next = numbers.first().and_then(|numbers| numbers.next);
     if writing && (is_fence || line >= done && may_become_a_block(last, next)) {
         edits.retain(|edit| edit.range.end < line);
@@ -248,12 +326,6 @@ impl Numbers {
     }
 }
 
-fn apart(source: &str, before: usize, block: usize) -> Option<InputEdit> {
-    let gap = source.get(before..block)?;
-    let edit = InputEdit::insert(line_start(source, block), "\n");
-    (before > 0 && gap.trim().is_empty()).then_some(edit)
-}
-
 fn escape(at: usize) -> InputEdit {
     InputEdit::insert(at, "\\")
 }
@@ -266,18 +338,6 @@ fn as_written(source: &str, range: Range<usize>) -> impl Iterator<Item = InputEd
     let marks = source[range.clone()].char_indices();
     let marks = marks.filter(|(_, c)| c.is_ascii_punctuation() && !matches!(c, ']' | ')'));
     marks.map(move |(at, _)| escape(range.start + at))
-}
-
-fn quote_marks(source: &str, range: Range<usize>) -> impl Iterator<Item = usize> {
-    let lines = source[range.start..].split_inclusive('\n');
-    let lines = lines.scan(range.start, |at, line| {
-        Some((std::mem::replace(at, *at + line.len()), line))
-    });
-    let marks = lines.map(|(at, line)| (at, at + line.len() - line.trim_start().len()));
-    marks
-        .take_while(move |(at, mark)| *at < range.end || source[*mark..].starts_with('>'))
-        .filter(|(_, mark)| source[*mark..].starts_with('>'))
-        .map(|(_, mark)| mark)
 }
 
 fn is_escaped(source: &str, at: usize) -> bool {
@@ -293,7 +353,7 @@ fn is_escaped(source: &str, at: usize) -> bool {
 fn keep_backslash(source: &str, at: usize) -> Vec<InputEdit> {
     match source[at..].chars().next() {
         Some(']') => vec![InputEdit::delete(at - 1..at)],
-        Some('\\' | '*' | '_' | '`' | '[') => Vec::new(),
+        Some('\\' | '*' | '_' | '`' | '[' | '|' | '~') => Vec::new(),
         Some(c) if c.is_ascii_punctuation() => vec![escape(at - 1), escape(at)],
         _ => Vec::new(),
     }
@@ -315,14 +375,13 @@ fn loose_marks(source: &str, range: Range<usize>, writing: bool) -> impl Iterato
     let marks = marks.map(move |(at, c)| (range.start + at, c));
     marks
         .filter(move |&(at, c)| match c {
-            '|' | '~' | '&' | '$' => true,
+            '&' | '$' => true,
             '`' => !writing,
             '*' | '_' => !writing || is_stray(source, at),
-            '[' if writing => {
-                source[..at].ends_with('!') || TASKS.iter().any(|t| source[at..].starts_with(t))
-            }
+            '[' if writing => source[..at].ends_with('!'),
             '[' => true,
             '.' => source[line_start(source, at)..at]
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '>')
                 .trim()
                 .parse::<u64>()
                 .is_ok(),
@@ -331,16 +390,46 @@ fn loose_marks(source: &str, range: Range<usize>, writing: bool) -> impl Iterato
         .map(|(at, _)| at)
 }
 
+fn block_line(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim_start();
+        match trimmed.strip_prefix('>') {
+            Some(rest) => line = rest,
+            None => return trimmed,
+        }
+    }
+}
+
+fn is_bare_task(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(['-', '*', '+']) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix('[') else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    match chars.next() {
+        None => true,
+        Some(']') => true,
+        Some(' ' | 'x' | 'X' | '~') => match chars.next() {
+            None => true,
+            Some(']') => chars.next().is_none(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn may_become_a_block(line: &str, next: Option<u64>) -> bool {
+    let raw = line.trim();
+    let line = block_line(line);
+    if line.is_empty() {
+        return !raw.is_empty();
+    }
     let number = line.trim_end_matches(['.', ')']).parse::<u64>().ok();
     let is_next = number.is_some_and(|number| number == 1 || next == Some(number));
     let is_marked = number.is_some() && line.ends_with(['.', ')']);
     let is_mark = !line.is_empty() && line.chars().all(|c| "-+*_=#>|".contains(c));
-    is_mark || is_marked || is_next
-}
-
-fn language(source: &str, fence: usize) -> Range<usize> {
-    let line = source[fence..].lines().next().unwrap_or_default();
-    let marks = line.len() - line.trim_start_matches(['`', '~']).len();
-    fence + marks..fence + line.len()
+    is_mark || is_marked || is_next || is_bare_task(line)
 }

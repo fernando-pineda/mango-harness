@@ -1,5 +1,5 @@
 use mh_protocol::chat::Role;
-use rune::{Env, Runtime};
+use rune::{Align, Env, Runtime};
 use rune_kit_core::markdown::{Block, Inline, Style, parse_with_transform};
 
 use super::markdown::{DIALECT, PADDING, only_listed_marks};
@@ -89,6 +89,13 @@ fn bold_italic_and_inline_code_lose_their_marks() {
 }
 
 #[test]
+fn strike_loses_only_double_tildes() {
+    assert_eq!(shown("~~no~~ y ~5~"), ["no y ~5~"]);
+    assert_eq!(styles("~~no~~ y ~5~"), [("no".into(), Style::Strike)]);
+    assert_eq!(shown("~500 y ~/bin"), ["~500 y ~/bin"]);
+}
+
+#[test]
 fn a_heading_is_a_bold_line_of_the_same_size() {
     for level in 1..=6 {
         let rt = chat(&format!("{} Plan\ntexto", "#".repeat(level)), false);
@@ -134,12 +141,21 @@ fn a_list_keeps_the_numbers_of_the_text() {
 
 #[test]
 fn fenced_code_is_mono_text_without_a_box() {
-    for language in ["", "rust", "diff", "mermaid"] {
+    for language in ["", "rust", "swift"] {
         let rt = chat(
             &format!("Mira:\n```{language}\n- a | **b**\n+ c\n```"),
             false,
         );
-        assert_eq!(lines(&rt), ["Mira:", "- a | **b**\n+ c"], "{language}");
+        let expected = if language.is_empty() {
+            vec!["Mira:".to_string(), "- a | **b**\n+ c".to_string()]
+        } else {
+            vec![
+                "Mira:".to_string(),
+                language.to_string(),
+                "- a | **b**\n+ c".to_string(),
+            ]
+        };
+        assert_eq!(lines(&rt), expected, "{language}");
         for element in drawn(&rt) {
             let has_border = element.border_color.is_some_and(|c| c.a > 0.0);
             let has_fill = element.effective_fill.is_some_and(|c| c.a > 0.0);
@@ -147,6 +163,37 @@ fn fenced_code_is_mono_text_without_a_box() {
             if element.text.is_some_and(|text| text.starts_with('-')) {
                 let family = element.text_style.unwrap().family;
                 assert_eq!(family.as_deref(), Some("Geist Mono"));
+            }
+        }
+        if !language.is_empty() {
+            let label = drawn(&rt)
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some(language))
+                .unwrap();
+            let style = label.text_style.unwrap();
+            assert_eq!(style.family.as_deref(), Some("Geist Mono"));
+        }
+    }
+    for language in ["diff", "mermaid"] {
+        let rt = chat(
+            &format!("Mira:\n```{language}\n- a | **b**\n+ c\n```"),
+            false,
+        );
+        assert_eq!(
+            lines(&rt).join("\n"),
+            "Mira:\n- a | **b**\n+ c",
+            "{language}"
+        );
+        for element in drawn(&rt) {
+            let has_border = element.border_color.is_some_and(|c| c.a > 0.0);
+            assert!(!has_border, "{language}: {element:?}");
+            if element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.starts_with('-') || text.starts_with('+'))
+            {
+                let family = element.text_style.unwrap().family;
+                assert_eq!(family.as_deref(), Some("Geist Mono"), "{language}");
             }
         }
     }
@@ -182,40 +229,164 @@ fn links_open_in_the_browser() {
 }
 
 #[test]
+fn tables_render_alignment_rows_and_inline_marks() {
+    let source = "| Name | Score | Status |\n|:-----|:-----:|-------:|\n| **alpha** | `98` | ~~old~~ |\n| beta | 100 | [ok](https://a.mx) |";
+    let blocks = parse_with_transform(source, DIALECT, &only_listed_marks(false));
+    let [Block::Table(table)] = &blocks[..] else {
+        panic!("{blocks:?}");
+    };
+    assert_eq!(table.align, [Align::Start, Align::Center, Align::End]);
+    let text = |inline: &Inline| inline.text.replace(PADDING, "");
+    assert_eq!(
+        table.head.iter().map(text).collect::<Vec<_>>(),
+        ["Name", "Score", "Status"]
+    );
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(
+        table.rows[0].iter().map(text).collect::<Vec<_>>(),
+        ["alpha", "98", "old"]
+    );
+    assert_eq!(
+        table.rows[1].iter().map(text).collect::<Vec<_>>(),
+        ["beta", "100", "ok"]
+    );
+    assert!(table.rows[0][0].spans.iter().any(|s| s.2 == Style::Strong));
+    assert!(table.rows[0][1].spans.iter().any(|s| s.2 == Style::Code));
+    assert!(table.rows[0][2].spans.iter().any(|s| s.2 == Style::Strike));
+    assert_eq!(table.rows[1][2].links[0].2, "https://a.mx");
+
+    let rt = chat(source, false);
+    assert_eq!(
+        lines(&rt),
+        [
+            "Name", "Score", "Status", "alpha", "98", "old", "beta", "100", "ok"
+        ]
+    );
+    let mut rt = chat(source, false);
+    rt.click_by_role("link", "ok");
+    assert_eq!(rt.take_url_requests(), ["https://a.mx"]);
+
+    let outerless = parse_with_transform(
+        "a | b\n--- | ---\n1 | 2",
+        DIALECT,
+        &only_listed_marks(false),
+    );
+    let [Block::Table(table)] = &outerless[..] else {
+        panic!("{outerless:?}");
+    };
+    assert_eq!(table.align, [Align::Start, Align::Start]);
+    assert_eq!(shown("a | b\n--- | ---\n1 | 2"), ["a", "b", "1", "2"]);
+    assert_eq!(plain("| a | b |\n|---|---|\n| 1 | 2 |"), "a\tb\n1\t2");
+    assert_eq!(
+        shown("| a \\| b | c |\n|---|---|\n| 1 | 2 |"),
+        ["a | b", "c", "1", "2"]
+    );
+}
+
+#[test]
+fn blockquotes_render_their_blocks_without_quotes() {
+    let blocks = parse_with_transform("> cita **b**", DIALECT, &only_listed_marks(false));
+    let [Block::Quote(inner)] = &blocks[..] else {
+        panic!("{blocks:?}");
+    };
+    assert_eq!(inner.len(), 1);
+    assert_eq!(shown("> cita **b**"), ["cita b"]);
+    assert_eq!(shown("> cita\nusa `a->b`"), ["cita\nusa a->b"]);
+    let rt = chat(
+        "> cita **b**\n> - uno\n> - dos\n>\n> ```swift\n> let x = 1\n> ```",
+        false,
+    );
+    assert_eq!(
+        lines(&rt),
+        ["cita b", "•", "uno", "•", "dos", "swift", "let x = 1"]
+    );
+    assert_eq!(shown("> - [ ] uno\n> - [x] dos"), ["uno", "dos"]);
+    assert_eq!(shown("> [1]: https://b.com"), ["[1]: https://b.com"]);
+    assert_eq!(shown("> ```\n> let x;\n> ```"), ["let x;"]);
+}
+
+#[test]
+fn horizontal_rules_render_as_separators() {
+    let rt = chat("a\n\n---\n\nb", false);
+    assert_eq!(lines(&rt), ["a", "b"]);
+    assert!(drawn(&rt).iter().any(|e| e.role == "separator"));
+    let rt = chat("***", false);
+    assert!(lines(&rt).is_empty());
+    assert!(drawn(&rt).iter().any(|e| e.role == "separator"));
+}
+
+#[test]
+fn tasks_render_read_only_checkboxes() {
+    let rt = chat("- [ ] uno\n- [x] dos\n  - [X] tres", false);
+    assert_eq!(lines(&rt), ["uno", "dos", "tres"]);
+    let boxes: Vec<_> = drawn(&rt)
+        .into_iter()
+        .filter(|e| e.role == "checkbox")
+        .collect();
+    assert_eq!(boxes.len(), 3);
+    assert!(boxes.iter().all(|e| !e.focusable), "{boxes:?}");
+    assert_eq!(
+        boxes
+            .iter()
+            .map(|e| (e.label.clone(), e.item_selected))
+            .collect::<Vec<_>>(),
+        [
+            (Some("uno".to_string()), false),
+            (Some("dos".to_string()), true),
+            (Some("tres".to_string()), true),
+        ]
+    );
+    assert_eq!(plain("- [ ] uno\n- [x] dos"), "• uno\n• dos");
+}
+
+#[test]
+fn autolinks_open_and_escaped_pipes_render() {
+    let cases = [
+        (
+            "mira <https://a.com/~b>",
+            "https://a.com/~b",
+            "https://a.com/~b",
+        ),
+        (
+            "mira https://a.com/x?y=1&z=2",
+            "https://a.com/x?y=1&z=2",
+            "https://a.com/x?y=1&z=2",
+        ),
+        ("mira <mailto:a@a.mx>", "mailto:a@a.mx", "mailto:a@a.mx"),
+        ("mira <frida@a.mx>", "frida@a.mx", "mailto:frida@a.mx"),
+        (
+            "mira www.ejemplo.com/a",
+            "www.ejemplo.com/a",
+            "http://www.ejemplo.com/a",
+        ),
+    ];
+    for (source, name, url) in cases {
+        let mut rt = chat(source, false);
+        rt.click_by_role("link", name);
+        assert_eq!(rt.take_url_requests(), [url], "{source}");
+    }
+    assert_eq!(shown("a \\| b"), ["a | b"]);
+}
+
+#[test]
 fn everything_else_stays_as_written() {
     let sources = [
-        "| a | b |\n|---|:-:|\n| 1 | 2 |",
-        "a | b\n--- | ---\n1 | 2",
         "![foto](https://a.com/a_b.png) y ![otra](b.png)",
         "<b>hola</b> <!-- nota -->",
         "<div>\n  **x**\n</div>",
-        "> cita\n> 1. [t](u) y 3. a",
-        "> - a\n> # b",
-        "> ```\n> let x;\n> ```",
-        "> [1]: https://b.com",
         "antes\n---\ndespués",
-        "~~no~~ ~5~",
         "[1]: https://b.com",
         "$x_1$ y $$y$$",
         "$$E = mc^2$$",
         "<host:puerto> y <javascript:alert(1)>",
-        "<frida@a.mx>",
-        "<https://a.com/~b>",
         "Escapa < como &lt; y &#124;",
-        "> cita\nusa a->b",
         "#deploys\n---\nTodo bien",
         "uno\\\ndos",
-        "C:\\Users\\fer\\.ssh y a\\|b",
-        "***",
+        "C:\\Users\\fer\\.ssh",
     ];
     for source in sources {
         assert_eq!(shown(source).join("\n"), source);
     }
-    assert_eq!(shown("a\n\n---\n\nb"), ["a", "---", "b"]);
-    assert_eq!(
-        shown("- [ ] uno\n- [x] dos"),
-        ["•", "[ ] uno", "•", "[x] dos"]
-    );
 }
 
 #[test]
@@ -237,12 +408,14 @@ fn stray_marks_stay_as_written() {
         "falta `cerrar",
         "lista[0] y [nota]",
         "a | b y c ~ d",
+        "~5~",
+        "~500 y ~/bin",
     ];
     for source in sources {
         assert_eq!(shown(source), [source]);
     }
-    assert_eq!(shown("> cita **b**"), ["> cita b"]);
-    assert_eq!(shown("> cita\nusa `a->b`"), ["> cita\nusa a->b"]);
+    assert_eq!(shown("> cita **b**"), ["cita b"]);
+    assert_eq!(shown("> cita\nusa `a->b`"), ["cita\nusa a->b"]);
 }
 
 #[test]
@@ -257,13 +430,12 @@ fn the_cases_of_the_phone_read_the_same() {
         "un **resto sin cerrar",
         "un `resto sin cerrar",
         "a * b",
-        "***",
         "[x] hecho",
         "lista[0](1)",
         "[abre](javascript:alert(1))",
         "[a](/ruta)",
         "![foto](https://a.mx/b.png)",
-        "~~no~~",
+        "~5~",
         "src/**/*.ts y lib/**/*.ts",
         "(src/**, lib/**)",
         "x**2 + y**2 = z**2",
@@ -272,8 +444,6 @@ fn the_cases_of_the_phone_read_the_same() {
         "mh-*-a y mh-*-b",
         "[](/a)",
         "~/bin",
-        "| a | b |\n|---|---|",
-        "> cita",
         "#web-app",
         "<b>hola</b>",
         "5 < 6 & 7",
@@ -298,14 +468,15 @@ fn the_cases_of_the_phone_read_the_same() {
             "Mira el PR o https://a.mx/x_y_z.",
         ),
         ("[a](mailto:a@a.mx)", "a"),
+        ("~~no~~", "no"),
+        ("> cita", "cita"),
+        ("| a | b |\n|---|---|", "a\tb"),
+        ("a | b\n--- | ---\n1 | 2", "a\tb\n1\t2"),
         (
             "(https://es.wikipedia.org/wiki/A_(b))",
             "(https://es.wikipedia.org/wiki/A_(b))",
         ),
-        (
-            "Fue en\n2026. Luego\n\n---\nya",
-            "Fue en\n2026. Luego\n---\nya",
-        ),
+        ("Fue en\n2026. Luego\n\n---\nya", "Fue en\n2026. Luego\nya"),
         (
             "## Plan\n- **uno** `a`\n1. [dos](https://a.mx)",
             "Plan\n• uno a\n1. dos",
@@ -326,6 +497,9 @@ fn the_cases_of_the_phone_read_the_same() {
         ("un **resto\n\notro", "un **resto otro"),
         ("![foto](/a", "![foto](/a"),
         ("~500", "~500"),
+        ("~~casi", "casi"),
+        ("> cita", "cita"),
+        ("- [ ] uno", "uno"),
     ];
     for (source, expected) in arriving {
         assert_eq!(lines(&chat(source, true)).join(" "), expected);
@@ -363,6 +537,48 @@ fn text_that_arrives_in_pieces_never_shows_a_mark_nor_shrinks() {
         rt.update(|s, _| s.edit_offline(|w| w.chat.chief_busy = false));
         rt.frame(FRAME);
         assert_eq!(lines(&rt), before);
+    }
+}
+
+#[test]
+fn gfm_while_arriving_shows_no_marks_and_never_shrinks() {
+    let sources = [
+        "| Caso | Estado |\n|---|---:|\n| Auth | **OK** |\n\nListo",
+        "> nota **fuerte**\n> - paso\n\n> - [ ] uno\n> - [x] dos",
+        "- [ ] uno\n- [x] dos\n\n---\n\n~~viejo~~ y `nuevo`",
+        "Mira:\n```rust\nlet a = 1;\n```\nFin",
+        "> ```swift\n> let a = 1\n> ```\n> fin",
+    ];
+    for source in sources {
+        let mut rt = chat("", true);
+        let mut height = 0.0;
+        let mut typed = String::new();
+        for piece in source.chars() {
+            typed.push(piece);
+            grow(&mut rt, &piece.to_string());
+            let shown = lines(&rt);
+            let marks = ['*', '`', '[', ']', '#', '\\', '~', '|', '>'];
+            assert!(
+                !shown.iter().any(|text| text.contains(marks)),
+                "{source:?}: {shown:?}"
+            );
+            assert!(
+                !shown
+                    .iter()
+                    .any(|text| text.contains("\n-") || text.contains("\n1")),
+                "{source:?}: {shown:?}"
+            );
+            let now = message(&rt).rect[3];
+            assert!(
+                now + 0.5 >= height,
+                "{source:?}: {height} to {now} at {typed:?} shown {shown:?}"
+            );
+            height = now;
+        }
+        let before = lines(&rt);
+        rt.update(|s, _| s.edit_offline(|w| w.chat.chief_busy = false));
+        rt.frame(FRAME);
+        assert_eq!(lines(&rt), before, "{source:?}");
     }
 }
 
