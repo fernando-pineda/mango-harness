@@ -45,6 +45,10 @@ mh group save "Group name" --chief NAME --member A --member B [--rules "..."] [-
 mh group send GROUP "message"              send a message to a group (only the Group Chief wakes)
 mh group messages GROUP                    read group chat history
 mh group remove ID
+mh memories '#folder'                      read saved memories of a project
+mh memory add '#folder' "text" [--category decision|avoided_mistake|lesson]
+mh wiki '#folder'                          read wiki entries of a project
+mh wiki add '#folder' "text"               add a wiki entry to a project
 ```
 
 Only the Group Chief is activated by messages in a group chat. The Group Chief coordinates the

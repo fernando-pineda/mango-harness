@@ -102,10 +102,31 @@ pub enum Verb {
     /// Publish screen captures for the owner to review
     #[command(subcommand)]
     Journey(JourneyVerb),
-    /// Read the memories of a folder
-    Memories { folder: String },
-    /// Read the wiki of a folder
-    Wiki { folder: String },
+    /// Read or add memories of a folder
+    #[command(alias = "memory")]
+    Memories {
+        /// Folder (e.g. '#shield') to read, or 'add' to create a memory
+        first: String,
+        /// Project folder when using 'add'
+        folder: Option<String>,
+        /// Entry text when using 'add'
+        text: Option<String>,
+        /// Category: decision, avoided_mistake, or lesson
+        #[arg(long, default_value = "lesson")]
+        category: String,
+    },
+    /// Read or add wiki entries of a folder
+    Wiki {
+        /// Folder (e.g. '#shield') to read, or 'add' to create a wiki entry
+        first: String,
+        /// Project folder when using 'add'
+        folder: Option<String>,
+        /// Entry text when using 'add'
+        text: Option<String>,
+        /// Category: decision, avoided_mistake, or lesson
+        #[arg(long, default_value = "lesson")]
+        category: String,
+    },
 }
 
 #[derive(Debug, Args)]

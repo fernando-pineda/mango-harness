@@ -81,7 +81,16 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Command {
-    Forget { id: String },
+    Add {
+        store: Store,
+        folder: ProjectId,
+        #[serde(default)]
+        category: Category,
+        text: String,
+    },
+    Forget {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +151,20 @@ mod tests {
         });
         let read = |entry| serde_json::from_value::<Entry>(entry).unwrap().category;
         assert_eq!(read(stored.clone()), Category::Lesson);
+        let add_default: Command = serde_json::from_value(serde_json::json!({
+            "type": "add",
+            "data": { "store": "wiki", "folder": "shield", "text": "Use RLS" }
+        }))
+        .unwrap();
+        assert_eq!(
+            add_default,
+            Command::Add {
+                store: Store::Wiki,
+                folder: "shield".into(),
+                category: Category::Lesson,
+                text: "Use RLS".into(),
+            }
+        );
         for (written, category) in [
             (serde_json::json!("Error evitado"), Category::AvoidedMistake),
             (serde_json::json!("Decisión"), Category::Decision),

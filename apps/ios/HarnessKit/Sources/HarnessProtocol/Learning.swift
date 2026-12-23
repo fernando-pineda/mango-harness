@@ -40,10 +40,21 @@ public enum Learning {
     }
 
     public enum Command: Encodable, Sendable {
+        case add(store: Store, folder: String, category: Category = .lesson, text: String)
         case forget(id: String)
 
         public func encode(to encoder: any Encoder) throws {
             switch self {
+            case .add(let store, let folder, let category, let text):
+                try TaggedCommand(
+                    "add",
+                    [
+                        "store": store.rawValue,
+                        "folder": folder,
+                        "category": category.rawValue,
+                        "text": text,
+                    ]
+                ).encode(to: encoder)
             case .forget(let id): try TaggedCommand("forget", ["id": id]).encode(to: encoder)
             }
         }

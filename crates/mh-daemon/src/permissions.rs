@@ -113,6 +113,7 @@ pub fn refusal(sender: &Sender, command: &Command, state: &WorkspaceState) -> Op
         Command::Browser(_) => Some(BROWSER),
         Command::Push(_) => Some(PUSH),
         Command::Chat(_) => Some(CHAT),
+        Command::Learning(learning::Command::Add { .. }) => None,
         Command::Learning(learning::Command::Forget { .. }) => Some(FORGET),
         Command::Journeys(command) => match command {
             journeys::Command::Remove { .. } => Some(REMOVE_JOURNEY),
