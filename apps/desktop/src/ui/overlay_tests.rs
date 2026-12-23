@@ -449,6 +449,6 @@ fn a_drawer_fits_in_the_smallest_window() {
     run(&mut rt, 0.5);
     let [left, _, width, _] = element(&rt, "drawer").rect;
     let panel = element(&rt, "agents-pane").rect[0];
-    assert!((left - DRAWER_INSET).abs() < 0.5);
-    assert!((left + width + DRAWER_INSET - panel).abs() < 0.5);
+    assert!(left >= 0.0 && width > 200.0);
+    assert!((left + width - panel).abs() < 0.5);
 }

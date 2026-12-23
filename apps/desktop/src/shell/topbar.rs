@@ -1,20 +1,42 @@
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::UnixMs;
 use mh_protocol::providers::{Provider, Usage, UsageWindow};
-use rune::{Align, Color, Cursor, El, Side, Tx, col, el, icon, row, text};
+use rune::{
+    Align, Color, Cursor, Curve, Cx, Easing, El, Side, SurfaceFit, Tx, col, el, icon, row, text,
+};
 
 use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
 use crate::settings;
 use crate::theme::{TOPBAR_H, Tokens};
-use crate::ui::{self, RingSize, icons, sans};
+use crate::ui::{self, RingSize, icons};
 
 const HALOS: &str = "usage-halos";
 const POPOVER: &str = "usage-popover";
 const KEEP_AWAKE: &str = "topbar-keep-awake";
+const FULLSCREEN_SLIDE: Curve = Curve::tween(0.28, Easing::cubic(0.22, 1.0, 0.36, 1.0));
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../../packaging/icon.png");
 
-pub fn topbar(s: &AppState, now: UnixMs) -> El {
+fn app_icon(s: &AppState) -> El {
+    let mut cached = s.app_icon.borrow_mut();
+    let img = cached.get_or_insert_with(|| {
+        let image = s.images.load(APP_ICON_PNG);
+        image.wait().ok();
+        image
+    });
+    el().key("topbar-app-icon")
+        .role("img")
+        .label("Mango Harness")
+        .size(26.0, 26.0)
+        .shrink()
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .pixels_fit(img.pixels(), SurfaceFit::Fill)
+}
+
+pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     let t = s.tokens();
+    let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
     let mut halos = row().key(HALOS).center_y().gap(1.0).mr(5.0);
     for (id, used, title) in usage(s).map(|(p, u)| (&p.id, u.used_pct, title(t.lang, p, u, now))) {
         let provider = id.clone();
@@ -98,31 +120,33 @@ pub fn topbar(s: &AppState, now: UnixMs) -> El {
             .checked(s.nav.panel_open)
             .on_press(|s: &mut AppState| s.nav.panel_open = !s.nav.panel_open),
         );
+    let controls_slot = el()
+        .key("topbar-controls-slot")
+        .animated_width(if fullscreen { 0.0 } else { 52.0 }, FULLSCREEN_SLIDE)
+        .clip_rounded(0.0)
+        .opacity(if fullscreen { 0.0 } else { 1.0 })
+        .child(window_controls(&t));
+    let brand_gap = el()
+        .animated_width(if fullscreen { 0.0 } else { 18.0 }, FULLSCREEN_SLIDE)
+        .a11y_hidden();
     row()
         .key("topbar")
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(TOPBAR_H)
         .pl(20.0)
         .pr(16.0)
-        .pb(1.0)
         .center_y()
         .justify_between()
         .fill(t.canvas)
         .window_drag()
         .child(
-            row().center_y().gap(22.0).child(window_controls(&t)).child(
-                text("Mango Harness")
-                    .font(sans(14.0, 600.0, 20.0, -0.012))
-                    .color(t.text),
-            ),
+            row()
+                .center_y()
+                .child(controls_slot)
+                .child(brand_gap)
+                .child(app_icon(s)),
         )
         .child(actions)
-        .child(
-            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-                .h(1.0)
-                .fill(t.line)
-                .a11y_hidden(),
-        )
 }
 
 fn usage(s: &AppState) -> impl Iterator<Item = (&Provider, &Usage)> {

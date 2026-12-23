@@ -48,7 +48,16 @@ pub fn field_box(t: &Tokens, content: El) -> El {
 }
 
 pub fn area_box(t: &Tokens, content: El) -> El {
-    field_box(t, col().role("textbox").w_full().px(12.0).py(8.0)).child(content)
+    field_box(
+        t,
+        col()
+            .role("textbox")
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .border_layout(),
+    )
+    .child(content)
 }
 
 pub fn field_label(t: &Tokens, name: impl Into<String>) -> El {
@@ -142,7 +151,7 @@ pub fn text_area<S: 'static>(
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(input),
+            .child(input.pb(6.0)),
     )
     .h(height)
 }

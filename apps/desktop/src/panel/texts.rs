@@ -196,6 +196,105 @@ pub const COPY_ID: Text = Text::new("Copy ID", "Copiar ID");
 pub const MANAGE_AGENTS: Text = Text::new("Manage saved agents", "Gestionar agentes guardados");
 pub const YOU: Text = Text::new("You", "Tú");
 pub const EFFORT: Text = Text::new("Effort", "Esfuerzo");
+pub const USING_BROWSER: Text = Text::new("Using browser", "Usando navegador");
+pub const ALL_STEPS_COMPLETED: Text =
+    Text::new("All steps completed", "Todos los pasos completados");
+pub const MINIMIZE_PROGRESS: Text = Text::new("Minimize progress", "Minimizar progreso");
+pub const MODEL: Text = Text::new("Models", "Modelos");
+pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
+pub const SEARCH_MODELS: Text = Text::new("Search models...", "Buscar modelos...");
+pub const CLEAR_SEARCH: Text = Text::new("Clear search", "Limpiar búsqueda");
+pub const NO_MATCHING_MODELS: Text = Text::new("No matching models", "Sin modelos que coincidan");
+pub const PROVIDER_AND_EFFORT: Text = Text::new("Provider and effort", "Proveedor y esfuerzo");
+
+pub fn steps_left(lang: Lang, n: usize) -> String {
+    match (lang, n) {
+        (En, 0) => ALL_STEPS_COMPLETED.get(lang).to_owned(),
+        (En, 1) => "1 step left".into(),
+        (En, n) => format!("{n} steps left"),
+        (Es, 0) => ALL_STEPS_COMPLETED.get(lang).to_owned(),
+        (Es, 1) => "Falta 1 paso".into(),
+        (Es, n) => format!("Faltan {n} pasos"),
+    }
+}
+
+pub fn task_files_changed(lang: Lang, n: usize) -> String {
+    count(lang, n, ["file", "files"], ["archivo", "archivos"])
+}
+
+pub fn task_checks(lang: Lang, passed: u32, total: u32) -> String {
+    match lang {
+        En => format!("Checks {passed}/{total}"),
+        Es => format!("Checks {passed}/{total}"),
+    }
+}
+
+pub const INSPECTOR_GATE_TITLE: Text = Text::new("Gate checklist", "Lista de revisión");
+pub const INSPECTOR_PR_TITLE: Text = Text::new("Pull request files", "Archivos del PR");
+pub const INSPECTOR_VISUAL_TITLE: Text = Text::new("Visual verification", "Verificación visual");
+pub const INSPECTOR_SEARCH_TITLE: Text = Text::new("Ran searches", "Búsquedas ejecutadas");
+pub const INSPECTOR_SOURCES: Text = Text::new("Sources", "Fuentes");
+pub const STATUS_IN_PROGRESS: Text = Text::new("In progress", "En progreso");
+pub const STATUS_NEEDS_REVIEW: Text = Text::new("Needs review", "Por revisar");
+pub const STATUS_FAILED: Text = Text::new("Failed", "Falló");
+
+pub const DEMO_NORI_ACTIVITY: Text = Text::new("tenant isolation rules", "reglas de aislamiento");
+pub const DEMO_NORI_TASK: Text = Text::new(
+    "Draft row-level security policies for Shield tenants, validate isolation checks, and keep read paths indexed.",
+    "Redacta políticas RLS para Shield, valida los checks de aislamiento y mantén los índices de lectura.",
+);
+pub const DEMO_STEER_DRAFT: Text = Text::new(
+    "Keep the Shield migration backward compatible with v0.0.10",
+    "Mantén la migración de Shield compatible con v0.0.10",
+);
+pub const DEMO_MILO_STEPS: [Text; 4] = [
+    Text::new(
+        "Sync Gradle dependencies",
+        "Sincronizar dependencias Gradle",
+    ),
+    Text::new("Compile release bundle", "Compilar bundle de release"),
+    Text::new("Sign APK artifacts", "Firmar artefactos APK"),
+    Text::new("Verify bundle checksums", "Verificar checksums del bundle"),
+];
+pub const DEMO_NORI_STEPS: [Text; 5] = [
+    Text::new(
+        "Read tenant schema and auth hooks",
+        "Leer esquema tenant y auth hooks",
+    ),
+    Text::new(
+        "Inspect existing RLS policy rules",
+        "Inspeccionar reglas RLS existentes",
+    ),
+    Text::new(
+        "Draft tenant isolation migration",
+        "Redactar migración de aislamiento",
+    ),
+    Text::new("Run isolation test suite", "Ejecutar suite de aislamiento"),
+    Text::new(
+        "Summarize changes for review",
+        "Resumir cambios para revisión",
+    ),
+];
+pub const DEMO_FOUND_TITLE: Text =
+    Text::new("Found migration files", "Archivos de migración encontrados");
+pub const DEMO_FOUND_NOTE: Text = Text::new(
+    "Scanning 18 schema files",
+    "Analizando 18 archivos de esquema",
+);
+pub const DEMO_DRAFT_TITLE: Text = Text::new("Drafting RLS policies", "Redactando políticas RLS");
+pub const DEMO_DRAFT_NOTE: Text =
+    Text::new("Updating read policy", "Actualizando política de lectura");
+pub const DEMO_SEARCH_TITLE: Text = Text::new("Ran 2 searches", "2 búsquedas ejecutadas");
+pub const DEMO_SEARCH_Q1: Text = Text::new(
+    "postgres rls tenant_id policy",
+    "postgres rls tenant_id policy",
+);
+pub const DEMO_SEARCH_Q2: Text = Text::new(
+    "Postgres RLS index performance",
+    "Postgres RLS index performance",
+);
+pub const DEMO_SEARCH_R1: Text = Text::new("4 results", "4 resultados");
+pub const DEMO_SEARCH_R2: Text = Text::new("3 results", "3 resultados");
 
 pub fn message_agent_placeholder(lang: Lang, name: &str) -> String {
     match lang {

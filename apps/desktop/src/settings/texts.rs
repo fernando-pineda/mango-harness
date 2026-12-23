@@ -560,6 +560,11 @@ pub fn agents_count(lang: Lang, count: usize) -> String {
 }
 
 pub const AGENT_NAME_EXAMPLE: Text = Text::new("Reviewer", "Revisor");
+pub const DEMO_AGENT_NAME: Text = Text::new("Accountant", "Contador");
+pub const DEMO_AGENT_INSTRUCTIONS: Text = Text::new(
+    "Respond concisely with verified figures from project files.\nAlways inspect resumen-sat-2026-10-23.md, analisis-iva-2026-10-23.md, declaraciones/, cfdi/, pagos/, and documentos/ before answering.\nWhen asked to record an expense or draft a report, validate totals against the ledger and confirm the exact date range and currency.\nKeep explanations clear and avoid duplicating raw tables.",
+    "Responde de forma concisa con cifras verificadas en los archivos del proyecto.\nRevisa resumen-sat-2026-10-23.md, analisis-iva-2026-10-23.md, declaraciones/, cfdi/, pagos/ y documentos/ antes de responder.\nAl registrar un gasto o borrador de reporte, valida los totales contra el libro y confirma el rango de fechas y la moneda.\nMantén las explicaciones claras sin duplicar tablas crudas.",
+);
 pub const NEEDS_NAME: Text = Text::new("Enter a name", "Escribe un nombre");
 pub const NEEDS_SKILL_PATH: Text = Text::new("Enter the skill path", "Escribe la ruta de la skill");
 pub const NEEDS_FULL_PATH: Text = Text::new(

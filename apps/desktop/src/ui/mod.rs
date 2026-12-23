@@ -14,6 +14,7 @@ mod markdown;
 mod menu;
 mod modal;
 mod popover;
+mod progress;
 pub mod provider_picker;
 mod segmented;
 mod select;
@@ -66,6 +67,10 @@ pub use modal::{
     rail_item, rail_row,
 };
 pub use popover::{MENU_GAP, POPOVER_GAP, POPOVERS, attach, dismissable, menu, popover};
+pub use progress::{
+    ProgressPopoverSpec, ProgressStep, StepState, agent_progress_popover, progress_pill,
+    stars_indicator_live, using_browser_pill,
+};
 pub use segmented::{segment, segmented_control};
 pub use select::Select;
 pub use skeleton::{skeleton, skeleton_circle, skeleton_text};

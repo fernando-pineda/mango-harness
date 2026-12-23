@@ -434,6 +434,51 @@ pub const DEMO_COMMAND_TOKEN: Text = Text::new(
     "/compact keep only the key decisions",
     "/compact conserva solo las decisiones clave",
 );
+pub const CMD_PALETTE_OPEN: Text = Text::new("Open command palette", "Abrir paleta de comandos");
+pub const CMD_PALETTE_SEARCH: Text = Text::new(
+    "Search Chief messages, agents, projects or commands...",
+    "Buscar mensajes del Chief, agentes, proyectos o comandos...",
+);
+pub const CMD_PALETTE_EMPTY: Text = Text::new("No matching results", "Sin resultados");
+pub const CMD_SEC_MESSAGES: Text = Text::new("Chief messages", "Mensajes del Chief");
+pub const CMD_SEC_AGENTS: Text = Text::new("Deployed agents & groups", "Deployed agents y grupos");
+pub const CMD_SEC_PROJECTS: Text = Text::new("Projects", "Proyectos");
+pub const CMD_SEC_ACTIONS: Text = Text::new("Actions & navigation", "Acciones y navegación");
+pub const CMD_DESC_PROJECT: Text = Text::new("Project", "Proyecto");
+pub const CMD_ACT_NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
+pub const CMD_ACT_JOURNEYS: Text = Text::new("Open Journeys", "Abrir Journeys");
+pub const CMD_ACT_SETTINGS: Text = Text::new("Open Settings", "Abrir Ajustes");
+pub const CMD_ACT_TOGGLE_SIDEBAR: Text = Text::new("Toggle sidebar", "Mostrar u ocultar panel");
+pub const CMD_FOOT_NAV: Text = Text::new("Navigate", "Navegar");
+pub const CMD_FOOT_SELECT: Text = Text::new("Select", "Abrir");
+pub const CMD_FOOT_CLOSE: Text = Text::new("Close", "Cerrar");
+pub const CMD_YOU: Text = Text::new("You", "Tú");
+
+pub fn cmd_group_desc(lang: Lang, count: usize) -> String {
+    match (lang, count) {
+        (En, 1) => "Group · 1 agent".into(),
+        (En, n) => format!("Group · {n} agents"),
+        (Es, 1) => "Grupo · 1 agente".into(),
+        (Es, n) => format!("Grupo · {n} agentes"),
+    }
+}
+
+pub fn cmd_agent_status(lang: Lang, status: mh_protocol::agents::Status) -> &'static str {
+    use mh_protocol::agents::Status;
+    match (lang, status) {
+        (En, Status::Planning) => "Planning",
+        (En, Status::Running) => "Running",
+        (En, Status::Gate) => "Gate",
+        (En, Status::Done) => "Done",
+        (En, Status::Failed) => "Failed",
+        (Es, Status::Planning) => "Planeando",
+        (Es, Status::Running) => "Corriendo",
+        (Es, Status::Gate) => "Revisión",
+        (Es, Status::Done) => "Listo",
+        (Es, Status::Failed) => "Falló",
+    }
+}
+
 pub const DEMO_FILE_LINKS_MSG: Text = Text::new(
     "Updated [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) and [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) to parse local links.\n\n- Inline range: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Bare path fallback: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Literal in code span stays untouched: `[tree.rs](file:///home/fernando/tree.rs)`",
     "Actualicé [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) y [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) para renderizar links locales.\n\n- Rango en línea: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Enlace sin etiqueta: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Código literal intacto: `[tree.rs](file:///home/fernando/tree.rs)`",

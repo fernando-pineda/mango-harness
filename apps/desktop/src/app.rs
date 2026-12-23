@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use mh_client::{Client, Config, ConfigError, Failure};
@@ -74,6 +74,8 @@ pub struct AppState {
     lost_at: Option<f64>,
     pub link_lost: bool,
     pub images: ImageCache,
+    pub app_icon: RefCell<Option<rune::Image>>,
+    pub demo_fullscreen: Option<bool>,
     pub frozen_now: Option<UnixMs>,
     pub avatar_live: crate::avatar::AvatarLive,
     pub toasts: ui::Toasts,
@@ -83,6 +85,7 @@ pub struct AppState {
     pub nav: Nav,
     pub live: live::LiveState,
     pub shell: shell::ShellState,
+    pub command_palette: shell::command_palette::CommandPaletteState,
     pub mentions: shell::mentions::MentionCache,
     pub panel: panel::PanelState,
     pub journeys: journeys::JourneysState,
@@ -129,6 +132,8 @@ impl AppState {
             lost_at: Some(f64::NEG_INFINITY),
             link_lost: true,
             images: ImageCache::new(Arc::new(|| {})),
+            app_icon: RefCell::new(None),
+            demo_fullscreen: None,
             frozen_now: Some(mh_fixtures::NOW_MS),
             avatar_live: crate::avatar::AvatarLive::default(),
             toasts: ui::Toasts::default(),
@@ -138,6 +143,7 @@ impl AppState {
             nav: Nav::default(),
             live: live::LiveState::default(),
             shell: shell::ShellState::default(),
+            command_palette: shell::command_palette::CommandPaletteState::default(),
             mentions: shell::mentions::MentionCache::default(),
             panel: panel::PanelState::default(),
             journeys: journeys::JourneysState::default(),
@@ -381,22 +387,48 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(page) = s.gallery.page {
         return ui::gallery::view(s, &t, page);
     }
-    let mut body = row().w_full().grow(1.0).min_h(0.0).child(
-        col()
-            .key("chat-pane")
-            .grow(64.0)
-            .min_w(0.0)
-            .h_full()
-            .child(panel::behind_journeys(s, shell::chat_column(s, cx))),
-    );
+    let has_joined_drawer = s.nav.panel_open && panel::drawer::agent(s).is_some();
+    let mut chief_col = col()
+        .key("chief-column")
+        .grow(if has_joined_drawer { 34.0 } else { 64.0 })
+        .min_w(0.0)
+        .h_full()
+        .child(panel::behind_journeys(s, shell::chat_column(s, cx)));
+    if has_joined_drawer {
+        chief_col = chief_col.on_any_press(|_: &mut AppState, button, p, tx: &mut Tx| {
+            if button != rune::PointerButton::Primary {
+                return;
+            }
+            if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                return;
+            }
+            tx.element_at_with(
+                p.window_x,
+                p.window_y,
+                rune::Pick::new().interactive(true),
+                |s: &mut AppState, top, tx| {
+                    let inside_chief = top.is_none_or(|e| {
+                        let path = e.path();
+                        path.split('/').any(|k| k == "chief-column")
+                    });
+                    if inside_chief && s.nav.drawer.is_some() {
+                        panel::actions::close_drawer(s, tx);
+                    }
+                },
+            );
+        });
+    }
+    let mut body = row().w_full().grow(1.0).min_h(0.0).child(chief_col);
     if s.nav.panel_open {
         body = body.child(
             col()
-                .key("panel-pane")
-                .grow(36.0)
+                .key("panel-slot")
+                .grow(if has_joined_drawer { 66.0 } else { 36.0 })
                 .min_w(0.0)
                 .h_full()
-                .child(panel::view(s, cx)),
+                .pr(12.0)
+                .pb(12.0)
+                .child(panel::joined_surface(s, cx)),
         );
     }
     let toasts = s.toasts.view(&t, |s: &mut AppState| &mut s.toasts);
@@ -404,6 +436,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .fill(t.canvas)
+        .on_key_preview(shell::command_palette::on_key_preview)
         .child(shell::topbar(s, cx).paint_order(1))
         .child(
             col()
@@ -416,6 +449,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(journeys::view(s, cx))
                 .child(settings::view(s, cx)),
         )
+        .child(panel::behind_journeys(
+            s,
+            shell::command_palette::trigger(s),
+        ))
         .children(shell::overlays(s, cx))
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

@@ -35,6 +35,7 @@ fn spec(init: fn() -> app::AppState) -> AppSpec<app::AppState> {
         min_size: Some((980.0, 640.0)),
         setup: Some(app::setup),
         poll: Some(app::poll),
+        on_key: Some(shell::command_palette::on_key_preview),
         ..AppSpec::new("Mango Harness", WINDOW, init, app::view)
     }
 }

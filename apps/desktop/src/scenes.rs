@@ -63,10 +63,20 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-add-connector" => settings::scenes::settings_add_connector,
     "settings-machines" => settings::scenes::settings_machines,
     "settings-projects-folder" => settings::scenes::settings_projects_folder,
+    "settings-agent-editor" => settings::scenes::settings_agent_editor,
     "ui-gallery" => ui::gallery::buttons_scene,
     "ui-gallery-fields" => ui::gallery::fields_scene,
     "ui-gallery-overlays" => ui::gallery::overlays_scene,
     "ui-gallery-settings" => ui::gallery::settings_scene,
+    "seamless-home-windowed" => panel::scenes::seamless_home_windowed,
+    "seamless-home-fullscreen" => panel::scenes::seamless_home_fullscreen,
+    "seamless-home-collapsed" => panel::scenes::seamless_home_collapsed,
+    "seamless-command-palette" => panel::scenes::seamless_command_palette,
+    "seamless-agent-chat" => panel::scenes::seamless_agent_chat,
+    "seamless-agent-chat-progress" => panel::scenes::seamless_agent_chat_progress,
+    "seamless-sidebar-states" => panel::scenes::seamless_sidebar_states,
+    "seamless-chief-no-task-list" => panel::scenes::seamless_chief_no_task_list,
+    "seamless-agent-completed" => panel::scenes::seamless_agent_completed,
 };
 
 #[cfg(test)]

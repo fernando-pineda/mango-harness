@@ -3,10 +3,7 @@ use std::rc::Rc;
 
 use mh_protocol::agents::{Agent, Status};
 use mh_protocol::chat::ChiefActivity;
-use rune::{
-    Anim, Color, Curve, El, Live, LiveRev, LiveText, Shape, Transition, Tx, canvas_with_live, row,
-    text,
-};
+use rune::{Anim, Color, Curve, El, Live, LiveRev, LiveText, Transition, Tx, row, text};
 
 use super::texts;
 use crate::app::{ActiveChat, AppState, Drawer};
@@ -15,15 +12,7 @@ use crate::ui::{self, mono};
 
 pub const LINE: &str = "chief-working";
 const PATIENCE_SECS: f64 = 1.0;
-const DOTS_GRID: usize = 3;
-const DOTS_SIZE: f32 = 4.0;
-const DOTS_GAP: f32 = 2.0;
-const DOTS_SIDE: f32 = DOTS_GRID as f32 * DOTS_SIZE + (DOTS_GRID - 1) as f32 * DOTS_GAP;
 const DOTS_TICK_SECS: f64 = 0.08;
-const DOTS_TRAIL: f32 = 0.3;
-const DOTS_MIN_OPACITY: f32 = 0.12;
-const DOTS_PHASE_STEP: f32 = 1.0 / 8.0;
-const DOTS_SEED: [f32; 9] = [0.55, 0.3, 0.15, 0.85, 0.55, 0.3, 1.0, 0.85, 0.55];
 const APPEAR: Curve = Curve::tween(0.15, rune::Easing::EASE);
 
 pub struct Working {
@@ -41,6 +30,7 @@ pub struct Working {
     chief_step_live: Rc<Cell<u64>>,
     agent_step_live: Rc<Cell<u64>>,
     chief_timer: LiveText,
+    agent_timer: LiveText,
     chief_color: Live<Color>,
     agent_color: Live<Color>,
 }
@@ -63,6 +53,7 @@ impl Default for Working {
             chief_step_live: Rc::new(Cell::new(0)),
             agent_step_live: Rc::new(Cell::new(0)),
             chief_timer: LiveText::new("0.0s"),
+            agent_timer: LiveText::new("0.0s"),
             chief_color: Live::new(base),
             agent_color: Live::new(base),
         }
@@ -125,6 +116,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     let old_step = working.step;
     let old_tenths = (working.elapsed * 10.0) as u64;
     let old_agent_step = working.agent_step;
+    let old_agent_tenths = (working.agent_elapsed * 10.0) as u64;
     let activity_changed = working.last_activity != activity;
     let now = tx.clock();
     if busy {
@@ -179,57 +171,22 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                     .agent_color
                     .snap(shimmer_color(&t, working.agent_elapsed, !frozen));
             }
+            let new_agent_tenths = (working.agent_elapsed * 10.0) as u64;
+            if new_agent_tenths != old_agent_tenths {
+                working
+                    .agent_timer
+                    .set(format!("{:.1}s", working.agent_elapsed));
+            }
         }
     } else {
         working.agent_since = None;
         working.agent_elapsed = 0.0;
         working.agent_step = 0;
         working.agent_step_live.set(0);
+        working.agent_timer.set("0.0s");
         working.agent_color.snap(t.board.text_secondary);
     }
     working.shown != was_shown || (working.shown && activity_changed)
-}
-
-fn dot_opacities(step: u64, animated: bool) -> [f32; 9] {
-    if !animated {
-        return DOTS_SEED;
-    }
-    let phase = ((step as f32) * DOTS_PHASE_STEP).rem_euclid(1.0);
-    let m = (DOTS_GRID - 1) as f32;
-    let mut opacities = [DOTS_MIN_OPACITY; 9];
-    for (i, slot) in opacities.iter_mut().enumerate() {
-        let c = (i % DOTS_GRID) as f32;
-        let r = (i / DOTS_GRID) as f32;
-        let s = ((c + r) / (2.0 * m)) * (DOTS_GRID as f32 / (DOTS_GRID as f32 + 1.0));
-        let behind = (phase - s + 1.0).rem_euclid(1.0);
-        let lit = (1.0 - behind / DOTS_TRAIL).max(0.0).powf(1.5);
-        *slot = DOTS_MIN_OPACITY + (1.0 - DOTS_MIN_OPACITY) * lit;
-    }
-    opacities
-}
-
-fn draw_wave_dots(tone: Color, step: u64, animated: bool) -> Shape {
-    let opacities = dot_opacities(step, animated);
-    let mut shape = Shape::new();
-    for r in 0..DOTS_GRID {
-        for c in 0..DOTS_GRID {
-            let x = c as f32 * (DOTS_SIZE + DOTS_GAP);
-            let y = r as f32 * (DOTS_SIZE + DOTS_GAP);
-            let opacity = opacities[r * DOTS_GRID + c];
-            shape = shape.rounded_rect([x, y, DOTS_SIZE, DOTS_SIZE], 1.0, tone.alpha(opacity));
-        }
-    }
-    shape
-}
-
-fn wave_dots(t: &Tokens, rev: &LiveRev, step: &Rc<Cell<u64>>, animated: bool) -> El {
-    let tone = t.board.text_secondary;
-    let step = Rc::clone(step);
-    canvas_with_live(rev, move |_, _, _| {
-        draw_wave_dots(tone, step.get(), animated)
-    })
-    .size(DOTS_SIDE, DOTS_SIDE)
-    .a11y_hidden()
 }
 
 fn shimmer_color(t: &Tokens, elapsed: f64, animated: bool) -> Color {
@@ -284,14 +241,15 @@ pub fn line(s: &AppState, t: &Tokens) -> El {
         .h(24.0)
         .mb(8.0)
         .pl(4.0)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .shrink()
         .min_w(0.0)
         .transition(Transition::opacity())
         .transition_motion(APPEAR, Anim::INSTANT)
-        .child(wave_dots(
+        .child(ui::stars_indicator_live(
             t,
+            20.0,
             &working.chief_dots_rev,
             &working.chief_step_live,
             animated,
@@ -306,6 +264,17 @@ pub fn agent_activity_row(
     name: &str,
     activity: Option<&ChiefActivity>,
     compact: bool,
+) -> El {
+    agent_activity_row_timed(s, t, name, activity, compact, None)
+}
+
+pub fn agent_activity_row_timed(
+    s: &AppState,
+    t: &Tokens,
+    name: &str,
+    activity: Option<&ChiefActivity>,
+    compact: bool,
+    timer: Option<f64>,
 ) -> El {
     let label = texts::working(t.lang, name, activity);
     let animated = s.frozen_now.is_none() && !s.disconnected();
@@ -328,16 +297,32 @@ pub fn agent_activity_row(
     if animated {
         status_text = status_text.live_text_color(working.agent_color.smooth_with(Anim::INSTANT));
     }
+    let star_size = if compact { 14.0 } else { 19.0 };
     row()
         .center_y()
-        .gap(if compact { 7.0 } else { 10.0 })
+        .gap(if compact { 5.0 } else { 8.0 })
         .shrink()
         .min_w(0.0)
-        .child(wave_dots(
+        .child(ui::stars_indicator_live(
             t,
+            star_size,
             &working.agent_dots_rev,
             &working.agent_step_live,
             animated,
         ))
         .child(status_text)
+        .children(timer.map(|secs| {
+            let formatted = format!("{secs:.1}s");
+            if animated {
+                working.agent_timer.set_instant(formatted.clone());
+            }
+            let mut el = text(formatted)
+                .font(mono(11.5, 400.0, 15.0, 0.0))
+                .color(t.text_3)
+                .a11y_hidden();
+            if animated {
+                el = el.live_text_reflow(&working.agent_timer);
+            }
+            el
+        }))
 }

@@ -1,5 +1,6 @@
 pub mod attachments;
 mod chat;
+pub mod command_palette;
 pub(crate) mod composer;
 mod draft;
 pub mod file_viewer;
@@ -57,7 +58,7 @@ pub struct ShellState {
     learning_open: bool,
     learning_tab: Store,
     focus_composer: bool,
-    working: working::Working,
+    pub(crate) working: working::Working,
 }
 
 impl Default for ShellState {
@@ -183,7 +184,7 @@ impl ShellState {
 }
 
 pub fn topbar(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    topbar::topbar(s, s.now_ms(cx))
+    topbar::topbar(s, cx, s.now_ms(cx))
 }
 
 pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -212,9 +213,11 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
     let t = s.tokens();
+    let now = s.now_ms(cx);
     attachments::lightbox(s, cx, &t)
         .into_iter()
         .chain(file_viewer::view(s, cx, &t))
+        .chain(command_palette::overlay(s, now))
         .collect()
 }
 
@@ -272,6 +275,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         | working::poll(s, tx)
         | attachments::poll(s, tx)
         | file_viewer::poll(s, tx)
+        | command_palette::poll(s, tx)
 }
 
 pub mod scenes {
