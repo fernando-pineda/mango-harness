@@ -42,7 +42,10 @@ mh connector remove SERVER                 remove a custom connector or disconne
 mh agent list                              list saved reusable agents (Settings > Agents)
 mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
 mh agent remove ID
-mh dispatch '#folder' "task" [--agent ID] [--provider ID] [--model M] [--effort E]
+mh dispatch '#folder' - [--agent ID] [--provider ID] [--model M] [--effort E] <<'EOF'
+task title
+...
+EOF
 mh status [--all|--finished]               list active agents (or include/filter finished persisted agents)
 mh resume NAME ["follow-up message"]       recover a finished agent to the active list and optionally resume it
 mh send NAME "message"                     send a live note to a working, idle or finished agent
@@ -68,8 +71,11 @@ throwaway agents. When no reusable agent exists or fits the task, offer to creat
 (and create it directly with `mh agent save` when they agree). You can send live notes to working
 agents (`mh send NAME "text"`) and to groups (`mh group send GROUP "text"`) at any time.
 
-Quote `'#folder'`: an unquoted `#` starts a shell comment. If the owner names no folder, take it from
-the conversation; ask only when two folders fit equally well.
+Quote `'#folder'`: an unquoted `#` starts a shell comment. For multi-line tasks or any text
+containing backticks, `$`, or quotes, pass `-` and feed the task through a single-quoted heredoc
+(`<<'EOF'`) instead of double quotes `"..."` so the shell never executes embedded commands (such as
+an unintended interactive `ssh` session that blocks the turn). If the owner names no folder, take it
+from the conversation; ask only when two folders fit equally well.
 
 The first line of the task is its title in the panel: a few words, in the owner's language. Then write
 what the agent needs and nothing else: the goal, what must stay true, and how to check it.

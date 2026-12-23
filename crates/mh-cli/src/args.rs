@@ -30,7 +30,8 @@ pub enum Verb {
     Dispatch {
         /// The folder, for example '#kinal-web'
         folder: String,
-        /// The whole task for the agent
+        /// The whole task for the agent, or '-' to read raw text from stdin
+        #[arg(allow_hyphen_values = true)]
         task: String,
         /// The provider that runs the task
         #[arg(long)]
