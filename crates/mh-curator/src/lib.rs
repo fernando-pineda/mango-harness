@@ -5,19 +5,62 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mh_core::{BoxFuture, Ctx, Domain, DomainError, Sender};
 use mh_i18n::Lang;
 use mh_protocol::agents::{Agent, Event as AgentEvent, Status, find_project};
+use mh_protocol::chat::{Event as ChatEvent, Message, Role};
 use mh_protocol::learning::{Category, Command, Entry, EntryStatus, Event, Store};
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{AgentId, Event as AnyEvent, ProjectId};
 use mh_runtime::{OneShots, Options, lang_of, transcript};
-use tokio::sync::Semaphore;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant;
 
 const AT_ONCE: usize = 2;
+const MAIN_CHAT_TASK: &str = "chief";
+const CURSOR_FILE: &str = "main-chat-cursor.json";
+const MAX_KNOWN_IN_PROMPT: usize = 40;
+
+pub const DEFAULT_CHAT_MESSAGE_THRESHOLD: usize = 12;
+pub const DEFAULT_CHAT_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatConfig {
+    pub message_threshold: usize,
+    pub idle_timeout: Duration,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            message_threshold: DEFAULT_CHAT_MESSAGE_THRESHOLD,
+            idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ChatCursor {
+    #[serde(default)]
+    last_id: Option<String>,
+    #[serde(default)]
+    last_at: i64,
+}
+
+#[derive(Default)]
+struct CursorState {
+    cursor: ChatCursor,
+    epoch: u64,
+}
+
+enum ChatOutcome {
+    Completed(ChatCursor),
+    Skipped,
+}
 
 pub struct Service {
     curator: Arc<Curator>,
@@ -28,6 +71,8 @@ struct Curator {
     reviewers: OneShots,
     slots: Semaphore,
     seq: AtomicU64,
+    chat: ChatConfig,
+    cursor: std::sync::Mutex<CursorState>,
 }
 
 impl Service {
@@ -36,11 +81,20 @@ impl Service {
     }
 
     pub fn with_options(ctx: Ctx, options: Options) -> Self {
+        Self::with_chat_config(ctx, options, ChatConfig::default())
+    }
+
+    pub fn with_chat_config(ctx: Ctx, options: Options, chat: ChatConfig) -> Self {
         Self {
             curator: Arc::new(Curator {
                 reviewers: OneShots::new(ctx.clone(), options),
                 slots: Semaphore::new(AT_ONCE),
                 seq: AtomicU64::new(0),
+                chat: ChatConfig {
+                    message_threshold: chat.message_threshold.max(1),
+                    idle_timeout: chat.idle_timeout,
+                },
+                cursor: std::sync::Mutex::new(CursorState::default()),
                 ctx,
             }),
         }
@@ -108,40 +162,346 @@ impl Curator {
         let settled = state.agents.agents.iter().filter(|agent| finished(agent));
         let settled = settled.map(|agent| agent.id.clone()).collect();
         let enabled = state.settings.chief.self_learning.enabled;
-        let watch = self.clone().watch(events, settled, enabled);
+        let chat_busy = state.chat.chief_busy;
+        let cursor = self.load_cursor(&state.chat.messages);
+        {
+            let mut guard = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+            guard.cursor = cursor;
+            guard.epoch = 0;
+        }
+        let this = self.clone();
+        let run_chat = move |epoch: u64, messages: Vec<Message>| {
+            let curator = this.clone();
+            Box::pin(async move { curator.review_chat(epoch, messages).await })
+                as BoxFuture<'static, ChatOutcome>
+        };
+        let watch = self
+            .clone()
+            .watch(events, settled, enabled, chat_busy, run_chat);
         self.reviewers.spawn(watch);
     }
 
-    async fn watch(
+    async fn watch<F>(
         self: Arc<Self>,
         mut events: tokio::sync::broadcast::Receiver<Arc<(u64, AnyEvent)>>,
         mut settled: HashSet<AgentId>,
         mut enabled: bool,
-    ) {
+        mut chat_busy: bool,
+        run_chat: F,
+    ) where
+        F: Fn(u64, Vec<Message>) -> BoxFuture<'static, ChatOutcome> + Send + Sync + 'static,
+    {
+        let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(u64, ChatOutcome)>();
+        let mut chat_reviewing = false;
+        let mut last_activity: Option<PendingSig> = None;
+        let mut idle_deadline: Option<Instant> = None;
+
         loop {
-            let seen = match events.recv().await {
-                Ok(event) => match &event.1 {
-                    AnyEvent::Agents(AgentEvent::AgentUpserted(agent)) => vec![(**agent).clone()],
-                    AnyEvent::Settings(SettingsEvent::Chief(chief)) => {
-                        enabled = chief.self_learning.enabled;
-                        continue;
-                    }
-                    _ => continue,
-                },
-                Err(RecvError::Lagged(_)) => {
-                    let state = self.ctx.hub.snapshot();
-                    enabled = state.settings.chief.self_learning.enabled;
-                    state.agents.agents
+            let sleep_fut = async {
+                match idle_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
                 }
-                Err(RecvError::Closed) => return,
             };
-            for agent in seen {
+            let mut check_chat = false;
+            let mut idle_fired = false;
+            let mut seen_agents = Vec::new();
+
+            tokio::select! {
+                recv = events.recv() => match recv {
+                    Ok(event) => match &event.1 {
+                        AnyEvent::Agents(AgentEvent::AgentUpserted(agent)) => {
+                            seen_agents.push((**agent).clone());
+                        }
+                        AnyEvent::Settings(SettingsEvent::Chief(chief)) => {
+                            let next = chief.self_learning.enabled;
+                            if next && !enabled {
+                                let state = self.ctx.hub.snapshot();
+                                self.advance_cursor_for_reenable(&state.chat.messages);
+                                last_activity = None;
+                                idle_deadline = None;
+                            } else if !next {
+                                idle_deadline = None;
+                            }
+                            enabled = next;
+                        }
+                        AnyEvent::Chat(ChatEvent::ChiefBusy(busy)) => {
+                            chat_busy = *busy;
+                            if chat_busy {
+                                idle_deadline = None;
+                            } else {
+                                check_chat = true;
+                            }
+                        }
+                        AnyEvent::Chat(
+                            ChatEvent::MessageUpserted(_)
+                            | ChatEvent::TextAppended { .. }
+                            | ChatEvent::MessageRemoved { .. },
+                        ) if !chat_busy => {
+                            check_chat = true;
+                        }
+                        _ => {}
+                    },
+                    Err(RecvError::Lagged(_)) => {
+                        let state = self.ctx.hub.snapshot();
+                        let next = state.settings.chief.self_learning.enabled;
+                        if next && !enabled {
+                            self.advance_cursor_for_reenable(&state.chat.messages);
+                            last_activity = None;
+                            idle_deadline = None;
+                        } else if !next {
+                            idle_deadline = None;
+                        }
+                        enabled = next;
+                        chat_busy = state.chat.chief_busy;
+                        seen_agents = state.agents.agents;
+                        check_chat = !chat_busy;
+                    }
+                    Err(RecvError::Closed) => return,
+                },
+                outcome = done_rx.recv() => {
+                    let Some((epoch, outcome)) = outcome else { return };
+                    chat_reviewing = false;
+                    if let ChatOutcome::Completed(next_cursor) = outcome {
+                        self.commit_cursor(epoch, next_cursor);
+                    }
+                    last_activity = None;
+                    check_chat = true;
+                }
+                () = sleep_fut, if idle_deadline.is_some() => {
+                    idle_deadline = None;
+                    idle_fired = true;
+                    check_chat = true;
+                }
+            }
+
+            for agent in seen_agents {
                 if !finished(&agent) {
                     settled.remove(&agent.id);
                 } else if settled.insert(agent.id.clone()) && enabled {
                     self.reviewers.spawn(self.clone().review(agent));
                 }
             }
+
+            if !check_chat {
+                continue;
+            }
+            if !enabled || chat_busy || chat_reviewing {
+                idle_deadline = None;
+                continue;
+            }
+            let messages = self.ctx.hub.snapshot().chat.messages;
+            let (epoch, cursor_snapshot) = {
+                let guard = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+                (guard.epoch, guard.cursor.clone())
+            };
+            let pending = pending_messages(&messages, &cursor_snapshot);
+            if pending.is_empty() {
+                idle_deadline = None;
+                last_activity = None;
+                continue;
+            }
+            let should_trigger = if pending.len() >= self.chat.message_threshold {
+                true
+            } else if idle_fired {
+                has_exchange(&pending)
+            } else {
+                false
+            };
+            if should_trigger {
+                idle_deadline = None;
+                last_activity = None;
+                chat_reviewing = true;
+                let tx = done_tx.clone();
+                let job = run_chat(epoch, pending);
+                self.reviewers.spawn(async move {
+                    let outcome = job.await;
+                    let _ = tx.send((epoch, outcome));
+                });
+            } else {
+                let sig = pending_sig(&pending);
+                if has_exchange(&pending) {
+                    if last_activity.as_ref() != Some(&sig) {
+                        last_activity = Some(sig);
+                        idle_deadline = Some(Instant::now() + self.chat.idle_timeout);
+                    }
+                } else {
+                    idle_deadline = None;
+                    last_activity = Some(sig);
+                }
+            }
+        }
+    }
+
+    async fn review_chat(self: Arc<Self>, epoch: u64, messages: Vec<Message>) -> ChatOutcome {
+        let Ok(_slot) = self.slots.acquire().await else {
+            return ChatOutcome::Skipped;
+        };
+        let state = self.ctx.hub.snapshot();
+        let learning = state.settings.chief.self_learning;
+        if !learning.enabled {
+            return ChatOutcome::Skipped;
+        }
+        let next_cursor = cursor_from_messages(&messages);
+        let opened = self
+            .reviewers
+            .open_light(&learning.provider, &learning.model)
+            .await;
+        let mut reviewer = match opened {
+            Ok(reviewer) => reviewer,
+            Err(error) => {
+                tracing::warn!(%error, provider = learning.provider, "main chat segment was not reviewed");
+                self.commit_cursor(epoch, next_cursor.clone());
+                return ChatOutcome::Completed(next_cursor);
+            }
+        };
+        self.emit(Event::ReviewStarted {
+            agent: MAIN_CHAT_TASK.to_owned(),
+            provider: learning.provider,
+            model: reviewer.model().to_owned(),
+        });
+        let projects = state.settings.projects;
+        let detected = review::detect_folders(&messages, &projects);
+        let known = self.known_for_chat(&detected);
+        let lang = self.ctx.hub.lang();
+        let prompt = review::chat_prompt(&messages, &projects, &detected, &known, lang);
+        match reviewer.ask(&prompt).await {
+            Ok(reply) => {
+                let default_folder = review::default_folder(&detected);
+                if let Err(error) = self.learn_chat(&projects, default_folder, &reply) {
+                    tracing::warn!(%error, "main chat review left no entries");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "main chat review did not finish"),
+        }
+        self.commit_cursor(epoch, next_cursor.clone());
+        self.emit(Event::ReviewFinished {
+            agent: MAIN_CHAT_TASK.to_owned(),
+        });
+        reviewer.close().await;
+        ChatOutcome::Completed(next_cursor)
+    }
+
+    fn known_for_chat(&self, folders: &[String]) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = self
+            .ctx
+            .hub
+            .snapshot()
+            .learning
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                entry.folder == review::GLOBAL_FOLDER || folders.contains(&entry.folder)
+            })
+            .collect();
+        if entries.len() > MAX_KNOWN_IN_PROMPT {
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+            entries.truncate(MAX_KNOWN_IN_PROMPT);
+        }
+        entries
+    }
+
+    fn learn_chat(
+        &self,
+        projects: &[mh_protocol::settings::Project],
+        default_folder: &str,
+        reply: &str,
+    ) -> Result<(), String> {
+        let known = self.ctx.hub.snapshot().learning.entries;
+        let lessons = review::chat_lessons(reply, projects, default_folder, &known)?;
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_millis() as i64;
+        for (number, (store, folder, lesson)) in lessons.into_iter().enumerate() {
+            let entry = Entry {
+                id: format!("{MAIN_CHAT_TASK}-{at:x}-{number}"),
+                store,
+                folder,
+                category: lesson.category,
+                text: lesson.text,
+                agent: Some(MAIN_CHAT_TASK.to_owned()),
+                at,
+                status: EntryStatus::Saved,
+            };
+            save(&self.path(&entry), &entry, MAIN_CHAT_TASK).map_err(|error| error.to_string())?;
+            self.emit(Event::EntryUpserted(entry));
+        }
+        Ok(())
+    }
+
+    fn cursor_path(&self) -> PathBuf {
+        self.ctx.data_dir.join("learning").join(CURSOR_FILE)
+    }
+
+    fn load_cursor(&self, messages: &[Message]) -> ChatCursor {
+        let path = self.cursor_path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<ChatCursor>(&text) {
+                Ok(cursor) => cursor,
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "cannot parse main chat learning cursor; reseeding");
+                    let seeded = cursor_from_messages(messages);
+                    self.save_cursor(&seeded);
+                    seeded
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let seeded = cursor_from_messages(messages);
+                if seeded.last_id.is_some() {
+                    self.save_cursor(&seeded);
+                }
+                seeded
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "cannot read main chat learning cursor; reseeding");
+                let seeded = cursor_from_messages(messages);
+                self.save_cursor(&seeded);
+                seeded
+            }
+        }
+    }
+
+    fn save_cursor(&self, cursor: &ChatCursor) {
+        let path = self.cursor_path();
+        if let Some(dir) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(dir)
+        {
+            tracing::warn!(%error, path = %path.display(), "cannot create learning directory");
+            return;
+        }
+        let body = match serde_json::to_string(cursor) {
+            Ok(body) => body,
+            Err(error) => {
+                tracing::warn!(%error, "cannot serialize main chat learning cursor");
+                return;
+            }
+        };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(error) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
+            tracing::warn!(%error, path = %path.display(), "cannot persist main chat learning cursor");
+        }
+    }
+
+    fn commit_cursor(&self, epoch: u64, next: ChatCursor) {
+        let mut guard = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.epoch != epoch {
+            return;
+        }
+        let merged = merge_cursor(guard.cursor.clone(), next);
+        if merged != guard.cursor {
+            guard.cursor = merged;
+            self.save_cursor(&guard.cursor);
+        }
+    }
+
+    fn advance_cursor_for_reenable(&self, messages: &[Message]) {
+        let next = cursor_from_messages(messages);
+        if next.last_id.is_some() {
+            let mut guard = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+            guard.cursor = merge_cursor(std::mem::take(&mut guard.cursor), next);
+            guard.epoch += 1;
+            self.save_cursor(&guard.cursor);
         }
     }
 
@@ -313,6 +673,96 @@ impl Curator {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingSig {
+    count: usize,
+    last_id: String,
+    last_len: usize,
+}
+
+fn pending_sig(messages: &[Message]) -> PendingSig {
+    let last = messages.last();
+    PendingSig {
+        count: messages.len(),
+        last_id: last.map(|m| m.id.clone()).unwrap_or_default(),
+        last_len: last.map(|m| review::message_text(m).len()).unwrap_or(0),
+    }
+}
+
+fn has_exchange(messages: &[Message]) -> bool {
+    let mut owner = false;
+    let mut chief = false;
+    for message in messages {
+        match message.role {
+            Role::Owner => owner = true,
+            Role::Chief => chief = true,
+        }
+        if owner && chief {
+            return true;
+        }
+    }
+    false
+}
+
+fn pending_messages(messages: &[Message], cursor: &ChatCursor) -> Vec<Message> {
+    let slice = match cursor.last_id.as_deref() {
+        Some(id) => match messages.iter().position(|message| message.id == id) {
+            Some(index) => &messages[index + 1..],
+            None => {
+                return messages
+                    .iter()
+                    .filter(|message| {
+                        message.at > cursor.last_at && !review::message_text(message).is_empty()
+                    })
+                    .cloned()
+                    .collect();
+            }
+        },
+        None if cursor.last_at > 0 => {
+            return messages
+                .iter()
+                .filter(|message| {
+                    message.at > cursor.last_at && !review::message_text(message).is_empty()
+                })
+                .cloned()
+                .collect();
+        }
+        None => messages,
+    };
+    slice
+        .iter()
+        .filter(|message| !review::message_text(message).is_empty())
+        .cloned()
+        .collect()
+}
+
+fn cursor_from_messages(messages: &[Message]) -> ChatCursor {
+    match messages.last() {
+        Some(last) => {
+            let last_at = messages
+                .iter()
+                .map(|message| message.at)
+                .max()
+                .unwrap_or(last.at);
+            ChatCursor {
+                last_id: Some(last.id.clone()),
+                last_at,
+            }
+        }
+        None => ChatCursor::default(),
+    }
+}
+
+fn merge_cursor(current: ChatCursor, next: ChatCursor) -> ChatCursor {
+    match next.last_id {
+        Some(id) => ChatCursor {
+            last_id: Some(id),
+            last_at: current.last_at.max(next.last_at),
+        },
+        None => current,
+    }
+}
+
 fn safe(name: &str) -> String {
     let safe = |ch: char| ch.is_alphanumeric() || matches!(ch, '-' | '_');
     name.chars()
@@ -462,6 +912,460 @@ mod tests {
             )
             .await;
         assert!(rejected.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn chat_msg(id: &str, role: Role, text: &str, at: i64) -> Message {
+        Message {
+            id: id.to_owned(),
+            role,
+            text: text.to_owned(),
+            at,
+            routed: Vec::new(),
+            reply_to: None,
+            audio: None,
+            error: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("mh-curator-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn enabled_state() -> WorkspaceState {
+        let mut state = WorkspaceState::default();
+        state.settings.chief.self_learning.enabled = true;
+        state.settings.chief.self_learning.provider = "google".into();
+        state.settings.chief.self_learning.model = "gemini-3-flash".into();
+        state
+    }
+
+    async fn settle_tasks() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn start_watch(
+        curator: &Arc<Curator>,
+        hub: &Arc<TestHub>,
+        cursor: ChatCursor,
+    ) -> (
+        mpsc::UnboundedReceiver<Vec<String>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        {
+            let mut guard = curator.cursor.lock().unwrap_or_else(|e| e.into_inner());
+            guard.cursor = cursor;
+            guard.epoch = 0;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let state = hub.snapshot();
+        let settled = state
+            .agents
+            .agents
+            .iter()
+            .filter(|a| finished(a))
+            .map(|a| a.id.clone())
+            .collect();
+        let events = hub.subscribe();
+        let enabled = state.settings.chief.self_learning.enabled;
+        let chat_busy = state.chat.chief_busy;
+        let runner = move |_epoch: u64, messages: Vec<Message>| {
+            let tx = tx.clone();
+            Box::pin(async move {
+                let ids = messages.iter().map(|m| m.id.clone()).collect();
+                let next = cursor_from_messages(&messages);
+                let _ = tx.send(ids);
+                ChatOutcome::Completed(next)
+            }) as BoxFuture<'static, ChatOutcome>
+        };
+        let handle = tokio::spawn(
+            curator
+                .clone()
+                .watch(events, settled, enabled, chat_busy, runner),
+        );
+        (rx, handle)
+    }
+
+    #[test]
+    fn pending_messages_respect_cursor_and_fallback_timestamp() {
+        let msgs = [
+            chat_msg("m1", Role::Owner, "old", 100),
+            chat_msg("m2", Role::Chief, "reply", 100),
+            chat_msg("m3", Role::Owner, "   ", 100),
+            chat_msg("m4", Role::Owner, "new same ms", 100),
+            chat_msg("m5", Role::Chief, "new reply", 105),
+        ];
+        let cursor = ChatCursor {
+            last_id: Some("m2".into()),
+            last_at: 100,
+        };
+        let ids: Vec<_> = pending_messages(&msgs, &cursor)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["m4", "m5"]);
+
+        let missing = ChatCursor {
+            last_id: Some("deleted".into()),
+            last_at: 100,
+        };
+        let ids: Vec<_> = pending_messages(&msgs, &missing)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["m5"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn main_chat_triggers_on_message_threshold_without_rereviewing() {
+        let dir = temp_dir("threshold");
+        let hub = TestHub::new(enabled_state());
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig {
+                message_threshold: 4,
+                idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+            },
+        );
+        let (mut reviews, handle) = start_watch(&service.curator, &hub, ChatCursor::default());
+        settle_tasks().await;
+
+        for i in 1..=3 {
+            let role = if i % 2 == 1 { Role::Owner } else { Role::Chief };
+            hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+                &format!("m{i}"),
+                role,
+                &format!("msg {i}"),
+                i * 10,
+            ))));
+            settle_tasks().await;
+        }
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "empty",
+            Role::Chief,
+            "   ",
+            35,
+        ))));
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m4",
+            Role::Chief,
+            "msg 4",
+            40,
+        ))));
+        let first = reviews.recv().await.unwrap();
+        assert_eq!(first, ["m1", "m2", "m3", "m4"]);
+        settle_tasks().await;
+
+        let saved: ChatCursor =
+            serde_json::from_str(&std::fs::read_to_string(service.curator.cursor_path()).unwrap())
+                .unwrap();
+        assert_eq!(saved.last_id.as_deref(), Some("m4"));
+
+        for i in 5..=7 {
+            let role = if i % 2 == 1 { Role::Owner } else { Role::Chief };
+            hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+                &format!("m{i}"),
+                role,
+                &format!("msg {i}"),
+                i * 10,
+            ))));
+            settle_tasks().await;
+        }
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m8",
+            Role::Chief,
+            "msg 8",
+            80,
+        ))));
+        let second = reviews.recv().await.unwrap();
+        assert_eq!(second, ["m5", "m6", "m7", "m8"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn main_chat_triggers_after_idle_debounce_only_for_settled_exchange() {
+        let dir = temp_dir("idle");
+        let hub = TestHub::new(enabled_state());
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig::default(),
+        );
+        let (mut reviews, handle) = start_watch(&service.curator, &hub, ChatCursor::default());
+        settle_tasks().await;
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m1",
+            Role::Owner,
+            "hola",
+            10,
+        ))));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::ChiefBusy(true)));
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m2",
+            Role::Chief,
+            "Hola",
+            20,
+        ))));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::TextAppended {
+            id: "m2".into(),
+            text: ", listo.".into(),
+        }));
+        hub.emit(AnyEvent::Chat(ChatEvent::ChiefBusy(false)));
+        settle_tasks().await;
+
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT - Duration::from_secs(30)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m3",
+            Role::Owner,
+            "usa RLS estricto",
+            30,
+        ))));
+        settle_tasks().await;
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT).await;
+        let batch = reviews.recv().await.unwrap();
+        assert_eq!(batch, ["m1", "m2", "m3"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_self_learning_cancels_timer_and_enabling_skips_backlog() {
+        let dir = temp_dir("toggle");
+        let hub = TestHub::new(enabled_state());
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig::default(),
+        );
+        let (mut reviews, handle) = start_watch(&service.curator, &hub, ChatCursor::default());
+        settle_tasks().await;
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m1",
+            Role::Owner,
+            "before off",
+            10,
+        ))));
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m2",
+            Role::Chief,
+            "ok",
+            20,
+        ))));
+        settle_tasks().await;
+
+        let mut chief = hub.snapshot().settings.chief;
+        chief.self_learning.enabled = false;
+        hub.emit(AnyEvent::Settings(SettingsEvent::Chief(chief.clone())));
+        settle_tasks().await;
+
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        chief.self_learning.enabled = true;
+        hub.emit(AnyEvent::Settings(SettingsEvent::Chief(chief)));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m3",
+            Role::Owner,
+            "after on",
+            30,
+        ))));
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m4",
+            Role::Chief,
+            "noted",
+            40,
+        ))));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT).await;
+        let batch = reviews.recv().await.unwrap();
+        assert_eq!(batch, ["m3", "m4"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_boot_seeds_existing_history_without_rereviewing() {
+        let dir = temp_dir("seed");
+        let mut state = enabled_state();
+        state
+            .chat
+            .messages
+            .push(chat_msg("h1", Role::Owner, "old 1", 10));
+        state
+            .chat
+            .messages
+            .push(chat_msg("h2", Role::Chief, "old 2", 20));
+        let hub = TestHub::new(state);
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig {
+                message_threshold: 2,
+                idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+            },
+        );
+        let cursor = service.curator.load_cursor(&hub.snapshot().chat.messages);
+        assert_eq!(cursor.last_id.as_deref(), Some("h2"));
+        assert!(service.curator.cursor_path().is_file());
+
+        let (mut reviews, handle) = start_watch(&service.curator, &hub, cursor);
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "n1",
+            Role::Owner,
+            "new 1",
+            30,
+        ))));
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "n2",
+            Role::Chief,
+            "new 2",
+            40,
+        ))));
+        let batch = reviews.recv().await.unwrap();
+        assert_eq!(batch, ["n1", "n2"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn toggling_during_inflight_review_does_not_rewind_cursor() {
+        let dir = temp_dir("race");
+        let hub = TestHub::new(enabled_state());
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig {
+                message_threshold: 2,
+                idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+            },
+        );
+        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_job = release.clone();
+        let events = hub.subscribe();
+        let runner = move |_epoch: u64, messages: Vec<Message>| {
+            let started_tx = started_tx.clone();
+            let release_job = release_job.clone();
+            Box::pin(async move {
+                let ids: Vec<_> = messages.iter().map(|m| m.id.clone()).collect();
+                let next = cursor_from_messages(&messages);
+                let _ = started_tx.send(ids);
+                release_job.notified().await;
+                ChatOutcome::Completed(next)
+            }) as BoxFuture<'static, ChatOutcome>
+        };
+        let handle = tokio::spawn(service.curator.clone().watch(
+            events,
+            HashSet::new(),
+            true,
+            false,
+            runner,
+        ));
+        settle_tasks().await;
+
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m1",
+            Role::Owner,
+            "one",
+            10,
+        ))));
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m2",
+            Role::Chief,
+            "two",
+            20,
+        ))));
+        assert_eq!(started_rx.recv().await.unwrap(), ["m1", "m2"]);
+
+        let mut chief = hub.snapshot().settings.chief;
+        chief.self_learning.enabled = false;
+        hub.emit(AnyEvent::Settings(SettingsEvent::Chief(chief.clone())));
+        hub.emit(AnyEvent::Chat(ChatEvent::MessageUpserted(chat_msg(
+            "m3",
+            Role::Owner,
+            "three",
+            300,
+        ))));
+        settle_tasks().await;
+
+        chief.self_learning.enabled = true;
+        hub.emit(AnyEvent::Settings(SettingsEvent::Chief(chief)));
+        settle_tasks().await;
+
+        release.notify_one();
+        settle_tasks().await;
+
+        let saved: ChatCursor =
+            serde_json::from_str(&std::fs::read_to_string(service.curator.cursor_path()).unwrap())
+                .unwrap();
+        assert_eq!(saved.last_id.as_deref(), Some("m3"));
+
+        handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
