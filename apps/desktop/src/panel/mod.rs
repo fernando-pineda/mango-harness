@@ -141,7 +141,6 @@ pub mod scenes {
     use mh_protocol::agents::{Group, GroupSender};
 
     use super::filter::StatusFilter;
-    use super::filter::StatusFilter;
     use crate::app::{ActiveChat, AppState, Drawer};
 
     pub fn filter_open(s: &mut AppState) {
