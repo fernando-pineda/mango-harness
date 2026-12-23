@@ -19,6 +19,7 @@ mod slack;
 mod texts;
 mod thread;
 mod usage;
+mod watchers;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +34,7 @@ pub use error::{ProviderError, lang_of};
 pub use host::Options;
 pub use oneshot::{OneShot, OneShots};
 pub use thread::transcript;
+pub use watchers::{IngestOutcome, TriageDecision, Watchers, matches_filter};
 
 use host::Host;
 
@@ -43,6 +45,7 @@ pub struct Runtime {
     chief: chief::Chief,
     agents: agents::Agents,
     providers: providers::Providers,
+    watchers: watchers::WatchersState,
     journey_queue: Mutex<()>,
 }
 
@@ -57,6 +60,7 @@ impl Runtime {
             chief: chief::Chief::default(),
             agents: agents::Agents::default(),
             providers: providers::Providers::default(),
+            watchers: watchers::WatchersState::default(),
             journey_queue: Mutex::new(()),
         };
         runtime.replace_unknown_avatars();

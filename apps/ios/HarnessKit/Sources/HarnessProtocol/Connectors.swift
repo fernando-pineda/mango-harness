@@ -91,10 +91,91 @@ public enum Connectors {
         public static let defaultValue = starting
     }
 
+    public enum WatcherSource: String, Model, DefaultValue {
+        case webhook, github, sentry, slack
+
+        public static let defaultValue = webhook
+    }
+
+    public enum WatcherStatus: String, Model, DefaultValue {
+        case idle, debouncing, evaluating, dismissed, escalated, error
+
+        public static let defaultValue = idle
+    }
+
+    public enum WatcherRouting: String, Model, DefaultValue {
+        case notifyChiefIfActionable = "notify_chief_if_actionable"
+        case alwaysNotifyChief = "always_notify_chief"
+        case dispatchToProject = "dispatch_to_project"
+
+        public static let defaultValue = notifyChiefIfActionable
+    }
+
+    public struct WatcherConfig: Encodable, Sendable {
+        public var id: String
+        public var name: String
+        public var enabled: Bool
+        public var source: WatcherSource
+        public var connector: String
+        public var filter: String
+        public var debounceSecs: UInt64
+        public var provider: String
+        public var model: String
+        public var effort: String
+        public var routing: WatcherRouting
+        public var targetProject: String?
+        public var secret: String?
+
+        public init(
+            id: String, name: String, enabled: Bool, source: WatcherSource = .webhook,
+            connector: String = "", filter: String = "", debounceSecs: UInt64 = 30,
+            provider: String = "", model: String = "", effort: String = "",
+            routing: WatcherRouting = .notifyChiefIfActionable,
+            targetProject: String? = nil, secret: String? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.enabled = enabled
+            self.source = source
+            self.connector = connector
+            self.filter = filter
+            self.debounceSecs = debounceSecs
+            self.provider = provider
+            self.model = model
+            self.effort = effort
+            self.routing = routing
+            self.targetProject = targetProject
+            self.secret = secret
+        }
+    }
+
+    public struct Watcher: Model, Identifiable {
+        public var id: String
+        @Default public var name: String
+        @Default public var enabled: Bool
+        @Default public var source: WatcherSource
+        @Default public var connector: String
+        @Default public var filter: String
+        @Default public var debounceSecs: UInt64
+        @Default public var provider: String
+        @Default public var model: String
+        @Default public var effort: String
+        @Default public var routing: WatcherRouting
+        public var targetProject: String?
+        @Default public var hasSecret: Bool
+        @Default public var status: WatcherStatus
+        @Default public var groupedEvents: UInt64
+        public var lastSummary: String?
+        public var escalatedTo: String?
+        public var lastEventAt: Int64?
+        public var lastEvaluatedAt: Int64?
+    }
+
     public struct State: Model, DefaultValue {
         @Default public var gatewayUrl: String
         @Default public var status: GatewayStatus
         @Default public var servers: [Server]
+        @Default public var watchers: [Watcher]
 
         public static let defaultValue = State()
     }
@@ -106,6 +187,9 @@ public enum Connectors {
         case addServer(name: String?, target: String, credentials: Credentials? = nil)
         case setExposed(server: String, exposed: Bool)
         case setToolEnabled(server: String, tool: String, enabled: Bool)
+        case upsertWatcher(WatcherConfig)
+        case removeWatcher(id: String)
+        case setWatcherEnabled(id: String, enabled: Bool)
 
         public func encode(to encoder: any Encoder) throws {
             try wire.encode(to: encoder)
@@ -133,6 +217,12 @@ public enum Connectors {
             case .setToolEnabled(let server, let tool, let enabled):
                 TaggedCommand(
                     "set_tool_enabled", ["server": server, "tool": tool, "enabled": enabled])
+            case .upsertWatcher(let config):
+                TaggedCommand("upsert_watcher", config)
+            case .removeWatcher(let id):
+                TaggedCommand("remove_watcher", ["id": id])
+            case .setWatcherEnabled(let id, let enabled):
+                TaggedCommand("set_watcher_enabled", ["id": id, "enabled": enabled])
             }
         }
     }
@@ -141,6 +231,8 @@ public enum Connectors {
         case gateway(url: String, status: GatewayStatus)
         case serverUpserted(Server)
         case serverRemoved(id: String)
+        case watcherUpserted(Watcher)
+        case watcherRemoved(id: String)
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
@@ -149,6 +241,8 @@ public enum Connectors {
                 self = .gateway(url: try tagged.field("url"), status: try tagged.field("status"))
             case "server_upserted": self = .serverUpserted(try tagged.data())
             case "server_removed": self = .serverRemoved(id: try tagged.field("id"))
+            case "watcher_upserted": self = .watcherUpserted(try tagged.data())
+            case "watcher_removed": self = .watcherRemoved(id: try tagged.field("id"))
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -163,6 +257,8 @@ extension Connectors.State {
             self.status = status
         case .serverUpserted(let server): servers.upsert(server)
         case .serverRemoved(let id): servers.remove(id)
+        case .watcherUpserted(let watcher): watchers.upsert(watcher)
+        case .watcherRemoved(let id): watchers.remove(id)
         }
     }
 }

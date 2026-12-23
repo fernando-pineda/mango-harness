@@ -4757,6 +4757,156 @@
           }
         }
       }
+    },
+    "Always notify Chief" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avisar siempre al Chief"
+          }
+        }
+      }
+    },
+    "Are you sure you want to delete %@? This action cannot be undone." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Seguro que quieres eliminar a %@? Esta acción no se puede deshacer."
+          }
+        }
+      }
+    },
+    "Debounce" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Debounce"
+          }
+        }
+      }
+    },
+    "Delete agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar agente"
+          }
+        }
+      }
+    },
+    "Delete agent?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Eliminar agente?"
+          }
+        }
+      }
+    },
+    "Deleting..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminando..."
+          }
+        }
+      }
+    },
+    "Dismissed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartado"
+          }
+        }
+      }
+    },
+    "Dispatch to #folder project" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Despachar al proyecto #folder"
+          }
+        }
+      }
+    },
+    "Escalated" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalado"
+          }
+        }
+      }
+    },
+    "Event filter" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtro de evento"
+          }
+        }
+      }
+    },
+    "No watchers running" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ningún watcher en ejecución"
+          }
+        }
+      }
+    },
+    "Notify Chief only if actionable" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avisar al Chief solo si es accionable"
+          }
+        }
+      }
+    },
+    "Routing rule" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Regla de enrutamiento"
+          }
+        }
+      }
+    },
+    "Triaging" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evaluando"
+          }
+        }
+      }
+    },
+    "Watchers" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watchers"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

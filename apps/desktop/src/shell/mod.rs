@@ -13,6 +13,7 @@ pub mod recording;
 pub mod texts;
 mod time;
 mod topbar;
+mod watchers;
 pub mod working;
 
 #[cfg(test)]
@@ -57,6 +58,7 @@ pub struct ShellState {
     model_query: TextEdit,
     learning_open: bool,
     learning_tab: Store,
+    watchers_open: bool,
     focus_composer: bool,
     pub(crate) working: working::Working,
 }
@@ -91,6 +93,7 @@ impl Default for ShellState {
             model_query: TextEdit::default(),
             learning_open: false,
             learning_tab: Store::Memorias,
+            watchers_open: false,
             focus_composer: false,
             working: working::Working::default(),
         }
@@ -422,6 +425,37 @@ pub mod scenes {
     pub fn chief_memory_wiki(s: &mut AppState) {
         chief_learning_bg(s);
         s.shell.learning_open = true;
+    }
+
+    pub fn watcher_activity(s: &mut AppState) {
+        chief_working(s);
+        s.edit_offline(|state| {
+            if let Some(w) = state
+                .connectors
+                .watchers
+                .iter_mut()
+                .find(|w| w.id == "sentry-prod")
+            {
+                w.status = mh_protocol::connectors::WatcherStatus::Evaluating;
+                w.grouped_events = 3;
+            }
+        });
+        s.shell.watchers_open = false;
+    }
+
+    pub fn watcher_activity_open(s: &mut AppState) {
+        watcher_activity(s);
+        s.shell.watchers_open = true;
+    }
+
+    pub fn watcher_activity_empty(s: &mut AppState) {
+        chief_working(s);
+        s.edit_offline(|state| {
+            for w in &mut state.connectors.watchers {
+                w.status = mh_protocol::connectors::WatcherStatus::Idle;
+            }
+        });
+        s.shell.watchers_open = true;
     }
 
     pub fn chat_attachments(s: &mut AppState) {

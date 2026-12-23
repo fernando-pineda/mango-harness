@@ -269,6 +269,9 @@ impl Inner {
                 self.change(&server, |record| record.set_tool(&tool, enabled))
                     .await
             }
+            Command::UpsertWatcher(_)
+            | Command::RemoveWatcher { .. }
+            | Command::SetWatcherEnabled { .. } => Ok(()),
         }
     }
 
@@ -1147,7 +1150,11 @@ fn server_of(command: &Command) -> Option<&str> {
         | Command::Disconnect { server }
         | Command::SetExposed { server, .. }
         | Command::SetToolEnabled { server, .. } => Some(server),
-        Command::CompleteAuthorization { .. } | Command::AddServer { .. } => None,
+        Command::CompleteAuthorization { .. }
+        | Command::AddServer { .. }
+        | Command::UpsertWatcher(_)
+        | Command::RemoveWatcher { .. }
+        | Command::SetWatcherEnabled { .. } => None,
     }
 }
 

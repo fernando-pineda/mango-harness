@@ -484,6 +484,35 @@ pub const DEMO_FILE_LINKS_MSG: Text = Text::new(
     "Actualicé [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) y [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) para renderizar links locales.\n\n- Rango en línea: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Enlace sin etiqueta: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Código literal intacto: `[tree.rs](file:///home/fernando/tree.rs)`",
 );
 
+pub const WATCHERS: Text = Text::new("Watchers", "Watchers");
+pub const CLOSE_WATCHERS: Text = Text::new("Close watchers", "Cerrar watchers");
+pub const NO_WATCHERS_RUNNING: Text =
+    Text::new("No watchers running", "Ningún watcher en ejecución");
+pub const WATCHER_TRIAGING: Text = Text::new("Triaging", "Evaluando");
+pub const WATCHER_DISMISSED: Text = Text::new("Dismissed", "Descartado");
+pub const WATCHER_ESCALATED: Text = Text::new("Escalated", "Escalado");
+
+pub fn open_watchers(lang: Lang, running: usize) -> String {
+    match (lang, running) {
+        (En, 0) => "Watchers, none running".into(),
+        (En, 1) => "Watchers, 1 running".into(),
+        (En, _) => format!("Watchers, {running} running"),
+        (Es, 0) => "Watchers, ninguno en ejecución".into(),
+        (Es, 1) => "Watchers, 1 en ejecución".into(),
+        (Es, _) => format!("Watchers, {running} en ejecución"),
+    }
+}
+
+pub fn watcher_status_line(lang: Lang, state_word: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        state_word.to_owned()
+    } else {
+        match lang {
+            En | Es => format!("{state_word} · {detail}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

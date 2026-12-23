@@ -5,7 +5,7 @@ use mh_protocol::settings::{self, Chief, ProviderConfig};
 use mh_protocol::{Command as Workspace, MessageId, UnixMs};
 use rune::{Align, El, Side, TextEdit, Tx, auto_grow, col, row, text};
 
-use super::{attachments, learning, picker, recording, texts, working};
+use super::{attachments, learning, picker, recording, texts, watchers, working};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
@@ -110,9 +110,12 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     {
         composer = composer.portal(ui::POPOVERS, picker::view(s, &t, open));
     }
-    let mut status = row().w_full().items_start().gap(12.0);
+    let mut status = row().w_full().items_center().justify_between().gap(12.0);
+    let mut left = row().min_w(0.0).items_start().gap(12.0).shrink();
+    let mut has_left = false;
     if learning::visible(s) {
-        status = status.child(learning::indicator(s, &t, now));
+        left = left.child(learning::indicator(s, &t, now));
+        has_left = true;
     }
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
     if s.link_lost && (s.disconnected() || waits_at_startup) {
@@ -120,9 +123,16 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
             Some(outdated) => outdated.text(t.lang).replace('\n', " "),
             None => texts::OFFLINE.get(t.lang).into(),
         };
-        status = status.child(connection_notice(&t, notice).shrink().min_w(0.0));
+        left = left.child(connection_notice(&t, notice).shrink().min_w(0.0));
+        has_left = true;
     } else if s.shell.working.shown {
-        status = status.child(working::line(s, &t));
+        left = left.child(working::line(s, &t));
+        has_left = true;
+    }
+    let show_watchers =
+        has_left || s.shell.watchers_open || !watchers::running_watchers(s).is_empty();
+    if show_watchers {
+        status = status.child(left).child(watchers::indicator(s, &t));
     }
     col().w_full().child(status).child(composer)
 }

@@ -11,6 +11,7 @@ mod sockets;
 mod sync;
 mod texts;
 mod update;
+mod watchers;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -233,7 +234,8 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .merge(
             Router::new()
                 .route("/v1/pair", pairing::route())
-                .with_state(app.clone()),
+                .with_state(app.clone())
+                .merge(watchers::route(app.clone())),
         )
         .layer(Extension(app.tasks.token()))
 }

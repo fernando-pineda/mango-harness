@@ -1,0 +1,835 @@
+use std::collections::HashMap;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mh_core::{BoxFuture, Domain, DomainError, Sender};
+use mh_protocol::Event as AnyEvent;
+use mh_protocol::connectors::{
+    Command, Event, Watcher, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::oneshot::OneShots;
+use crate::{Runtime, lock, now_ms, unique};
+
+const MAX_BATCH_EVENTS: usize = 50;
+const MAX_SUMMARY_CHARS: usize = 160;
+const MAX_EVENT_PREVIEW_CHARS: usize = 400;
+const DEFAULT_DEBOUNCE_SECS: u64 = 30;
+const MAX_DEBOUNCE_SECS: u64 = 3600;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IngestOutcome {
+    Queued { grouped_events: u64 },
+    IgnoredDisabled,
+    IgnoredFiltered,
+    NotFound,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriageDecision {
+    pub actionable: bool,
+    pub summary: String,
+    pub project: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WatcherRecord {
+    watcher: Watcher,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+}
+
+#[derive(Default)]
+struct PendingBatch {
+    events: Vec<Value>,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct WatchersState {
+    records: Mutex<HashMap<String, WatcherRecord>>,
+    pending: Mutex<HashMap<String, PendingBatch>>,
+    loaded: Mutex<bool>,
+}
+
+pub struct Watchers(pub Arc<Runtime>);
+
+impl Watchers {
+    pub fn store_path(&self) -> PathBuf {
+        self.0
+            .host
+            .ctx
+            .data_dir
+            .join("connectors")
+            .join("watchers.json")
+    }
+
+    pub fn load(&self) -> Result<(), DomainError> {
+        self.0.load_watchers()
+    }
+
+    pub fn secret_for(&self, id: &str) -> Option<Option<String>> {
+        self.0.watcher_secret(id)
+    }
+
+    pub fn ingest(&self, id: &str, payload: Value) -> IngestOutcome {
+        self.0.ingest_watcher_event(id, payload, None)
+    }
+
+    pub fn ingest_with_debounce(
+        &self,
+        id: &str,
+        payload: Value,
+        debounce: Duration,
+    ) -> IngestOutcome {
+        self.0.ingest_watcher_event(id, payload, Some(debounce))
+    }
+
+    pub async fn flush_with<F>(&self, id: &str, evaluator: F) -> Option<(Watcher, Option<String>)>
+    where
+        F: FnOnce(Watcher, Vec<Value>) -> Result<TriageDecision, String>,
+    {
+        self.0.flush_watcher_with(id, evaluator).await
+    }
+}
+
+impl Domain for Watchers {
+    type Command = Command;
+
+    fn handle(&self, command: Self::Command) -> BoxFuture<'_, Result<(), DomainError>> {
+        self.handle_from(Sender::Owner, command)
+    }
+
+    fn handle_from(
+        &self,
+        sender: Sender,
+        command: Self::Command,
+    ) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async move {
+            if sender != Sender::Owner {
+                return Err(DomainError::Invalid(
+                    "agents cannot change watchers".to_owned(),
+                ));
+            }
+            self.0.handle_watcher_command(command)
+        })
+    }
+
+    fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
+        Box::pin(async move { self.0.load_watchers() })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            lock(&self.0.watchers.pending).clear();
+        })
+    }
+}
+
+fn store_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("connectors").join("watchers.json")
+}
+
+fn read_records(path: &Path) -> Result<Vec<WatcherRecord>, String> {
+    let bytes = match fs::read(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        res => res.map_err(|err| format!("cannot read watchers store: {err}"))?,
+    };
+    serde_json::from_slice(&bytes).map_err(|err| format!("invalid watchers store: {err}"))
+}
+
+fn write_records(path: &Path, records: &[WatcherRecord]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "invalid watchers store path".to_owned())?;
+    if !parent.exists() {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(parent)
+            .map_err(|err| format!("cannot create watchers directory: {err}"))?;
+    }
+    let tmp = path.with_extension(format!("json.tmp.{}", unique("w")));
+    let encoded = serde_json::to_vec_pretty(records)
+        .map_err(|err| format!("cannot encode watchers store: {err}"))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|err| format!("cannot create temporary watchers file: {err}"))?;
+    if let Err(err) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write watchers file: {err}"));
+    }
+    drop(file);
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot replace watchers store: {err}")
+    })
+}
+
+fn slug_id(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        let ch = match ch {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        };
+        if ch != '-' || !(slug.is_empty() || slug.ends_with('-')) {
+            slug.push(ch);
+        }
+    }
+    let base = slug.trim_matches('-');
+    if base.is_empty() {
+        unique("watcher")
+    } else {
+        base.to_owned()
+    }
+}
+
+fn default_connector_label(source: WatcherSource, id: &str) -> String {
+    match source {
+        WatcherSource::Webhook => format!("/v1/watchers/{id}/events"),
+        WatcherSource::Github => "pull_request".to_owned(),
+        WatcherSource::Sentry => "errors".to_owned(),
+        WatcherSource::Slack => "channel:#alerts".to_owned(),
+    }
+}
+
+fn clamp_summary(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for ch in collapsed.chars().take(MAX_SUMMARY_CHARS) {
+        out.push(ch);
+    }
+    out
+}
+
+pub fn matches_filter(filter: &str, payload: &Value) -> bool {
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let serialized = payload.to_string().to_ascii_lowercase();
+    let branches: Vec<&str> = split_keyword(trimmed, " or ");
+    branches.into_iter().any(|branch| {
+        let terms = split_keyword(branch, " and ");
+        terms
+            .into_iter()
+            .all(|term| matches_term(term.trim(), payload, &serialized))
+    })
+}
+
+fn split_keyword<'a>(input: &'a str, needle_lower: &str) -> Vec<&'a str> {
+    let lower = input.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find(needle_lower) {
+        let at = cursor + rel;
+        let part = input[start..at].trim();
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        cursor = at + needle_lower.len();
+        start = cursor;
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    if parts.is_empty() { vec![input] } else { parts }
+}
+
+fn matches_term(term: &str, payload: &Value, serialized_lower: &str) -> bool {
+    if term.is_empty() {
+        return true;
+    }
+    if let Some((lhs, rhs)) = term.split_once(">=") {
+        return numeric_compare(payload, lhs.trim(), rhs.trim(), |a, b| a >= b);
+    }
+    if let Some((lhs, rhs)) = term.split_once("<=") {
+        return numeric_compare(payload, lhs.trim(), rhs.trim(), |a, b| a <= b);
+    }
+    if let Some((lhs, rhs)) = term.split_once("==") {
+        let key = lhs.trim();
+        let expected = rhs.trim().to_ascii_lowercase();
+        if let Some(val) = lookup_field(payload, key) {
+            return val.to_string().trim_matches('"').to_ascii_lowercase() == expected;
+        }
+        return serialized_lower.contains(&expected);
+    }
+    if let Some((lhs, rhs)) = term.split_once('>') {
+        return numeric_compare(payload, lhs.trim(), rhs.trim(), |a, b| a > b);
+    }
+    if let Some((key, val)) = term.split_once(':') {
+        let key_lower = key.trim().to_ascii_lowercase();
+        let val_lower = val.trim().trim_matches('"').to_ascii_lowercase();
+        if val_lower.is_empty() {
+            return true;
+        }
+        if matches!(key_lower.as_str(), "keyword" | "mention") {
+            return serialized_lower.contains(&val_lower);
+        }
+        if key_lower == "label" {
+            if let Some(labels) = payload.get("labels").and_then(Value::as_array) {
+                return labels.iter().any(|l| {
+                    l.as_str()
+                        .or_else(|| l.get("name").and_then(Value::as_str))
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&val_lower))
+                });
+            }
+            return serialized_lower.contains(&val_lower);
+        }
+        if key_lower == "check" {
+            let candidates = [
+                payload.get("check"),
+                payload.get("conclusion"),
+                payload.get("state"),
+                payload.get("status"),
+            ];
+            if candidates.iter().any(|c| c.is_some()) {
+                return candidates.into_iter().flatten().any(|v| {
+                    v.as_str()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&val_lower))
+                });
+            }
+            return serialized_lower.contains(&val_lower);
+        }
+        if let Some(found) = lookup_field(payload, &key_lower) {
+            return found.to_string().to_ascii_lowercase().contains(&val_lower);
+        }
+        return serialized_lower.contains(&val_lower);
+    }
+    serialized_lower.contains(&term.to_ascii_lowercase())
+}
+
+fn lookup_field<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Some(v) = payload.get(key) {
+        return Some(v);
+    }
+    if let Value::Object(map) = payload {
+        for (k, v) in map {
+            if k.eq_ignore_ascii_case(key) {
+                return Some(v);
+            }
+            if let Some(nested) = lookup_field(v, key) {
+                return Some(nested);
+            }
+        }
+    }
+    None
+}
+
+fn numeric_compare(payload: &Value, key: &str, rhs: &str, cmp: impl Fn(f64, f64) -> bool) -> bool {
+    let Ok(target) = rhs.parse::<f64>() else {
+        return false;
+    };
+    let candidate = lookup_field(payload, key).or_else(|| {
+        (key.eq_ignore_ascii_case("status"))
+            .then(|| {
+                payload
+                    .get("status_code")
+                    .or_else(|| payload.get("http_status"))
+            })
+            .flatten()
+    });
+    let Some(val) = candidate else {
+        return false;
+    };
+    let num = val
+        .as_f64()
+        .or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok()));
+    num.is_some_and(|n| cmp(n, target))
+}
+
+fn parse_triage_json(raw: &str) -> Result<TriageDecision, String> {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix("```json") {
+        rest.trim_end().strip_suffix("```").unwrap_or(rest).trim()
+    } else if let Some(rest) = trimmed.strip_prefix("```") {
+        rest.trim_end().strip_suffix("```").unwrap_or(rest).trim()
+    } else {
+        trimmed
+    };
+    let json_slice = match (stripped.find('{'), stripped.rfind('}')) {
+        (Some(start), Some(end)) if end >= start => &stripped[start..=end],
+        _ => return Err("triage reply did not contain JSON".to_owned()),
+    };
+    let value: Value =
+        serde_json::from_str(json_slice).map_err(|err| format!("invalid triage JSON: {err}"))?;
+    let actionable = value
+        .get("actionable")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "missing actionable boolean".to_owned())?;
+    let summary = value
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(clamp_summary)
+        .unwrap_or_else(|| {
+            if actionable {
+                "Actionable event detected".to_owned()
+            } else {
+                "Not actionable".to_owned()
+            }
+        });
+    let project = value
+        .get("project")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
+        .map(|s| s.trim_start_matches('#').to_owned());
+    Ok(TriageDecision {
+        actionable,
+        summary,
+        project,
+    })
+}
+
+fn triage_prompt(watcher: &Watcher, events: &[Value]) -> String {
+    let mut lines = String::new();
+    lines.push_str(
+        "You are a lightweight event triage assistant for Mango Harness.\n\
+         Evaluate the grouped incoming events and decide whether the Chief should be notified.\n\
+         Reply with JSON ONLY (no prose, no markdown): \
+         {\"actionable\": true|false, \"summary\": \"short reason under 120 chars\", \"project\": \"optional folder id or null\"}.\n\n",
+    );
+    lines.push_str(&format!("Watcher: {}\n", watcher.name));
+    lines.push_str(&format!("Source: {:?}\n", watcher.source));
+    lines.push_str(&format!("Filter: {}\n", watcher.filter));
+    if let Some(target) = &watcher.target_project {
+        lines.push_str(&format!("Configured target project: #{target}\n"));
+    }
+    lines.push_str(&format!("Grouped events ({}):\n", events.len()));
+    for (idx, event) in events.iter().enumerate() {
+        let mut preview = event.to_string();
+        if preview.chars().count() > MAX_EVENT_PREVIEW_CHARS {
+            preview = preview.chars().take(MAX_EVENT_PREVIEW_CHARS).collect();
+            preview.push_str("...");
+        }
+        lines.push_str(&format!("{}. {preview}\n", idx + 1));
+    }
+    lines
+}
+
+impl Runtime {
+    fn emit_connector(&self, event: Event) {
+        self.host.ctx.hub.emit(AnyEvent::Connectors(event));
+    }
+
+    fn persist_watchers(&self, records: &HashMap<String, WatcherRecord>) -> Result<(), String> {
+        let mut list: Vec<WatcherRecord> = records.values().cloned().collect();
+        list.sort_by(|a, b| a.watcher.id.cmp(&b.watcher.id));
+        write_records(&store_path(&self.host.ctx.data_dir), &list)
+    }
+
+    pub(crate) fn load_watchers(&self) -> Result<(), DomainError> {
+        let path = store_path(&self.host.ctx.data_dir);
+        let loaded = read_records(&path).map_err(DomainError::Internal)?;
+        let mut map = lock(&self.watchers.records);
+        for mut record in loaded {
+            if matches!(
+                record.watcher.status,
+                WatcherStatus::Debouncing | WatcherStatus::Evaluating
+            ) {
+                record.watcher.status = WatcherStatus::Idle;
+                record.watcher.grouped_events = 0;
+            }
+            record.watcher.has_secret = record.secret.as_ref().is_some_and(|s| !s.is_empty());
+            self.emit_connector(Event::WatcherUpserted(Box::new(record.watcher.clone())));
+            map.insert(record.watcher.id.clone(), record);
+        }
+        *lock(&self.watchers.loaded) = true;
+        Ok(())
+    }
+
+    pub(crate) fn watcher_secret(&self, id: &str) -> Option<Option<String>> {
+        lock(&self.watchers.records)
+            .get(id)
+            .map(|r| r.secret.clone())
+    }
+
+    pub(crate) fn handle_watcher_command(&self, command: Command) -> Result<(), DomainError> {
+        match command {
+            Command::UpsertWatcher(config) => self.upsert_watcher(*config),
+            Command::RemoveWatcher { id } => self.remove_watcher(&id),
+            Command::SetWatcherEnabled { id, enabled } => self.set_watcher_enabled(&id, enabled),
+            _ => Err(DomainError::Invalid(
+                "unsupported watcher command".to_owned(),
+            )),
+        }
+    }
+
+    fn upsert_watcher(&self, config: WatcherConfig) -> Result<(), DomainError> {
+        let name = config.name.trim().to_owned();
+        if name.is_empty() {
+            return Err(DomainError::Invalid("watcher name is required".to_owned()));
+        }
+        let id = if config.id.trim().is_empty() {
+            slug_id(&name)
+        } else {
+            config.id.trim().to_owned()
+        };
+        let debounce_secs = if config.debounce_secs == 0 {
+            DEFAULT_DEBOUNCE_SECS
+        } else {
+            config.debounce_secs.min(MAX_DEBOUNCE_SECS)
+        };
+        let connector = if config.connector.trim().is_empty() {
+            default_connector_label(config.source, &id)
+        } else {
+            config.connector.trim().to_owned()
+        };
+        let target_project = config
+            .target_project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_start_matches('#').to_owned());
+
+        let mut records = lock(&self.watchers.records);
+        let existing = records.get(&id);
+        let secret = match config.secret {
+            None => existing.and_then(|r| r.secret.clone()),
+            Some(s) if s.is_empty() => None,
+            Some(s) => Some(s.expose().to_owned()),
+        };
+        let watcher = Watcher {
+            id: id.clone(),
+            name,
+            enabled: config.enabled,
+            source: config.source,
+            connector,
+            filter: config.filter.trim().to_owned(),
+            debounce_secs,
+            provider: config.provider.trim().to_owned(),
+            model: config.model.trim().to_owned(),
+            effort: config.effort.trim().to_owned(),
+            routing: config.routing,
+            target_project,
+            has_secret: secret.as_ref().is_some_and(|s| !s.is_empty()),
+            status: existing.map_or(WatcherStatus::Idle, |r| r.watcher.status),
+            grouped_events: existing.map_or(0, |r| r.watcher.grouped_events),
+            last_summary: existing.and_then(|r| r.watcher.last_summary.clone()),
+            escalated_to: existing.and_then(|r| r.watcher.escalated_to.clone()),
+            last_event_at: existing.and_then(|r| r.watcher.last_event_at),
+            last_evaluated_at: existing.and_then(|r| r.watcher.last_evaluated_at),
+        };
+        records.insert(
+            id,
+            WatcherRecord {
+                watcher: watcher.clone(),
+                secret,
+            },
+        );
+        self.persist_watchers(&records)
+            .map_err(DomainError::Internal)?;
+        drop(records);
+        self.emit_connector(Event::WatcherUpserted(Box::new(watcher)));
+        Ok(())
+    }
+
+    fn set_watcher_enabled(&self, id: &str, enabled: bool) -> Result<(), DomainError> {
+        let mut records = lock(&self.watchers.records);
+        let Some(record) = records.get_mut(id) else {
+            return Err(DomainError::NotFound(format!("watcher {id}")));
+        };
+        record.watcher.enabled = enabled;
+        if !enabled {
+            lock(&self.watchers.pending).remove(id);
+            if matches!(
+                record.watcher.status,
+                WatcherStatus::Debouncing | WatcherStatus::Evaluating
+            ) {
+                record.watcher.status = WatcherStatus::Idle;
+                record.watcher.grouped_events = 0;
+            }
+        }
+        let updated = record.watcher.clone();
+        self.persist_watchers(&records)
+            .map_err(DomainError::Internal)?;
+        drop(records);
+        self.emit_connector(Event::WatcherUpserted(Box::new(updated)));
+        Ok(())
+    }
+
+    fn remove_watcher(&self, id: &str) -> Result<(), DomainError> {
+        let mut records = lock(&self.watchers.records);
+        if records.remove(id).is_none() {
+            return Err(DomainError::NotFound(format!("watcher {id}")));
+        }
+        lock(&self.watchers.pending).remove(id);
+        self.persist_watchers(&records)
+            .map_err(DomainError::Internal)?;
+        drop(records);
+        self.emit_connector(Event::WatcherRemoved { id: id.to_owned() });
+        Ok(())
+    }
+
+    pub(crate) fn ingest_watcher_event(
+        self: &Arc<Self>,
+        id: &str,
+        payload: Value,
+        debounce_override: Option<Duration>,
+    ) -> IngestOutcome {
+        let (enabled, filter, debounce_secs) = {
+            let records = lock(&self.watchers.records);
+            let Some(record) = records.get(id) else {
+                return IngestOutcome::NotFound;
+            };
+            (
+                record.watcher.enabled,
+                record.watcher.filter.clone(),
+                record.watcher.debounce_secs.max(1),
+            )
+        };
+        if !enabled {
+            return IngestOutcome::IgnoredDisabled;
+        }
+        if !matches_filter(&filter, &payload) {
+            return IngestOutcome::IgnoredFiltered;
+        }
+        let now = now_ms();
+        let (grouped_events, generation, start_timer) = {
+            let mut pending = lock(&self.watchers.pending);
+            let entry = pending.entry(id.to_owned()).or_default();
+            let first = entry.events.is_empty();
+            if entry.events.len() < MAX_BATCH_EVENTS {
+                entry.events.push(payload);
+            }
+            let count = entry.events.len() as u64;
+            if first {
+                entry.generation = entry.generation.wrapping_add(1);
+            }
+            (count, entry.generation, first)
+        };
+        let updated = {
+            let mut records = lock(&self.watchers.records);
+            let Some(record) = records.get_mut(id) else {
+                return IngestOutcome::NotFound;
+            };
+            record.watcher.status = WatcherStatus::Debouncing;
+            record.watcher.grouped_events = grouped_events;
+            record.watcher.last_event_at = Some(now);
+            record.watcher.clone()
+        };
+        self.emit_connector(Event::WatcherUpserted(Box::new(updated)));
+
+        if start_timer {
+            let wait = debounce_override.unwrap_or_else(|| Duration::from_secs(debounce_secs));
+            let runtime = self.clone();
+            let watcher_id = id.to_owned();
+            self.host.spawn(async move {
+                tokio::time::sleep(wait).await;
+                runtime
+                    .flush_watcher_if_current(&watcher_id, generation)
+                    .await;
+            });
+        }
+
+        IngestOutcome::Queued { grouped_events }
+    }
+
+    async fn flush_watcher_if_current(self: Arc<Self>, id: &str, generation: u64) {
+        let batch = {
+            let mut pending = lock(&self.watchers.pending);
+            let Some(entry) = pending.get(id) else {
+                return;
+            };
+            if entry.generation != generation || entry.events.is_empty() {
+                return;
+            }
+            let removed = pending.remove(id);
+            removed.map(|b| b.events).unwrap_or_default()
+        };
+        if batch.is_empty() {
+            return;
+        }
+        let Some(watcher) = self.mark_evaluating(id, batch.len() as u64) else {
+            return;
+        };
+        let result = self.evaluate_watcher_with_provider(&watcher, &batch).await;
+        self.finish_watcher_triage(id, batch.len() as u64, result);
+    }
+
+    pub(crate) async fn flush_watcher_with<F>(
+        &self,
+        id: &str,
+        evaluator: F,
+    ) -> Option<(Watcher, Option<String>)>
+    where
+        F: FnOnce(Watcher, Vec<Value>) -> Result<TriageDecision, String>,
+    {
+        let batch = {
+            let mut pending = lock(&self.watchers.pending);
+            pending.remove(id).map(|b| b.events).unwrap_or_default()
+        };
+        if batch.is_empty() {
+            return None;
+        }
+        let watcher = self.mark_evaluating(id, batch.len() as u64)?;
+        let result = evaluator(watcher.clone(), batch.clone());
+        self.finish_watcher_triage(id, batch.len() as u64, result)
+    }
+
+    fn mark_evaluating(&self, id: &str, count: u64) -> Option<Watcher> {
+        let watcher = {
+            let mut records = lock(&self.watchers.records);
+            let record = records.get_mut(id)?;
+            if !record.watcher.enabled {
+                return None;
+            }
+            record.watcher.status = WatcherStatus::Evaluating;
+            record.watcher.grouped_events = count;
+            record.watcher.clone()
+        };
+        self.emit_connector(Event::WatcherUpserted(Box::new(watcher.clone())));
+        Some(watcher)
+    }
+
+    async fn evaluate_watcher_with_provider(
+        &self,
+        watcher: &Watcher,
+        events: &[Value],
+    ) -> Result<TriageDecision, String> {
+        let provider = if watcher.provider.is_empty() {
+            self.host.default_provider()
+        } else {
+            watcher.provider.clone()
+        };
+        let mut shot = OneShots::on(self.host.clone())
+            .open_light(&provider, &watcher.model)
+            .await
+            .map_err(|err| format!("triage unavailable: {err}"))?;
+        let prompt = triage_prompt(watcher, events);
+        let reply = shot.ask(&prompt).await;
+        shot.close().await;
+        let text = reply.map_err(|err| format!("triage failed: {err}"))?;
+        parse_triage_json(&text)
+    }
+
+    fn finish_watcher_triage(
+        &self,
+        id: &str,
+        count: u64,
+        result: Result<TriageDecision, String>,
+    ) -> Option<(Watcher, Option<String>)> {
+        let now = now_ms();
+        let (updated, chief_alert) = {
+            let mut records = lock(&self.watchers.records);
+            let record = records.get_mut(id)?;
+            record.watcher.last_evaluated_at = Some(now);
+            record.watcher.grouped_events = count;
+            let alert = match result {
+                Ok(decision) => {
+                    let should_escalate = decision.actionable
+                        || record.watcher.routing != WatcherRouting::NotifyChiefIfActionable;
+                    record.watcher.last_summary = Some(clamp_summary(&decision.summary));
+                    if should_escalate {
+                        let dest = record
+                            .watcher
+                            .target_project
+                            .clone()
+                            .or(decision.project)
+                            .unwrap_or_else(|| "chief".to_owned());
+                        record.watcher.status = WatcherStatus::Escalated;
+                        record.watcher.escalated_to = Some(dest.clone());
+                        let project_hint = if dest == "chief" {
+                            String::new()
+                        } else {
+                            format!(" Target: #{dest}.")
+                        };
+                        let directive = if record.watcher.routing
+                            == WatcherRouting::DispatchToProject
+                            && dest != "chief"
+                        {
+                            format!(" Dispatch an agent to #{dest} to handle this.")
+                        } else {
+                            String::new()
+                        };
+                        Some(format!(
+                            "[Watcher · {}] ({count} events) {}{project_hint}{directive}",
+                            record.watcher.name,
+                            clamp_summary(&decision.summary),
+                        ))
+                    } else {
+                        record.watcher.status = WatcherStatus::Dismissed;
+                        record.watcher.escalated_to = None;
+                        None
+                    }
+                }
+                Err(reason) => {
+                    record.watcher.status = WatcherStatus::Error;
+                    record.watcher.last_summary = Some(clamp_summary(&reason));
+                    record.watcher.escalated_to = None;
+                    None
+                }
+            };
+            let snapshot = record.watcher.clone();
+            let _ = self.persist_watchers(&records);
+            (snapshot, alert)
+        };
+        self.emit_connector(Event::WatcherUpserted(Box::new(updated.clone())));
+        if let Some(alert) = &chief_alert
+            && let Err(err) = self.tell_chief(alert.clone())
+        {
+            tracing::warn!(?err, watcher = %id, "failed to notify Chief about watcher escalation");
+        }
+        Some((updated, chief_alert))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn filter_matching_handles_empty_or_and_numeric_and_labels() {
+        let sentry = json!({ "level": "fatal", "message": "boom" });
+        assert!(matches_filter("", &sentry));
+        assert!(matches_filter("level:fatal OR error.unhandled", &sentry));
+        assert!(!matches_filter("level:warning OR error.unhandled", &sentry));
+
+        let pr = json!({ "labels": [{ "name": "bug" }], "conclusion": "success" });
+        assert!(matches_filter("label:bug OR check:failed", &pr));
+        assert!(!matches_filter("label:docs AND check:failed", &pr));
+
+        let deploy = json!({ "status": 503 });
+        assert!(matches_filter("status >= 500", &deploy));
+        assert!(!matches_filter("status >= 504", &deploy));
+
+        let slack = json!({ "text": "prod returned 500" });
+        assert!(matches_filter("mention:prod OR keyword:500", &slack));
+        assert!(!matches_filter("mention:staging AND keyword:404", &slack));
+    }
+
+    #[test]
+    fn parse_triage_json_handles_fenced_and_plain_replies() {
+        let plain = r#"{"actionable":false,"summary":"Transient 502 recovered","project":null}"#;
+        let d = parse_triage_json(plain).unwrap();
+        assert!(!d.actionable);
+        assert_eq!(d.summary, "Transient 502 recovered");
+        assert_eq!(d.project, None);
+
+        let fenced = "```json\n{\"actionable\":true,\"summary\":\"Checkout broken\",\"project\":\"#medstone-web\"}\n```";
+        let d = parse_triage_json(fenced).unwrap();
+        assert!(d.actionable);
+        assert_eq!(d.summary, "Checkout broken");
+        assert_eq!(d.project.as_deref(), Some("medstone-web"));
+    }
+}
