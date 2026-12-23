@@ -593,7 +593,7 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
         last_agent,
     };
     let mut list = col()
-        .key("agent-chat-messages")
+        .key(format!("agent-chat-messages-{}", agent.id))
         .role("list")
         .label(words::CONVERSATION.get(t.lang))
         .focus_group()
@@ -665,14 +665,7 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
-        .child(
-            col()
-                .w_full()
-                .min_h_frac(1.0)
-                .justify_end()
-                .items_center()
-                .child(list),
-        )
+        .child(list)
 }
 
 fn send_agent_chat(s: &mut AppState, agent_id: String, tx: &mut Tx) {
