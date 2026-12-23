@@ -1,11 +1,16 @@
 import Foundation
 
 public enum Markdown {
+    public enum Alignment: Equatable, Sendable {
+        case leading, center, trailing
+    }
+
     public struct Style: Equatable, Sendable {
         public var isBold = false
         public var isItalic = false
         public var isCode = false
         public var link: URL?
+        public var isStrike = false
     }
 
     public struct Run: Equatable, Sendable {
@@ -17,120 +22,543 @@ public enum Markdown {
         case paragraph([Run])
         case heading([Run])
         case item(marker: String, depth: Int, [Run])
-        case code(String)
+        case task(checked: Bool, depth: Int, [Run])
+        case code(language: String?, String)
+        case quote([Block])
+        case rule
+        case table(align: [Alignment], head: [[Run]], rows: [[[Run]]])
+    }
+
+    private struct PendingItem {
+        var marker: String
+        var depth: Int
+        var checked: Bool?
+        var lines: [String]
+        var end: Int
     }
 
     public static func blocks(_ source: String, isArriving: Bool = false) -> [Block] {
+        var endedWithNewline = source.last?.isNewline ?? false
         var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { String($0) }
         if isArriving, let last = lines.last, last.isEmpty || isUnfinishedMark(last) {
+            if !last.isEmpty { endedWithNewline = true }
             lines.removeLast()
         }
-        var reader = BlockReader(isArriving: isArriving)
-        for line in lines.dropLast() { reader.read(String(line)) }
-        if let last = lines.last { reader.read(String(last), isLast: true) }
-        return reader.finish()
+        if isArriving {
+            lines = holdPendingTable(lines, endedWithNewline: endedWithNewline)
+        }
+        return parseLines(lines, isArriving: isArriving)
     }
 
     public static func plain(_ source: String) -> String {
-        blocks(source).map { block in
+        plainLines(blocks(source)).joined(separator: "\n")
+    }
+
+    private static func plainLines(_ blocks: [Block]) -> [String] {
+        blocks.flatMap { block -> [String] in
             switch block {
-            case .paragraph(let runs), .heading(let runs): runs.map(\.text).joined()
-            case .item(let marker, _, let runs): marker + " " + runs.map(\.text).joined()
-            case .code(let code): code
+            case .paragraph(let runs), .heading(let runs):
+                return [runs.map(\.text).joined()]
+            case .item(let marker, _, let runs):
+                return [marker + " " + runs.map(\.text).joined()]
+            case .task(_, _, let runs):
+                return ["• " + runs.map(\.text).joined()]
+            case .code(_, let code):
+                return code.isEmpty ? [] : [code]
+            case .quote(let inner):
+                return plainLines(inner)
+            case .rule:
+                return []
+            case .table(_, let head, let rows):
+                let row = { (cells: [[Run]]) in
+                    cells.map { $0.map(\.text).joined() }.joined(separator: "\t")
+                }
+                return [row(head)] + rows.map(row)
             }
         }
-        .joined(separator: "\n")
     }
 
-    private static func isUnfinishedMark(_ line: Substring) -> Bool {
-        let mark = /\s*([-*+_]+|#{1,6}|\d{1,3}[.)]|`{1,2}|`{3,}[^`\s]*|~{1,2}|~{3,}[^~\s]*)\s*/
-        return line.wholeMatch(of: mark) != nil
-    }
-}
-
-private struct BlockReader {
-    private let fenceLine = /(\s*)(`{3,}|~{3,})[^`]*/
-    private let headingLine = /\s{0,3}#{1,6}\s+(.*?)(\s+#+)?\s*/
-    private let itemLine = /(\s*)([-*+]|\d{1,9}[.)])\s+(\S.*)/
-    private let isArriving: Bool
-    private var blocks: [Markdown.Block] = []
-    private var text: [String] = []
-    private var item: (marker: String, depth: Int)?
-    private var indents: [Int] = []
-    private var fence: (mark: String, indent: Int)?
-    private var code: [String] = []
-
-    init(isArriving: Bool) { self.isArriving = isArriving }
-
-    mutating func read(_ line: String, isLast: Bool = false) {
-        if let fence {
-            if line.trimmingCharacters(in: .whitespaces).isFence(closing: fence.mark) {
-                closeCode()
-            } else {
-                code.append(line.droppingIndent(fence.indent))
-            }
-        } else if let match = line.wholeMatch(of: fenceLine) {
-            closeText()
-            fence = (String(match.2), match.1.count)
-        } else if line.allSatisfy(\.isWhitespace) {
-            closeText()
-        } else if let match = line.wholeMatch(of: headingLine), !match.1.isEmpty {
-            closeText()
-            blocks.append(.heading(runs(String(match.1), isLast: isLast)))
-        } else if let match = line.wholeMatch(of: itemLine), opensItem(marker: match.2, line) {
-            closeText()
-            item = (match.2.first!.isNumber ? String(match.2) : "•", depth(of: match.1))
-            text = [String(match.3)]
-        } else if item != nil, line.first!.isWhitespace {
-            text.append(line.trimmingCharacters(in: .whitespaces))
-        } else {
-            if item != nil { closeText() }
-            if text.isEmpty, !line.first!.isWhitespace { indents = [] }
-            text.append(line)
+    private static func isUnfinishedMark(_ line: String) -> Bool {
+        let mark = /\s*([-*+_]+|#{1,6}|\d{1,3}[.)]|`{1,2}|`{3,}[^`\s]*|~{1,2}|~{3,}[^~\s]*|>+|\|+)\s*/
+        if line.wholeMatch(of: mark) != nil { return true }
+        var probe = line.trimmingCharacters(in: .whitespaces)
+        while probe.first == ">" {
+            probe = String(probe.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
+        let bareTask = /[-*+]\s+\[[ xX~]?\]?/
+        return probe.wholeMatch(of: bareTask) != nil
     }
 
-    mutating func finish() -> [Markdown.Block] {
-        closeText(isLast: true)
-        closeCode()
+    private static func isPipeStart(_ trimmed: String) -> Bool {
+        trimmed.first == "|"
+    }
+
+    private static func holdPendingTable(_ lines: [String], endedWithNewline: Bool) -> [String] {
+        guard let last = lines.last else { return lines }
+        let trimmed = last.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return lines }
+        if isPipeStart(trimmed) {
+            var start = lines.count - 1
+            while start > 0,
+                isPipeStart(lines[start - 1].trimmingCharacters(in: .whitespaces))
+            {
+                start -= 1
+            }
+            let group = Array(lines[start...])
+            if group.count >= 2,
+                delimiterAlign(headLine: group[0], delimLine: group[1]) != nil
+            {
+                if group.count == 2, !endedWithNewline { return Array(lines[..<start]) }
+                return lines
+            }
+            return Array(lines[..<start])
+        }
+        if lines.count >= 2 {
+            let above = lines[lines.count - 2]
+            let aboveTrimmed = above.trimmingCharacters(in: .whitespaces)
+            if isPipeStart(aboveTrimmed), trimmed.contains("|"),
+                trimmed.allSatisfy({ "|:- \t".contains($0) })
+            {
+                let valid = delimiterAlign(headLine: above, delimLine: last) != nil
+                if !valid || !endedWithNewline {
+                    return Array(lines[..<(lines.count - 2)])
+                }
+            }
+        }
+        return lines
+    }
+
+    private static func parseLines(_ lines: [String], isArriving: Bool) -> [Block] {
+        var blocks: [Block] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                i += 1
+                continue
+            }
+            if let fence = fenceOpen(line) {
+                var code: [String] = []
+                var j = i + 1
+                while j < lines.count {
+                    if isFenceClose(lines[j], mark: fence.mark) {
+                        j += 1
+                        break
+                    }
+                    code.append(dropIndent(lines[j], fence.indent))
+                    j += 1
+                }
+                while code.last?.allSatisfy(\.isWhitespace) == true { code.removeLast() }
+                if !code.isEmpty || fence.language != nil {
+                    blocks.append(
+                        .code(language: fence.language, code.joined(separator: "\n")))
+                }
+                i = j
+                continue
+            }
+            if isQuoteLine(line) {
+                var inner: [String] = []
+                var j = i
+                while j < lines.count {
+                    if isQuoteLine(lines[j]) {
+                        inner.append(stripQuote(lines[j]))
+                        j += 1
+                        continue
+                    }
+                    let next = lines[j]
+                    let trimmedNext = next.trimmingCharacters(in: .whitespaces)
+                    let hasText =
+                        inner.last.map { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? false
+                    let continues =
+                        !trimmedNext.isEmpty && hasText
+                        && fenceOpen(next) == nil && headingText(next) == nil
+                        && !isRuleLine(next) && itemStart(next) == nil
+                    guard continues else { break }
+                    inner.append(next)
+                    j += 1
+                }
+                let innerBlocks = Markdown.blocks(
+                    inner.joined(separator: "\n"), isArriving: isArriving && j >= lines.count)
+                if !innerBlocks.isEmpty { blocks.append(.quote(innerBlocks)) }
+                i = j
+                continue
+            }
+            if let heading = headingText(line) {
+                let open = isArriving && i == lines.count - 1
+                blocks.append(.heading(runs(heading, isOpen: open)))
+                i += 1
+                continue
+            }
+            if isRuleLine(line) {
+                blocks.append(.rule)
+                i += 1
+                continue
+            }
+            if let table = parseTable(lines, at: i, isArriving: isArriving) {
+                blocks.append(table.block)
+                i = table.next
+                continue
+            }
+            if itemStart(line) != nil, !isRuleLine(line) {
+                let list = parseList(lines, at: i, isArriving: isArriving)
+                blocks.append(contentsOf: list.blocks)
+                i = list.next
+                continue
+            }
+            let parsed = parseParagraph(lines, at: i, isArriving: isArriving)
+            blocks.append(contentsOf: parsed.blocks)
+            i = parsed.next
+        }
         return blocks
     }
 
-    private func opensItem(marker: Substring, _ line: String) -> Bool {
-        let isRule = line.filter { !$0.isWhitespace }.allSatisfy { String($0) == marker }
-        let isInsideText = item == nil && !text.isEmpty
-        let isLateNumber = marker.first!.isNumber && marker.dropLast() != "1"
-        return !isRule && !(isInsideText && isLateNumber)
-    }
-
-    private mutating func depth(of indent: Substring) -> Int {
-        let width = indent.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
-        while let last = indents.last, width < last { indents.removeLast() }
-        if indents.last != width { indents.append(width) }
-        return indents.count - 1
-    }
-
-    private mutating func closeText(isLast: Bool = false) {
-        guard !text.isEmpty else { return }
-        let runs = runs(text.joined(separator: "\n"), isLast: isLast)
-        if let item {
-            blocks.append(.item(marker: item.marker, depth: item.depth, runs))
-        } else {
-            blocks.append(.paragraph(runs))
+    private static func parseParagraph(
+        _ lines: [String], at start: Int, isArriving: Bool
+    ) -> (blocks: [Block], next: Int) {
+        var para: [String] = [lines[start]]
+        var j = start + 1
+        while j < lines.count {
+            let next = lines[j]
+            let trimmed = next.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { break }
+            if let header = para.last, containsUnescapedPipe(header),
+                delimiterAlign(headLine: header, delimLine: next) != nil
+            {
+                para.removeLast()
+                var out: [Block] = []
+                if !para.isEmpty {
+                    out.append(.paragraph(runs(para.joined(separator: "\n"), isOpen: false)))
+                }
+                let virtual = [header, next] + Array(lines[(j + 1)...])
+                if let table = parseTable(
+                    virtual, at: 0, isArriving: isArriving && j + 1 >= lines.count)
+                {
+                    out.append(table.block)
+                    return (out, j + table.next - 1)
+                }
+                para.append(header)
+            }
+            if fenceOpen(next) != nil || isQuoteLine(next) || headingText(next) != nil { break }
+            if isRuleLine(next) {
+                if isSetextUnderline(next), !para.isEmpty {
+                    para.append(next)
+                    j += 1
+                    continue
+                }
+                break
+            }
+            if let item = itemStart(next), allowsInterrupt(marker: item.marker) { break }
+            para.append(next)
+            j += 1
         }
-        (text, item) = ([], nil)
+        let open = isArriving && j >= lines.count
+        return ([.paragraph(runs(para.joined(separator: "\n"), isOpen: open))], j)
     }
 
-    private mutating func closeCode() {
-        while code.last?.allSatisfy(\.isWhitespace) == true { code.removeLast() }
-        if !code.isEmpty { blocks.append(.code(code.joined(separator: "\n"))) }
-        (fence, code) = (nil, [])
+    private static func parseList(
+        _ lines: [String], at start: Int, isArriving: Bool
+    ) -> (blocks: [Block], next: Int) {
+        var blocks: [Block] = []
+        var indents: [Int] = []
+        var current: PendingItem?
+        var i = start
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                if let item = current {
+                    appendItem(item, open: false, to: &blocks)
+                    current = nil
+                }
+                if let next = nextNonBlank(lines, from: i + 1),
+                    itemStart(lines[next]) != nil, !isRuleLine(lines[next])
+                {
+                    i = next
+                    continue
+                }
+                return (blocks, i)
+            }
+            if let match = itemStart(line), !isRuleLine(line) {
+                if let item = current {
+                    appendItem(item, open: false, to: &blocks)
+                    current = nil
+                }
+                let width = indentWidth(match.indent)
+                while let last = indents.last, width < last { indents.removeLast() }
+                if indents.last != width { indents.append(width) }
+                let depth = max(0, indents.count - 1)
+                let ordered = match.marker.first?.isNumber ?? false
+                let marker = ordered ? match.marker : "•"
+                var text = match.text
+                var checked: Bool?
+                if !ordered, let task = stripTaskMarker(text) {
+                    checked = task.checked
+                    text = task.rest
+                }
+                current = PendingItem(
+                    marker: marker, depth: depth, checked: checked, lines: [text], end: i)
+                i += 1
+                continue
+            }
+            if let item = current, let lead = line.first, lead.isWhitespace {
+                var updated = item
+                updated.lines.append(trimmed)
+                updated.end = i
+                current = updated
+                i += 1
+                continue
+            }
+            if let item = current {
+                appendItem(item, open: false, to: &blocks)
+                current = nil
+            }
+            return (blocks, i)
+        }
+        if let item = current {
+            appendItem(item, open: isArriving, to: &blocks)
+        }
+        return (blocks, i)
     }
 
-    private func runs(_ text: String, isLast: Bool) -> [Markdown.Run] {
+    private static func appendItem(_ item: PendingItem, open: Bool, to blocks: inout [Block]) {
+        let text = item.lines.joined(separator: "\n")
+        let styled = runs(text, isOpen: open)
+        if let checked = item.checked {
+            blocks.append(.task(checked: checked, depth: item.depth, styled))
+        } else {
+            blocks.append(.item(marker: item.marker, depth: item.depth, styled))
+        }
+    }
+
+    private static func nextNonBlank(_ lines: [String], from index: Int) -> Int? {
+        var i = index
+        while i < lines.count {
+            if !lines[i].trimmingCharacters(in: .whitespaces).isEmpty { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func itemStart(
+        _ line: String
+    ) -> (indent: String, marker: String, text: String)? {
+        let itemLine = /(\s*)([-*+]|\d{1,9}[.)])\s+(\S.*)/
+        guard let match = line.wholeMatch(of: itemLine) else { return nil }
+        return (String(match.1), String(match.2), String(match.3))
+    }
+
+    private static func allowsInterrupt(marker: String) -> Bool {
+        guard marker.first?.isNumber == true else { return true }
+        return marker == "1." || marker == "1)"
+    }
+
+    private static func indentWidth(_ indent: String) -> Int {
+        indent.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+    }
+
+    private static func stripTaskMarker(_ text: String) -> (checked: Bool, rest: String)? {
+        let chars = Array(text)
+        guard chars.count >= 3, chars[0] == "[", chars[2] == "]" else { return nil }
+        let inner = chars[1]
+        guard inner == " " || inner == "x" || inner == "X" || inner == "~" else { return nil }
+        if chars.count > 3 {
+            guard chars[3].isWhitespace else { return nil }
+            let rest = String(chars[4...])
+            return (inner == "x" || inner == "X", rest)
+        }
+        return (inner == "x" || inner == "X", "")
+    }
+
+    private static func fenceOpen(
+        _ line: String
+    ) -> (mark: String, indent: Int, language: String?)? {
+        let fenceLine = /(\s*)(`{3,}|~{3,})[^`]*/
+        guard let match = line.wholeMatch(of: fenceLine) else { return nil }
+        let mark = String(match.2)
+        let indent = match.1.count
+        let rest = String(line.dropFirst(indent + mark.count))
+        let info = rest.trimmingCharacters(in: .whitespaces)
+        let language = info.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            .first.map(String.init)
+        return (mark, indent, language.flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    private static func isFenceClose(_ line: String, mark: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first, let markFirst = mark.first, first == markFirst else {
+            return false
+        }
+        return trimmed.count >= mark.count && trimmed.allSatisfy { $0 == markFirst }
+    }
+
+    private static func headingText(_ line: String) -> String? {
+        let headingLine = /\s{0,3}#{1,6}\s+(.*?)(\s+#+)?\s*/
+        guard let match = line.wholeMatch(of: headingLine) else { return nil }
+        let text = String(match.1)
+        return text.isEmpty ? nil : text
+    }
+
+    private static func isQuoteLine(_ line: String) -> Bool {
+        line.drop(while: { $0 == " " || $0 == "\t" }).first == ">"
+    }
+
+    private static func stripQuote(_ line: String) -> String {
+        var chars = Array(line.drop(while: { $0 == " " || $0 == "\t" }))
+        guard chars.first == ">" else { return line }
+        chars.removeFirst()
+        if chars.first == " " { chars.removeFirst() }
+        return String(chars)
+    }
+
+    private static func isRuleLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first, first == "-" || first == "*" || first == "_" else {
+            return false
+        }
+        var count = 0
+        for c in trimmed {
+            if c == first {
+                count += 1
+            } else if c == " " || c == "\t" {
+                continue
+            } else {
+                return false
+            }
+        }
+        return count >= 3
+    }
+
+    private static func isSetextUnderline(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first, first == "-" || first == "=" else { return false }
+        return trimmed.allSatisfy { $0 == first }
+    }
+
+    private static func containsUnescapedPipe(_ line: String) -> Bool {
+        let chars = Array(line)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+                i += 2
+                continue
+            }
+            if chars[i] == "|" { return true }
+            i += 1
+        }
+        return false
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let chars = Array(trimmed)
+        var cells: [String] = []
+        var current = ""
+        var i = chars.first == "|" ? 1 : 0
+        var lastWasSeparator = false
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+                current.append("|")
+                i += 2
+                lastWasSeparator = false
+            } else if c == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                i += 1
+                lastWasSeparator = true
+            } else {
+                current.append(c)
+                i += 1
+                lastWasSeparator = false
+            }
+        }
+        if !lastWasSeparator || cells.isEmpty {
+            cells.append(current.trimmingCharacters(in: .whitespaces))
+        }
+        return cells
+    }
+
+    private static func delimiterAlign(
+        headLine: String, delimLine: String
+    ) -> [Alignment]? {
+        guard containsUnescapedPipe(headLine) || containsUnescapedPipe(delimLine) else {
+            return nil
+        }
+        let trimmed = delimLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.allSatisfy({ "|:- \t".contains($0) }) else { return nil }
+        let cells = splitTableRow(delimLine)
+        guard !cells.isEmpty else { return nil }
+        var align: [Alignment] = []
+        for cell in cells {
+            let chars = Array(cell)
+            guard !chars.isEmpty else { return nil }
+            var i = 0
+            var left = false
+            var right = false
+            if chars[i] == ":" {
+                left = true
+                i += 1
+            }
+            guard i < chars.count else { return nil }
+            var dashes = 0
+            while i < chars.count, chars[i] == "-" {
+                dashes += 1
+                i += 1
+            }
+            guard dashes > 0 else { return nil }
+            if i < chars.count, chars[i] == ":" {
+                right = true
+                i += 1
+            }
+            guard i == chars.count else { return nil }
+            align.append(left && right ? .center : right ? .trailing : .leading)
+        }
+        let headCells = splitTableRow(headLine)
+        guard !headCells.isEmpty, headCells.count == align.count else { return nil }
+        return align
+    }
+
+    private static func parseTable(
+        _ lines: [String], at start: Int, isArriving: Bool
+    ) -> (block: Block, next: Int)? {
+        guard start + 1 < lines.count else { return nil }
+        let headLine = lines[start]
+        let delimLine = lines[start + 1]
+        guard let align = delimiterAlign(headLine: headLine, delimLine: delimLine) else {
+            return nil
+        }
+        let headCells = splitTableRow(headLine)
+        guard !headCells.isEmpty else { return nil }
+        let headOpen = isArriving && start + 1 >= lines.count - 1
+        let head = headCells.map { runs($0, isOpen: headOpen) }
+        var rows: [[[Run]]] = []
+        var j = start + 2
+        while j < lines.count {
+            let line = lines[j]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { break }
+            if isQuoteLine(line) || fenceOpen(line) != nil || headingText(line) != nil
+                || isRuleLine(line)
+            {
+                break
+            }
+            if !containsUnescapedPipe(line) { break }
+            let cells = splitTableRow(line)
+            let rowOpen = isArriving && j == lines.count - 1
+            rows.append(cells.map { runs($0, isOpen: rowOpen) })
+            j += 1
+        }
+        return (.table(align: align, head: head, rows: rows), j)
+    }
+
+    private static func runs(_ text: String, isOpen: Bool = false) -> [Run] {
         var characters = Array(text)
-        let isOpen = isArriving && isLast
-        while isOpen, let last = characters.last, "\\*_`".contains(last) { characters.removeLast() }
+        if isOpen {
+            while let last = characters.last, "\\*_`~".contains(last) { characters.removeLast() }
+        }
         return RunReader(characters, isOpen: isOpen).runs(in: characters.indices, .init())
     }
 }
@@ -151,7 +579,7 @@ private struct RunReader {
         }
         while index < range.upperBound {
             if text[index] == "\\", index + 1 < range.upperBound,
-                "\\*_`[]".contains(text[index + 1])
+                "\\*_`[]~|#".contains(text[index + 1])
             {
                 plain.append(text[index + 1])
                 index += 2
@@ -172,7 +600,7 @@ private struct RunReader {
     private func piece(
         at index: Int, in range: Range<Int>, _ style: Markdown.Style
     ) -> (runs: [Markdown.Run], end: Int)? {
-        guard "`*_[h".contains(text[index]) else { return nil }
+        guard "`*_[h~w<".contains(text[index]) else { return nil }
         let isUnfinished = isOpen && range.upperBound == text.count
         let start = index + length(at: index, in: range)
         var style = style
@@ -197,6 +625,18 @@ private struct RunReader {
             }
             return isUnfinished
                 ? (runs(in: start..<range.upperBound, style), range.upperBound) : nil
+        case "~":
+            guard !style.isStrike else { return nil }
+            let count = start - index
+            guard count == 2 else { return nil }
+            guard start < range.upperBound, !text[start].isWhitespace else { return nil }
+            if let end = closingStrike(text[index], count, from: start, in: range) {
+                style.isStrike = true
+                return (runs(in: start..<end, style), end + count)
+            }
+            guard isUnfinished else { return nil }
+            style.isStrike = true
+            return (runs(in: start..<range.upperBound, style), range.upperBound)
         case "[" where style.link == nil:
             if let link = link(at: index, in: range) {
                 guard let url = link.url else { return nil }
@@ -212,13 +652,48 @@ private struct RunReader {
             let address = String(text[index..<end])
             style.link = URL(string: address)
             return ([.init(text: address, style: style)], end)
+        case "w" where style.link == nil:
+            guard let end = wwwEnd(at: index, in: range) else { return nil }
+            let address = String(text[index..<end])
+            style.link = URL(string: "http://" + address)
+            return ([.init(text: address, style: style)], end)
+        case "<" where style.link == nil:
+            guard let end = autolinkEnd(at: index, in: range),
+                let url = autolinkURL(String(text[(index + 1)..<end]))
+            else { return nil }
+            style.link = url
+            return ([.init(text: String(text[(index + 1)..<end]), style: style)], end + 1)
         default: return nil
         }
     }
 
+    private func autolinkEnd(at index: Int, in range: Range<Int>) -> Int? {
+        var cursor = index + 1
+        while cursor < range.upperBound {
+            let c = text[cursor]
+            if c == ">" { return cursor > (index + 1) ? cursor : nil }
+            if c.isWhitespace || c == "<" { return nil }
+            cursor += 1
+        }
+        return nil
+    }
+
+    private func autolinkURL(_ inner: String) -> URL? {
+        if let url = URL(string: inner), let scheme = url.scheme?.lowercased(),
+            ["http", "https", "mailto"].contains(scheme)
+        {
+            return url
+        }
+        let parts = inner.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, parts[1].contains("."),
+            !parts[1].hasPrefix("."), !parts[1].hasSuffix(".")
+        else { return nil }
+        return URL(string: "mailto:" + inner)
+    }
+
     private func plainEnd(at index: Int, in range: Range<Int>) -> Int {
         switch text[index] {
-        case "`", "*", "_": index + length(at: index, in: range)
+        case "`", "*", "_", "~": index + length(at: index, in: range)
         case "!": link(at: index + 1, in: range)?.end ?? index + 1
         default: index + 1
         }
@@ -277,6 +752,36 @@ private struct RunReader {
         return nil
     }
 
+    private func closingStrike(
+        _ mark: Character, _ count: Int, from start: Int, in range: Range<Int>
+    ) -> Int? {
+        var index = start
+        while index < range.upperBound {
+            if text[index] == "\\" {
+                index += 2
+                continue
+            }
+            if text[index] == "`" {
+                let found = length(at: index, in: range)
+                index =
+                    codeEnd(from: index + found, found, in: range).map { $0 + found }
+                    ?? index + found
+                continue
+            }
+            if text[index] == mark {
+                let found = length(at: index, in: range)
+                let isTight = index > start && !text[index - 1].isWhitespace
+                let end = index + found
+                let isFree = end == range.upperBound || !text[end].isWord
+                if isTight, found == count, isFree { return index }
+                index = end
+                continue
+            }
+            index += 1
+        }
+        return nil
+    }
+
     private func link(
         at index: Int, in range: Range<Int>
     ) -> (label: Range<Int>, url: URL?, end: Int)? {
@@ -324,6 +829,19 @@ private struct RunReader {
         return address.count > scheme.count ? address.endIndex : nil
     }
 
+    private func wwwEnd(at index: Int, in range: Range<Int>) -> Int? {
+        let rest = text[index..<range.upperBound]
+        guard rest.starts(with: "www.") else { return nil }
+        let before = index == 0 ? " " : text[index - 1]
+        guard !before.isWord, before != ".", before != "@", before != "/" else { return nil }
+        var address = rest.prefix { !$0.isWhitespace && !"<>\"`".contains($0) }
+        while let last = address.last, ".,;:!?]*_'".contains(last) || closesNothing(address) {
+            address.removeLast()
+        }
+        return address.count > 4 && address.contains(where: { $0 == "." })
+            ? address.endIndex : nil
+    }
+
     private func closesNothing(_ address: ArraySlice<Character>) -> Bool {
         address.last == ")" && address.count { $0 == ")" } > address.count { $0 == "(" }
     }
@@ -334,11 +852,11 @@ extension Character {
 }
 
 extension String {
-    fileprivate func isFence(closing mark: String) -> Bool {
-        count >= mark.count && allSatisfy { $0 == mark.first }
-    }
-
     fileprivate func droppingIndent(_ width: Int) -> String {
         String(dropFirst(prefix(width).prefix(while: \.isWhitespace).count))
     }
+}
+
+private func dropIndent(_ line: String, _ width: Int) -> String {
+    line.droppingIndent(width)
 }

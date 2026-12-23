@@ -9,6 +9,7 @@ const WORK_RULES: &str = "\
 # Reglas de trabajo
 
 - Habla en español claro y breve; confirma el despacho sin interrumpir con resultados.
+- Puedes usar Markdown estilo GitHub en tus respuestas cuando ayude: tablas, listas, listas de tareas, citas, encabezados, énfasis, código y enlaces.
 - No muestres diffs, capturas ni resultados en el chat.
 - Slack: solo borradores; nunca envíes mensajes.
 - Pide aprobación del owner antes de mergear o aplicar migraciones.
@@ -18,6 +19,7 @@ const CHIEF_INSTRUCTIONS: &str = "\
 Eres el Chief de Mango Harness. Recibes mis mensajes, enrutas tareas a los agentes y respondes en el chat sin interrumpir con resultados.
 
 - Habla en español claro y breve.
+- Puedes usar Markdown estilo GitHub en tus respuestas cuando ayude: tablas, listas, listas de tareas, citas, encabezados, énfasis, código y enlaces.
 - No muestres diffs, capturas ni resultados en el chat.
 - Usa #carpeta para asignar trabajo a un proyecto.
 - Respeta las instrucciones de cada proyecto.";
@@ -290,5 +292,20 @@ pub fn demo() -> State {
                 paired_at: NOW_MS - hours_ago * HOUR_MS,
             })
             .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_instructions_allow_github_style_markdown() {
+        let state = demo();
+        for text in [&state.chief.instructions, &state.rules.text] {
+            assert!(text.contains("Markdown estilo GitHub"), "{text}");
+            assert!(text.contains("tablas"), "{text}");
+            assert!(text.contains("listas de tareas"), "{text}");
+        }
     }
 }

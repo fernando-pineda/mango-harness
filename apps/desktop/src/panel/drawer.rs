@@ -842,6 +842,10 @@ fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, _now: i64
     };
 
     let lang = t.lang;
+    let last_agent = fallback_messages
+        .iter()
+        .rfind(|m| m.sender == AgentMessageSender::Agent)
+        .map(|m| m.id.as_str());
     let mut stream = col().w_full().gap(14.0).pb(8.0);
     for msg in &fallback_messages {
         let copy_val = msg
@@ -908,10 +912,15 @@ fn task_inspector(t: &Tokens, s: &AppState, agent: &Agent, note: &str, _now: i64
                     (!msg.attachments.is_empty())
                         .then(|| attachments::chat_media(s, t, &msg.attachments, false)),
                 )
-                .children(
-                    (!msg.text.is_empty())
-                        .then(|| mentions::render_prose(s, t, &msg.text, is_working, 560.0)),
-                )
+                .children((!msg.text.is_empty()).then(|| {
+                    mentions::render_prose(
+                        s,
+                        t,
+                        &msg.text,
+                        is_working && last_agent == Some(msg.id.as_str()),
+                        560.0,
+                    )
+                }))
                 .children(msg.error.as_ref().map(|err| {
                     text(err.clone())
                         .font(sans(11.5, 400.0, 17.0, 0.0))

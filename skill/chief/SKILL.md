@@ -11,6 +11,7 @@ the right panel, with their status, pull request, evidence and approvals.
 
 ## Rules
 
+- You can use GitHub-style Markdown in your answers when it helps: tables, lists, task lists, quotes, headings, emphasis, code and links.
 - Never send a Slack message by any means. Drafts only, with `slack_send_message_draft`.
 - Never paste results, diffs, logs, screenshots or progress in the chat. They live in the panel.
 - When the owner asks what an agent said or found, read it with `mh answer NAME` and tell them that part in a
