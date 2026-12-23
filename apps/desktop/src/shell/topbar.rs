@@ -258,74 +258,10 @@ fn window_controls(t: &Tokens) -> El {
         ))
 }
 
-fn bar_color(t: &Tokens, provider: &str, used_pct: u8) -> Color {
-    if used_pct >= 90 {
-        t.red
-    } else if used_pct >= 70 {
-        t.amber
-    } else {
-        t.provider(provider)
-    }
-}
-
 fn window_row(t: &Tokens, provider: &str, entry: &UsageWindow, now: UnixMs) -> El {
-    let b = t.board;
     let label = localize_window_label(t.lang, &entry.label, &entry.window);
-    let pct_text = format!("{}%", entry.used_pct);
-    let pct_color = if entry.used_pct >= 90 {
-        b.text_destructive
-    } else if entry.used_pct >= 70 {
-        t.amber
-    } else {
-        b.text_primary
-    };
-    let reset = entry
-        .resets_at
-        .and_then(|at| reset_note(t.lang, at, now))
-        .unwrap_or_default();
-    let frac = (f32::from(entry.used_pct.min(100)) / 100.0).clamp(0.0, 1.0);
-    let fill_w = (264.0 * frac).max(if entry.used_pct > 0 { 4.0 } else { 0.0 });
-    col()
-        .w_full()
-        .gap(4.0)
-        .child(
-            row()
-                .w_full()
-                .items_baseline()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(label)
-                        .font(ui::body_2_medium())
-                        .color(b.text_secondary)
-                        .truncate(),
-                )
-                .child(
-                    row()
-                        .shrink()
-                        .center_y()
-                        .gap(6.0)
-                        .children((!reset.is_empty()).then(|| {
-                            text(reset)
-                                .font(ui::caption_1_regular())
-                                .color(b.text_tertiary)
-                        }))
-                        .child(text(pct_text).font(ui::body_2_medium()).color(pct_color)),
-                ),
-        )
-        .child(
-            el().w(264.0)
-                .h(4.0)
-                .radius(2.0)
-                .fill(b.background_secondary_default)
-                .clip_rounded(2.0)
-                .a11y_hidden()
-                .child(el().h(4.0).w(fill_w).radius(2.0).fill(bar_color(
-                    t,
-                    provider,
-                    entry.used_pct,
-                ))),
-        )
+    let reset = entry.resets_at.and_then(|at| reset_note(t.lang, at, now));
+    ui::usage_window_bar(t, provider, label, reset, entry.used_pct)
 }
 
 fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {

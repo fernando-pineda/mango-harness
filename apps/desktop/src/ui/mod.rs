@@ -77,5 +77,5 @@ pub use toast::{ToastStatus, Toasts};
 pub use tree::{Elbow, Guides, UNFOLD, tree_group, tree_guides, tree_row};
 pub use usage::{
     RingSize, canonical_provider_id, model_display_name, provider_icon, provider_label,
-    strip_effort_suffix, usage_ring,
+    strip_effort_suffix, usage_ring, usage_window_bar,
 };

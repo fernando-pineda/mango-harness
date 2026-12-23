@@ -1,5 +1,5 @@
 use mh_i18n::{Lang, reset_note, used, window};
-use mh_protocol::providers::Provider;
+use mh_protocol::providers::{Provider, Usage, UsageWindow};
 use mh_protocol::settings::{Command, General, Theme};
 use rune::{Cx, El, col, el, row};
 
@@ -8,8 +8,8 @@ use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    DotTone, body_regular, canonical_provider_id, provider_icon, provider_label, segment,
-    segmented_control, status_dot,
+    DotTone, body_regular, canonical_provider_id, model_display_name, provider_icon,
+    provider_label, segment, segmented_control, status_dot, usage_window_bar,
 };
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
@@ -109,6 +109,49 @@ fn choices<T: Copy + PartialEq + 'static>(
     segmented_control(t, group, label, selected, segments.into())
 }
 
+fn localize_window_label(lang: Lang, raw: &str, fallback_win: &str) -> String {
+    let source = raw.trim();
+    if source.is_empty() {
+        window(lang, fallback_win)
+    } else {
+        texts::localize_window_label(lang, source)
+    }
+}
+
+fn provider_usage_bars(t: &Tokens, provider_id: &str, usage: &Usage, now: i64) -> El {
+    let windows: Vec<UsageWindow> = if usage.windows.is_empty() {
+        vec![UsageWindow {
+            label: window(t.lang, &usage.window),
+            used_pct: usage.used_pct,
+            window: usage.window.clone(),
+            resets_at: usage.resets_at,
+        }]
+    } else {
+        usage.windows.clone()
+    };
+    let mut bars = col()
+        .key(format!("provider-usage-{provider_id}"))
+        .w_full()
+        .pl(46.0)
+        .gap(8.0);
+    for (idx, entry) in windows.iter().enumerate() {
+        let label = localize_window_label(t.lang, &entry.label, &entry.window);
+        let reset = entry.resets_at.and_then(|at| reset_note(t.lang, at, now));
+        bars = bars.child(
+            el().key(format!("provider-usage-bar-{provider_id}-{idx}"))
+                .w_full()
+                .child(usage_window_bar(
+                    t,
+                    provider_id,
+                    label,
+                    reset,
+                    entry.used_pct,
+                )),
+        );
+    }
+    bars
+}
+
 fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     let status = if provider.available {
         texts::AVAILABLE.get(t.lang)
@@ -118,7 +161,12 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     let program = texts::provider_program(&provider.id);
     let mut parts = vec![format!("{program} · {status}")];
     if !provider.models.is_empty() {
-        let preview: Vec<&str> = provider.models.iter().take(3).map(String::as_str).collect();
+        let preview: Vec<String> = provider
+            .models
+            .iter()
+            .take(3)
+            .map(|m| model_display_name(Some(provider), m))
+            .collect();
         let more = provider.models.len().saturating_sub(preview.len());
         let list = if more > 0 {
             format!("{} +{more}", preview.join(", "))
@@ -127,33 +175,12 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
         };
         parts.push(list);
     }
-    let (usage_note, right_text) = match &provider.usage {
-        Some(usage) => {
-            let detail = if usage.windows.len() > 1 {
-                usage
-                    .windows
-                    .iter()
-                    .map(|w| {
-                        let label = texts::localize_window_label(t.lang, &w.label);
-                        format!("{label} {}%", w.used_pct)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            } else {
-                let mut detail = window(t.lang, &usage.window);
-                if let Some(reset) = usage.resets_at.and_then(|at| reset_note(t.lang, at, now)) {
-                    detail = format!("{detail} · {reset}");
-                }
-                detail
-            };
-            (Some(detail), used(t.lang, usage.used_pct))
-        }
-        None => (None, status.to_owned()),
+    let right_text = match &provider.usage {
+        Some(usage) => used(t.lang, usage.used_pct),
+        None => status.to_owned(),
     };
-    if let Some(note) = usage_note {
-        parts.push(note);
-    }
     let badge = row()
+        .shrink()
         .center_y()
         .gap(6.0)
         .child(status_dot(
@@ -170,28 +197,39 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     } else {
         provider_label(&provider.label)
     };
-    row()
+    let usage_bars = provider
+        .usage
+        .as_ref()
+        .map(|usage| provider_usage_bars(t, &provider.id, usage, now));
+    col()
+        .w_full()
         .min_h(58.0)
-        .py(10.0)
-        .center_y()
-        .gap(14.0)
+        .py(12.0)
+        .gap(10.0)
         .child(
-            el().size(32.0, 32.0)
-                .radius(8.0)
-                .fill(t.search_bg)
-                .center()
-                .a11y_hidden()
-                .child(provider_icon(t, &provider.id, 18.0)),
+            row()
+                .w_full()
+                .center_y()
+                .gap(14.0)
+                .child(
+                    el().size(32.0, 32.0)
+                        .radius(8.0)
+                        .fill(t.search_bg)
+                        .center()
+                        .a11y_hidden()
+                        .child(provider_icon(t, &provider.id, 18.0)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(line(title, body_regular(), t.board.text_primary))
+                        .child(help(parts.join(" · "), t)),
+                )
+                .child(badge),
         )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(line(title, body_regular(), t.board.text_primary))
-                .child(help(parts.join(" · "), t)),
-        )
-        .child(badge)
+        .children(usage_bars)
 }
 
 fn deduplicated_providers(providers: &[Provider]) -> Vec<&Provider> {
