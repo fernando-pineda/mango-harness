@@ -516,6 +516,86 @@ impl Fake {
                         },
                     }),
                 ),
+                "toolsub" => {
+                    let mut parts = rest.splitn(4, ' ');
+                    match parts.next() {
+                        Some("start") => {
+                            let tool = parts.next().unwrap_or("invoke_subagent");
+                            let id = parts.next().unwrap_or("call-1");
+                            let title = parts.next().unwrap_or("");
+                            let raw_input = if tool == "invoke_subagent" {
+                                json!({ "TypeName": "research", "Role": title, "Prompt": "work" })
+                            } else {
+                                json!({ "description": title, "prompt": "work" })
+                            };
+                            update(
+                                &session,
+                                json!({
+                                    "sessionUpdate": "tool_call",
+                                    "toolCallId": id,
+                                    "name": tool,
+                                    "kind": "other",
+                                    "status": "pending",
+                                    "rawInput": raw_input,
+                                }),
+                            );
+                        }
+                        Some("progress") => {
+                            let id = parts.next().unwrap_or("call-1");
+                            update(
+                                &session,
+                                json!({
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": id,
+                                    "status": "in_progress",
+                                }),
+                            );
+                        }
+                        Some("done") => {
+                            let id = parts.next().unwrap_or("call-1");
+                            update(
+                                &session,
+                                json!({
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": id,
+                                    "status": "completed",
+                                }),
+                            );
+                        }
+                        Some("fail") => {
+                            let id = parts.next().unwrap_or("call-1");
+                            update(
+                                &session,
+                                json!({
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": id,
+                                    "status": "failed",
+                                    "content": [{ "type": "content", "content": { "type": "text", "text": "subagent failed" } }],
+                                }),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                "realsub" => {
+                    let mut parts = rest.splitn(3, ' ');
+                    let id = parts.next().unwrap_or("sub-1");
+                    let state = match parts.next() {
+                        Some("done") => json!({ "state": "idle", "stopReason": "end_turn" }),
+                        Some("fail") => json!({ "state": "idle", "stopReason": "cancelled" }),
+                        _ => json!({ "state": "running" }),
+                    };
+                    let title = parts.next().filter(|t| !t.is_empty());
+                    let mut payload = json!({
+                        "sessionUpdate": "subagent_update",
+                        "sessionId": id,
+                        "state": state,
+                    });
+                    if let Some(title) = title {
+                        payload["title"] = json!(title);
+                    }
+                    update(&session, payload);
+                }
                 "spawn" => {
                     let command = rest.to_owned();
                     std::thread::spawn(move || Command::new("sh").args(["-c", &command]).output());

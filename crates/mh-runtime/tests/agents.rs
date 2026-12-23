@@ -1750,3 +1750,115 @@ async fn a_stop_while_the_pull_request_is_read_also_ends_a_forgotten_server() {
     world.gone(session.split('-').next().unwrap()).await;
     assert_eq!(world.state().agents.agents[0].status, Status::Failed);
 }
+
+#[tokio::test]
+async fn invoke_subagent_tool_calls_nest_and_settle_as_subagents() {
+    let world = World::new("resume").await;
+    let script = "\
+!toolsub start invoke_subagent c1 Codebase Researcher
+!toolsub progress c1
+!toolsub done c1
+!toolsub start task c2 Audit SQL
+!toolsub fail c2
+!toolsub start invoke_subagent c3 Hanging Worker
+!say Listo.";
+    let agent = world.dispatch(script).await;
+    world.agent(&agent.id, Status::Done).await;
+
+    let state = world.state();
+    let children: Vec<_> = state.agents.subagents(&agent.id).collect();
+    assert_eq!(children.len(), 3, "{children:?}");
+
+    let find = |task: &str| {
+        children
+            .iter()
+            .find(|child| child.task == task)
+            .unwrap_or_else(|| panic!("missing child {task}: {children:?}"))
+    };
+    let done_child = find("Codebase Researcher");
+    assert_eq!(done_child.status, Status::Done);
+    assert!(done_child.finished_at.is_some());
+    assert_eq!(done_child.parent.as_deref(), Some(agent.id.as_str()));
+
+    let failed_child = find("Audit SQL");
+    assert_eq!(failed_child.status, Status::Failed);
+    assert!(failed_child.finished_at.is_some());
+
+    let released_child = find("Hanging Worker");
+    assert_eq!(released_child.status, Status::Done);
+    assert!(released_child.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn hanging_synthetic_subagent_fails_when_parent_is_stopped() {
+    let world = World::new("resume").await;
+    let agent = world
+        .dispatch("!toolsub start invoke_subagent c1 Deep Search\n!wait")
+        .await;
+    let running_child = world
+        .until("running synthetic subagent", |state| {
+            state
+                .agents
+                .subagents(&agent.id)
+                .find(|child| child.task == "Deep Search" && child.status == Status::Running)
+                .cloned()
+        })
+        .await;
+    assert_eq!(running_child.parent.as_deref(), Some(agent.id.as_str()));
+
+    world
+        .agents(Command::Stop {
+            agent: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    world.agent(&agent.id, Status::Failed).await;
+
+    let child = world
+        .until("failed synthetic subagent", |state| {
+            state
+                .agents
+                .subagents(&agent.id)
+                .find(|child| child.id == running_child.id && child.status == Status::Failed)
+                .cloned()
+        })
+        .await;
+    assert!(child.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn synthetic_and_real_subagent_updates_never_duplicate_children() {
+    let world = World::new("resume").await;
+    let script = "\
+!toolsub start invoke_subagent same-1 SameId
+!realsub same-1 running SameId
+!realsub same-1 done
+!toolsub done same-1
+!toolsub start task diff-tool DiffId
+!realsub diff-ses running DiffId
+!realsub diff-ses done
+!toolsub done diff-tool
+!realsub real-first running RealFirst
+!toolsub start subagent tool-after RealFirst
+!realsub real-first done
+!toolsub done tool-after
+!say Listo.";
+    let agent = world.dispatch(script).await;
+    world.agent(&agent.id, Status::Done).await;
+
+    let state = world.state();
+    let mut children: Vec<_> = state
+        .agents
+        .subagents(&agent.id)
+        .map(|child| (child.task.as_str(), child.status))
+        .collect();
+    children.sort_by_key(|(task, _)| *task);
+    assert_eq!(
+        children,
+        vec![
+            ("DiffId", Status::Done),
+            ("RealFirst", Status::Done),
+            ("SameId", Status::Done),
+        ]
+    );
+}

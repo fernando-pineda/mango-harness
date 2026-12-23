@@ -1703,7 +1703,14 @@ impl Runtime {
         if desk.dismissed {
             return;
         }
+        let initial_status = match state {
+            SubagentState::Unchanged | SubagentState::Running => Status::Running,
+            SubagentState::Done => Status::Done,
+            SubagentState::Failed => Status::Failed,
+        };
+        let mut inserted = false;
         let child = children.entry(session.to_owned()).or_insert_with(|| {
+            inserted = true;
             let _naming = lock(&self.agents.naming);
             let (name, avatar) = self.new_face();
             let group = self.inherited_group(&desk.agent);
@@ -1711,9 +1718,9 @@ impl Runtime {
                 id: unique(&names::slug(&name, 24)),
                 name,
                 task: title.unwrap_or("Subtarea").to_owned(),
-                status: Status::Running,
+                status: initial_status,
                 started_at: now_ms(),
-                finished_at: None,
+                finished_at: (initial_status != Status::Running).then(now_ms),
                 progress: None,
                 output: String::new(),
                 answer: String::new(),
@@ -1730,6 +1737,9 @@ impl Runtime {
             self.emit_agent(Event::AgentUpserted(Box::new(child.clone())));
             child
         });
+        if inserted {
+            return;
+        }
         let status = match state {
             SubagentState::Unchanged => child.status,
             SubagentState::Running => Status::Running,
@@ -1742,7 +1752,10 @@ impl Runtime {
         }
         child.status = status;
         child.task = task;
-        child.finished_at = (status != Status::Running).then(now_ms);
+        child.finished_at = match status {
+            Status::Running => None,
+            _ => child.finished_at.or_else(|| Some(now_ms())),
+        };
         if self.still_shown(&desk, child) {
             self.emit_agent(Event::AgentUpserted(Box::new(child.clone())));
         }
