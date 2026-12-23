@@ -1,8 +1,7 @@
-use mh_client::{Failure, Problem};
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
-use crate::app::{self, AppState};
+use crate::app::AppState;
 
 const FRAME: f64 = 1.0 / 60.0;
 
@@ -306,24 +305,6 @@ fn an_error_under_a_still_pointer_leaves_in_time() {
     fail(&mut rt, "no");
     run(&mut rt, 6.0);
     assert!(rt.state.toasts.last().is_none());
-}
-
-#[test]
-fn a_rejected_approval_does_not_stay_approved() {
-    let mut rt = runtime(|_| ());
-    rt.click("agent-row-nori");
-    run(&mut rt, 0.5);
-    rt.click("drawer-approve");
-    run(&mut rt, 0.5);
-    assert_eq!(said(&rt), ["Migration approved. Nori will apply the gate."]);
-    let failure = Failure {
-        command: rt.state.client.sent()[0].clone(),
-        problem: Problem::Refused("ese gate ya no está abierto".into()),
-    };
-    rt.update(|s, tx| app::report_failure(s, failure, tx));
-    run(&mut rt, 0.5);
-    let left = said(&rt);
-    assert!(left.len() == 1 && left[0].contains("ese gate ya no está abierto"));
 }
 
 #[test]

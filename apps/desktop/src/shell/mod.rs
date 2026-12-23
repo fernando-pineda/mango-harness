@@ -1,6 +1,6 @@
 pub mod attachments;
 mod chat;
-mod composer;
+pub(crate) mod composer;
 mod draft;
 pub mod group_chat;
 mod learning;
@@ -23,9 +23,7 @@ use mh_protocol::{Command, MessageId};
 use rune::{Cx, El, TextEdit, Tx, col, el};
 
 use crate::app::AppState;
-use crate::panel;
 
-pub use draft::{read, remove, write};
 pub use look::Look;
 
 pub struct ShellState {
@@ -161,12 +159,10 @@ pub fn overlays(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
     look::open(s, folder);
     draft::open(s, folder, tx);
-    panel::open_voices(s, folder, tx);
 }
 
 pub fn keep_draft(s: &mut AppState, tx: &mut Tx) {
     draft::keep(s, tx);
-    panel::keep_voices(s, tx);
 }
 
 pub fn is_recording(s: &AppState) -> bool {

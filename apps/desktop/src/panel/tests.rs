@@ -1,27 +1,21 @@
-mod answer;
-mod confirm;
-mod enlarged;
+mod chat;
 mod groups;
 mod options;
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use mh_i18n::Lang;
-use mh_protocol::agents::{
-    Agent, Command as AgentCommand, Event as AgentEvent, Inspector, State, Status,
-};
+use mh_protocol::agents::{Agent, Command as AgentCommand, Event as AgentEvent, State, Status};
 use mh_protocol::browser::{
     Command as BrowserCommand, Controller, Event as BrowserEvent, Navigation,
 };
 use mh_protocol::{Command, Event};
-use rune::{Env, Key};
+use rune::Key;
 
 use super::filter::StatusFilter;
 use super::testing::{Harness, WINDOW};
-use super::{diff, drawer, forget_confirmed, list, request, scenes};
-use crate::app::{self, AppState, Drawer, JourneysView};
-use crate::shell;
+use super::{drawer, list, scenes};
+use crate::app::{AppState, Drawer, JourneysView};
 use crate::theme::TOPBAR_H;
 
 fn opened(agent: &str) -> Harness {
@@ -233,267 +227,26 @@ fn the_drawer_leaves_when_its_agent_does() {
 }
 
 #[test]
-fn open_pr_hands_the_url_to_the_system_browser() {
-    let mut ui = opened("brisa");
-    ui.click("drawer-open-pr");
-    assert_eq!(
-        ui.0.take_url_requests(),
-        ["https://github.com/aspire/aspire-api/pull/219"]
-    );
-    assert_eq!(
-        ui.state().toasts.last().map(|t| t.text.as_str()),
-        Some("PR #219 opened in the browser")
-    );
-}
-
-#[test]
-fn approving_a_gate_sends_the_command_and_closes() {
-    let mut ui = opened("nori");
-    ui.click("drawer-approve");
-    assert_eq!(
-        ui.sent(),
-        [Command::Agents(AgentCommand::ApproveGate {
-            agent: "nori".into(),
-            gate: Some("gate-rls-audit".into()),
-        })]
-    );
-    assert_eq!(ui.state().nav.drawer, None);
-    assert_eq!(
-        ui.state().toasts.last().map(|t| t.text.as_str()),
-        Some("Migration approved. Nori will apply the gate.")
-    );
-}
-
-#[test]
-fn requesting_changes_sends_the_note_to_the_agent() {
-    let mut ui = opened("tito");
-    ui.click(drawer::REQUEST_KEY);
-    assert!(ui.shows("drawer-body") && ui.shows("request-float"));
-    assert_eq!(ui.focused().as_deref(), Some(request::NOTE_KEY));
-    ui.type_text("Añade una prueba para 390px");
-    ui.click(request::SEND_KEY);
-    assert_eq!(
-        ui.sent(),
-        [Command::Agents(AgentCommand::RequestChanges {
-            agent: "tito".into(),
-            gate: None,
-            note: "Añade una prueba para 390px".into(),
-        })]
-    );
-    assert_eq!(ui.state().nav.drawer, None);
-    ui.update(forget_confirmed);
-    assert!(ui.state().panel.drafts.is_empty());
-}
-
-#[test]
-fn an_empty_change_request_is_not_sent() {
-    let mut ui = opened("nori");
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text("   ");
-    ui.click(request::SEND_KEY);
-    assert!(ui.sent().is_empty());
-    assert!(ui.shows("request-float"));
-}
-
-fn replace_gate(ui: &mut Harness, id: &str) {
-    let mut nori = ui.state().client.state().agents.agents[2].clone();
-    if let Some(Inspector::Gate(gate)) = &mut nori.inspector {
-        gate.id = id.into();
-    }
-    ui.receive(&Event::Agents(AgentEvent::AgentUpserted(Box::new(nori))));
-}
-
-#[test]
-fn a_note_never_answers_a_gate_that_opened_later() {
-    let mut ui = opened("nori");
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text("Falta DELETE");
-    replace_gate(&mut ui, "gate-2");
-    assert!(ui.labels().contains("The gate changed"));
-    ui.press(Key::Enter);
-    assert!(ui.sent().is_empty());
-    ui.click("request-cancel");
-    ui.click(drawer::REQUEST_KEY);
-    ui.click(request::SEND_KEY);
-    assert_eq!(
-        ui.sent(),
-        [Command::Agents(AgentCommand::RequestChanges {
-            agent: "nori".into(),
-            gate: Some("gate-2".into()),
-            note: "Falta DELETE".into(),
-        })]
-    );
-}
-
-fn kept_in(folder: &Path) -> Harness {
-    let mut state = AppState::demo();
-    state.nav.panel_open = true;
-    let mut rt = crate::app_with(state).headless_runtime(WINDOW, Env::new(true, 1.0));
-    rt.frame(0.0);
-    rt.update(|s, tx| shell::open(s, folder, tx));
-    rt.frame(1.0);
-    Harness(rt)
-}
-
-fn write_to_nori(folder: &Path, note: &str) -> Harness {
-    let mut ui = kept_in(folder);
-    ui.click(&list::row_key("nori"));
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text(note);
-    ui
-}
-
-fn open_note(ui: &mut Harness) {
-    ui.click(&list::row_key("nori"));
-    ui.click(drawer::REQUEST_KEY);
-}
-
-#[test]
-fn a_change_request_comes_back_after_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    drop(write_to_nori(dir.path(), "Falta DELETE"));
-
-    let mut ui = kept_in(dir.path());
-    open_note(&mut ui);
-    ui.type_text(" y pruebas");
-    ui.0.click(request::SEND_KEY);
-    ui.0.frame(0.0);
-    assert!(!dir.path().join("draft.json").exists());
-    assert_eq!(
-        ui.sent(),
-        [Command::Agents(AgentCommand::RequestChanges {
-            agent: "nori".into(),
-            gate: Some("gate-rls-audit".into()),
-            note: "Falta DELETE y pruebas".into(),
-        })]
-    );
-}
-
-#[test]
-fn a_restored_note_warns_that_its_gate_changed() {
-    let dir = tempfile::tempdir().unwrap();
-    drop(write_to_nori(dir.path(), "Falta DELETE"));
-
-    let mut ui = kept_in(dir.path());
-    replace_gate(&mut ui, "gate-2");
-    open_note(&mut ui);
-    assert!(ui.labels().contains("The gate changed"));
-    ui.press(Key::Enter);
-    assert!(ui.sent().is_empty());
-    ui.click("request-cancel");
-    ui.click(drawer::REQUEST_KEY);
-    assert!(!ui.labels().contains("The gate changed"));
-    ui.press(Key::Enter);
-    assert_eq!(ui.sent().len(), 1);
-}
-
-#[test]
-fn only_written_notes_of_existing_agents_are_kept() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("draft.json");
-    let mut ui = write_to_nori(dir.path(), "  ");
-    assert!(!file.exists());
-    ui.type_text("Falta DELETE");
-    assert!(file.exists());
-    ui.update(dismiss_everyone);
-    assert!(!file.exists());
-}
-
-#[test]
-fn a_note_waits_for_the_first_snapshot_to_look_for_its_agent() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("draft.json");
-    let mut ui = write_to_nori(dir.path(), "Falta DELETE");
-    ui.update(|s| {
-        s.ready = false;
-        dismiss_everyone(s);
-    });
-    assert!(file.exists());
-}
-
-#[test]
-fn a_long_warning_of_a_gate_is_read_whole() {
-    let ui = opened("nori");
-    let elements = ui.0.elements();
-    let warning = elements.iter().find(|e| {
-        let text = e.text.as_deref();
-        text.is_some_and(|text| text.starts_with("audit_exports no tiene"))
-    });
-    let [x, _, w, h] = warning.unwrap().rect;
-    let drawer = elements.iter().find(|e| e.key.as_deref() == Some("drawer"));
-    let [left, _, width, _] = drawer.unwrap().rect;
-    assert!(x + w <= left + width - 28.0, "{x} + {w}");
-    assert!(h >= 32.0, "{h}");
-}
-
-#[test]
-fn a_gate_without_files_is_not_called_a_migration() {
+fn groups_live_in_the_same_list_and_open_a_group_chat() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
-            if let Some(Inspector::Gate(gate)) = &mut agent(&mut state.agents, "nori").inspector {
-                gate.files.clear();
-            }
+            state.agents.agents.clear();
         });
     });
-    ui.click(&list::row_key("nori"));
-    assert!(ui.labels().contains("0 files"));
-    ui.click("drawer-approve");
+    assert!(ui.shows("group-row-release-crew"));
+    ui.click("group-row-release-crew");
+    assert!(ui.shows("group-composer-input"));
+    ui.click("group-composer-input");
+    ui.type_text("Deploy listo");
+    ui.click("group-composer-send");
     assert_eq!(
-        ui.state().toasts.last().map(|t| t.text.as_str()),
-        Some("Gate approved. Nori can continue.")
+        ui.sent(),
+        [Command::Agents(AgentCommand::SendGroupMessage {
+            group: "release-crew".into(),
+            text: "Deploy listo".into(),
+            attachments: Vec::new(),
+        })]
     );
-}
-
-#[test]
-fn dragging_a_diff_shows_the_rest_of_its_long_lines() {
-    let mut path = String::new();
-    let mut ui = Harness::new(|s| {
-        s.edit_offline(|state| {
-            if let Some(Inspector::Gate(gate)) = &mut agent(&mut state.agents, "nori").inspector {
-                gate.files[0].lines[0].text = "a long line ".repeat(20);
-                path.clone_from(&gate.files[0].path);
-            }
-        });
-    });
-    ui.click(&list::row_key("nori"));
-    let lines = diff::lines_key(&path);
-    assert_eq!(ui.scrolled(&lines), 0.0);
-    ui.drag_left(700.0, 320.0, 200.0);
-    assert!(ui.scrolled(&lines) > 150.0);
-    assert_eq!(inspected(&ui), Some("nori"));
-}
-
-#[test]
-fn a_cut_gate_diff_says_so() {
-    let mut ui = opened("nori");
-    assert!(!ui.labels().contains("Truncated diff"));
-    ui.receive(&Event::Agents(AgentEvent::AgentUpserted(Box::new({
-        let mut nori = ui.state().client.state().agents.agents[2].clone();
-        if let Some(Inspector::Gate(gate)) = &mut nori.inspector {
-            gate.files[0].lines.truncate(5);
-        }
-        nori
-    }))));
-    assert!(ui.labels().contains("Truncated diff"));
-}
-
-#[test]
-fn evidence_without_a_pr_keeps_its_notes() {
-    let mut ui = Harness::new(|s| {
-        s.edit_offline(|state| {
-            if let Some(Inspector::Visual(shots)) = &mut agent(&mut state.agents, "tito").inspector
-            {
-                shots.pr = None;
-                shots.files_changed = 0;
-                shots.checks_passed = 0;
-                shots.checks_total = 0;
-            }
-        });
-    });
-    ui.click(&list::row_key("tito"));
-    let labels = ui.labels();
-    assert!(labels.contains("sin overflow horizontal"));
-    assert!(!labels.contains("0 files") && !labels.contains("checks"));
 }
 
 #[test]
@@ -513,30 +266,6 @@ fn tab_never_reaches_what_journeys_cover() {
         reached.retain(|key| !REACHABLE.iter().any(|prefix| key.starts_with(prefix)));
         assert!(reached.is_empty(), "{reached:?}");
     }
-}
-
-#[test]
-fn return_sends_the_change_request() {
-    let mut ui = opened("nori");
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text("Falta DELETE");
-    ui.press(Key::Enter);
-    assert_eq!(ui.sent().len(), 1);
-}
-
-#[test]
-fn escape_leaves_the_composer_first_and_keeps_the_draft() {
-    let mut ui = opened("nori");
-    ui.click(drawer::REQUEST_KEY);
-    ui.type_text("Falta DELETE");
-    ui.escape();
-    assert_eq!(inspected(&ui), Some("nori"));
-    assert_eq!(ui.focused().as_deref(), Some(drawer::REQUEST_KEY));
-    ui.click(drawer::REQUEST_KEY);
-    assert_eq!(ui.state().panel.drafts["nori"].note.text, "Falta DELETE");
-    ui.click("request-cancel");
-    ui.escape();
-    assert_eq!(ui.state().nav.drawer, None);
 }
 
 #[test]
