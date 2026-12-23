@@ -7,6 +7,7 @@ pub struct Domains {
     chat: mh_runtime::Chat,
     agents: mh_runtime::Agents,
     providers: mh_runtime::Providers,
+    watchers: mh_runtime::Watchers,
     learning: mh_curator::Service,
     connectors: mh_connectors::Service,
     browser: mh_browser::Service,
@@ -27,7 +28,8 @@ impl Domains {
         Self {
             chat: mh_runtime::Chat(runtime.clone()),
             agents: mh_runtime::Agents(runtime.clone()),
-            providers: mh_runtime::Providers(runtime),
+            providers: mh_runtime::Providers(runtime.clone()),
+            watchers: mh_runtime::Watchers(runtime),
             learning: mh_curator::Service::with_options(ctx.clone(), reviews),
             connectors: mh_connectors::Service::new(ctx.clone(), connectors),
             browser: mh_browser::Service::new(ctx.clone()),
@@ -35,6 +37,18 @@ impl Domains {
             journeys: mh_journeys::Service::new(ctx.clone()),
             push: mh_push::Service::new(ctx.clone(), relay),
         }
+    }
+
+    pub fn watcher_secret(&self, id: &str) -> Option<Option<String>> {
+        self.watchers.secret_for(id)
+    }
+
+    pub fn ingest_watcher(
+        &self,
+        id: &str,
+        payload: serde_json::Value,
+    ) -> mh_runtime::IngestOutcome {
+        self.watchers.ingest(id, payload)
     }
 
     pub fn routes(&self) -> axum::Router {
@@ -54,6 +68,7 @@ impl Domains {
         tokio::join!(
             start("settings", &self.settings),
             start("connectors", &self.connectors),
+            start("watchers", &self.watchers),
             start("browser", &self.browser),
             start("providers", &self.providers),
             start("chat", &self.chat),
@@ -70,6 +85,7 @@ impl Domains {
             self.agents.stop(),
             self.providers.stop(),
             self.learning.stop(),
+            self.watchers.stop(),
             self.connectors.stop(),
             self.browser.stop(),
             self.settings.stop(),
@@ -84,6 +100,11 @@ impl Domains {
             Command::Agents(c) => self.agents.handle_from(sender, c).await,
             Command::Providers(c) => self.providers.handle_from(sender, c).await,
             Command::Learning(c) => self.learning.handle_from(sender, c).await,
+            Command::Connectors(
+                c @ (mh_protocol::connectors::Command::UpsertWatcher(_)
+                | mh_protocol::connectors::Command::RemoveWatcher { .. }
+                | mh_protocol::connectors::Command::SetWatcherEnabled { .. }),
+            ) => self.watchers.handle_from(sender, c).await,
             Command::Connectors(c) => self.connectors.handle_from(sender, c).await,
             Command::Browser(c) => self.browser.handle_from(sender, c).await,
             Command::Settings(c) => self.settings.handle_from(sender, c).await,

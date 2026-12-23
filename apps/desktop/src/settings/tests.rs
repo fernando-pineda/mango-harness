@@ -1838,7 +1838,6 @@ fn amounts_agree_with_their_noun_in_both_languages() {
     assert_eq!(policy(1, 2), "1 permitida · 2 bloqueadas");
     assert_eq!(policy(2, 1), "2 permitidas · 1 bloqueada");
 }
-
 #[test]
 fn agent_editor_footer_wraps_help_and_keeps_cancel_inside_modal() {
     let mut rt = at(SettingsSection::Agents);
@@ -1877,4 +1876,59 @@ fn agent_editor_footer_wraps_help_and_keeps_cancel_inside_modal() {
         help_text[0] + help_text[2] <= cancel[0] - 8.0,
         "help {help_text:?} collides with cancel {cancel:?}"
     );
+}
+
+#[test]
+fn settings_agents_hides_saved_agents_row_and_confirms_before_delete() {
+    let mut state = AppState::demo();
+    super::scenes::settings_agents(&mut state);
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    assert!(!shows(&rt, "SAVED AGENTS"));
+    assert!(!shows(&rt, "2 agents"));
+    assert!(shows(&rt, "Builder"));
+    assert!(shows(&rt, "Contador"));
+
+    click(&mut rt, "agent-delete-builder");
+    assert!(shows(&rt, "Delete agent?"));
+    assert!(sent(&rt).is_empty());
+
+    // Cancel closes the dialog without deleting.
+    click(&mut rt, "agent-delete-cancel");
+    assert!(!shows(&rt, "Delete agent?"));
+    assert!(sent(&rt).is_empty());
+
+    // Confirm sends RemoveAgent.
+    click(&mut rt, "agent-delete-builder");
+    click(&mut rt, "agent-delete-confirm");
+    assert!(sent(&rt).iter().any(|cmd| matches!(
+        cmd,
+        Command::Settings(settings::Command::RemoveAgent { id }) if id == "builder"
+    )));
+}
+
+#[test]
+fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
+    let mut rt = at(SettingsSection::Connectors);
+    click(&mut rt, "connectors-tab-watchers");
+    assert!(shows(&rt, "Sentry"));
+    assert!(shows(&rt, "GitHub"));
+    assert!(shows(&rt, "Slack"));
+    assert!(shows(&rt, "Webhook"));
+
+    // Expanding Sentry reveals the 2x2 inline editor fields.
+    click(&mut rt, "watcher-row-sentry-prod");
+    assert!(shows(&rt, "Event filter"));
+    assert!(shows(&rt, "Debounce"));
+    assert!(shows(&rt, "Provider / Model / Effort"));
+    assert!(shows(&rt, "Routing rule"));
+
+    // Toggling the switch sends SetWatcherEnabled.
+    click(&mut rt, "watcher-toggle-sentry-prod");
+    assert!(sent(&rt).iter().any(|cmd| matches!(
+        cmd,
+        Command::Connectors(connectors::Command::SetWatcherEnabled { id, enabled: false })
+            if id == "sentry-prod"
+    )));
 }

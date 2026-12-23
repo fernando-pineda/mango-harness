@@ -605,3 +605,97 @@ pub fn localize_window_label(lang: Lang, raw: &str) -> String {
         raw.to_owned()
     }
 }
+
+pub const CONNECTORS_SUBTITLE: Text = Text::new(
+    "Global gateway shared by Chief and every deployed agent.",
+    "Gateway global compartido por Chief y cada agente desplegado.",
+);
+pub const TAB_SERVERS: Text = Text::new("Servers", "Servidores");
+pub const TAB_WATCHERS: Text = Text::new("Watchers", "Watchers");
+pub const WATCHERS_ABOUT: Text = Text::new(
+    "Group incoming events with debounce and run a lightweight triage session before notifying Chief.",
+    "Agrupa eventos entrantes con debounce y corre una sesión ligera de triaje antes de avisar al Chief.",
+);
+pub const NEW_WATCHER: Text = Text::new("+ New watcher", "+ Nuevo watcher");
+pub const WATCHER_EVENT_FILTER: Text = Text::new("Event filter", "Filtro de evento");
+pub const WATCHER_DEBOUNCE: Text = Text::new("Debounce", "Debounce");
+pub const WATCHER_MODEL_EFFORT: Text =
+    Text::new("Provider / Model / Effort", "Proveedor / Modelo / Esfuerzo");
+pub const WATCHER_ROUTING: Text = Text::new("Routing rule", "Regla de enrutamiento");
+pub const WATCHER_SOURCE: Text = Text::new("Source", "Origen");
+pub const WATCHER_SECRET: Text = Text::new("Webhook secret", "Secreto del webhook");
+pub const WATCHER_SECRET_HINT: Text = Text::new(
+    "Optional · blank keeps current",
+    "Opcional · vacío conserva actual",
+);
+pub const WATCHER_NAME_HINT: Text = Text::new("Production alerts", "Alertas de producción");
+pub const WATCHER_FILTER_HINT: Text = Text::new(
+    "level:fatal OR error.unhandled",
+    "level:fatal OR error.unhandled",
+);
+pub const WATCHER_SAVE: Text = Text::new("Save watcher", "Guardar watcher");
+pub const WATCHER_SAVED: Text = Text::new("Watcher saved", "Watcher guardado");
+pub const WATCHER_EMPTY: Text = Text::new(
+    "No watchers configured yet.",
+    "Aún no hay watchers configurados.",
+);
+pub const WATCHER_ACTIVE: Text = Text::new("Active", "Activo");
+pub const WATCHER_PAUSED: Text = Text::new("Paused", "Pausado");
+pub const WATCHER_DEBOUNCING: Text = Text::new("Grouping events", "Agrupando eventos");
+pub const WATCHER_EVALUATING: Text = Text::new("Evaluating", "Evaluando");
+pub const WATCHER_DISMISSED: Text = Text::new("Dismissed", "Descartado");
+pub const WATCHER_ESCALATED: Text = Text::new("Escalated", "Escalado");
+pub const WATCHER_ERROR: Text = Text::new("Error", "Error");
+pub const WATCHER_TARGET_PROJECT: Text = Text::new("Target #folder", "#folder destino");
+pub const WATCHER_TARGET_HINT: Text = Text::new("Optional (e.g. shield)", "Opcional (ej. shield)");
+pub const WATCHER_SOURCE_WEBHOOK: Text = Text::new("Webhook", "Webhook");
+pub const WATCHER_SOURCE_GITHUB: Text = Text::new("GitHub", "GitHub");
+pub const WATCHER_SOURCE_SENTRY: Text = Text::new("Sentry", "Sentry");
+pub const WATCHER_SOURCE_SLACK: Text = Text::new("Slack", "Slack");
+pub const WATCHER_ROUTE_IF_ACTIONABLE: Text = Text::new(
+    "Notify Chief only if actionable",
+    "Avisar al Chief solo si es accionable",
+);
+pub const WATCHER_ROUTE_ALWAYS: Text = Text::new("Always notify Chief", "Avisar siempre al Chief");
+pub const WATCHER_ROUTE_DISPATCH: Text = Text::new(
+    "Dispatch to #folder project",
+    "Despachar al proyecto #folder",
+);
+pub const WATCHER_SECRET_SET: Text = Text::new("Secret configured", "Secreto configurado");
+
+pub fn watcher_toggle(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Toggle {name}"),
+        Es => format!("Activar o pausar {name}"),
+    }
+}
+
+pub fn watcher_grouped(lang: Lang, count: u64) -> String {
+    match (lang, count) {
+        (En, 1) => "1 event".into(),
+        (En, _) => format!("{count} events"),
+        (Es, 1) => "1 evento".into(),
+        (Es, _) => format!("{count} eventos"),
+    }
+}
+
+pub const DELETE_AGENT_TITLE: Text = Text::new("Delete agent?", "¿Eliminar agente?");
+pub const DELETE_AGENT_CONFIRM: Text = Text::new("Delete agent", "Eliminar agente");
+pub const DELETE_AGENT_PENDING: Text = Text::new("Deleting...", "Eliminando...");
+pub const DEMO_AGENT_BUILDER_NAME: Text = Text::new("Builder", "Builder");
+pub const DEMO_AGENT_BUILDER: Text = Text::new(
+    "Implement code and ship verified changes in the assigned #folder.",
+    "Implementa código y entrega cambios verificados en el #folder asignado.",
+);
+pub const DEMO_AGENT_CONTADOR_NAME: Text = Text::new("Contador", "Contador");
+pub const DEMO_AGENT_CONTADOR: Text = Text::new(
+    "Tax and accounting specialist for #fiscal.",
+    "Especialista fiscal y contable para #fiscal.",
+);
+
+pub fn delete_agent_description(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Are you sure you want to delete {name}? This action cannot be undone."),
+        Es => format!("¿Seguro que quieres eliminar a {name}? Esta acción no se puede deshacer."),
+    }
+}

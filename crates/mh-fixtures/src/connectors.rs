@@ -1,4 +1,7 @@
-use mh_protocol::connectors::{Credential, GatewayStatus, Server, State, Tool, Transport};
+use mh_protocol::connectors::{
+    Credential, GatewayStatus, Server, State, Tool, Transport, Watcher, WatcherRouting,
+    WatcherSource, WatcherStatus,
+};
 
 const BLOCKED: &str = "blocked";
 
@@ -149,9 +152,99 @@ pub fn demo() -> State {
             ),
             server(("custom", "Custom MCP"), "", false, &[]),
         ],
+        watchers: demo_watchers(),
     };
     for signed_in in &mut state.servers[..2] {
         signed_in.credentials = vec![Credential::ClientId, Credential::ClientSecret];
     }
     state
+}
+
+fn demo_watchers() -> Vec<Watcher> {
+    vec![
+        Watcher {
+            id: "sentry-prod".into(),
+            name: "Sentry".into(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            connector: "Webhook · prod-errors".into(),
+            filter: "level:fatal OR error.unhandled".into(),
+            debounce_secs: 30,
+            provider: "anthropic".into(),
+            model: "claude-haiku-4.5".into(),
+            effort: "low".into(),
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            target_project: None,
+            has_secret: true,
+            status: WatcherStatus::Idle,
+            grouped_events: 0,
+            last_summary: None,
+            escalated_to: None,
+            last_event_at: None,
+            last_evaluated_at: None,
+        },
+        Watcher {
+            id: "github-prs".into(),
+            name: "GitHub".into(),
+            enabled: true,
+            source: WatcherSource::Github,
+            connector: "pull_request.opened".into(),
+            filter: "label:bug OR check:failed".into(),
+            debounce_secs: 45,
+            provider: "google".into(),
+            model: "gemini-2.5-flash".into(),
+            effort: "low".into(),
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            target_project: None,
+            has_secret: true,
+            status: WatcherStatus::Idle,
+            grouped_events: 0,
+            last_summary: None,
+            escalated_to: None,
+            last_event_at: None,
+            last_evaluated_at: None,
+        },
+        Watcher {
+            id: "slack-alerts".into(),
+            name: "Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "channel:#alerts".into(),
+            filter: "mention:prod OR keyword:500".into(),
+            debounce_secs: 60,
+            provider: "anthropic".into(),
+            model: "claude-haiku-4.5".into(),
+            effort: "low".into(),
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            target_project: None,
+            has_secret: true,
+            status: WatcherStatus::Idle,
+            grouped_events: 0,
+            last_summary: None,
+            escalated_to: None,
+            last_event_at: None,
+            last_evaluated_at: None,
+        },
+        Watcher {
+            id: "webhook-deploy".into(),
+            name: "Webhook".into(),
+            enabled: false,
+            source: WatcherSource::Webhook,
+            connector: "/v1/watchers/webhook-deploy/events".into(),
+            filter: "status >= 500".into(),
+            debounce_secs: 15,
+            provider: "openai".into(),
+            model: "gpt-4.1-mini".into(),
+            effort: "low".into(),
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            target_project: None,
+            has_secret: false,
+            status: WatcherStatus::Idle,
+            grouped_events: 0,
+            last_summary: None,
+            escalated_to: None,
+            last_event_at: None,
+            last_evaluated_at: None,
+        },
+    ]
 }

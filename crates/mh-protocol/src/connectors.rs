@@ -197,11 +197,93 @@ pub enum GatewayStatus {
     Down,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatcherSource {
+    #[default]
+    Webhook,
+    Github,
+    Sentry,
+    Slack,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatcherStatus {
+    #[default]
+    Idle,
+    Debouncing,
+    Evaluating,
+    Dismissed,
+    Escalated,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatcherRouting {
+    #[default]
+    NotifyChiefIfActionable,
+    AlwaysNotifyChief,
+    DispatchToProject,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatcherConfig {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub source: WatcherSource,
+    pub connector: String,
+    pub filter: String,
+    pub debounce_secs: u64,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub routing: WatcherRouting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watcher {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub source: WatcherSource,
+    pub connector: String,
+    pub filter: String,
+    pub debounce_secs: u64,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub routing: WatcherRouting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_project: Option<String>,
+    pub has_secret: bool,
+    pub status: WatcherStatus,
+    pub grouped_events: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub escalated_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_evaluated_at: Option<i64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub gateway_url: String,
     pub status: GatewayStatus,
     pub servers: Vec<Server>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watchers: Vec<Watcher>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,6 +315,14 @@ pub enum Command {
         tool: String,
         enabled: bool,
     },
+    UpsertWatcher(Box<WatcherConfig>),
+    RemoveWatcher {
+        id: String,
+    },
+    SetWatcherEnabled {
+        id: String,
+        enabled: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -241,6 +331,8 @@ pub enum Event {
     Gateway { url: String, status: GatewayStatus },
     ServerUpserted(Server),
     ServerRemoved { id: String },
+    WatcherUpserted(Box<Watcher>),
+    WatcherRemoved { id: String },
 }
 
 impl Command {
@@ -248,9 +340,12 @@ impl Command {
         match self {
             Self::Connect { credentials, .. } => !credentials.is_empty(),
             Self::AddServer { .. } | Self::CompleteAuthorization { .. } => true,
-            Self::Disconnect { .. } | Self::SetExposed { .. } | Self::SetToolEnabled { .. } => {
-                false
-            }
+            Self::UpsertWatcher(config) => config.secret.as_ref().is_some_and(|s| !s.is_empty()),
+            Self::Disconnect { .. }
+            | Self::SetExposed { .. }
+            | Self::SetToolEnabled { .. }
+            | Self::RemoveWatcher { .. }
+            | Self::SetWatcherEnabled { .. } => false,
         }
     }
 
@@ -275,7 +370,18 @@ impl Command {
                 tool,
                 enabled,
             } => current(server)?.with_tool(tool, *enabled)?,
-            Self::Connect { .. } | Self::CompleteAuthorization { .. } | Self::AddServer { .. } => {
+            Self::SetWatcherEnabled { id, enabled } => {
+                let mut watcher = state.watchers.iter().find(|w| w.id == *id)?.clone();
+                watcher.enabled = *enabled;
+                return Some(Event::WatcherUpserted(Box::new(watcher)));
+            }
+            Self::RemoveWatcher { id } => {
+                return Some(Event::WatcherRemoved { id: id.clone() });
+            }
+            Self::Connect { .. }
+            | Self::CompleteAuthorization { .. }
+            | Self::AddServer { .. }
+            | Self::UpsertWatcher(_) => {
                 return None;
             }
         };
@@ -295,6 +401,11 @@ impl State {
                 None => self.servers.push(s.clone()),
             },
             Event::ServerRemoved { id } => self.servers.retain(|s| &s.id != id),
+            Event::WatcherUpserted(w) => match self.watchers.iter_mut().find(|x| x.id == w.id) {
+                Some(x) => *x = (**w).clone(),
+                None => self.watchers.push((**w).clone()),
+            },
+            Event::WatcherRemoved { id } => self.watchers.retain(|w| &w.id != id),
         }
     }
 }
@@ -513,5 +624,68 @@ mod tests {
         let tool: Tool =
             serde_json::from_str(r#"{"name":"a","description":"","enabled":true}"#).unwrap();
         assert!(!tool.blocked);
+    }
+
+    #[test]
+    fn state_saved_before_watchers_still_loads_006_compat() {
+        let state: State = serde_json::from_str(
+            r#"{"gateway_url":"http://127.0.0.1:8080/mcp","status":"ready","servers":[]}"#,
+        )
+        .unwrap();
+        assert!(state.watchers.is_empty());
+        let minimal_watcher: Watcher = serde_json::from_str(r#"{"id":"w1"}"#).unwrap();
+        assert_eq!(minimal_watcher.id, "w1");
+        assert_eq!(minimal_watcher.source, WatcherSource::Webhook);
+        assert_eq!(minimal_watcher.status, WatcherStatus::Idle);
+        assert_eq!(
+            minimal_watcher.routing,
+            WatcherRouting::NotifyChiefIfActionable
+        );
+        assert!(!minimal_watcher.has_secret);
+        assert_eq!(minimal_watcher.grouped_events, 0);
+    }
+
+    #[test]
+    fn watcher_secret_is_never_printed_in_debug() {
+        let cmd = Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "w1".into(),
+            name: "Sentry".into(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            secret: Some("super-secret-value".into()),
+            ..WatcherConfig::default()
+        }));
+        assert!(cmd.may_hold_secrets());
+        assert!(!format!("{cmd:?}").contains("super-secret-value"));
+    }
+
+    #[test]
+    fn watcher_toggle_and_remove_are_predicted() {
+        let mut s = state();
+        let watcher = Watcher {
+            id: "sentry".into(),
+            name: "Sentry".into(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            ..Watcher::default()
+        };
+        s.apply(&Event::WatcherUpserted(Box::new(watcher)));
+        assert_eq!(s.watchers.len(), 1);
+        assert!(s.watchers[0].enabled);
+
+        let off = Command::SetWatcherEnabled {
+            id: "sentry".into(),
+            enabled: false,
+        };
+        let ev = off.event(&s).unwrap();
+        s.apply(&ev);
+        assert!(!s.watchers[0].enabled);
+
+        let rm = Command::RemoveWatcher {
+            id: "sentry".into(),
+        };
+        let ev = rm.event(&s).unwrap();
+        s.apply(&ev);
+        assert!(s.watchers.is_empty());
     }
 }

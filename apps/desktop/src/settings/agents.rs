@@ -4,7 +4,7 @@ use mh_protocol::settings::{AgentProfile, Avatar, Command};
 use rune::{Align, Cx, El, Side, TextEdit, Tx, col, row, text};
 
 use super::chief::{self, AvatarTarget};
-use super::parts::{field, head, help, line, page, primary, secondary, section, two_columns};
+use super::parts::{field, head, help, line, page, primary, secondary, two_columns};
 use super::texts;
 use crate::app::AppState;
 use crate::avatar;
@@ -190,10 +190,8 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
         .leading_icon(&icons::DELETE)
         .build(t)
         .on_press(move |s: &mut AppState| {
-            s.client
-                .send(mh_protocol::Command::Settings(Command::RemoveAgent {
-                    id: del_id.clone(),
-                }));
+            s.settings.deleting_agent = false;
+            s.settings.confirm_delete_agent = Some(del_id.clone());
         });
 
         let row_el = row()
@@ -268,10 +266,8 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
                                 .send(mh_protocol::Command::Settings(Command::UpsertAgent(copy)));
                         }
                         "delete" => {
-                            s.client
-                                .send(mh_protocol::Command::Settings(Command::RemoveAgent {
-                                    id: rem_id.clone(),
-                                }));
+                            s.settings.deleting_agent = false;
+                            s.settings.confirm_delete_agent = Some(rem_id.clone());
                         }
                         _ => {}
                     },
@@ -281,18 +277,102 @@ fn list_view(s: &AppState, t: &Tokens, agents: &[AgentProfile]) -> El {
         rows = rows.child(row_el);
     }
     let _ = s;
-    col()
-        .w_full()
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(section(t, texts::SAVED_AGENTS.get(t.lang)))
-                .child(help(texts::agents_count(t.lang, agents.len()), t)),
-        )
-        .child(rows)
+    rows
+}
+
+pub(super) fn delete_dialog(s: &AppState, t: &Tokens) -> Option<El> {
+    let target_id = s.settings.confirm_delete_agent.as_ref()?;
+    let target_name = s
+        .client
+        .state()
+        .settings
+        .agents
+        .iter()
+        .find(|a| a.id == *target_id)
+        .map(|a| a.name.as_str())
+        .unwrap_or(target_id.as_str());
+    let pending = s.settings.deleting_agent;
+    let confirm_id = target_id.clone();
+    let confirm_label = if pending {
+        texts::DELETE_AGENT_PENDING.get(t.lang)
+    } else {
+        texts::DELETE_AGENT_CONFIRM.get(t.lang)
+    };
+    let card = ui::modal(
+        t,
+        "agent-delete-dialog",
+        texts::DELETE_AGENT_TITLE.get(t.lang),
+    )
+    .w(420.0)
+    .padding(20.0)
+    .gap(16.0)
+    .modal_tx(true, |s: &mut AppState, _| {
+        s.settings.confirm_delete_agent = None;
+        s.settings.deleting_agent = false;
+    })
+    .modal_scope(crate::app::BELOW_TOPBAR)
+    .on_escape(|s: &mut AppState, _| {
+        s.settings.confirm_delete_agent = None;
+        s.settings.deleting_agent = false;
+    })
+    .child(
+        col()
+            .w_full()
+            .gap(16.0)
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(line(
+                        texts::DELETE_AGENT_TITLE.get(t.lang),
+                        ui::title_3_medium(),
+                        t.board.text_primary,
+                    ))
+                    .child(help(
+                        texts::delete_agent_description(t.lang, target_name),
+                        t,
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(8.0)
+                    .child(
+                        secondary(t, "agent-delete-cancel", texts::CANCEL.get(t.lang))
+                            .disabled(pending)
+                            .on_press(|s: &mut AppState| {
+                                s.settings.confirm_delete_agent = None;
+                                s.settings.deleting_agent = false;
+                            }),
+                    )
+                    .child(
+                        Button::new("agent-delete-confirm", confirm_label)
+                            .kind(ButtonKind::Danger)
+                            .size(ButtonSize::Small)
+                            .disabled(pending)
+                            .build(t)
+                            .on_press(move |s: &mut AppState| {
+                                s.settings.deleting_agent = true;
+                                s.client.send(mh_protocol::Command::Settings(
+                                    Command::RemoveAgent {
+                                        id: confirm_id.clone(),
+                                    },
+                                ));
+                                s.settings.confirm_delete_agent = None;
+                                s.settings.deleting_agent = false;
+                            }),
+                    ),
+            ),
+    );
+    Some(
+        rune::el()
+            .key("agent-delete-layer")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .child(crate::ui::modal_backdrop("agent-delete-scrim"))
+            .child(card),
+    )
 }
 
 fn editor_view(s: &AppState, _cx: &Cx<AppState>, t: &Tokens) -> El {

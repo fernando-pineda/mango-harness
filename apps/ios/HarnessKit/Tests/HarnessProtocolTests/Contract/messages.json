@@ -478,6 +478,57 @@
       "type": "command",
       "id": 31,
       "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "upsert_watcher",
+          "data": {
+            "id": "sentry-prod",
+            "name": "Sentry",
+            "enabled": true,
+            "source": "sentry",
+            "connector": "Webhook · prod-errors",
+            "filter": "level:fatal OR error.unhandled",
+            "debounce_secs": 30,
+            "provider": "anthropic",
+            "model": "claude-haiku-4.5",
+            "effort": "low",
+            "routing": "notify_chief_if_actionable",
+            "secret": "whsec-1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 32,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "set_watcher_enabled",
+          "data": {
+            "id": "sentry-prod",
+            "enabled": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 33,
+      "command": {
+        "domain": "connectors",
+        "command": {
+          "type": "remove_watcher",
+          "data": {
+            "id": "sentry-prod"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 34,
+      "command": {
         "domain": "browser",
         "command": {
           "type": "take_control",
@@ -489,7 +540,7 @@
     },
     {
       "type": "command",
-      "id": 32,
+      "id": 35,
       "command": {
         "domain": "browser",
         "command": {
@@ -502,7 +553,7 @@
     },
     {
       "type": "command",
-      "id": 33,
+      "id": 36,
       "command": {
         "domain": "browser",
         "command": {
@@ -516,7 +567,7 @@
     },
     {
       "type": "command",
-      "id": 34,
+      "id": 37,
       "command": {
         "domain": "browser",
         "command": {
@@ -529,7 +580,7 @@
     },
     {
       "type": "command",
-      "id": 35,
+      "id": 38,
       "command": {
         "domain": "settings",
         "command": {
@@ -545,7 +596,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 39,
       "command": {
         "domain": "settings",
         "command": {
@@ -571,7 +622,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 40,
       "command": {
         "domain": "settings",
         "command": {
@@ -587,7 +638,7 @@
     },
     {
       "type": "command",
-      "id": 38,
+      "id": 41,
       "command": {
         "domain": "settings",
         "command": {
@@ -600,7 +651,7 @@
     },
     {
       "type": "command",
-      "id": 39,
+      "id": 42,
       "command": {
         "domain": "settings",
         "command": {
@@ -617,7 +668,7 @@
     },
     {
       "type": "command",
-      "id": 40,
+      "id": 43,
       "command": {
         "domain": "settings",
         "command": {
@@ -634,7 +685,7 @@
     },
     {
       "type": "command",
-      "id": 41,
+      "id": 44,
       "command": {
         "domain": "settings",
         "command": {
@@ -648,7 +699,7 @@
     },
     {
       "type": "command",
-      "id": 42,
+      "id": 45,
       "command": {
         "domain": "settings",
         "command": {
@@ -661,7 +712,7 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 46,
       "command": {
         "domain": "journeys",
         "command": {
@@ -680,7 +731,7 @@
     },
     {
       "type": "command",
-      "id": 44,
+      "id": 47,
       "command": {
         "domain": "journeys",
         "command": {
@@ -695,7 +746,7 @@
     },
     {
       "type": "command",
-      "id": 45,
+      "id": 48,
       "command": {
         "domain": "journeys",
         "command": {
@@ -709,7 +760,7 @@
     },
     {
       "type": "command",
-      "id": 46,
+      "id": 49,
       "command": {
         "domain": "journeys",
         "command": {
@@ -723,7 +774,7 @@
     },
     {
       "type": "command",
-      "id": 47,
+      "id": 50,
       "command": {
         "domain": "journeys",
         "command": {
@@ -737,7 +788,7 @@
     },
     {
       "type": "command",
-      "id": 48,
+      "id": 51,
       "command": {
         "domain": "journeys",
         "command": {
@@ -750,7 +801,7 @@
     },
     {
       "type": "command",
-      "id": 49,
+      "id": 52,
       "command": {
         "domain": "journeys",
         "command": {
@@ -763,7 +814,7 @@
     },
     {
       "type": "command",
-      "id": 50,
+      "id": 53,
       "command": {
         "domain": "push",
         "command": {
@@ -778,7 +829,7 @@
     },
     {
       "type": "command",
-      "id": 51,
+      "id": 54,
       "command": {
         "domain": "push",
         "command": {

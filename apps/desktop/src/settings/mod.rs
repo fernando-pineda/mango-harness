@@ -23,6 +23,7 @@ mod servers;
 #[cfg(test)]
 mod tests;
 mod texts;
+mod watchers;
 
 pub use texts::NO_BROWSER;
 
@@ -108,6 +109,10 @@ pub struct SettingsState {
     pub(super) agent_editor: agents::AgentEditor,
     pub(super) machines: machines::MachinesState,
     pub(super) folder_browser: projects::FolderBrowser,
+    pub(super) connectors_tab: usize,
+    pub(super) watchers: watchers::WatchersUiState,
+    pub(super) confirm_delete_agent: Option<String>,
+    pub(super) deleting_agent: bool,
 }
 
 impl SettingsState {
@@ -133,6 +138,9 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     s.settings.tools_of = None;
     s.settings.avatar_anim.color_open = false;
     s.settings.folder_browser.close();
+    s.settings.watchers.close_popovers();
+    s.settings.confirm_delete_agent = None;
+    s.settings.deleting_agent = false;
     servers::close_form(s);
     s.settings.awaiting.clear();
     s.nav.settings = Some(section);
@@ -172,6 +180,10 @@ pub fn restore(s: &mut AppState, command: &Command) {
 }
 
 fn step_back(s: &mut AppState, tx: &mut Tx) {
+    if s.settings.confirm_delete_agent.take().is_some() {
+        s.settings.deleting_agent = false;
+        return;
+    }
     if s.settings.folder_browser.close() {
         return;
     }
@@ -219,7 +231,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(modal_rail(&t, width, title, nav.into()))
                 .child(content(s, cx, &t, section)),
         );
-    layer.child(modal_backdrop("settings-scrim")).child(window)
+    layer
+        .child(modal_backdrop("settings-scrim"))
+        .child(window)
+        .children(agents::delete_dialog(s, &t))
 }
 
 fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection) -> El {
@@ -268,6 +283,55 @@ pub mod scenes {
 
     pub fn settings_connectors(s: &mut AppState) {
         open(s, SettingsSection::Connectors);
+        s.settings.connectors_tab = 0;
+    }
+
+    pub fn settings_watchers(s: &mut AppState) {
+        open(s, SettingsSection::Connectors);
+        s.settings.connectors_tab = 1;
+        super::watchers::expand(s, "sentry-prod");
+    }
+
+    pub fn settings_agents(s: &mut AppState) {
+        let lang = s.lang();
+        open(s, SettingsSection::Agents);
+        s.edit_offline(|state| {
+            state.settings.agents = vec![
+                mh_protocol::settings::AgentProfile {
+                    id: "builder".into(),
+                    name: super::texts::DEMO_AGENT_BUILDER_NAME.get(lang).into(),
+                    avatar: mh_protocol::settings::Avatar {
+                        expression: "neutral".into(),
+                        shape: "bean".into(),
+                        color: "durazno".into(),
+                    },
+                    provider: "google".into(),
+                    model: "gemini-2.5-flash".into(),
+                    effort: "high".into(),
+                    instructions: super::texts::DEMO_AGENT_BUILDER.get(lang).into(),
+                    default_project: None,
+                },
+                mh_protocol::settings::AgentProfile {
+                    id: "contador".into(),
+                    name: super::texts::DEMO_AGENT_CONTADOR_NAME.get(lang).into(),
+                    avatar: mh_protocol::settings::Avatar {
+                        expression: "neutral".into(),
+                        shape: "bean".into(),
+                        color: "arena".into(),
+                    },
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-4.5".into(),
+                    effort: "high".into(),
+                    instructions: super::texts::DEMO_AGENT_CONTADOR.get(lang).into(),
+                    default_project: None,
+                },
+            ];
+        });
+    }
+
+    pub fn settings_agents_delete(s: &mut AppState) {
+        settings_agents(s);
+        s.settings.confirm_delete_agent = Some("builder".into());
     }
 
     pub fn settings_connector_tools(s: &mut AppState) {

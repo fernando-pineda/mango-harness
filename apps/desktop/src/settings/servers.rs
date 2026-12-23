@@ -34,12 +34,49 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
     let head = head(
         t,
         texts::CONNECTORS.get(t.lang),
-        texts::CONNECTORS_ABOUT.get(t.lang),
+        texts::CONNECTORS_SUBTITLE.get(t.lang),
         Some(endpoint(t, &state.gateway_url)),
     );
+    let on_watchers = s.settings.connectors_tab == 1;
+    let domain_tabs = tab_list(
+        t,
+        "connectors-domain-tabs",
+        texts::CONNECTORS.get(t.lang),
+        usize::from(on_watchers),
+        vec![
+            underline_tab(
+                t,
+                "connectors-tab-servers",
+                texts::TAB_SERVERS.get(t.lang),
+                !on_watchers,
+            )
+            .on_press(|s: &mut AppState| {
+                s.settings.connectors_tab = 0;
+                s.settings.watchers.close_popovers();
+            }),
+            underline_tab(
+                t,
+                "connectors-tab-watchers",
+                texts::TAB_WATCHERS.get(t.lang),
+                on_watchers,
+            )
+            .on_press(|s: &mut AppState| {
+                s.settings.connectors_tab = 1;
+                s.settings.open_popover = None;
+            }),
+        ],
+    );
+    if on_watchers {
+        let body = col()
+            .gap(16.0)
+            .child(domain_tabs)
+            .child(super::watchers::body(s, t));
+        return page("settings-connectors", head, body);
+    }
     let form = s.settings.add_server.then(|| add_form(s, t));
     let body = col()
         .gap(16.0)
+        .child(domain_tabs)
         .child(toolbar(s, t, shown.len()))
         .children(authorizations(s))
         .children(form);
