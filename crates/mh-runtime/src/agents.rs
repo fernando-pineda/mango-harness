@@ -571,10 +571,13 @@ impl Runtime {
             }
             Command::OpenGate(request) => {
                 let handle = self.handle(&request.agent)?;
-                let files = self.changed_files(&handle.desk, &request.paths).await?;
-                if files.is_empty() && !request.paths.is_empty() {
-                    return Err(Refusal::NoChanges);
-                }
+                let files = match self.changed_files(&handle.desk, &request.paths).await? {
+                    Some(files) if files.is_empty() && !request.paths.is_empty() => {
+                        return Err(Refusal::NoChanges);
+                    }
+                    Some(files) => files,
+                    None => Vec::new(),
+                };
                 let mut desk = lock(&handle.desk);
                 if desk.agent.status == Status::Failed {
                     return Err(Refusal::AgentStopped);
@@ -1252,13 +1255,17 @@ impl Runtime {
         &self,
         desk: &Mutex<Desk>,
         paths: &[String],
-    ) -> Result<Vec<mh_protocol::agents::FileDiff>, Refusal> {
+    ) -> Result<Option<Vec<mh_protocol::agents::FileDiff>>, Refusal> {
         let papers = lock(desk).papers.clone();
         let worktree = papers.worktree.ok_or(Refusal::NoWorktree)?;
         let env = self.host.env().await;
+        if papers.base.is_empty() || !git::is_repository(&worktree, env).await {
+            return Ok(None);
+        }
         let base = git::fork_point(&worktree, papers.upstream.as_deref(), &papers.base, env).await;
         git::diff(&worktree, &base, paths, env)
             .await
+            .map(Some)
             .map_err(|error| {
                 tracing::warn!(%error, worktree = %worktree.display(), "cannot compare the files of a gate");
                 Refusal::NoDiff
@@ -1271,6 +1278,9 @@ impl Runtime {
             return Ok(false);
         };
         let env = self.host.env().await;
+        if papers.base.is_empty() || !git::is_repository(&worktree, env).await {
+            return Ok(false);
+        }
         let Some((pr, pending)) = git::pull_request(&worktree, env).await? else {
             return Ok(false);
         };
@@ -1452,11 +1462,19 @@ impl Worker {
         let suffix = agent.id.rsplit('-').next().unwrap_or(&agent.id);
         let branch = format!("mh/{}-{suffix}", names::slug(&agent.task, 40));
         let env = host.env().await;
-        if !git::is_repository(&repo, env).await {
-            tracing::warn!(repo = %repo.display(), "a project folder is not a Git repository");
-            return Err(ProviderError::NoRepository);
-        }
-        let made = if git::has_no_commits(&repo, env).await {
+        let made = if !repo.is_dir() {
+            Err(format!("project folder does not exist: {}", repo.display()))
+        } else if !git::is_repository(&repo, env).await {
+            tracing::info!(
+                repo = %repo.display(),
+                "project folder is not a Git repository; running in place"
+            );
+            Ok(git::Worktree {
+                path: repo.clone(),
+                base: String::new(),
+                upstream: None,
+            })
+        } else if git::has_no_commits(&repo, env).await {
             git::in_place(&repo, env).await
         } else {
             git::add_worktree(&repo, &path, &branch, env).await
