@@ -49,6 +49,29 @@ pub fn composer_send(t: &Tokens, key: &str, label: &str, disabled: bool) -> El {
     pressable(button, key.into(), label.into(), disabled).press_group()
 }
 
+pub fn composer_stop(t: &Tokens, key: &str, label: &str, disabled: bool) -> El {
+    let b = t.board;
+    let button = el()
+        .size(BUTTON, BUTTON)
+        .center()
+        .radius(BUTTON / 2.0)
+        .help(label.to_string())
+        .fill(b.text_primary)
+        .hover_fill(b.text_primary.alpha(0.85))
+        .hover_motion(COLOR, COLOR)
+        .child(
+            icon(&icons::STOP, GLYPH)
+                .color(b.background_full)
+                .a11y_hidden(),
+        );
+    let button = if disabled {
+        button.opacity(0.4)
+    } else {
+        with_offset_ring(button, BUTTON / 2.0, b)
+    };
+    pressable(button, key.into(), label.into(), disabled).press_group()
+}
+
 fn ghost_round(t: &Tokens, key: &str, label: &str, glyph: &'static Icon) -> El {
     let b = t.board;
     let button = el()

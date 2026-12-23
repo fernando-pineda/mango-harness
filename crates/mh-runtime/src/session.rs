@@ -13,7 +13,7 @@ use crate::error::{Early, ProviderError};
 use crate::host::{Options, Server, kind};
 use crate::slack::tool_name;
 
-const CANCEL_GRACE: Duration = Duration::from_secs(10);
+const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const QUOTA_LIMIT: Duration = Duration::from_secs(45);
 const DELETE_LIMIT: Duration = Duration::from_secs(10);
 const FAILURE_CHARS: usize = 400;

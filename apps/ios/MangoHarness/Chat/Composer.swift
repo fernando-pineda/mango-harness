@@ -115,18 +115,43 @@ struct Composer: View {
             Text("auto-route").type(13.5).foregroundStyle(Theme.muted).padding(.leading, 1)
             Spacer(minLength: 0)
             MicButton(recorder: app.chat.recorder) { focus = nil }
-            Button(action: send) {
-                Icon("send", 18)
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Theme.blueButton, in: .circle)
-                    .contentShape(.circle.inset(by: -4))
+            if showsStop {
+                Button(action: stop) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.canvas)
+                        .frame(width: 40, height: 40)
+                        .background(Theme.text, in: .circle)
+                        .contentShape(.circle.inset(by: -4))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending)
+                .accessibilityLabel("Stop")
+            } else {
+                Button(action: send) {
+                    Icon("send", 18)
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Theme.blueButton, in: .circle)
+                        .contentShape(.circle.inset(by: -4))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending)
+                .accessibilityLabel("Send message")
             }
-            .buttonStyle(.plain)
-            .disabled(isSending)
-            .accessibilityLabel("Send message")
         }
         .frame(height: 40)
+    }
+
+    private var showsStop: Bool {
+        client.workspace.chat.chiefBusy
+            && app.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && app.chat.stagedAttachments.isEmpty
+            && app.chat.editing == nil
+    }
+
+    private func stop() {
+        app.perform(.chat(.stop))
     }
 
     private func send() {

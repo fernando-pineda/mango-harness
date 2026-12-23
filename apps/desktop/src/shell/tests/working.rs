@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use mh_client::{Client, Config, Endpoint};
 use mh_i18n::Lang;
-use mh_protocol::chat::{ActivityKind, ChiefActivity};
+use mh_protocol::chat::{ActivityKind, ChiefActivity, Command};
 use mh_protocol::envelope::{BUILD, ClientKind};
 use mh_protocol::{PROTOCOL_VERSION, ServerMsg};
-use rune::{Env, Runtime};
+use rune::{Env, Key, Runtime};
 use tungstenite::Message;
 
-use super::{FRAME, demo, element, scenes, shown};
+use super::{FRAME, demo, element, press, scenes, sent, shown, type_in};
 use crate::app::AppState;
+use crate::shell::composer;
 use crate::shell::working::LINE;
 
 const LEARNING: &str = "learning-indicator";
@@ -265,4 +266,63 @@ fn working_agent_indicator_advances_step_only_when_visible() {
     let before = rt.state.shell.working.agent_step;
     rt.frame(0.2);
     assert!(rt.state.shell.working.agent_step > before);
+}
+
+#[test]
+fn stop_replaces_send_while_busy_and_enter_still_steers() {
+    let mut rt = demo(|_| {});
+    assert!(shown(&rt, composer::COMPOSER_SEND));
+    assert!(!shown(&rt, composer::COMPOSER_STOP));
+    let idle_texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+
+    set_busy(&mut rt, true);
+    assert!(!shown(&rt, composer::COMPOSER_SEND));
+    assert!(shown(&rt, composer::COMPOSER_STOP));
+    assert_eq!(
+        element(&rt, composer::COMPOSER_STOP).label.as_deref(),
+        Some("Stop")
+    );
+    let busy_texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert_eq!(busy_texts, idle_texts);
+
+    rt.update(|s, _| s.edit_offline(|w| w.settings.general.language = Lang::Es.code().into()));
+    rt.frame(FRAME);
+    assert_eq!(
+        element(&rt, composer::COMPOSER_STOP).label.as_deref(),
+        Some("Detener")
+    );
+
+    rt.click(composer::COMPOSER_STOP);
+    rt.frame(FRAME);
+    type_in(&mut rt, composer::COMPOSER, "steer now");
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        sent(&rt),
+        [
+            Command::Stop,
+            Command::Send {
+                text: "steer now".into(),
+                reply_to: None,
+                attachments: Vec::new(),
+            },
+        ]
+    );
+
+    set_busy(&mut rt, false);
+    assert!(shown(&rt, composer::COMPOSER_SEND));
+    assert!(!shown(&rt, composer::COMPOSER_STOP));
+}
+
+#[test]
+fn a_lost_link_shows_send_instead_of_stop() {
+    let (mut rt, open, wakes) = linked(scenes::chief_working);
+    until(&mut rt, &wakes, |s| s.ready);
+    rt.frame(FRAME);
+    assert!(shown(&rt, composer::COMPOSER_STOP));
+
+    drop(open);
+    until(&mut rt, &wakes, AppState::disconnected);
+    rt.frame(FRAME);
+    assert!(shown(&rt, composer::COMPOSER_SEND));
+    assert!(!shown(&rt, composer::COMPOSER_STOP));
 }
