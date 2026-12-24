@@ -42,6 +42,7 @@ pub struct PanelState {
     effort_open: bool,
     provider_open: bool,
     model_query: TextEdit,
+    pub(crate) search: TextEdit,
     pub(crate) progress_popover: Option<ProgressPopover>,
     pub(crate) collapsed_cards: HashSet<String>,
     pub(crate) demo_steps: HashMap<AgentId, Vec<crate::ui::ProgressStep>>,

@@ -235,7 +235,7 @@ fn a_press_on_a_toast_does_not_reach_what_it_covers() {
     say(&mut rt, "one");
     run(&mut rt, 0.5);
     let [x, y, w, h] = element(&rt, "toast-1").rect;
-    assert!(x + w >= 1400.0 && y + h >= 850.0);
+    assert!(x + w >= 1400.0 && (crate::theme::TOPBAR_H..=80.0).contains(&y));
     let beside_close = (element(&rt, "toast-close-1").rect[0] - 4.0, y + h / 2.0);
     press_at(&mut rt, beside_close);
     assert!(rt.state.nav.drawer.is_some());

@@ -52,7 +52,8 @@ fn finished_agents_stay_in_the_active_panel_and_archived_ones_can_be_recovered()
     let mut ui = Harness::new(|_| ());
     assert_eq!(rows(&ui), ["nori", "milo", "sora", "beto", "nico"]);
     assert!(!ui.shows("agents-filter"));
-    assert!(!ui.shows("agents-search"));
+    assert!(!ui.shows("agents-new-group"));
+    assert!(ui.shows("agents-search"));
 
     ui.update(|s| {
         s.edit_offline(|state| {
@@ -66,10 +67,22 @@ fn finished_agents_stay_in_the_active_panel_and_archived_ones_can_be_recovered()
     });
     assert!(ui.shows(&list::row_key("paco")));
     assert!(ui.shows(&list::row_key("tito")));
+
+    ui.click("agents-search");
+    ui.type_text("android");
+    assert_eq!(rows(&ui), ["milo"]);
+    ui.click("agents-search-clear");
+    assert!(ui.shows(&list::row_key("nori")));
+
+    ui.click("agents-search");
+    ui.type_text("no-matching-agent-xyz");
+    assert!(ui.shows("agents-no-matches"));
+    ui.click("agents-search-clear-empty");
+    assert!(ui.shows(&list::row_key("milo")));
 }
 
 #[test]
-fn live_activity_line_shows_only_for_working_agents_with_active_activity() {
+fn root_agents_show_status_ring_and_provider_without_activity_row_or_folder() {
     use mh_protocol::chat::{ActivityKind, ChiefActivity};
 
     let ui = Harness::new(|s| {
@@ -91,24 +104,55 @@ fn live_activity_line_shows_only_for_working_agents_with_active_activity() {
                 kind: ActivityKind::Running,
                 target: Some("cargo test".into()),
             });
+
+            let tito = agent(&mut state.agents, "tito");
+            tito.archived = false;
+            tito.status = Status::Done;
         });
     });
 
-    assert!(ui.shows("agent-activity-milo"));
+    assert!(!ui.shows("agent-activity-milo"));
     assert!(!ui.shows("agent-activity-sora"));
     assert!(!ui.shows("agent-activity-nori"));
+    assert!(ui.shows("agent-status-ring-milo"));
+    assert!(ui.shows("agent-status-ring-sora"));
+    assert!(ui.shows("agent-status-ring-nori"));
+    assert!(ui.shows("agent-status-ring-tito"));
+
+    let heading_texts: Vec<String> =
+        ui.0.elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/agents-title-row/"))
+            .filter_map(|e| e.text)
+            .collect();
+    assert!(
+        heading_texts.iter().any(|t| t == "Agents"),
+        "{heading_texts:?}"
+    );
 
     let milo_texts: Vec<String> =
         ui.0.elements()
             .into_iter()
-            .filter(|e| e.path.contains("/agent-activity-milo/"))
+            .filter(|e| e.path.contains("/agent-row-milo/"))
             .filter_map(|e| e.text)
             .collect();
+    let milo_provider = ui
+        .state()
+        .client
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == "milo")
+        .unwrap();
+    let expected_provider = crate::ui::provider_label(&milo_provider.provider);
     assert!(
-        milo_texts
-            .iter()
-            .any(|t| t.contains("Milo is editing auth.rs")),
-        "{milo_texts:?}"
+        milo_texts.iter().any(|t| t == &expected_provider),
+        "{expected_provider}: {milo_texts:?}"
+    );
+    assert!(
+        !milo_texts.iter().any(|t| t == &milo_provider.folder),
+        "folder should not show in agents list row: {milo_texts:?}"
     );
 }
 
@@ -354,9 +398,13 @@ fn tab_never_reaches_what_journeys_cover() {
 }
 
 #[test]
-fn the_thumbnail_opens_the_browser_and_escape_closes_it() {
+fn the_browser_button_lives_inside_the_agent_chat_header() {
     let mut ui = Harness::new(|_| ());
-    ui.click(&list::browser_key("nico"));
+    let browser_btn = list::browser_key("nico");
+    assert!(!ui.shows(&browser_btn));
+    ui.click(&list::row_key("nico"));
+    assert!(ui.shows(&browser_btn));
+    ui.click(&browser_btn);
     assert_eq!(ui.state().nav.browser.as_deref(), Some("nico"));
     assert_eq!(ui.state().nav.drawer, None);
     assert!(ui.labels().contains("Nico is using the browser"));
@@ -366,17 +414,19 @@ fn the_thumbnail_opens_the_browser_and_escape_closes_it() {
 }
 
 #[test]
-fn the_thumbnail_follows_the_open_session() {
+fn the_browser_button_follows_the_open_session() {
     let mut ui = Harness::new(|_| ());
-    let thumbnail = list::browser_key("nico");
-    ui.click(&thumbnail);
+    let browser_btn = list::browser_key("nico");
+    ui.click(&list::row_key("nico"));
+    ui.click(&browser_btn);
     assert_eq!(ui.state().nav.browser.as_deref(), Some("nico"));
     ui.escape();
-    assert!(ui.shows(&thumbnail));
+    ui.click(&list::row_key("nico"));
+    assert!(ui.shows(&browser_btn));
     ui.receive(&Event::Browser(BrowserEvent::SessionClosed {
         agent: "nico".into(),
     }));
-    assert!(!ui.shows(&thumbnail));
+    assert!(!ui.shows(&browser_btn));
 }
 
 fn take() -> Command {
@@ -543,7 +593,8 @@ fn agent_progress_hides_without_plan_steps_and_shows_only_real_plan() {
     });
     // Milo has subagents and live activity, but no real plan steps -> no progress pill.
     assert!(!ui.shows("agent-progress-milo"));
-    assert!(ui.shows("agent-activity-milo"));
+    assert!(!ui.shows("agent-activity-milo"));
+    assert!(ui.shows("agent-status-ring-milo"));
 
     ui.update(|s| {
         s.edit_offline(|state| {

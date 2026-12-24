@@ -120,6 +120,23 @@ pub fn joined_view(s: &AppState, cx: &mut Cx<AppState>, agent: &Agent) -> El {
 
 fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
     let is_finished = matches!(agent.status, Status::Done | Status::Failed);
+    let browser_pill = s
+        .client
+        .state()
+        .browser
+        .session(&agent.id)
+        .is_some()
+        .then(|| {
+            let aid = agent.id.clone();
+            ui::using_browser_pill(
+                t,
+                list::browser_key(&agent.id),
+                texts::USING_BROWSER.get(t.lang),
+            )
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                actions::open_browser(s, aid.clone(), tx);
+            })
+        });
     let aid_close = agent.id.clone();
     let name_close = agent.name.clone();
     let manual_close = is_finished.then(|| {
@@ -178,6 +195,7 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             row()
                 .gap(8.0)
                 .center_y()
+                .children(browser_pill)
                 .children(manual_close)
                 .children(options::button(t, s, agent))
                 .child(

@@ -15,8 +15,7 @@ use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, Select, body_2_medium, body_2_regular, body_medium,
-    body_regular, caption_1_medium, effort_label, icons, mono, provider_icon, switch, text_area,
-    text_field,
+    body_regular, icons, switch, text_area, text_field,
 };
 
 const DEBOUNCE_OPTIONS: [u64; 6] = [5, 15, 30, 45, 60, 120];
@@ -240,44 +239,9 @@ fn status_meta(t: &Tokens, w: &Watcher) -> (Color, String) {
     }
 }
 
-fn model_effort_badge(
-    s: &AppState,
-    t: &Tokens,
-    provider: &str,
-    model: &str,
-    effort: &str,
-) -> String {
-    let info = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
-        .find(|p| ui::canonical_provider_id(&p.id) == ui::canonical_provider_id(provider));
-    let model_name = if model.trim().is_empty() {
-        ui::provider_label(provider)
-    } else {
-        ui::model_display_name(info, model)
-    };
-    if effort.trim().is_empty() {
-        model_name
-    } else {
-        format!("{model_name} · {}", effort_label(t.lang, effort))
-    }
-}
-
 fn watcher_row(s: &AppState, t: &Tokens, w: &Watcher, expanded: bool, top_border: f32) -> El {
     let b = t.board;
     let (dot_color, status_text) = status_meta(t, w);
-    let route_text = routing_label(t.lang, w.routing);
-    let subtitle = format!("{status_text} · {route_text}");
-    let summary_right = if w.filter.trim().is_empty() {
-        w.connector.clone()
-    } else {
-        format!("{} · {}", w.connector, w.filter)
-    };
-    let debounce_label = format!("{}s", w.debounce_secs.max(1));
-    let model_text = model_effort_badge(s, t, &w.provider, &w.model, &w.effort);
 
     let toggle_id = w.id.clone();
     let toggle_on = w.enabled;
@@ -315,20 +279,7 @@ fn watcher_row(s: &AppState, t: &Tokens, w: &Watcher, expanded: bool, top_border
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(3.0)
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(8.0)
-                                .min_w(0.0)
-                                .child(line(&w.name, body_medium(), b.text_primary).shrink())
-                                .child(
-                                    text(summary_right)
-                                        .font(mono(12.0, 400.0, 16.0, 0.0))
-                                        .color(b.text_tertiary)
-                                        .shrink()
-                                        .truncate(),
-                                ),
-                        )
+                        .child(line(&w.name, body_medium(), b.text_primary))
                         .child(
                             row()
                                 .center_y()
@@ -336,7 +287,7 @@ fn watcher_row(s: &AppState, t: &Tokens, w: &Watcher, expanded: bool, top_border
                                 .min_w(0.0)
                                 .child(ui::dot(dot_color, 6.0).a11y_hidden())
                                 .child(
-                                    text(subtitle)
+                                    text(status_text)
                                         .font(body_2_regular())
                                         .color(b.text_secondary)
                                         .shrink()
@@ -346,53 +297,19 @@ fn watcher_row(s: &AppState, t: &Tokens, w: &Watcher, expanded: bool, top_border
                 ),
         )
         .child(
-            row()
-                .shrink()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    el().px(8.0)
-                        .h(24.0)
-                        .center()
-                        .radius(999.0)
-                        .fill(t.search_bg)
-                        .child(
-                            text(debounce_label)
-                                .font(caption_1_medium())
-                                .color(b.text_secondary),
-                        ),
-                )
-                .child(
-                    row()
-                        .px(9.0)
-                        .h(24.0)
-                        .center_y()
-                        .gap(5.0)
-                        .radius(999.0)
-                        .fill(t.search_bg)
-                        .child(provider_icon(t, &w.provider, 12.0))
-                        .child(
-                            text(model_text)
-                                .font(caption_1_medium())
-                                .color(b.text_secondary)
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    switch(
-                        t,
-                        format!("watcher-toggle-{}", w.id),
-                        texts::watcher_toggle(t.lang, &w.name),
-                        w.enabled,
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        s.client
-                            .send(WorkspaceCommand::Connectors(Command::SetWatcherEnabled {
-                                id: toggle_id.clone(),
-                                enabled: !toggle_on,
-                            }));
-                    }),
-                ),
+            switch(
+                t,
+                format!("watcher-toggle-{}", w.id),
+                texts::watcher_toggle(t.lang, &w.name),
+                w.enabled,
+            )
+            .on_press(move |s: &mut AppState| {
+                s.client
+                    .send(WorkspaceCommand::Connectors(Command::SetWatcherEnabled {
+                        id: toggle_id.clone(),
+                        enabled: !toggle_on,
+                    }));
+            }),
         );
 
     let mut wrapper = col()

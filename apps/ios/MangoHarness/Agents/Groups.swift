@@ -204,7 +204,7 @@ struct GroupAgentRow: View {
     var body: some View {
         HStack(spacing: 10) {
             AvatarWithStatus(
-                agent: agent, profiles: client.workspace.settings.agents, size: 24, dotSize: 7)
+                agent: agent, profiles: client.workspace.settings.agents, size: 24)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Text(agent.name).type(14.5, .semibold).foregroundStyle(Theme.text)

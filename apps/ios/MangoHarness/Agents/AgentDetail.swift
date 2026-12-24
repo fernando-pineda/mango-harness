@@ -58,6 +58,22 @@ private struct DetailHead: View {
                 FolderChip(folder: agent.folder)
             }
             Spacer(minLength: 0)
+            if let agent, agent.hasLiveBrowser(in: client.workspace.browser) {
+                Button {
+                    app.browser = agent.id
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "globe").font(.system(size: 12, weight: .medium))
+                        Text("Using browser").type(12, .medium)
+                    }
+                    .foregroundStyle(Theme.browserInk)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Theme.browserBg, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open the live browser of \(agent.name)")
+            }
             IconButton(icon: "close", label: "Close", size: 18) { app.sheet = nil }
         }
         .padding(.top, 14)

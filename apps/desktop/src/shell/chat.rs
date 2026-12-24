@@ -20,12 +20,30 @@ use crate::ui::{
 };
 
 pub const COLUMN_W: f32 = 724.0;
+pub const EXPANDED_COLUMN_W: f32 = 960.0;
 pub const COLUMN_PX: f32 = 36.0;
 const MESSAGES: &str = "chat-messages";
 const CHIEF_HEAD: &str = "chief-head";
 const HEAD_GAP: f32 = 10.0;
 const HEAD_EDGE: f32 = 8.0;
 const CONTENT_W: f32 = 652.0;
+const EXPANDED_CONTENT_W: f32 = 888.0;
+
+pub fn column_w(panel_open: bool) -> f32 {
+    if panel_open {
+        COLUMN_W
+    } else {
+        EXPANDED_COLUMN_W
+    }
+}
+
+fn content_w(panel_open: bool) -> f32 {
+    if panel_open {
+        CONTENT_W
+    } else {
+        EXPANDED_CONTENT_W
+    }
+}
 const WAITING_OPACITY: f32 = 0.6;
 const VOICE_WAVE: [f32; 20] = [
     5.0, 8.0, 13.0, 7.0, 16.0, 10.0, 6.0, 14.0, 19.0, 9.0, 6.0, 12.0, 17.0, 8.0, 5.0, 11.0, 15.0,
@@ -182,7 +200,7 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         .label(texts::CONVERSATION.get(t.lang))
         .focus_group()
         .w_full()
-        .max_w(COLUMN_W)
+        .max_w(column_w(s.nav.panel_open))
         .px(COLUMN_PX)
         .pt(28.0)
         .pb(8.0)
@@ -423,7 +441,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             item = item
                 .items_end()
                 .child(owner_content(s, t, message))
-                .children(failure(t, message))
+                .children(failure(t, message, content_w(s.nav.panel_open) * 0.82))
                 .child(actions_slot(shown, || actions(s, t, message).pr(1.0)));
         }
         Role::Chief => {
@@ -431,16 +449,17 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             let last = chat.messages.iter().rfind(|m| m.role == Role::Chief);
             let is_last = last.is_some_and(|last| last.id == message.id);
             let writing = chat.chief_busy && is_last;
+            let prose_w = content_w(s.nav.panel_open) - 20.0;
             let media = (!message.attachments.is_empty())
                 .then(|| attachments::chat_media(s, t, &message.attachments, false).mb(6.0));
             let body = (!message.text.is_empty() || writing || message.attachments.is_empty())
-                .then(|| mentions::render_prose(s, t, &message.text, writing, 632.0));
+                .then(|| mentions::render_prose(s, t, &message.text, writing, prose_w));
             item = item
                 .items_start()
                 .child(chief_head(s, t, beside, writing))
                 .children(media)
                 .children(body)
-                .children(failure(t, message))
+                .children(failure(t, message, prose_w))
                 .child(actions_slot(shown, || actions(s, t, message)));
             let routed: Vec<&Agent> = message
                 .routed
@@ -455,7 +474,7 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
     item
 }
 
-fn failure(t: &Tokens, message: &Message) -> Option<El> {
+fn failure(t: &Tokens, message: &Message, max_w: f32) -> Option<El> {
     let error = message.error.as_ref()?;
     Some(
         text(error.clone())
@@ -463,7 +482,7 @@ fn failure(t: &Tokens, message: &Message) -> Option<El> {
             .role("alert")
             .font(sans(11.5, 400.0, 17.0, 0.0))
             .color(t.red)
-            .max_w(632.0)
+            .max_w(max_w)
             .mt(4.0)
             .wrap()
             .wrap_anywhere(),
@@ -481,7 +500,7 @@ fn owner_content(s: &AppState, t: &Tokens, message: &Message) -> El {
 
 fn owner_bubble(s: &AppState, t: &Tokens, message: &Message) -> El {
     let bubble = row()
-        .max_w(CONTENT_W * 0.82)
+        .max_w(content_w(s.nav.panel_open) * 0.82)
         .pt(11.0)
         .px(15.0)
         .pb(12.0)
@@ -757,7 +776,7 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
     }
     row()
         .w_full()
-        .max_w(CONTENT_W)
+        .max_w(content_w(s.nav.panel_open))
         .mt(8.0)
         .items_start()
         .gap(9.0)

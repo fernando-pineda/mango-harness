@@ -95,7 +95,7 @@ pub fn close_browser(s: &mut AppState, tx: &mut Tx) {
     let Some(agent) = s.nav.browser.take() else {
         return;
     };
-    tx.focus(list::browser_key(&agent), tx.by_keys());
+    tx.focus(list::row_key(&agent), tx.by_keys());
     if s.panel.controlling.take_if(|held| *held == agent).is_some() {
         s.client
             .send(Command::Browser(BrowserCommand::ReleaseControl { agent }));

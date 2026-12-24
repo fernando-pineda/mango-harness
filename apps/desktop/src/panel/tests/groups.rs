@@ -42,10 +42,24 @@ fn with_group_members(ui: &mut Harness, id: &str, members: &[&str], chief: Optio
     });
 }
 
+fn open_new_group(ui: &mut Harness) {
+    assert!(!ui.shows("agents-new-group"));
+    ui.update(|s| {
+        let default_project = s
+            .client
+            .state()
+            .settings
+            .projects
+            .first()
+            .map(|p| p.id.clone());
+        s.panel.group_modal.open_new(None, default_project);
+    });
+}
+
 #[test]
 fn the_group_modal_requires_a_group_chief_to_create_a_group() {
     let mut ui = Harness::new(|_| ());
-    ui.click("agents-new-group");
+    open_new_group(&mut ui);
     assert!(ui.shows("group-modal"));
     assert!(!ui.shows("group-member-milo"));
     assert!(ui.shows("group-member-reviewer"));
@@ -90,7 +104,7 @@ fn the_group_modal_requires_a_group_chief_to_create_a_group() {
 #[test]
 fn clicking_inside_the_group_modal_keeps_it_open_and_scrim_closes_it() {
     let mut ui = Harness::new(|_| ());
-    ui.click("agents-new-group");
+    open_new_group(&mut ui);
     assert!(ui.shows("group-modal"));
 
     let [x, y, w, h] =
@@ -111,7 +125,7 @@ fn clicking_inside_the_group_modal_keeps_it_open_and_scrim_closes_it() {
 #[test]
 fn group_modal_project_selector_persists_choice() {
     let mut ui = Harness::new(|_| ());
-    ui.click("agents-new-group");
+    open_new_group(&mut ui);
     assert!(ui.shows("group-modal-project"));
     let second = ui
         .state()

@@ -43,14 +43,29 @@ public struct AgentFilter: Equatable, Sendable {
         return agents.ungroupedTopLevel.filter { agent in
             status.accepts(agent, in: agents) && (provider == nil || agent.provider == provider)
                 && (query.isEmpty
-                    || "\(agent.folder) \(agent.name) \(agent.task)"
-                        .localizedCaseInsensitiveContains(query))
+                    || agent.matches(query: query)
+                    || agents.subagents(of: agent.id).contains { $0.matches(query: query) })
         }
     }
 }
 
 extension Agents.Agent {
     public var isActive: Bool { status == .running || status == .planning }
+
+    public var providerDisplayName: String {
+        switch provider.lowercased() {
+        case "anthropic", "": "Anthropic"
+        case "google": "Google"
+        case "openai": "OpenAI"
+        case "opencode", "fireworks": "OpenCode"
+        default: provider
+        }
+    }
+
+    public func matches(query: String) -> Bool {
+        "\(folder) \(name) \(task) \(provider) \(providerDisplayName)"
+            .localizedCaseInsensitiveContains(query)
+    }
 
     public func hasLiveBrowser(in browser: Browser.State) -> Bool {
         browser.session(of: id) != nil

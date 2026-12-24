@@ -461,7 +461,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
         .children(ui::context_menu::overlay(s, cx, &t))
         .child(
-            el().pin(None, None, Some(24.0), Some(24.0))
+            el().pin(None, Some(theme::TOPBAR_H + 12.0), Some(24.0), None)
                 .paint_order(1)
                 .modal_exempt(true)
                 .child(toasts),

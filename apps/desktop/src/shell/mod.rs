@@ -206,7 +206,7 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(
             col()
                 .w_full()
-                .max_w(chat::COLUMN_W)
+                .max_w(chat::column_w(s.nav.panel_open))
                 .pt(6.0)
                 .px(chat::COLUMN_PX)
                 .pb(22.0)
