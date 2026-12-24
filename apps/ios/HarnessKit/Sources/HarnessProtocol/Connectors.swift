@@ -119,6 +119,7 @@ public enum Connectors {
         public var connector: String
         public var filter: String
         public var debounceSecs: UInt64
+        public var pollSecs: UInt64?
         public var provider: String
         public var model: String
         public var effort: String
@@ -130,8 +131,8 @@ public enum Connectors {
         public init(
             id: String, name: String, enabled: Bool, source: WatcherSource = .webhook,
             connector: String = "", filter: String = "", debounceSecs: UInt64 = 30,
-            provider: String = "", model: String = "", effort: String = "",
-            routing: WatcherRouting = .notifyChiefIfActionable,
+            pollSecs: UInt64? = nil, provider: String = "", model: String = "",
+            effort: String = "", routing: WatcherRouting = .notifyChiefIfActionable,
             targetProject: String? = nil, instructions: String? = nil, secret: String? = nil
         ) {
             self.id = id
@@ -141,6 +142,7 @@ public enum Connectors {
             self.connector = connector
             self.filter = filter
             self.debounceSecs = debounceSecs
+            self.pollSecs = pollSecs
             self.provider = provider
             self.model = model
             self.effort = effort
@@ -148,6 +150,23 @@ public enum Connectors {
             self.targetProject = targetProject
             self.instructions = instructions
             self.secret = secret
+        }
+    }
+
+    @propertyWrapper
+    public struct DefaultPollSecs: Model {
+        public var wrappedValue: UInt64
+
+        public init(wrappedValue: UInt64 = 30) {
+            self.wrappedValue = wrappedValue
+        }
+
+        public init(from decoder: any Decoder) throws {
+            wrappedValue = try UInt64(from: decoder)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            try wrappedValue.encode(to: encoder)
         }
     }
 
@@ -159,6 +178,7 @@ public enum Connectors {
         @Default public var connector: String
         @Default public var filter: String
         @Default public var debounceSecs: UInt64
+        @DefaultPollSecs public var pollSecs: UInt64
         @Default public var provider: String
         @Default public var model: String
         @Default public var effort: String
@@ -249,6 +269,14 @@ public enum Connectors {
             default: throw UnknownVariant(name: tagged.type)
             }
         }
+    }
+}
+
+extension KeyedDecodingContainer {
+    public func decode(
+        _ type: Connectors.DefaultPollSecs.Type, forKey key: Key
+    ) throws -> Connectors.DefaultPollSecs {
+        try decodeIfPresent(type, forKey: key) ?? Connectors.DefaultPollSecs()
     }
 }
 

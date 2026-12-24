@@ -163,7 +163,7 @@ struct ContractTests {
                     .init(
                         id: "sentry-prod", name: "Sentry", enabled: true, source: .sentry,
                         connector: "Webhook · prod-errors",
-                        filter: "level:fatal OR error.unhandled", debounceSecs: 30,
+                        filter: "level:fatal OR error.unhandled", debounceSecs: 30, pollSecs: 30,
                         provider: "anthropic", model: "claude-haiku-4.5", effort: "low",
                         routing: .notifyChiefIfActionable, targetProject: nil,
                         instructions: "Leave a Slack draft if no fix needs delegation.",
@@ -274,5 +274,15 @@ struct LeniencyTests {
         }
         #expect(state.chat.messages.map(\.text) == [""])
         #expect(state.settings.general.theme == .dark)
+    }
+
+    @Test func aWatcherWithoutPollSecsDefaultsToThirtyWhileZeroStaysZero() throws {
+        let missing = try Wire.decoder().decode(
+            Connectors.Watcher.self, from: Data(#"{"id":"w1"}"#.utf8))
+        #expect(missing.pollSecs == 30)
+
+        let disabled = try Wire.decoder().decode(
+            Connectors.Watcher.self, from: Data(#"{"id":"w2","poll_secs":0}"#.utf8))
+        #expect(disabled.pollSecs == 0)
     }
 }

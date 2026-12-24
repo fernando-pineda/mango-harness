@@ -4,6 +4,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub const CUSTOM_SERVER: &str = "custom";
+pub const DEFAULT_WATCHER_POLL_SECS: u64 = 30;
+
+fn default_poll_secs() -> u64 {
+    DEFAULT_WATCHER_POLL_SECS
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +243,8 @@ pub struct WatcherConfig {
     pub connector: String,
     pub filter: String,
     pub debounce_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_secs: Option<u64>,
     pub provider: String,
     pub model: String,
     pub effort: String,
@@ -250,7 +257,7 @@ pub struct WatcherConfig {
     pub secret: Option<Secret>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Watcher {
     pub id: String,
@@ -260,6 +267,8 @@ pub struct Watcher {
     pub connector: String,
     pub filter: String,
     pub debounce_secs: u64,
+    #[serde(default = "default_poll_secs")]
+    pub poll_secs: u64,
     pub provider: String,
     pub model: String,
     pub effort: String,
@@ -279,6 +288,34 @@ pub struct Watcher {
     pub last_event_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_evaluated_at: Option<i64>,
+}
+
+impl Default for Watcher {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: false,
+            source: WatcherSource::default(),
+            connector: String::new(),
+            filter: String::new(),
+            debounce_secs: 0,
+            poll_secs: DEFAULT_WATCHER_POLL_SECS,
+            provider: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            routing: WatcherRouting::default(),
+            target_project: None,
+            instructions: String::new(),
+            has_secret: false,
+            status: WatcherStatus::default(),
+            grouped_events: 0,
+            last_summary: None,
+            escalated_to: None,
+            last_event_at: None,
+            last_evaluated_at: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -647,6 +684,9 @@ mod tests {
         );
         assert!(!minimal_watcher.has_secret);
         assert_eq!(minimal_watcher.grouped_events, 0);
+        assert_eq!(minimal_watcher.poll_secs, DEFAULT_WATCHER_POLL_SECS);
+        let poll_off: Watcher = serde_json::from_str(r#"{"id":"w2","poll_secs":0}"#).unwrap();
+        assert_eq!(poll_off.poll_secs, 0);
     }
 
     #[test]

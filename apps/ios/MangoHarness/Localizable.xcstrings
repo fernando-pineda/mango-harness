@@ -3655,6 +3655,16 @@
         }
       }
     },
+    "Manual" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manual"
+          }
+        }
+      }
+    },
     "Max" : {
       "localizations" : {
         "es" : {
@@ -4511,6 +4521,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apunta al código de Conectar móvil"
+          }
+        }
+      }
+    },
+    "Poll interval" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intervalo de sondeo"
           }
         }
       }

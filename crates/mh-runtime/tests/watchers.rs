@@ -1,15 +1,25 @@
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use axum::extract::State as AxumState;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use mh_core::{Ctx, Domain, Hub, Sender};
 use mh_protocol::connectors::{
-    Command, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
+    Command, Event as ConnectorEvent, GatewayStatus, Server, Tool, Transport, WatcherConfig,
+    WatcherRouting, WatcherSource, WatcherStatus,
 };
 use mh_protocol::{Event, WorkspaceState};
-use mh_runtime::{IngestOutcome, Options, Runtime, TriageDecision, Watchers};
-use serde_json::json;
+use mh_runtime::{IngestOutcome, Options, PollOutcome, Runtime, TriageDecision, Watchers};
+use serde_json::{Value, json};
 use support::{World, options};
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
 struct MemoryHub {
@@ -477,4 +487,996 @@ async fn watcher_triage_delivers_instructions_for_first_prompt_providers() {
         1,
         "instructions should not be duplicated: {combined}"
     );
+}
+
+#[derive(Default)]
+struct MockMcpState {
+    owner_id: Mutex<String>,
+    dm_results_md: Mutex<String>,
+    mention_results_md: Mutex<String>,
+    channels_md: Mutex<String>,
+    channel_history_md: Mutex<String>,
+    fail_calls: AtomicBool,
+    delay_ms: Mutex<u64>,
+    tool_calls: Mutex<Vec<String>>,
+    call_count: AtomicUsize,
+}
+
+impl MockMcpState {
+    fn new(owner_id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            owner_id: Mutex::new(owner_id.to_owned()),
+            ..Self::default()
+        })
+    }
+}
+
+async fn mock_mcp_handler(
+    AxumState(state): AxumState<Arc<MockMcpState>>,
+    _headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = body.get("id").cloned().unwrap_or(json!(0));
+
+    if method == "notifications/initialized" {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if method == "initialize" {
+        return (
+            StatusCode::OK,
+            [("mcp-session-id", "test-session-1")],
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "mock-mcp", "version": "1" }
+                }
+            })),
+        )
+            .into_response();
+    }
+
+    let delay = *state.delay_ms.lock().unwrap();
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+
+    if state.fail_calls.load(Ordering::SeqCst) {
+        state.call_count.fetch_add(1, Ordering::SeqCst);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "upstream unavailable" })),
+        )
+            .into_response();
+    }
+
+    if method == "tools/call" {
+        state.call_count.fetch_add(1, Ordering::SeqCst);
+        let name = body["params"]["name"].as_str().unwrap_or("");
+        let args = &body["params"]["arguments"];
+        state.tool_calls.lock().unwrap().push(name.to_owned());
+
+        let tool_payload = if name.ends_with("__slack_read_user_profile") {
+            let owner = state.owner_id.lock().unwrap().clone();
+            json!({
+                "result": format!("User ID: {owner}\nUsername: owner\nDisplay Name: Owner\n")
+            })
+        } else if name.ends_with("__slack_search_public_and_private") {
+            let channel_types = args
+                .get("channel_types")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let md = if channel_types.contains("im") {
+                state.dm_results_md.lock().unwrap().clone()
+            } else {
+                state.mention_results_md.lock().unwrap().clone()
+            };
+            json!({
+                "results": md,
+                "pagination_info": "End of results - No more pages available.\n"
+            })
+        } else if name.ends_with("__slack_list_user_channels") {
+            let md = state.channels_md.lock().unwrap().clone();
+            json!({ "result": md })
+        } else if name.ends_with("__slack_read_channel") {
+            let md = state.channel_history_md.lock().unwrap().clone();
+            json!({
+                "messages": md,
+                "pagination_info": "There are no more messages available.\n"
+            })
+        } else {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": format!("unknown tool {name}") }
+                })),
+            )
+                .into_response();
+        };
+
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{
+                        "type": "text",
+                        "text": tool_payload.to_string(),
+                    }]
+                }
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "unsupported method" })),
+    )
+        .into_response()
+}
+
+async fn start_mock_mcp(state: Arc<MockMcpState>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/mcp", post(mock_mcp_handler))
+        .with_state(state);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/mcp"), handle)
+}
+
+fn setup_with_clock(dir: &std::path::Path, clock: fn() -> i64) -> (Arc<MemoryHub>, Watchers) {
+    let hub = MemoryHub::new();
+    let ctx = Ctx {
+        data_dir: dir.to_path_buf(),
+        hub: hub.clone(),
+    };
+    let runtime = Arc::new(Runtime::with_options(
+        ctx,
+        Options {
+            env: Some(Vec::new()),
+            clock,
+            ..Options::default()
+        },
+    ));
+    (hub, Watchers(runtime))
+}
+
+fn slack_server(id: &str, connected: bool, with_search: bool) -> Server {
+    let tool = |name: &str, enabled: bool| Tool {
+        name: name.into(),
+        description: String::new(),
+        enabled,
+        blocked: false,
+    };
+    Server {
+        id: id.into(),
+        name: id.into(),
+        endpoint: "mcp.slack.com/mcp".into(),
+        added: true,
+        transport: Transport::Remote,
+        connected,
+        exposed: true,
+        summary: String::new(),
+        tools: vec![
+            tool("slack_read_user_profile", true),
+            tool("slack_search_public_and_private", with_search),
+            tool("slack_list_user_channels", true),
+            tool("slack_read_channel", true),
+            tool("slack_read_thread", true),
+            tool("slack_send_message_draft", true),
+        ],
+        authorization_url: None,
+        credentials: Vec::new(),
+        missing: Vec::new(),
+    }
+}
+
+fn publish_connector(hub: &MemoryHub, gateway_url: &str, status: GatewayStatus, server: Server) {
+    hub.emit(Event::Connectors(ConnectorEvent::Gateway {
+        url: gateway_url.to_owned(),
+        status,
+    }));
+    hub.emit(Event::Connectors(ConnectorEvent::ServerUpserted(server)));
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_detects_dms_and_mentions_filters_owner_bots_and_triggers_triage() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_100_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_100_000_000, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U0OWNER001");
+    // Pre-existing historical message before startup should NEVER be emitted on first start.
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+## Messages (1 results)
+### Result 1 of 1
+Channel: DM (ID: D0HIST001)
+From: Alice (ID: U0ALICE01)
+Time: 2026-12-23 10:00:00 CST
+Message_ts: 1798099900.000001
+Permalink: [link](https://example.slack.com/archives/D0HIST001/p1798099900000001)
+Text:
+> old history before watcher started
+
+---
+"
+    .to_owned();
+
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("winlabs-slack", true, true),
+    );
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "winlabs-slack".into(),
+            name: "WinLabs Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "winlabs-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: None, // defaults to 30
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(hub.snapshot().connectors.watchers[0].poll_secs, 30);
+
+    // First poll initializes cursor at current time without flooding old history.
+    let first = watchers.poll_once("winlabs-slack").await;
+    assert_eq!(
+        first,
+        PollOutcome::Initialized {
+            owner_user_id: "U0OWNER001".into(),
+            cursor_ts: "1798100000.000000".into(),
+        }
+    );
+    let cursor_path = dir.path().join("connectors").join("watcher-cursors.json");
+    let mode = std::fs::metadata(&cursor_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "cursor file must be 0600");
+
+    // Advance clock and populate DMs + channel mentions, mixed with owner/bot/noise/historical messages.
+    CLOCK.store(1_798_100_030_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+## Messages (5 results)
+### Result 1 of 5
+Channel: DM (ID: D0HIST001)
+From: Alice (ID: U0ALICE01)
+Message_ts: 1798099900.000001
+Text:
+> old history before start
+
+---
+
+### Result 2 of 5
+Channel: DM (ID: D0DM00001)
+From: Alice <alice@example.com> (ID: U0ALICE01)
+Message_ts: 1798100010.123456
+Permalink: [link](https://example.slack.com/archives/D0DM00001/p1798100010123456)
+Text:
+> can you check the deploy?
+
+---
+
+### Result 3 of 5
+Channel: Group DM (ID: G0MPIM001)
+From: Bob (ID: U0BOB0002)
+Message_ts: 1798100015.000001
+Permalink: [link](https://example.slack.com/archives/G0MPIM001/p1798100015000001)
+Text:
+> heads up team
+
+---
+
+### Result 4 of 5
+Channel: DM (ID: D0DM00001)
+From: Owner (ID: U0OWNER001)
+Message_ts: 1798100016.000001
+Text:
+> my own reply should be ignored
+
+---
+
+### Result 5 of 5
+Channel: DM (ID: D0DM00002)
+From: Slackbot (ID: USLACKBOT)
+Message_ts: 1798100017.000001
+Text:
+> reminder bot message
+
+---
+"
+    .to_owned();
+
+    *mock.mention_results_md.lock().unwrap() = "\
+# Search Results for:
+
+## Messages (4 results)
+### Result 1 of 4
+Channel: #second-cart (ID: C0CHAN001)
+From: Carol <carol@example.com> (ID: U0CAROL03)
+Message_ts: 1798100020.654321
+Permalink: [link](https://example.slack.com/archives/C0CHAN001/p1798100020654321?thread_ts=1798100005.111111&cid=C0CHAN001)
+Text:
+> <@U0OWNER001|Owner> please review this PR
+
+---
+
+### Result 2 of 4
+Channel: #second-cart (ID: C0CHAN001)
+From: Carol (ID: U0CAROL03)
+Message_ts: 1798100021.000001
+Text:
+> unrelated channel chatter without mention
+
+---
+
+### Result 3 of 4
+Channel: #second-cart (ID: C0CHAN001)
+From: Owner (ID: U0OWNER001)
+Message_ts: 1798100022.000001
+Text:
+> <@U0OWNER001> self mention should be ignored
+
+---
+
+### Result 4 of 4
+Channel: #second-cart (ID: C0CHAN001)
+From: DeployBot (bot) (ID: B0BOT9999)
+Message_ts: 1798100023.000001
+Text:
+> <@U0OWNER001> automated build alert
+
+---
+"
+    .to_owned();
+
+    let second = watchers.poll_once("winlabs-slack").await;
+    assert_eq!(
+        second,
+        PollOutcome::Polled {
+            emitted: 3,
+            skipped_duplicates: 0,
+            cursor_ts: "1798100020.654321".into(),
+        }
+    );
+
+    // Watcher entered Debouncing with all 3 matching Slack payloads.
+    let state_w = &hub.snapshot().connectors.watchers[0];
+    assert_eq!(state_w.status, WatcherStatus::Debouncing);
+    assert_eq!(state_w.grouped_events, 3);
+
+    let (triaged, alert) = watchers
+        .flush_with("winlabs-slack", |_w, batch| {
+            assert_eq!(batch.len(), 3);
+            assert_eq!(batch[0]["event"]["type"], "message");
+            assert_eq!(batch[0]["event"]["channel"], "D0DM00001");
+            assert_eq!(batch[0]["event"]["user"], "U0ALICE01");
+            assert_eq!(batch[0]["event"]["ts"], "1798100010.123456");
+            assert_eq!(batch[0]["event"]["text"], "can you check the deploy?");
+
+            assert_eq!(batch[1]["event"]["type"], "message");
+            assert_eq!(batch[1]["event"]["channel"], "G0MPIM001");
+            assert_eq!(batch[1]["event"]["channel_type"], "mpim");
+            assert_eq!(batch[1]["event"]["user"], "U0BOB0002");
+
+            assert_eq!(batch[2]["event"]["type"], "app_mention");
+            assert_eq!(batch[2]["event"]["channel"], "C0CHAN001");
+            assert_eq!(batch[2]["event"]["user"], "U0CAROL03");
+            assert_eq!(batch[2]["event"]["ts"], "1798100020.654321");
+            assert_eq!(batch[2]["event"]["thread_ts"], "1798100005.111111");
+            assert_eq!(
+                batch[2]["event"]["text"],
+                "<@U0OWNER001|Owner> please review this PR"
+            );
+
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Alice asked about deploy and Carol requested PR review".into(),
+                project: Some("winlabs".into()),
+            })
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(triaged.status, WatcherStatus::Escalated);
+    assert!(alert.is_some());
+    assert_eq!(hub.snapshot().chat.messages.len(), 1);
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_dedupes_by_cursor_and_survives_daemon_restart() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_200_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_200_000_000, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U0MED0001");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("medstone-slack", true, true),
+    );
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "medstone-slack".into(),
+            name: "MedStone Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "medstone-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        watchers.poll_once("medstone-slack").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    CLOCK.store(1_798_200_030_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: DM (ID: D0MED0001)
+From: Dana (ID: U0DANA001)
+Message_ts: 1798200010.000001
+Text:
+> first dm
+
+---
+"
+    .to_owned();
+    *mock.mention_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: #eng (ID: C0MED0001)
+From: Evan (ID: U0EVAN002)
+Message_ts: 1798200012.000002
+Text:
+> <@U0MED0001> check metrics
+
+---
+"
+    .to_owned();
+
+    assert_eq!(
+        watchers.poll_once("medstone-slack").await,
+        PollOutcome::Polled {
+            emitted: 2,
+            skipped_duplicates: 0,
+            cursor_ts: "1798200012.000002".into(),
+        }
+    );
+
+    // Polling again with the same results skips both duplicates.
+    assert_eq!(
+        watchers.poll_once("medstone-slack").await,
+        PollOutcome::Polled {
+            emitted: 0,
+            skipped_duplicates: 2,
+            cursor_ts: "1798200012.000002".into(),
+        }
+    );
+
+    // Simulate daemon restart on a fresh Runtime pointing to the same data_dir.
+    drop(watchers);
+    drop(hub);
+
+    // A new message arrives during downtime while old ones still appear in overlap window.
+    CLOCK.store(1_798_200_090_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 2
+Channel: DM (ID: D0MED0001)
+From: Dana (ID: U0DANA001)
+Message_ts: 1798200010.000001
+Text:
+> first dm
+
+---
+
+### Result 2 of 2
+Channel: DM (ID: D0MED0001)
+From: Dana (ID: U0DANA001)
+Message_ts: 1798200075.000009
+Text:
+> sent during daemon restart
+
+---
+"
+    .to_owned();
+
+    let (hub2, watchers2) = setup_with_clock(dir.path(), clock);
+    watchers2.load().unwrap();
+    publish_connector(
+        &hub2,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("medstone-slack", true, true),
+    );
+
+    // Only the new downtime message is emitted; previously seen messages are deduped.
+    assert_eq!(
+        watchers2.poll_once("medstone-slack").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 2,
+            cursor_ts: "1798200075.000009".into(),
+        }
+    );
+    let (_updated, _) = watchers2
+        .flush_with("medstone-slack", |_w, batch| {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0]["event"]["text"], "sent during daemon restart");
+            Ok(TriageDecision {
+                actionable: false,
+                summary: "Draft saved".into(),
+                project: None,
+            })
+        })
+        .await
+        .unwrap();
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_respects_disabled_disconnected_in_flight_and_errors() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_300_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_300_000_000, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U0PAR0001");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "paradigm-slack".into(),
+            name: "Paradigm Slack".into(),
+            enabled: false,
+            source: WatcherSource::Slack,
+            connector: "paradigm-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // 1. Disabled watcher does not touch MCP.
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("paradigm-slack", true, true),
+    );
+    assert_eq!(
+        watchers.poll_once("paradigm-slack").await,
+        PollOutcome::SkippedDisabled
+    );
+    assert_eq!(mock.call_count.load(Ordering::SeqCst), 0);
+
+    // 2. Enabled watcher with poll_secs=0 does not poll.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "paradigm-slack".into(),
+            name: "Paradigm Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "paradigm-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: Some(0),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        watchers.poll_once("paradigm-slack").await,
+        PollOutcome::SkippedNotPollable
+    );
+    assert_eq!(mock.call_count.load(Ordering::SeqCst), 0);
+
+    // 3. Re-enable polling, but disconnect connector -> SkippedDisconnected (0 MCP calls).
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "paradigm-slack".into(),
+            name: "Paradigm Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "paradigm-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: Some(30),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("paradigm-slack", false, true),
+    );
+    assert_eq!(
+        watchers.poll_once("paradigm-slack").await,
+        PollOutcome::SkippedDisconnected
+    );
+    assert_eq!(mock.call_count.load(Ordering::SeqCst), 0);
+
+    // 4. Connected connector with MCP HTTP 500 -> returns Failed without breaking watcher or webhooks.
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("paradigm-slack", true, true),
+    );
+    mock.fail_calls.store(true, Ordering::SeqCst);
+    let failed = watchers.poll_once("paradigm-slack").await;
+    assert!(matches!(failed, PollOutcome::Failed(_)), "{failed:?}");
+    assert_eq!(
+        hub.snapshot().connectors.watchers[0].status,
+        WatcherStatus::Idle
+    );
+    assert!(hub.snapshot().chat.messages.is_empty());
+
+    // Webhook ingestion still works cleanly on the same watcher.
+    assert_eq!(
+        watchers.ingest(
+            "paradigm-slack",
+            json!({ "event": { "type": "app_mention", "text": "from webhook" } }),
+        ),
+        IngestOutcome::Queued { grouped_events: 1 }
+    );
+
+    // 5. Concurrent polls never overlap: second call gets SkippedInFlight.
+    mock.fail_calls.store(false, Ordering::SeqCst);
+    *mock.delay_ms.lock().unwrap() = 150;
+    let w_clone = Watchers(watchers.0.clone());
+    let first_task = tokio::spawn(async move { w_clone.poll_once("paradigm-slack").await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let overlap = watchers.poll_once("paradigm-slack").await;
+    assert_eq!(overlap, PollOutcome::SkippedInFlight);
+    assert!(matches!(
+        first_task.await.unwrap(),
+        PollOutcome::Initialized { .. }
+    ));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_falls_back_to_list_and_read_channel_when_search_disabled() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_400_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_400_000_000, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U0COM0001");
+    *mock.channels_md.lock().unwrap() = "\
+## My Channels (showing 1)
+
+### DM with Client
+- **ID:** D0COM0001
+- **Type:** Direct Message
+- **User ID:** U0CLIENT1
+- **Archived:** No
+"
+    .to_owned();
+    *mock.channel_history_md.lock().unwrap() = "\
+Channel: DM (D0COM0001)
+
+=== Message from Client <client@example.com> (U0CLIENT1) at 2026-12-23 12:32:16 CST ===
+Message TS: 1798400015.000001
+> need help with onboarding
+"
+    .to_owned();
+
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("comsec-slack", true, false), // search disabled -> fallback path
+    );
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-slack".into(),
+            name: "Comsec Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        watchers.poll_once("comsec-slack").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    CLOCK.store(1_798_400_030_000, Ordering::SeqCst);
+    assert_eq!(
+        watchers.poll_once("comsec-slack").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 0,
+            cursor_ts: "1798400015.000001".into(),
+        }
+    );
+    let calls = mock.tool_calls.lock().unwrap().clone();
+    assert!(calls.contains(&"comsec-slack__slack_list_user_channels".to_owned()));
+    assert!(calls.contains(&"comsec-slack__slack_read_channel".to_owned()));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_background_poller_starts_polls_automatically_and_stops_cleanly() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_500_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_500_000_000, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U0BG00001");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    watchers.start().await.unwrap();
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "bg-slack".into(),
+            name: "BG Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "winlabs-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: Some(1),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // Initially disconnected -> zero MCP calls.
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("winlabs-slack", false, true),
+    );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(mock.call_count.load(Ordering::SeqCst), 0);
+
+    // Connect server -> poller wakes immediately and initializes cursor.
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("winlabs-slack", true, true),
+    );
+    let cursor_path = dir.path().join("connectors").join("watcher-cursors.json");
+    let mut initialized = false;
+    for _ in 0..40 {
+        if cursor_path.exists() {
+            initialized = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(initialized, "background poller should initialize cursor");
+
+    // Advance clock and add a DM -> picked up automatically on the next 1s poll tick.
+    CLOCK.store(1_798_500_010_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: DM (ID: D0BG00001)
+From: Zoe (ID: U0ZOE0001)
+Message_ts: 1798500005.000001
+Text:
+> automatic poll message
+
+---
+"
+    .to_owned();
+
+    let mut debouncing = false;
+    for _ in 0..40 {
+        if hub
+            .snapshot()
+            .connectors
+            .watchers
+            .iter()
+            .any(|w| w.id == "bg-slack" && w.status == WatcherStatus::Debouncing)
+        {
+            debouncing = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        debouncing,
+        "background poller should automatically ingest DM into debounce pipeline"
+    );
+
+    watchers.stop().await;
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_preserves_poll_secs_handles_batch_cap_connector_change_and_removal() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_600_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_600_000_000, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U0CAP0001");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("winlabs-slack", true, true),
+    );
+    hub.emit(Event::Connectors(ConnectorEvent::ServerUpserted(
+        slack_server("medstone-slack", true, true),
+    )));
+
+    // Create with poll_secs: Some(45), then update with poll_secs: None (0.0.6 compat preserves 45).
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "cap-slack".into(),
+            name: "Cap Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "winlabs-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: Some(45),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(hub.snapshot().connectors.watchers[0].poll_secs, 45);
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "cap-slack".into(),
+            name: "Cap Slack Updated".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "winlabs-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: None,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(hub.snapshot().connectors.watchers[0].poll_secs, 45);
+
+    // Initialize cursor.
+    assert!(matches!(
+        watchers.poll_once("cap-slack").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    // Simulate 55 messages arriving during downtime -> batch 1 emits 50, batch 2 emits remaining 5.
+    CLOCK.store(1_798_600_120_000, Ordering::SeqCst);
+    let mut dm_md = String::from("# Search Results for:\n\n## Messages (55 results)\n");
+    for i in 1..=55u64 {
+        dm_md.push_str(&format!(
+            "### Result {i} of 55\nChannel: DM (ID: D0CAP0001)\nFrom: Alice (ID: U0ALICE01)\nMessage_ts: {}.000001\nText:\n> msg {i}\n\n---\n\n",
+            1_798_600_000 + i
+        ));
+    }
+    *mock.dm_results_md.lock().unwrap() = dm_md;
+
+    assert_eq!(
+        watchers.poll_once("cap-slack").await,
+        PollOutcome::Polled {
+            emitted: 50,
+            skipped_duplicates: 0,
+            cursor_ts: "1798600050.000001".into(),
+        }
+    );
+    assert_eq!(
+        watchers.poll_once("cap-slack").await,
+        PollOutcome::Polled {
+            emitted: 5,
+            skipped_duplicates: 50,
+            cursor_ts: "1798600055.000001".into(),
+        }
+    );
+
+    // Switching connector resets owner_user_id and cursor cleanly.
+    *mock.owner_id.lock().unwrap() = "U0MED9999".into();
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "cap-slack".into(),
+            name: "Cap Slack Updated".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "medstone-slack".into(),
+            filter: "event.type:app_mention OR event.type:message".into(),
+            debounce_secs: 60,
+            poll_secs: Some(45),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        watchers.poll_once("cap-slack").await,
+        PollOutcome::Initialized {
+            owner_user_id: "U0MED9999".into(),
+            cursor_ts: "1798600120.000000".into(),
+        }
+    );
+
+    // Removing the watcher deletes its persisted cursor entry.
+    watchers
+        .handle(Command::RemoveWatcher {
+            id: "cap-slack".into(),
+        })
+        .await
+        .unwrap();
+    let cursor_raw =
+        std::fs::read_to_string(dir.path().join("connectors").join("watcher-cursors.json"))
+            .unwrap();
+    assert!(!cursor_raw.contains("cap-slack"), "{cursor_raw}");
+
+    server_handle.abort();
 }

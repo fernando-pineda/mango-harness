@@ -324,6 +324,9 @@ pub struct SaveWatcherArgs {
     /// Debounce window in seconds (1..=3600)
     #[arg(long, value_name = "SECS")]
     pub debounce: Option<u64>,
+    /// MCP polling interval in seconds (0 disables polling; 1..=3600 enables periodic polling; default 30)
+    #[arg(long = "poll-secs", value_name = "SECS")]
+    pub poll_secs: Option<u64>,
     /// Provider id used for triage (anthropic, openai, google, opencode)
     #[arg(long, value_name = "PROVIDER")]
     pub provider: Option<String>,
