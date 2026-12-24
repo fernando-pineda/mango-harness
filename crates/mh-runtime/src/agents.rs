@@ -1583,8 +1583,7 @@ impl Worker {
             .join("worktrees")
             .join(names::slug(&agent.folder, 60))
             .join(&agent.id);
-        let suffix = agent.id.rsplit('-').next().unwrap_or(&agent.id);
-        let branch = format!("mh/{}-{suffix}", names::slug(&agent.task, 40));
+        let branch = names::worktree_branch(&agent.task, &agent.id);
         let env = host.env().await;
         let made = if !repo.is_dir() {
             Err(format!("project folder does not exist: {}", repo.display()))

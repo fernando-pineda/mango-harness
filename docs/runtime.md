@@ -140,7 +140,12 @@ The gateway applies the same policy to every connector behind it.
 
 ## Deployed agents
 
-Each one works in `worktrees/<folder>/<agent>` on a new branch `mh/<title>-<id>`. The branch starts
+Each one works in `worktrees/<folder>/<agent>` on a new neutral branch `work/<slug>-<id>` (or
+`work/<id>` when the sanitized slug is empty). The daemon derives `<slug>` from the first line of
+the task, normalizing it to lowercase ASCII and stripping any `mh` or `mango-harness` segments or
+substrings. When a task is written in another language, the daemon only ASCII-normalizes that local
+worktree branch; agents rename or create a descriptive English branch (such as `fix/...`,
+`feat/...`, or `chore/...`) before pushing or opening a pull request. The branch starts
 from the remote's default branch, fetched first, or from the current commit when there is no remote.
 In a repository without any commit there is nothing to branch from, so the agent works in the project
 folder itself, on its current branch, and `Dismiss` leaves the folder as it is. Agents that work there at

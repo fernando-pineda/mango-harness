@@ -44,19 +44,26 @@ pub(crate) fn avatar(name: &str, taken: &HashSet<String>, roll: u32) -> AgentAva
     }
 }
 
+const WORKTREE_BRANCH_PREFIX: &str = "work";
+const WORKTREE_BRANCH_SLUG_MAX: usize = 40;
+
+fn fold_slug_char(ch: char) -> char {
+    match ch {
+        'á' => 'a',
+        'é' => 'e',
+        'í' => 'i',
+        'ó' => 'o',
+        'ú' | 'ü' => 'u',
+        'ñ' => 'n',
+        ch if ch.is_ascii_alphanumeric() => ch,
+        _ => '-',
+    }
+}
+
 pub(crate) fn slug(text: &str, max: usize) -> String {
     let mut slug = String::new();
     for ch in text.chars().flat_map(char::to_lowercase) {
-        let ch = match ch {
-            'á' => 'a',
-            'é' => 'e',
-            'í' => 'i',
-            'ó' => 'o',
-            'ú' | 'ü' => 'u',
-            'ñ' => 'n',
-            ch if ch.is_ascii_alphanumeric() => ch,
-            _ => '-',
-        };
+        let ch = fold_slug_char(ch);
         if ch != '-' || !(slug.is_empty() || slug.ends_with('-')) {
             slug.push(ch);
         }
@@ -65,6 +72,91 @@ pub(crate) fn slug(text: &str, max: usize) -> String {
         }
     }
     slug.trim_end_matches('-').to_owned()
+}
+
+pub(crate) fn worktree_branch(task: &str, agent_id: &str) -> String {
+    let title = task
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(task);
+    let body = sanitize_branch_slug(title, WORKTREE_BRANCH_SLUG_MAX);
+    let suffix = sanitize_branch_suffix(agent_id, &body);
+    if body.is_empty() {
+        format!("{WORKTREE_BRANCH_PREFIX}/{suffix}")
+    } else {
+        format!("{WORKTREE_BRANCH_PREFIX}/{body}-{suffix}")
+    }
+}
+
+fn sanitize_branch_slug(text: &str, max: usize) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut kept_len = 0usize;
+
+    let flush = |tokens: &mut Vec<String>, current: &mut String, kept_len: &mut usize| {
+        if current.is_empty() {
+            return;
+        }
+        let token = std::mem::take(current);
+        if token.contains("mh") || token.contains("mangoharness") {
+            return;
+        }
+        if tokens.last().is_some_and(|prev| prev.ends_with("mango")) && token.starts_with("harness")
+        {
+            if let Some(removed) = tokens.pop() {
+                *kept_len = kept_len.saturating_sub(removed.len() + 1);
+            }
+            return;
+        }
+        *kept_len += token.len() + usize::from(!tokens.is_empty());
+        tokens.push(token);
+    };
+
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        let ch = fold_slug_char(ch);
+        if ch == '-' {
+            flush(&mut tokens, &mut current, &mut kept_len);
+            if kept_len >= max && tokens.last().is_none_or(|last| !last.ends_with("mango")) {
+                break;
+            }
+        } else if current.len() < max.saturating_add(32) {
+            current.push(ch);
+        }
+    }
+    flush(&mut tokens, &mut current, &mut kept_len);
+
+    let mut out = tokens.join("-");
+    if out.len() > max {
+        out.truncate(max);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    out
+}
+
+fn sanitize_branch_suffix(agent_id: &str, body: &str) -> String {
+    let raw = agent_id.rsplit('-').next().unwrap_or(agent_id);
+    let candidate = slug(raw, 24);
+    let forbidden = candidate.is_empty()
+        || candidate.contains("mh")
+        || candidate.contains("mango-harness")
+        || candidate.contains("mangoharness")
+        || (body.ends_with("mango") && candidate.starts_with("harness"));
+    if forbidden {
+        format!("{:08x}", fnv1a_32(agent_id))
+    } else {
+        candidate
+    }
+}
+
+fn fnv1a_32(text: &str) -> u32 {
+    let mut hash = 0x811c_9dc5_u32;
+    for byte in text.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 #[cfg(test)]
@@ -123,5 +215,63 @@ mod tests {
         );
         assert_eq!(slug("  ../../etc  ", 40), "etc");
         assert_eq!(slug("abc def", 4), "abc");
+    }
+
+    #[test]
+    fn worktree_branches_use_neutral_prefix_and_strip_forbidden_terms() {
+        assert_eq!(
+            worktree_branch("!run pwd > where.txt\n!say Listo.", "nori-1a2b3c"),
+            "work/run-pwd-where-txt-1a2b3c"
+        );
+        assert_eq!(
+            worktree_branch(
+                "Fix mh-runtime and mango-harness worktree prefix",
+                "mango-harness-1a2a5b390c6e229"
+            ),
+            "work/fix-runtime-and-worktree-prefix-1a2a5b390c6e229"
+        );
+        assert_eq!(
+            worktree_branch(
+                "Update MH/cli + MangoHarnessd + mango mh harness",
+                "tito-ab12"
+            ),
+            "work/update-cli-ab12"
+        );
+        assert_eq!(
+            worktree_branch("mh mango-harness", "mango-harness-9f01"),
+            "work/9f01"
+        );
+        assert_eq!(worktree_branch("!!! ---", "nori-00ff"), "work/00ff");
+        assert_eq!(
+            worktree_branch("Corregir prefijo de branches automáticas", "nori-deadbeef"),
+            "work/corregir-prefijo-de-branches-automaticas-deadbeef"
+        );
+
+        let mh_id = worktree_branch("Fix bug", "mh");
+        assert!(mh_id.starts_with("work/fix-bug-"), "{mh_id}");
+        assert!(!mh_id.contains("mh"), "{mh_id}");
+        assert!(!mh_id.contains("mango-harness"), "{mh_id}");
+
+        let joined_id = worktree_branch("mango", "mango-harness");
+        assert!(joined_id.starts_with("work/mango-"), "{joined_id}");
+        assert!(!joined_id.contains("mango-harness"), "{joined_id}");
+        assert!(!joined_id.contains("mh"), "{joined_id}");
+
+        let underscore_id = worktree_branch("Fix bug", "nori-mango_harness");
+        assert!(
+            underscore_id.starts_with("work/fix-bug-"),
+            "{underscore_id}"
+        );
+        assert!(!underscore_id.contains("mango-harness"), "{underscore_id}");
+        assert!(!underscore_id.contains("mh"), "{underscore_id}");
+
+        let boundary = format!("{} mango-harness", "a".repeat(35));
+        let boundary_branch = worktree_branch(&boundary, "nori-1234");
+        assert!(
+            !boundary_branch.contains("mango-harness"),
+            "{boundary_branch}"
+        );
+        assert!(!boundary_branch.contains("mh"), "{boundary_branch}");
+        assert!(boundary_branch.starts_with("work/"), "{boundary_branch}");
     }
 }

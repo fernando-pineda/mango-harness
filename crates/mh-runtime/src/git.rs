@@ -490,7 +490,7 @@ Binary files a/logo.png and b/logo.png differ
         ] {
             git(args, &repo, env).await.unwrap();
         }
-        let made = add_worktree(&repo, &tree, "mh/x", env).await.unwrap();
+        let made = add_worktree(&repo, &tree, "work/x", env).await.unwrap();
         assert_eq!(made.upstream.as_deref(), Some("origin/main"));
         commit(&repo, "upstream.md").await;
         let main = ["update-ref", "refs/remotes/origin/main", "main"];
@@ -541,7 +541,7 @@ Binary files a/logo.png and b/logo.png differ
         git(&add, &repo, &env).await.unwrap();
         std::fs::rename(&own, &moved).unwrap();
         for _ in 0..2 {
-            let made = add_worktree(&repo, &tree, "mh/x", &env).await.unwrap();
+            let made = add_worktree(&repo, &tree, "work/x", &env).await.unwrap();
             assert!(made.path.join(".git").is_file());
             assert_eq!(made.upstream, None);
             let path = tree.display().to_string();
