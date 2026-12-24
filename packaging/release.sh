@@ -248,7 +248,8 @@ if [ "$publish" -eq 1 ]; then
     "$out/mango-harness-$build-macos-aarch64.zip" \
     "$out/mango-harness-$build-macos-aarch64.dmg" \
     "$out/SHA256SUMS" \
-    --title "v$build"
+    --title "v$build" \
+    --notes ""
 fi
 
 ls -lh "$out"

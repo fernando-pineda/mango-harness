@@ -35,7 +35,14 @@ programs=(mango-harnessd mango-harness mh mh-session mcpjungle)
 notices=(mcpjungle.LICENSE)
 "$root/scripts/fetch-mcpjungle.sh" "$target"
 if [ "$(uname -s)" = Linux ]; then
-  "$root/scripts/build-voxl.sh" "$target"
+  if [ -n "${MH_VOXL_CACHE:-}" ] && [ -x "$MH_VOXL_CACHE/voxl" ] \
+    && [ -f "$MH_VOXL_CACHE/voxl.LICENSE" ] && [ -f "$MH_VOXL_CACHE/voxl.x264-COPYING" ]; then
+    install -m 755 "$MH_VOXL_CACHE/voxl" "$target/voxl"
+    install -m 644 "$MH_VOXL_CACHE/voxl.LICENSE" "$MH_VOXL_CACHE/voxl.x264-COPYING" "$target/"
+    "$target/voxl" --version
+  else
+    "$root/scripts/build-voxl.sh" "$target"
+  fi
   programs+=(voxl)
   notices+=(voxl.LICENSE voxl.x264-COPYING)
 fi
