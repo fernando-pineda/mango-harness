@@ -360,6 +360,10 @@ pub(crate) fn kill_sidecar(meta: &Path) -> bool {
     let Some(record) = read_record(meta) else {
         return false;
     };
+    kill_sidecar_record(Some(meta), record)
+}
+
+pub(crate) fn kill_sidecar_record(meta: Option<&Path>, record: SidecarRecord) -> bool {
     let mut killed = false;
     if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&record.socket_path) {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
@@ -386,7 +390,13 @@ pub(crate) fn kill_sidecar(meta: &Path) -> bool {
             let _ = kill_process(pid, Signal::KILL);
             killed = true;
         }
-        remove_record_files(meta, Some(&record.socket_path));
+        let _ = fs::remove_file(&record.socket_path);
+        if let Some(meta) = meta
+            && read_record(meta)
+                .is_some_and(|rec| rec.pid == record.pid && rec.socket_path == record.socket_path)
+        {
+            let _ = fs::remove_file(meta);
+        }
     }
     killed
 }
