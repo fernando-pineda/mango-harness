@@ -4,7 +4,8 @@ import HarnessSync
 import SwiftUI
 
 enum SettingsPage: Hashable {
-    case general, chief, projects, rules, providers, connectors, browser
+    case general, chief, agents, projects, rules, providers, connectors, browser, machines
+    case agent(String?)
     case project(String?)
     case connector(String)
 }
@@ -20,6 +21,8 @@ struct SettingsSheet: View {
                     switch page {
                     case .general: GeneralPage()
                     case .chief: ChiefPage()
+                    case .agents: AgentsSettingsPage()
+                    case .agent(let id): AgentProfilePage(id: id)
                     case .projects: ProjectsPage()
                     case .project(let id): ProjectPage(id: id)
                     case .rules: RulesPage()
@@ -27,6 +30,7 @@ struct SettingsSheet: View {
                     case .connectors: ConnectorsPage()
                     case .connector(let id): ConnectorPage(id: id)
                     case .browser: BrowserPage()
+                    case .machines: MachinesPage()
                     }
                 }
         }
@@ -178,6 +182,7 @@ struct SettingsHome: View {
     var body: some View {
         let settings = client.workspace.settings
         let connected = client.workspace.connectors.servers.count(where: \.connected)
+        let watchers = client.workspace.connectors.watchers.count
         VStack(spacing: 0) {
             HStack {
                 Text("Settings").type(26, .bold).foregroundStyle(Theme.text)
@@ -199,7 +204,8 @@ struct SettingsHome: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(settings.chief.displayName).type(18, .bold)
                                     .foregroundStyle(Theme.text)
-                                Text("Main agent · \(settings.chief.provider)").type(14)
+                                Text("Main agent · \(Providers.displayLabel(for: settings.chief.provider))")
+                                    .type(14)
                                     .foregroundStyle(Theme.text3)
                             }
                             Spacer(minLength: 0)
@@ -211,6 +217,9 @@ struct SettingsHome: View {
                     }
                     .buttonStyle(.plain)
                     row(.general, "general", "General", Text(settings.general.theme.label))
+                    systemRow(
+                        .agents, "person.2", "Agents",
+                        Text(verbatim: "\(settings.agents.count)"))
                     row(
                         .projects, "projects", "Projects",
                         Text(verbatim: "\(settings.projects.count)"))
@@ -222,13 +231,18 @@ struct SettingsHome: View {
                     )
                     row(
                         .providers, "providers", "Providers",
-                        Text(verbatim: "\(client.workspace.providers.providers.count)"))
+                        Text(verbatim: "\(client.workspace.providers.deduplicated.count)"))
                     row(
                         .connectors, "connectors", "Connectors",
-                        Text("\(connected) active"))
+                        watchers > 0
+                            ? Text("\(connected) active · \(watchers) watchers")
+                            : Text("\(connected) active"))
                     row(
                         .browser, "browser", "Browser session",
                         Text(settings.browser.sharedProfile ? "Shared" : "Separate"))
+                    systemRow(
+                        .machines, "desktopcomputer", "Machines",
+                        Text(verbatim: "\(settings.devices.count)"))
                     Hairline()
                 }
                 .padding(.horizontal, 16)
@@ -245,6 +259,19 @@ struct SettingsHome: View {
     ) -> some View {
         NavigationRow(page: page, value: value) {
             Image(decorative: "settings-\(icon)").resizable().frame(width: 20, height: 20)
+                .foregroundStyle(Theme.text3)
+                .accessibilityHidden(true)
+            Text(title).type(16).foregroundStyle(Theme.text)
+        }
+    }
+
+    private func systemRow(
+        _ page: SettingsPage, _ symbol: String, _ title: LocalizedStringKey, _ value: Text
+    ) -> some View {
+        NavigationRow(page: page, value: value) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .frame(width: 20, height: 20)
                 .foregroundStyle(Theme.text3)
                 .accessibilityHidden(true)
             Text(title).type(16).foregroundStyle(Theme.text)

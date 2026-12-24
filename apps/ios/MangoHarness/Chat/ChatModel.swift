@@ -29,12 +29,15 @@ final class ChatModel {
     }
 
     var draft = ""
+    var scrollToMessage: String?
     var editing: Editing?
     var stagedAttachments: [StagedAttachment] = []
     var isPickerOpen = false
+    var pickerKind: ComposerPicker.Kind = .project
     var pickerSearch = ""
     var isUsageOpen = false
     var isLearningOpen = false
+    var isWatchersOpen = false
     var learningStore = Learning.Store.memorias
     var focused: String?
     let recorder = Recorder()
@@ -70,24 +73,43 @@ final class ChatModel {
         if ProjectTag.query(in: draft) == nil {
             draft += draft.isEmpty || draft.last?.isWhitespace == true ? "#" : " #"
         }
-        openPicker()
+        openPicker(.project)
     }
 
-    func openPicker() {
+    func openPicker(_ kind: ComposerPicker.Kind = .project) {
+        pickerKind = kind
         pickerSearch = ""
         isPickerOpen = true
+        isLearningOpen = false
+        isWatchersOpen = false
     }
 
     func choose(_ folder: String) {
-        draft = ProjectTag.choose(folder, in: draft)
+        draft = ComposerPicker.insertProject(folder, in: draft)
+        isPickerOpen = false
+    }
+
+    func chooseMention(_ name: String) {
+        draft = ComposerPicker.insertMention(name, in: draft)
+        isPickerOpen = false
+    }
+
+    func chooseCommand(_ command: String) {
+        draft = ComposerPicker.insertCommand(command, in: draft)
         isPickerOpen = false
     }
 
     func draftChanged(from old: String) {
-        if ProjectTag.query(in: draft) == nil {
+        guard let trigger = ComposerPicker.trigger(in: draft) else {
             isPickerOpen = false
-        } else if draft.count == old.count + 1, draft.last == "#" {
-            openPicker()
+            return
+        }
+        pickerKind = trigger.kind
+        let justTypedPrefix =
+            draft.count == old.count + 1
+            && (draft.last == "#" || draft.last == "@" || draft.last == "/")
+        if justTypedPrefix {
+            openPicker(trigger.kind)
         }
     }
 

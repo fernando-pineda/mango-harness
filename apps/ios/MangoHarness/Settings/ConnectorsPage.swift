@@ -30,22 +30,41 @@ struct ConnectorsPage: View {
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 Endpoint(url: connectors.gatewayUrl).padding(.top, 14)
-                SearchField(prompt: "Search servers or tools...", text: $query)
-                    .padding(.top, 10)
-                HStack(spacing: 0) {
-                    Tab(title: "Active servers", isOn: onlyActive) { onlyActive = true }
-                    Tab(title: "All servers", isOn: !onlyActive) { onlyActive = false }
+                HStack(spacing: 4) {
+                    Tab(title: "Servers", isOn: app.connectorsTab == 0) {
+                        app.connectorsTab = 0
+                    }
+                    Tab(title: "Watchers", isOn: app.connectorsTab == 1) {
+                        app.connectorsTab = 1
+                    }
                     Spacer(minLength: 0)
-                    Button("+ Add server") { form = .add }
-                        .buttonStyle(OutlineButtonStyle())
                 }
                 .padding(.leading, -9)
-                .frame(minHeight: 48)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
-                ForEach(shown(connectors.servers)) { server in
-                    ServerRow(server: server) {
-                        if form == nil { form = server.isCustom ? .add : .credentials(server.id) }
+                .padding(.top, 6)
+                Hairline()
+
+                if app.connectorsTab == 1 {
+                    WatchersTabContent()
+                } else {
+                    SearchField(prompt: "Search servers or tools...", text: $query)
+                        .padding(.top, 10)
+                    HStack(spacing: 0) {
+                        Tab(title: "Active servers", isOn: onlyActive) { onlyActive = true }
+                        Tab(title: "All servers", isOn: !onlyActive) { onlyActive = false }
+                        Spacer(minLength: 0)
+                        Button("+ Add server") { form = .add }
+                            .buttonStyle(OutlineButtonStyle())
+                    }
+                    .padding(.leading, -9)
+                    .frame(minHeight: 48)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+                    ForEach(shown(connectors.servers)) { server in
+                        ServerRow(server: server) {
+                            if form == nil {
+                                form = server.isCustom ? .add : .credentials(server.id)
+                            }
+                        }
                     }
                 }
             }

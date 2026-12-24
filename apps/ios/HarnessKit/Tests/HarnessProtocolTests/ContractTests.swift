@@ -116,6 +116,8 @@ struct ContractTests {
             .chat(.edit(id: "m1", text: "mejor así")),
             .chat(.regenerate(id: "m2")),
             .chat(.stop),
+            .agents(.setEffort(agent: "nori", effort: "high")),
+            .agents(.sendMessage(agent: "nori", text: "Looks good, ship it")),
             .agents(.approveGate(agent: "nori", gate: "g-1")),
             .agents(
                 .requestChanges(agent: "nori", gate: "g-1", note: "Falta DELETE solo para admin")),
@@ -156,15 +158,41 @@ struct ContractTests {
             .connectors(.setExposed(server: "slack", exposed: true)),
             .connectors(
                 .setToolEnabled(server: "slack", tool: "slack_read_channel", enabled: false)),
+            .connectors(
+                .upsertWatcher(
+                    .init(
+                        id: "sentry-prod", name: "Sentry", enabled: true, source: .sentry,
+                        connector: "Webhook · prod-errors",
+                        filter: "level:fatal OR error.unhandled", debounceSecs: 30,
+                        provider: "anthropic", model: "claude-haiku-4.5", effort: "low",
+                        routing: .notifyChiefIfActionable, targetProject: nil,
+                        instructions: "Leave a Slack draft if no fix needs delegation.",
+                        secret: "whsec-1"))),
+            .connectors(.setWatcherEnabled(id: "sentry-prod", enabled: false)),
+            .connectors(.removeWatcher(id: "sentry-prod")),
             .browser(.takeControl(agent: "nico")),
             .browser(.releaseControl(agent: "nico")),
             .browser(.navigate(agent: "nico", action: .back)),
             .browser(.close(agent: "nico")),
             .settings(.setGeneral(general)),
             .settings(.setChief(settings.chief)),
+            .settings(
+                .upsertAgent(
+                    .init(
+                        id: "builder", name: "Builder",
+                        avatar: .init(expression: "happy", shape: "pocket", color: "#a3e0df"),
+                        provider: "anthropic", model: "claude-sonnet-4-5", effort: "high",
+                        instructions: "Write clean code with tests.", defaultProject: "shield"))),
+            .settings(.removeAgent(id: "builder")),
             .settings(.upsertProject(project)),
             .settings(.removeProject(id: "shield")),
             .settings(.setRules(settings.rules)),
+            .settings(
+                .setProvider(
+                    .init(
+                        id: "anthropic", enabled: true, command: "claude",
+                        defaultModel: "claude-haiku-4.5", defaultEffort: ""))),
+            .settings(.setBrowser(.init(sharedProfile: true, homeUrl: "https://example.test"))),
             .settings(.revokeDevice(id: "d-2")),
             .journeys(
                 .addComment(

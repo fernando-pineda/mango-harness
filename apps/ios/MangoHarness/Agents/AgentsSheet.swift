@@ -33,14 +33,12 @@ struct AgentList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     @State private var editor: GroupEditor?
-    @State private var query = ""
 
     var body: some View {
+        @Bindable var app = app
         let agents = client.workspace.agents
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        var filter = AgentFilter()
-        filter.query = trimmed
-        let rows = filter.apply(to: agents)
+        let trimmed = app.agentFilter.query.trimmingCharacters(in: .whitespaces)
+        let rows = app.agentFilter.apply(to: agents)
         let groups = agents.groups.filter { group in
             trimmed.isEmpty
                 || group.name.localizedCaseInsensitiveContains(trimmed)
@@ -53,7 +51,7 @@ struct AgentList: View {
                 Text("Agents").type(20, .bold).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize()
-                SearchField(prompt: "Search agents...", text: $query)
+                SearchField(prompt: "Search agents...", text: $app.agentFilter.query)
             }
             .frame(minHeight: 40)
             .padding(.top, 22)
@@ -61,7 +59,7 @@ struct AgentList: View {
             if isIdle {
                 NoAgents()
             } else if rows.isEmpty && groups.isEmpty {
-                NoMatches { query = "" }
+                NoMatches { app.agentFilter = AgentFilter() }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {

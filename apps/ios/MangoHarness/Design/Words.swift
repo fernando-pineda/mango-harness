@@ -106,3 +106,76 @@ func workingLabel(name: String, activity: Chat.ChiefActivity?) -> LocalizedStrin
     case .replying: return "\(name) is replying"
     }
 }
+
+func effortLabel(_ raw: String) -> LocalizedStringKey {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "minimal": "Minimal"
+    case "low": "Low"
+    case "medium": "Medium"
+    case "high": "High"
+    case "xhigh": "Extra high"
+    case "max": "Max"
+    default: "High"
+    }
+}
+
+func localizedWindowLabel(_ raw: String, fallback: String) -> Text {
+    let source = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let value = source.isEmpty ? fallback : source
+    switch value.lowercased() {
+    case "month", "monthly", "monthly window": return Text("Monthly window")
+    case "week", "weekly", "weekly window", "7d", "7 d", "7 days": return Text("Weekly window")
+    case "5h", "5 h", "5 hours", "5-hour": return Text("5 h window")
+    case "day", "daily", "24h", "24 h": return Text("Daily window")
+    default:
+        if source.isEmpty { return Text("\(fallback) window") }
+        return Text(verbatim: source)
+    }
+}
+
+extension Connectors.WatcherSource {
+    var label: LocalizedStringKey {
+        switch self {
+        case .webhook: "Webhook"
+        case .github: "GitHub"
+        case .sentry: "Sentry"
+        case .slack: "Slack"
+        }
+    }
+}
+
+extension Connectors.WatcherRouting {
+    var label: LocalizedStringKey {
+        switch self {
+        case .notifyChiefIfActionable: "Notify Chief if actionable"
+        case .alwaysNotifyChief: "Always notify Chief"
+        case .dispatchToProject: "Dispatch to project"
+        }
+    }
+}
+
+extension Connectors.Watcher {
+    var statusLabel: LocalizedStringKey {
+        if !enabled { return "Paused" }
+        switch status {
+        case .idle: return "Active"
+        case .debouncing: return "Debouncing · \(Int(clamping: groupedEvents)) grouped"
+        case .evaluating: return "Evaluating"
+        case .dismissed: return "Dismissed"
+        case .escalated: return "Escalated"
+        case .error: return "Error"
+        }
+    }
+
+    var statusColor: Color {
+        if !enabled { return Theme.muted }
+        switch status {
+        case .idle: return Theme.green
+        case .debouncing: return Theme.amber
+        case .evaluating: return Theme.blue
+        case .dismissed: return Theme.muted
+        case .escalated: return Theme.green
+        case .error: return Theme.red
+        }
+    }
+}

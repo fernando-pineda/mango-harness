@@ -600,7 +600,7 @@ private struct RunReader {
     private func piece(
         at index: Int, in range: Range<Int>, _ style: Markdown.Style
     ) -> (runs: [Markdown.Run], end: Int)? {
-        guard "`*_[h~w<".contains(text[index]) else { return nil }
+        guard "`*_[h~w<fF".contains(text[index]) else { return nil }
         let isUnfinished = isOpen && range.upperBound == text.count
         let start = index + length(at: index, in: range)
         var style = style
@@ -641,12 +641,26 @@ private struct RunReader {
             if let link = link(at: index, in: range) {
                 guard let url = link.url else { return nil }
                 style.link = url
+                if let fileTarget = FileTarget.parse(url) {
+                    let rawLabel = String(text[link.label]).trimmingCharacters(in: .whitespaces)
+                    if rawLabel.isEmpty || rawLabel.lowercased().hasPrefix("file://") {
+                        return ([.init(text: fileTarget.displayLabel, style: style)], link.end)
+                    }
+                }
                 return (runs(in: link.label, style), link.end)
             }
             guard isUnfinished, index == 0 || text[index - 1] != "!",
                 let label = unfinishedLabel(at: index)
             else { return nil }
             return (runs(in: label, style), range.upperBound)
+        case "f" where style.link == nil, "F" where style.link == nil:
+            guard let end = fileAddressEnd(at: index, in: range) else { return nil }
+            let address = String(text[index..<end])
+            guard let target = FileTarget.parse(address),
+                let url = URL(string: target.canonicalURL)
+            else { return nil }
+            style.link = url
+            return ([.init(text: target.displayLabel, style: style)], end)
         case "h" where style.link == nil:
             guard let end = addressEnd(at: index, in: range) else { return nil }
             let address = String(text[index..<end])
@@ -662,7 +676,9 @@ private struct RunReader {
                 let url = autolinkURL(String(text[(index + 1)..<end]))
             else { return nil }
             style.link = url
-            return ([.init(text: String(text[(index + 1)..<end]), style: style)], end + 1)
+            let rawInner = String(text[(index + 1)..<end])
+            let display = FileTarget.parse(url)?.displayLabel ?? rawInner
+            return ([.init(text: display, style: style)], end + 1)
         default: return nil
         }
     }
@@ -679,6 +695,9 @@ private struct RunReader {
     }
 
     private func autolinkURL(_ inner: String) -> URL? {
+        if let target = FileTarget.parse(inner) {
+            return URL(string: target.canonicalURL)
+        }
         if let url = URL(string: inner), let scheme = url.scheme?.lowercased(),
             ["http", "https", "mailto"].contains(scheme)
         {
@@ -791,6 +810,11 @@ private struct RunReader {
             let end = pair("(", ")", at: bracket + 1, in: range)
         else { return nil }
         let target = String(text[(bracket + 2)..<end]).split(whereSeparator: \.isWhitespace).first
+        if let rawTarget = target.map(String.init), let fileTarget = FileTarget.parse(rawTarget),
+            let fileURL = URL(string: fileTarget.canonicalURL)
+        {
+            return ((index + 1)..<bracket, fileURL, end + 1)
+        }
         let url = target.flatMap { URL(string: String($0)) }
         let isSafe = ["http", "https", "mailto"].contains(url?.scheme?.lowercased())
         return ((index + 1)..<bracket, isSafe ? url : nil, end + 1)
@@ -827,6 +851,18 @@ private struct RunReader {
             address.removeLast()
         }
         return address.count > scheme.count ? address.endIndex : nil
+    }
+
+    private func fileAddressEnd(at index: Int, in range: Range<Int>) -> Int? {
+        let rest = text[index..<range.upperBound]
+        guard index == 0 || !text[index - 1].isWord, rest.count > 7,
+            String(rest.prefix(7)).lowercased() == "file://"
+        else { return nil }
+        var address = rest.prefix { !$0.isWhitespace && !"<>\"`".contains($0) }
+        while let last = address.last, ".,;:!?]*_'".contains(last) || closesNothing(address) {
+            address.removeLast()
+        }
+        return address.count > 7 ? address.endIndex : nil
     }
 
     private func wwwEnd(at index: Int, in range: Range<Int>) -> Int? {

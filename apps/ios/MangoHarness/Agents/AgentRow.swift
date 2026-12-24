@@ -34,7 +34,7 @@ struct AgentRow: View {
                         Text(verbatim: "·")
                             .type(13)
                             .foregroundStyle(Theme.muted)
-                        ProviderBadge(id: agent.provider, size: 12)
+                        ProviderBadge(providerId: agent.provider, size: 12)
                         Text(agent.providerDisplayName)
                             .type(13)
                             .foregroundStyle(Theme.text3)
@@ -59,6 +59,18 @@ struct AgentRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { app.agentPath = [.agent(agent.id)] }
+            .contextMenu {
+                Button("Open chat") { app.agentPath = [.agent(agent.id)] }
+                if agent.isActive {
+                    Button("Stop", role: .destructive) {
+                        app.perform(.agents(.stop(agent: agent.id)))
+                    }
+                } else {
+                    Button("Remove", role: .destructive) {
+                        app.perform(.agents(.dismiss(agent: agent.id)))
+                    }
+                }
+            }
             if isExpanded {
                 VStack(spacing: 0) { ForEach(subagents) { SubagentRow(agent: $0) } }
                     .padding(.leading, 64)
@@ -108,41 +120,6 @@ private struct StepProgressPill: View {
             }
             .fixedSize()
         }
-    }
-}
-
-private struct ProviderBadge: View {
-    let id: String
-    let size: CGFloat
-
-    var body: some View {
-        let lower = id.lowercased()
-        Group {
-            switch lower {
-            case "anthropic":
-                Text(verbatim: "A")
-                    .font(.geist(fixed: size * 0.85, .bold))
-                    .foregroundStyle(Theme.provider(lower))
-            case "google":
-                Text(verbatim: "G")
-                    .font(.geist(fixed: size * 0.85, .bold))
-                    .foregroundStyle(Theme.provider(lower))
-            case "openai":
-                Image(systemName: "sparkles")
-                    .font(.system(size: size * 0.82, weight: .semibold))
-                    .foregroundStyle(Theme.provider(lower))
-            case "opencode", "fireworks":
-                Image(systemName: "square.inset.filled")
-                    .font(.system(size: size * 0.82, weight: .medium))
-                    .foregroundStyle(Theme.text2)
-            default:
-                Circle()
-                    .fill(Theme.muted)
-                    .frame(width: size * 0.55, height: size * 0.55)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }
 
@@ -200,7 +177,8 @@ struct AvatarWithStatus: View {
                 Circle()
                     .stroke(agent.status.ringColor, lineWidth: stroke)
             }
-            DeployedAvatar(agent: agent, profiles: profiles, size: faceSize)
+            DeployedAvatar(
+                agent: agent, profiles: profiles, size: faceSize, isAnimated: isWorking)
         }
         .frame(width: size, height: size)
     }

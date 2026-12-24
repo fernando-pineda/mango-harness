@@ -253,6 +253,106 @@
         }
       }
     },
+    "%lld active · %lld watchers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$#@active@ · %2$#@watchers@"
+          },
+          "substitutions" : {
+            "active" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg active"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg active"
+                    }
+                  }
+                }
+              }
+            },
+            "watchers" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg watcher"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg watchers"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$#@active@ · %2$#@watchers@"
+          },
+          "substitutions" : {
+            "active" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg activo"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg activos"
+                    }
+                  }
+                }
+              }
+            },
+            "watchers" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg watcher"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg watchers"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld agents" : {
       "localizations" : {
         "en" : {
@@ -773,6 +873,46 @@
         }
       }
     },
+    "%lld steps left" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld step left"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld steps left"
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Falta %lld paso"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Faltan %lld pasos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld tasks" : {
       "localizations" : {
         "en" : {
@@ -963,6 +1103,36 @@
         }
       }
     },
+    "+ New watcher" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ Nuevo watcher"
+          }
+        }
+      }
+    },
+    "1 step left" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falta 1 paso"
+          }
+        }
+      }
+    },
+    "5 h window" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventana de 5 h"
+          }
+        }
+      }
+    },
     "A command runs on the computer where the daemon lives." : {
       "localizations" : {
         "es" : {
@@ -973,12 +1143,22 @@
         }
       }
     },
+    "Actions" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acciones"
+          }
+        }
+      }
+    },
     "Active" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Active"
+            "value" : "Activo"
           }
         }
       }
@@ -1019,6 +1199,26 @@
         }
       }
     },
+    "Add agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agregar agente"
+          }
+        }
+      }
+    },
+    "Add entry" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agregar entrada"
+          }
+        }
+      }
+    },
     "Add project" : {
       "localizations" : {
         "es" : {
@@ -1035,6 +1235,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agregar servidor"
+          }
+        }
+      }
+    },
+    "Addresses" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direcciones"
+          }
+        }
+      }
+    },
+    "Agent removed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agente eliminado"
+          }
+        }
+      }
+    },
+    "Agents" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agents"
+          }
+        }
+      }
+    },
+    "Agents and groups" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agentes y grupos"
           }
         }
       }
@@ -1065,6 +1305,16 @@
         }
       }
     },
+    "All steps completed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todos los pasos completados"
+          }
+        }
+      }
+    },
     "All your devices always see the same state" : {
       "localizations" : {
         "es" : {
@@ -1091,6 +1341,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Permite el micrófono en Ajustes para grabar."
+          }
+        }
+      }
+    },
+    "Always notify Chief" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avisar siempre al Chief"
           }
         }
       }
@@ -1151,6 +1411,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aprobado"
+          }
+        }
+      }
+    },
+    "Are you sure you want to delete %@? This action cannot be undone." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Seguro que quieres eliminar a %@? Esta acción no se puede deshacer."
           }
         }
       }
@@ -1225,6 +1495,16 @@
         }
       }
     },
+    "Available" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disponible"
+          }
+        }
+      }
+    },
     "Avoided mistake" : {
       "localizations" : {
         "es" : {
@@ -1281,6 +1561,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bean"
+          }
+        }
+      }
+    },
+    "Binary file cannot be previewed." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede previsualizar un archivo binario."
           }
         }
       }
@@ -1495,6 +1785,16 @@
         }
       }
     },
+    "Close %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar %@"
+          }
+        }
+      }
+    },
     "Close Settings" : {
       "localizations" : {
         "es" : {
@@ -1555,12 +1855,32 @@
         }
       }
     },
+    "Close watchers" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar watchers"
+          }
+        }
+      }
+    },
     "Closed" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cerrado"
+          }
+        }
+      }
+    },
+    "Cloud" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nube"
           }
         }
       }
@@ -1695,6 +2015,16 @@
         }
       }
     },
+    "Connected clients" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clientes conectados"
+          }
+        }
+      }
+    },
     "Connecting" : {
       "localizations" : {
         "es" : {
@@ -1795,12 +2125,32 @@
         }
       }
     },
+    "Copy as quote" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar como cita"
+          }
+        }
+      }
+    },
     "Copy it from Settings, General, Connect phone on your desktop." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cópialo desde Settings, General, Conectar móvil en tu escritorio."
+          }
+        }
+      }
+    },
+    "Copy path" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar ruta"
           }
         }
       }
@@ -1895,6 +2245,16 @@
         }
       }
     },
+    "Could not read this file." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer este archivo."
+          }
+        }
+      }
+    },
     "Could not receive the answer from %@." : {
       "localizations" : {
         "es" : {
@@ -1965,12 +2325,62 @@
         }
       }
     },
+    "Create reusable profiles to mention with @ or assign to groups." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crea perfiles reutilizables para mencionar con @ o asignar a grupos."
+          }
+        }
+      }
+    },
     "Curious" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Curioso"
+          }
+        }
+      }
+    },
+    "Custom color" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color personalizado"
+          }
+        }
+      }
+    },
+    "Daemon host" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Host del daemon"
+          }
+        }
+      }
+    },
+    "Daemon host, active clients and paired devices." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Host del daemon, clientes activos y dispositivos vinculados."
+          }
+        }
+      }
+    },
+    "Daily window" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventana diaria"
           }
         }
       }
@@ -1995,12 +2405,82 @@
         }
       }
     },
+    "Dark, light or system." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oscuro, claro o sistema."
+          }
+        }
+      }
+    },
+    "Debounce" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Debounce"
+          }
+        }
+      }
+    },
+    "Debouncing · %lld grouped" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Debouncing · %lld grouped"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Debouncing · %lld grouped"
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Agrupando · %lld evento"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Agrupando · %lld eventos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Decision" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Decisión"
+          }
+        }
+      }
+    },
+    "Default project" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proyecto predeterminado"
           }
         }
       }
@@ -2015,6 +2495,46 @@
         }
       }
     },
+    "Delete" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar"
+          }
+        }
+      }
+    },
+    "Delete %@?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Eliminar %@?"
+          }
+        }
+      }
+    },
+    "Delete agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar agente"
+          }
+        }
+      }
+    },
+    "Delete agent?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Eliminar agente?"
+          }
+        }
+      }
+    },
     "Delete group" : {
       "localizations" : {
         "es" : {
@@ -2025,12 +2545,42 @@
         }
       }
     },
+    "Delete watcher" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar watcher"
+          }
+        }
+      }
+    },
+    "Deleting..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminando..."
+          }
+        }
+      }
+    },
     "Deployed agents" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deployed agents"
+          }
+        }
+      }
+    },
+    "Device revoked" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispositivo revocado"
           }
         }
       }
@@ -2095,6 +2645,36 @@
         }
       }
     },
+    "Dismissed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartado"
+          }
+        }
+      }
+    },
+    "Dispatch to #folder project" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Despachar al proyecto #folder"
+          }
+        }
+      }
+    },
+    "Dispatch to project" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Despachar al proyecto"
+          }
+        }
+      }
+    },
     "Done" : {
       "localizations" : {
         "es" : {
@@ -2111,6 +2691,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dudoso"
+          }
+        }
+      }
+    },
+    "Duplicate" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duplicar"
           }
         }
       }
@@ -2135,6 +2725,36 @@
         }
       }
     },
+    "Edit watcher" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editar watcher"
+          }
+        }
+      }
+    },
+    "Effort" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esfuerzo"
+          }
+        }
+      }
+    },
+    "Enable %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activar %@"
+          }
+        }
+      }
+    },
     "Endpoint copied" : {
       "localizations" : {
         "es" : {
@@ -2151,6 +2771,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ampliar captura, %@"
+          }
+        }
+      }
+    },
+    "Enter a watcher name." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe un nombre para el watcher."
+          }
+        }
+      }
+    },
+    "Enter an agent name." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe un nombre para el agente."
           }
         }
       }
@@ -2175,6 +2815,26 @@
         }
       }
     },
+    "Error" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error"
+          }
+        }
+      }
+    },
+    "Escalated" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalado"
+          }
+        }
+      }
+    },
     "Escape" : {
       "localizations" : {
         "es" : {
@@ -2185,12 +2845,42 @@
         }
       }
     },
+    "Evaluating" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evaluando"
+          }
+        }
+      }
+    },
+    "Event filter" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtro de evento"
+          }
+        }
+      }
+    },
     "Evidence approved" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Evidencia aprobada"
+          }
+        }
+      }
+    },
+    "Excited" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Emocionado"
           }
         }
       }
@@ -2215,6 +2905,16 @@
         }
       }
     },
+    "Extra high" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muy alto"
+          }
+        }
+      }
+    },
     "Failed" : {
       "localizations" : {
         "es" : {
@@ -2225,12 +2925,52 @@
         }
       }
     },
+    "File not found." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo no encontrado."
+          }
+        }
+      }
+    },
     "Files" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Archivos"
+          }
+        }
+      }
+    },
+    "Filter" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtro"
+          }
+        }
+      }
+    },
+    "Filter agents" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtrar agentes"
+          }
+        }
+      }
+    },
+    "Filter agents or groups..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtrar agentes o grupos..."
           }
         }
       }
@@ -2275,6 +3015,36 @@
         }
       }
     },
+    "Flower" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flor"
+          }
+        }
+      }
+    },
+    "Focused" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enfocado"
+          }
+        }
+      }
+    },
+    "Folder" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carpeta"
+          }
+        }
+      }
+    },
     "Gate" : {
       "localizations" : {
         "es" : {
@@ -2301,6 +3071,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "General"
+          }
+        }
+      }
+    },
+    "GitHub" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub"
           }
         }
       }
@@ -2375,16 +3155,6 @@
         }
       }
     },
-    "Group rules" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reglas del grupo"
-          }
-        }
-      }
-    },
     "Group removed" : {
       "localizations" : {
         "es" : {
@@ -2395,12 +3165,32 @@
         }
       }
     },
+    "Group rules" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reglas del grupo"
+          }
+        }
+      }
+    },
     "Group saved" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Grupo guardado"
+          }
+        }
+      }
+    },
+    "Guides how the watcher triages incoming events." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guía cómo el watcher evalúa los eventos entrantes."
           }
         }
       }
@@ -2425,6 +3215,16 @@
         }
       }
     },
+    "Heart" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corazón"
+          }
+        }
+      }
+    },
     "Hide group agents" : {
       "localizations" : {
         "es" : {
@@ -2441,6 +3241,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ocultar subagentes de %@"
+          }
+        }
+      }
+    },
+    "High" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alto"
+          }
+        }
+      }
+    },
+    "Idle" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inactivo"
           }
         }
       }
@@ -2465,12 +3285,32 @@
         }
       }
     },
+    "Instructions" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instrucciones"
+          }
+        }
+      }
+    },
     "Interface language." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Idioma de la interfaz."
+          }
+        }
+      }
+    },
+    "Invalid file path." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruta de archivo inválida."
           }
         }
       }
@@ -2665,12 +3505,52 @@
         }
       }
     },
+    "Listen to external events, debounce bursts, and triage with a lightweight model." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escucha eventos externos, agrupa ráfagas y evalúa con un modelo ligero."
+          }
+        }
+      }
+    },
+    "Loading file" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargando archivo"
+          }
+        }
+      }
+    },
     "Loading the conversation" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cargando la conversación"
+          }
+        }
+      }
+    },
+    "Low" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bajo"
+          }
+        }
+      }
+    },
+    "Machines" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máquinas"
           }
         }
       }
@@ -2775,12 +3655,52 @@
         }
       }
     },
+    "Max" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máximo"
+          }
+        }
+      }
+    },
+    "Medium" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medio"
+          }
+        }
+      }
+    },
     "Memories" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Memorias"
+          }
+        }
+      }
+    },
+    "Mention an agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mencionar a un agente"
+          }
+        }
+      }
+    },
+    "Message %@..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensaje a %@..."
           }
         }
       }
@@ -2801,6 +3721,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escribe al grupo"
+          }
+        }
+      }
+    },
+    "Messages" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensajes"
+          }
+        }
+      }
+    },
+    "Minimal" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mínimo"
+          }
+        }
+      }
+    },
+    "Minimize progress" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimizar progreso"
           }
         }
       }
@@ -2875,6 +3825,16 @@
         }
       }
     },
+    "New agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo agente"
+          }
+        }
+      }
+    },
     "New group" : {
       "localizations" : {
         "es" : {
@@ -2895,6 +3855,16 @@
         }
       }
     },
+    "New watcher" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo watcher"
+          }
+        }
+      }
+    },
     "No Group Chief" : {
       "localizations" : {
         "es" : {
@@ -2911,6 +3881,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ningún agente usa el browser ahora."
+          }
+        }
+      }
+    },
+    "No agent matches this filter." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ningún agente coincide con este filtro."
           }
         }
       }
@@ -2965,16 +3945,6 @@
         }
       }
     },
-    "No saved agents in Settings > Agents yet." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Todavía no hay agentes guardados en Settings > Agents."
-          }
-        }
-      }
-    },
     "No image" : {
       "localizations" : {
         "es" : {
@@ -3005,6 +3975,16 @@
         }
       }
     },
+    "No matching models" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin modelos coincidentes"
+          }
+        }
+      }
+    },
     "No open comments" : {
       "localizations" : {
         "es" : {
@@ -3015,12 +3995,72 @@
         }
       }
     },
+    "No paired phones." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay teléfonos vinculados."
+          }
+        }
+      }
+    },
+    "No saved agents in Settings > Agents yet." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todavía no hay agentes guardados en Settings > Agents."
+          }
+        }
+      }
+    },
+    "No saved agents yet." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todavía no hay agentes guardados."
+          }
+        }
+      }
+    },
     "No usage data" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sin datos de consumo"
+          }
+        }
+      }
+    },
+    "No watchers configured yet." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todavía no hay watchers configurados."
+          }
+        }
+      }
+    },
+    "No watchers running" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ningún watcher en ejecución"
+          }
+        }
+      }
+    },
+    "No watchers running right now." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay watchers en ejecución ahora mismo."
           }
         }
       }
@@ -3055,6 +4095,26 @@
         }
       }
     },
+    "Notify Chief if actionable" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notificar al Chief si requiere acción"
+          }
+        }
+      }
+    },
+    "Notify Chief only if actionable" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avisar al Chief solo si es accionable"
+          }
+        }
+      }
+    },
     "Off" : {
       "localizations" : {
         "es" : {
@@ -3071,6 +4131,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sin conexión"
+          }
+        }
+      }
+    },
+    "Offline. Connect to the daemon to inspect host info." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin conexión. Conéctate al daemon para inspeccionar el host."
+          }
+        }
+      }
+    },
+    "Offline. Connect to the daemon to read files." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin conexión. Conéctate al daemon para leer archivos."
           }
         }
       }
@@ -3195,6 +4275,16 @@
         }
       }
     },
+    "Open chat" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir chat"
+          }
+        }
+      }
+    },
     "Open group chat" : {
       "localizations" : {
         "es" : {
@@ -3245,6 +4335,26 @@
         }
       }
     },
+    "Paired %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vinculado %@"
+          }
+        }
+      }
+    },
+    "Paired devices" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispositivos vinculados"
+          }
+        }
+      }
+    },
     "Paste link" : {
       "localizations" : {
         "es" : {
@@ -3271,6 +4381,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ruta"
+          }
+        }
+      }
+    },
+    "Paused" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pausado"
           }
         }
       }
@@ -3305,6 +4425,26 @@
         }
       }
     },
+    "Permission denied for this file." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permiso denegado para este archivo."
+          }
+        }
+      }
+    },
+    "Petal" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pétalo"
+          }
+        }
+      }
+    },
     "Photos & Videos" : {
       "localizations" : {
         "es" : {
@@ -3335,6 +4475,16 @@
         }
       }
     },
+    "Plain text · guides how this agent works when deployed." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto plano · guía cómo trabaja este agente al desplegarse."
+          }
+        }
+      }
+    },
     "Planning" : {
       "localizations" : {
         "es" : {
@@ -3345,12 +4495,32 @@
         }
       }
     },
+    "Pocket" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bolsillo"
+          }
+        }
+      }
+    },
     "Point at the Connect phone code" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apunta al código de Conectar móvil"
+          }
+        }
+      }
+    },
+    "Preview truncated for size." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vista previa recortada por tamaño."
           }
         }
       }
@@ -3395,6 +4565,26 @@
         }
       }
     },
+    "Provider and effort" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedor y esfuerzo"
+          }
+        }
+      }
+    },
+    "Provider commands" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comandos del proveedor"
+          }
+        }
+      }
+    },
     "Provider usage" : {
       "localizations" : {
         "es" : {
@@ -3421,6 +4611,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Proveedores · ventana actual"
+          }
+        }
+      }
+    },
+    "Public URL" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL pública"
           }
         }
       }
@@ -3485,6 +4685,16 @@
         }
       }
     },
+    "Refresh" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar"
+          }
+        }
+      }
+    },
     "Refused the saved details" : {
       "localizations" : {
         "es" : {
@@ -3525,6 +4735,16 @@
         }
       }
     },
+    "Remove" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar"
+          }
+        }
+      }
+    },
     "Remove %@" : {
       "localizations" : {
         "es" : {
@@ -3551,6 +4771,56 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quitar proyecto"
+          }
+        }
+      }
+    },
+    "Removes the agent and its %lld subagents from the panel." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Removes the agent and its %lld subagent from the panel."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Removes the agent and its %lld subagents from the panel."
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Quita el agente y su %lld subagente del panel."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Quita el agente y sus %lld subagentes del panel."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Removes this agent from the panel." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quita este agente del panel."
           }
         }
       }
@@ -3615,12 +4885,52 @@
         }
       }
     },
+    "Reusable agent profiles with custom avatar, provider and instructions." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perfiles de agente reutilizables con avatar, proveedor e instrucciones."
+          }
+        }
+      }
+    },
+    "Reuse" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reusar"
+          }
+        }
+      }
+    },
     "Reviews mistakes after each task and improves memories and wiki in the background." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Revisa errores al terminar cada tarea y enriquece memorias y wiki sin bloquear el chat."
+          }
+        }
+      }
+    },
+    "Revoke" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revocar"
+          }
+        }
+      }
+    },
+    "Revoke %@?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Revocar %@?"
           }
         }
       }
@@ -3641,6 +4951,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enrutado"
+          }
+        }
+      }
+    },
+    "Routing" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enrutamiento"
+          }
+        }
+      }
+    },
+    "Routing rule" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Regla de enrutamiento"
           }
         }
       }
@@ -3735,12 +5065,62 @@
         }
       }
     },
+    "Search" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar"
+          }
+        }
+      }
+    },
+    "Search agents..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar agentes..."
+          }
+        }
+      }
+    },
+    "Search commands..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar comandos..."
+          }
+        }
+      }
+    },
     "Search journeys..." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Buscar journeys..."
+          }
+        }
+      }
+    },
+    "Search messages, agents, projects..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar mensajes, agentes, proyectos..."
+          }
+        }
+      }
+    },
+    "Search models..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar modelos..."
           }
         }
       }
@@ -3855,6 +5235,16 @@
         }
       }
     },
+    "Sentry" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sentry"
+          }
+        }
+      }
+    },
     "Separate" : {
       "localizations" : {
         "es" : {
@@ -3891,6 +5281,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Servidor agregado"
+          }
+        }
+      }
+    },
+    "Servers" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servidores"
           }
         }
       }
@@ -3975,6 +5375,16 @@
         }
       }
     },
+    "Shy" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tímido"
+          }
+        }
+      }
+    },
     "Skeptical" : {
       "localizations" : {
         "es" : {
@@ -4005,6 +5415,36 @@
         }
       }
     },
+    "Slack" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slack"
+          }
+        }
+      }
+    },
+    "Sleepy" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somnoliento"
+          }
+        }
+      }
+    },
+    "Slender" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delgado"
+          }
+        }
+      }
+    },
     "Soft lime" : {
       "localizations" : {
         "es" : {
@@ -4015,12 +5455,32 @@
         }
       }
     },
+    "Source" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fuente"
+          }
+        }
+      }
+    },
     "Squircle" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Squircle"
+          }
+        }
+      }
+    },
+    "Star" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estrella"
           }
         }
       }
@@ -4055,22 +5515,22 @@
         }
       }
     },
-    "Stop" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Detener"
-          }
-        }
-      }
-    },
     "Stay here" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seguir aquí"
+          }
+        }
+      }
+    },
+    "Stop" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detener"
           }
         }
       }
@@ -4161,6 +5621,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Toca para comentar en un punto"
+          }
+        }
+      }
+    },
+    "Target project" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proyecto destino"
+          }
+        }
+      }
+    },
+    "That device will have to be paired again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ese dispositivo tendrá que vincularse otra vez."
           }
         }
       }
@@ -4285,6 +5765,16 @@
         }
       }
     },
+    "Thinking" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pensando"
+          }
+        }
+      }
+    },
     "This agent is no longer deployed." : {
       "localizations" : {
         "es" : {
@@ -4335,12 +5825,52 @@
         }
       }
     },
+    "This path is a directory." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta ruta es un directorio."
+          }
+        }
+      }
+    },
+    "This path is not a regular file." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta ruta no es un archivo regular."
+          }
+        }
+      }
+    },
+    "This path is outside allowed project folders." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta ruta está fuera de las carpetas de proyectos permitidas."
+          }
+        }
+      }
+    },
     "This phone will leave the daemon it uses now and lose its queued messages. Continue only if you made this link on your own desktop." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este teléfono dejará el daemon que usa ahora y perderá sus mensajes en cola. Continúa solo si creaste este enlace en tu propio escritorio."
+          }
+        }
+      }
+    },
+    "This removes the saved agent profile." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esto elimina el perfil de agente guardado."
           }
         }
       }
@@ -4401,6 +5931,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Herramientas"
+          }
+        }
+      }
+    },
+    "Triaging" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evaluando"
           }
         }
       }
@@ -4475,6 +6015,16 @@
         }
       }
     },
+    "Using browser" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usando navegador"
+          }
+        }
+      }
+    },
     "Voice message, %lld seconds" : {
       "localizations" : {
         "en" : {
@@ -4531,6 +6081,116 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esperando confirmación"
+          }
+        }
+      }
+    },
+    "Watcher removed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watcher eliminado"
+          }
+        }
+      }
+    },
+    "Watcher saved" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watcher guardado"
+          }
+        }
+      }
+    },
+    "Watchers" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watchers"
+          }
+        }
+      }
+    },
+    "Watchers, %lld active" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Watchers, %lld active"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Watchers, %lld active"
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Watchers, %lld activo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Watchers, %lld activos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Webhook" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Webhook"
+          }
+        }
+      }
+    },
+    "Webhook secret" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Secreto del webhook"
+          }
+        }
+      }
+    },
+    "Webhook secret (saved)" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Secreto del webhook (guardado)"
+          }
+        }
+      }
+    },
+    "Weekly window" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventana semanal"
           }
         }
       }
@@ -4601,6 +6261,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Preocupado"
+          }
+        }
+      }
+    },
+    "Write a memory or wiki note..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe una memoria o nota wiki..."
           }
         }
       }
@@ -4745,6 +6415,16 @@
         }
       }
     },
+    "resets in %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "se reinicia en %@"
+          }
+        }
+      }
+    },
     "· %@" : {
       "shouldTranslate" : false
     },
@@ -4754,226 +6434,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "× Cancelar"
-          }
-        }
-      }
-    },
-    "Always notify Chief" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avisar siempre al Chief"
-          }
-        }
-      }
-    },
-    "Are you sure you want to delete %@? This action cannot be undone." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Seguro que quieres eliminar a %@? Esta acción no se puede deshacer."
-          }
-        }
-      }
-    },
-    "Debounce" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Debounce"
-          }
-        }
-      }
-    },
-    "Delete agent" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eliminar agente"
-          }
-        }
-      }
-    },
-    "Delete agent?" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Eliminar agente?"
-          }
-        }
-      }
-    },
-    "Deleting..." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eliminando..."
-          }
-        }
-      }
-    },
-    "Dismissed" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Descartado"
-          }
-        }
-      }
-    },
-    "Dispatch to #folder project" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Despachar al proyecto #folder"
-          }
-        }
-      }
-    },
-    "Escalated" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalado"
-          }
-        }
-      }
-    },
-    "Event filter" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Filtro de evento"
-          }
-        }
-      }
-    },
-    "No watchers running" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ningún watcher en ejecución"
-          }
-        }
-      }
-    },
-    "Notify Chief only if actionable" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avisar al Chief solo si es accionable"
-          }
-        }
-      }
-    },
-    "Routing rule" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Regla de enrutamiento"
-          }
-        }
-      }
-    },
-    "Triaging" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Evaluando"
-          }
-        }
-      }
-    },
-    "Watchers" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Watchers"
-          }
-        }
-      }
-    },
-    "%lld steps left" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Faltan %lld pasos"
-          }
-        }
-      }
-    },
-    "1 step left" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Falta 1 paso"
-          }
-        }
-      }
-    },
-    "Agents" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Agents"
-          }
-        }
-      }
-    },
-    "All steps completed" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Todos los pasos completados"
-          }
-        }
-      }
-    },
-    "No agent matches this filter." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ningún agente coincide con este filtro."
-          }
-        }
-      }
-    },
-    "Search agents..." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Buscar agentes..."
-          }
-        }
-      }
-    },
-    "Using browser" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usando navegador"
           }
         }
       }

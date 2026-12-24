@@ -2,11 +2,21 @@ import HarnessPresentation
 import SwiftUI
 
 struct MarkdownText: View {
+    @Environment(AppModel.self) private var app
     let source: String
     let isArriving: Bool
 
     var body: some View {
         MarkdownBlocks(blocks: Markdown.blocks(source, isArriving: isArriving), ink: Theme.text)
+            .environment(
+                \.openURL,
+                OpenURLAction { url in
+                    if let target = FileTarget.parse(url) {
+                        app.viewingFile = target
+                        return .handled
+                    }
+                    return .systemAction
+                })
     }
 }
 

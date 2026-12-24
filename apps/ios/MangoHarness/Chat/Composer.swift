@@ -12,6 +12,7 @@ struct Composer: View {
     @State private var isSending = false
     @State private var isPhotoPickerOpen = false
     @State private var isFileImporterOpen = false
+    @State private var isProviderPickerOpen = false
     @State private var photoSelection: [PhotosPickerItem] = []
 
     var body: some View {
@@ -69,6 +70,44 @@ struct Composer: View {
                 app.notify("Could not open the selected file.")
             }
         }
+        .sheet(isPresented: $isProviderPickerOpen) {
+            chiefProviderSheet
+                .preferredColorScheme(client.colorScheme)
+        }
+    }
+
+    private var chiefProviderSheet: some View {
+        let chief = client.workspace.settings.chief
+        let providerId = Providers.canonicalId(chief.provider)
+        let config = client.workspace.settings.providerConfig(for: providerId)
+        let selectedModel = config?.defaultModel ?? ""
+        let selectedEffort = chief.effort.isEmpty ? "high" : chief.effort
+        return ProviderPickerSheet(
+            providers: client.workspace.providers.deduplicated,
+            selectedProvider: providerId,
+            selectedModel: selectedModel,
+            selectedEffort: selectedEffort,
+            onSelectProvider: { id in
+                var next = chief
+                next.provider = id
+                app.perform(.settings(.setChief(next)))
+            },
+            onSelectModel: { chosenProvider, model in
+                let targetId = Providers.canonicalId(chosenProvider)
+                let existing = client.workspace.settings.providerConfig(for: targetId)
+                var nextConfig =
+                    existing
+                    ?? Settings.ProviderConfig(
+                        id: targetId, enabled: true, command: "", defaultModel: model,
+                        defaultEffort: selectedEffort)
+                nextConfig.defaultModel = model
+                app.perform(.settings(.setProvider(nextConfig)))
+            },
+            onSelectEffort: { effort in
+                var next = chief
+                next.effort = effort
+                app.perform(.settings(.setChief(next)))
+            })
     }
 
     private var isActive: Bool { focus == .message || app.chat.recorder.isRecording }
@@ -91,7 +130,15 @@ struct Composer: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 0) {
+        let chief = client.workspace.settings.chief
+        let providerId = Providers.canonicalId(chief.provider)
+        let providerInfo = client.workspace.providers.providers.first {
+            Providers.canonicalId($0.id) == providerId
+        }
+        let modelId = client.workspace.settings.providerConfig(for: providerId)?.defaultModel ?? ""
+        let modelLabel =
+            modelId.isEmpty ? "" : (providerInfo?.displayName(for: modelId) ?? modelId)
+        return HStack(spacing: 4) {
             Menu {
                 Button {
                     isPhotoPickerOpen = true
@@ -112,7 +159,11 @@ struct Composer: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Attach files")
             .padding(.leading, -11)
-            Text("auto-route").type(13.5).foregroundStyle(Theme.muted).padding(.leading, 1)
+            ProviderTriggerButton(
+                providerId: providerId, modelName: modelLabel, effort: chief.effort
+            ) {
+                isProviderPickerOpen = true
+            }
             Spacer(minLength: 0)
             MicButton(recorder: app.chat.recorder) { focus = nil }
             if showsStop {
@@ -127,7 +178,8 @@ struct Composer: View {
                 .buttonStyle(.plain)
                 .disabled(isSending)
                 .accessibilityLabel("Stop")
-            } else {
+            }
+            if !showsStop || hasSteerDraft {
                 Button(action: send) {
                     Icon("send", 18)
                         .foregroundStyle(.white)
@@ -144,10 +196,12 @@ struct Composer: View {
     }
 
     private var showsStop: Bool {
-        client.workspace.chat.chiefBusy
-            && app.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && app.chat.stagedAttachments.isEmpty
-            && app.chat.editing == nil
+        client.workspace.chat.chiefBusy && app.chat.editing == nil
+    }
+
+    private var hasSteerDraft: Bool {
+        !app.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !app.chat.stagedAttachments.isEmpty
     }
 
     private func stop() {
@@ -250,7 +304,7 @@ struct Composer: View {
     }
 }
 
-private struct StagedAttachmentStrip: View {
+struct StagedAttachmentStrip: View {
     let items: [ChatModel.StagedAttachment]
     let onRemove: (UUID) -> Void
 

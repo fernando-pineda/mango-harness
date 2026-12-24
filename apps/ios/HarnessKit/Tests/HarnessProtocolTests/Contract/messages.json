@@ -109,6 +109,35 @@
       "command": {
         "domain": "agents",
         "command": {
+          "type": "set_effort",
+          "data": {
+            "agent": "nori",
+            "effort": "high"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 8,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "send_message",
+          "data": {
+            "agent": "nori",
+            "text": "Looks good, ship it",
+            "attachments": []
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 9,
+      "command": {
+        "domain": "agents",
+        "command": {
           "type": "approve_gate",
           "data": {
             "agent": "nori",
@@ -119,7 +148,7 @@
     },
     {
       "type": "command",
-      "id": 8,
+      "id": 10,
       "command": {
         "domain": "agents",
         "command": {
@@ -134,7 +163,7 @@
     },
     {
       "type": "command",
-      "id": 9,
+      "id": 11,
       "command": {
         "domain": "agents",
         "command": {
@@ -150,7 +179,7 @@
     },
     {
       "type": "command",
-      "id": 10,
+      "id": 12,
       "command": {
         "domain": "agents",
         "command": {
@@ -163,7 +192,7 @@
     },
     {
       "type": "command",
-      "id": 11,
+      "id": 13,
       "command": {
         "domain": "agents",
         "command": {
@@ -176,7 +205,7 @@
     },
     {
       "type": "command",
-      "id": 12,
+      "id": 14,
       "command": {
         "domain": "agents",
         "command": {
@@ -190,7 +219,7 @@
     },
     {
       "type": "command",
-      "id": 13,
+      "id": 15,
       "command": {
         "domain": "agents",
         "command": {
@@ -205,7 +234,7 @@
     },
     {
       "type": "command",
-      "id": 14,
+      "id": 16,
       "command": {
         "domain": "agents",
         "command": {
@@ -224,7 +253,7 @@
     },
     {
       "type": "command",
-      "id": 15,
+      "id": 17,
       "command": {
         "domain": "agents",
         "command": {
@@ -237,7 +266,7 @@
     },
     {
       "type": "command",
-      "id": 16,
+      "id": 18,
       "command": {
         "domain": "agents",
         "command": {
@@ -263,7 +292,7 @@
     },
     {
       "type": "command",
-      "id": 17,
+      "id": 19,
       "command": {
         "domain": "agents",
         "command": {
@@ -284,7 +313,7 @@
     },
     {
       "type": "command",
-      "id": 18,
+      "id": 20,
       "command": {
         "domain": "agents",
         "command": {
@@ -297,7 +326,7 @@
     },
     {
       "type": "command",
-      "id": 19,
+      "id": 21,
       "command": {
         "domain": "agents",
         "command": {
@@ -312,7 +341,7 @@
     },
     {
       "type": "command",
-      "id": 20,
+      "id": 22,
       "command": {
         "domain": "providers",
         "command": {
@@ -322,7 +351,7 @@
     },
     {
       "type": "command",
-      "id": 21,
+      "id": 23,
       "command": {
         "domain": "learning",
         "command": {
@@ -338,7 +367,7 @@
     },
     {
       "type": "command",
-      "id": 22,
+      "id": 24,
       "command": {
         "domain": "learning",
         "command": {
@@ -351,7 +380,7 @@
     },
     {
       "type": "command",
-      "id": 23,
+      "id": 25,
       "command": {
         "domain": "connectors",
         "command": {
@@ -364,7 +393,7 @@
     },
     {
       "type": "command",
-      "id": 24,
+      "id": 26,
       "command": {
         "domain": "connectors",
         "command": {
@@ -384,7 +413,7 @@
     },
     {
       "type": "command",
-      "id": 25,
+      "id": 27,
       "command": {
         "domain": "connectors",
         "command": {
@@ -397,7 +426,7 @@
     },
     {
       "type": "command",
-      "id": 26,
+      "id": 28,
       "command": {
         "domain": "connectors",
         "command": {
@@ -410,7 +439,7 @@
     },
     {
       "type": "command",
-      "id": 27,
+      "id": 29,
       "command": {
         "domain": "connectors",
         "command": {
@@ -424,7 +453,7 @@
     },
     {
       "type": "command",
-      "id": 28,
+      "id": 30,
       "command": {
         "domain": "connectors",
         "command": {
@@ -447,7 +476,7 @@
     },
     {
       "type": "command",
-      "id": 29,
+      "id": 31,
       "command": {
         "domain": "connectors",
         "command": {
@@ -461,7 +490,7 @@
     },
     {
       "type": "command",
-      "id": 30,
+      "id": 32,
       "command": {
         "domain": "connectors",
         "command": {
@@ -476,7 +505,7 @@
     },
     {
       "type": "command",
-      "id": 31,
+      "id": 33,
       "command": {
         "domain": "connectors",
         "command": {
@@ -501,7 +530,7 @@
     },
     {
       "type": "command",
-      "id": 32,
+      "id": 34,
       "command": {
         "domain": "connectors",
         "command": {
@@ -515,7 +544,7 @@
     },
     {
       "type": "command",
-      "id": 33,
+      "id": 35,
       "command": {
         "domain": "connectors",
         "command": {
@@ -528,7 +557,7 @@
     },
     {
       "type": "command",
-      "id": 34,
+      "id": 36,
       "command": {
         "domain": "browser",
         "command": {
@@ -541,7 +570,7 @@
     },
     {
       "type": "command",
-      "id": 35,
+      "id": 37,
       "command": {
         "domain": "browser",
         "command": {
@@ -554,7 +583,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 38,
       "command": {
         "domain": "browser",
         "command": {
@@ -568,7 +597,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 39,
       "command": {
         "domain": "browser",
         "command": {
@@ -581,7 +610,7 @@
     },
     {
       "type": "command",
-      "id": 38,
+      "id": 40,
       "command": {
         "domain": "settings",
         "command": {
@@ -597,7 +626,7 @@
     },
     {
       "type": "command",
-      "id": 39,
+      "id": 41,
       "command": {
         "domain": "settings",
         "command": {
@@ -623,7 +652,44 @@
     },
     {
       "type": "command",
-      "id": 40,
+      "id": 42,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "upsert_agent",
+          "data": {
+            "id": "builder",
+            "name": "Builder",
+            "avatar": {
+              "expression": "happy",
+              "shape": "pocket",
+              "color": "#a3e0df"
+            },
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+            "instructions": "Write clean code with tests.",
+            "default_project": "shield"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 43,
+      "command": {
+        "domain": "settings",
+        "command": {
+          "type": "remove_agent",
+          "data": {
+            "id": "builder"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 44,
       "command": {
         "domain": "settings",
         "command": {
@@ -639,7 +705,7 @@
     },
     {
       "type": "command",
-      "id": 41,
+      "id": 45,
       "command": {
         "domain": "settings",
         "command": {
@@ -652,7 +718,7 @@
     },
     {
       "type": "command",
-      "id": 42,
+      "id": 46,
       "command": {
         "domain": "settings",
         "command": {
@@ -669,7 +735,7 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 47,
       "command": {
         "domain": "settings",
         "command": {
@@ -686,7 +752,7 @@
     },
     {
       "type": "command",
-      "id": 44,
+      "id": 48,
       "command": {
         "domain": "settings",
         "command": {
@@ -700,7 +766,7 @@
     },
     {
       "type": "command",
-      "id": 45,
+      "id": 49,
       "command": {
         "domain": "settings",
         "command": {
@@ -713,7 +779,7 @@
     },
     {
       "type": "command",
-      "id": 46,
+      "id": 50,
       "command": {
         "domain": "journeys",
         "command": {
@@ -732,7 +798,7 @@
     },
     {
       "type": "command",
-      "id": 47,
+      "id": 51,
       "command": {
         "domain": "journeys",
         "command": {
@@ -747,7 +813,7 @@
     },
     {
       "type": "command",
-      "id": 48,
+      "id": 52,
       "command": {
         "domain": "journeys",
         "command": {
@@ -761,7 +827,7 @@
     },
     {
       "type": "command",
-      "id": 49,
+      "id": 53,
       "command": {
         "domain": "journeys",
         "command": {
@@ -775,7 +841,7 @@
     },
     {
       "type": "command",
-      "id": 50,
+      "id": 54,
       "command": {
         "domain": "journeys",
         "command": {
@@ -789,7 +855,7 @@
     },
     {
       "type": "command",
-      "id": 51,
+      "id": 55,
       "command": {
         "domain": "journeys",
         "command": {
@@ -802,7 +868,7 @@
     },
     {
       "type": "command",
-      "id": 52,
+      "id": 56,
       "command": {
         "domain": "journeys",
         "command": {
@@ -815,7 +881,7 @@
     },
     {
       "type": "command",
-      "id": 53,
+      "id": 57,
       "command": {
         "domain": "push",
         "command": {
@@ -830,7 +896,7 @@
     },
     {
       "type": "command",
-      "id": 54,
+      "id": 58,
       "command": {
         "domain": "push",
         "command": {
