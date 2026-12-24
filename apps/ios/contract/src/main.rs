@@ -179,6 +179,24 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         profile_id: None,
         group: (id == "brisa").then(|| s("mango-harness")),
         activity: None,
+        plan: if id == "milo" {
+            vec![
+                agents::PlanStep {
+                    title: s("Read workspace state"),
+                    status: agents::PlanStepStatus::Completed,
+                },
+                agents::PlanStep {
+                    title: s("Run tests"),
+                    status: agents::PlanStepStatus::InProgress,
+                },
+                agents::PlanStep {
+                    title: s("Open pull request"),
+                    status: agents::PlanStepStatus::Pending,
+                },
+            ]
+        } else {
+            Vec::new()
+        },
         messages: Vec::new(),
         archived: status == agents::Status::Done,
         recovered: false,

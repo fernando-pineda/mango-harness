@@ -225,6 +225,22 @@ fn member_matches(agent: &Agent, member: &str) -> bool {
         || agent.name.eq_ignore_ascii_case(member)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: PlanStepStatus,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: AgentId,
@@ -253,6 +269,8 @@ pub struct Agent {
     pub group: Option<GroupId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ChiefActivity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<PlanStep>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub archived: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -632,6 +650,7 @@ mod tests {
             profile_id: None,
             group: None,
             activity: None,
+            plan: Vec::new(),
             archived: false,
             recovered: false,
             messages: Vec::new(),
@@ -872,5 +891,18 @@ mod tests {
         });
         let left: Vec<_> = state.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(left, ["sora"]);
+    }
+
+    #[test]
+    fn agent_saved_before_plan_still_loads_006_compat() {
+        let Event::AgentUpserted(milo) = agent("milo", None) else {
+            panic!();
+        };
+        let mut agent_json = serde_json::to_value(&milo).unwrap();
+        agent_json.as_object_mut().unwrap().remove("plan");
+        let restored: Agent = serde_json::from_value(agent_json).unwrap();
+        assert!(restored.plan.is_empty());
+        let minimal_step: PlanStep = serde_json::from_str(r#"{"title":"Check"}"#).unwrap();
+        assert_eq!(minimal_step.status, PlanStepStatus::Pending);
     }
 }

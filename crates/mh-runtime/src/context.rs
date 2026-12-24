@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ProviderError;
 
 pub const SKILL: &str = include_str!("../../../skill/chief/SKILL.md");
+pub(crate) const AGENT_PLAN_GUIDANCE: &str = "Publish a concise plan of your steps at the start of each task and keep each step's status updated until all steps are completed.";
 
 const SUMMARY_BYTES: usize = 4096;
 const SNIPPET_CHARS: usize = 240;
@@ -86,7 +87,7 @@ pub(crate) fn agent_system_with_group(
         (None, Some(rules)) => format!("# Group rules\n\n{rules}"),
         (None, None) => String::new(),
     };
-    join(&[&base, &group_block])
+    join(&[&base, &group_block, AGENT_PLAN_GUIDANCE])
 }
 
 fn skill_text(path: &str) -> Result<String, ProviderError> {
@@ -335,6 +336,20 @@ mod tests {
             chief_system(&settings).unwrap(),
             format!("Sé breve.\n\nSlack: solo borradores.\n\n{}", SKILL.trim())
         );
+    }
+
+    #[test]
+    fn deployed_agents_get_brief_plan_guidance() {
+        let project = Project {
+            id: "shield".into(),
+            name: "Shield".into(),
+            path: "~/code/shield".into(),
+            instructions: "Usa RLS.".into(),
+        };
+        let sys = agent_system_with_group(Some(&project), "Be thorough.", None, None);
+        assert!(sys.contains("Be thorough."));
+        assert!(sys.contains("Usa RLS."));
+        assert!(sys.contains(AGENT_PLAN_GUIDANCE));
     }
 
     #[test]

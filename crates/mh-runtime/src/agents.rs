@@ -422,6 +422,43 @@ impl Runtime {
         });
     }
 
+    fn advance_plan(
+        &self,
+        desk: &Mutex<Desk>,
+        status: Status,
+        progress: Option<u8>,
+        steps: Vec<mh_protocol::agents::PlanStep>,
+    ) {
+        let mut desk = lock(desk);
+        if desk.dismissed || desk.papers.gate.is_some() || !working(&desk.agent) {
+            return;
+        }
+        let plan_changed = !steps.is_empty() && desk.agent.plan != steps;
+        let progress = if plan_changed {
+            progress
+        } else {
+            progress.or(desk.agent.progress)
+        };
+        let state_changed = (desk.agent.status, desk.agent.progress) != (status, progress);
+        if !plan_changed && !state_changed {
+            return;
+        }
+        desk.agent.status = status;
+        desk.agent.progress = progress;
+        desk.agent.output = output(&desk.agent, &desk.papers);
+        if plan_changed {
+            desk.agent.plan = steps;
+            self.emit_agent(Event::AgentUpserted(Box::new(desk.agent.clone())));
+        } else {
+            self.emit_agent(Event::AgentProgress {
+                id: desk.agent.id.clone(),
+                status,
+                progress,
+                output: desk.agent.output.clone(),
+            });
+        }
+    }
+
     pub(crate) async fn agents(
         self: Arc<Self>,
         sender: Sender,
@@ -964,6 +1001,7 @@ impl Runtime {
                 profile_id,
                 group,
                 activity: None,
+                plan: Vec::new(),
                 archived: false,
                 recovered: false,
                 messages: vec![initial_msg],
@@ -1806,6 +1844,7 @@ impl Worker {
                 }
             }
             Step::Plan {
+                steps,
                 done,
                 active,
                 total,
@@ -1816,7 +1855,7 @@ impl Worker {
                     lock(&desk).agent.status
                 };
                 let percent = (done * 100 / total) as u8;
-                runtime.advance(&desk, status, (done > 0).then_some(percent));
+                runtime.advance_plan(&desk, status, (done > 0).then_some(percent), steps);
             }
             Step::Subagent { id, title, state } => {
                 runtime.follow(&desk, children, id, title, state);
@@ -1948,6 +1987,7 @@ impl Runtime {
                 profile_id: None,
                 group,
                 activity: None,
+                plan: Vec::new(),
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
@@ -2042,6 +2082,7 @@ mod tests {
             profile_id: None,
             group: None,
             activity: None,
+            plan: Vec::new(),
             archived: false,
             recovered: false,
             messages: Vec::new(),

@@ -235,10 +235,11 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
     for agent in ["milo", "sora", "beto", "nori"] {
         assert!(ui.shows(&list::row_key(agent)), "{agent}");
     }
+    assert!(ui.shows(&list::row_key("duna")));
+    ui.click("agent-subs-milo");
     assert!(!ui.shows(&list::row_key("duna")));
     ui.click("agent-subs-milo");
     assert!(ui.shows(&list::row_key("duna")));
-    ui.click("agent-subs-milo");
     let expanded = shown_texts(&ui);
     for part in [
         "Milo is running",

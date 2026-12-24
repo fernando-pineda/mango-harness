@@ -276,6 +276,7 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         profile_id: None,
         group: None,
         activity: None,
+        plan: Vec::new(),
         archived: false,
         recovered: false,
         messages: Vec::new(),

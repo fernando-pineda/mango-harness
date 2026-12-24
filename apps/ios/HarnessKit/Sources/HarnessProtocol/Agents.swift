@@ -190,6 +190,19 @@ public enum Agents {
         @Default public var messages: [GroupMessage]
     }
 
+    public enum PlanStepStatus: String, Model, DefaultValue {
+        case pending
+        case inProgress = "in_progress"
+        case completed
+
+        public static let defaultValue = Self.pending
+    }
+
+    public struct PlanStep: Model {
+        @Default public var title: String
+        @Default public var status: PlanStepStatus
+    }
+
     public struct Agent: Model, Identifiable {
         public var id: String
         @Default public var name: String
@@ -211,6 +224,7 @@ public enum Agents {
         public var profileId: String?
         public var group: String?
         public var activity: Chat.ChiefActivity?
+        @Default public var plan: [PlanStep]
         @Default public var messages: [Message]
         @Default public var archived: Bool
         @Default public var recovered: Bool

@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use mh_protocol::connectors::{Watcher, WatcherStatus};
 use rune::{
-    Align, Color, Cursor, El, LineCap, Path, Shape, Side, Tx, canvas, col, el, icon, row, text,
+    Align, Color, Cursor, El, LineCap, Path, Shape, Side, Tx, canvas, col, icon, row, text,
 };
 
 use super::texts;
@@ -26,23 +26,6 @@ pub fn running_watchers(s: &AppState) -> Vec<&Watcher> {
                 )
         })
         .collect()
-}
-
-fn eyes_icon(t: &Tokens, size: f32, blink: f32) -> El {
-    let color = t.board.text_primary;
-    let h = size * 0.62 * (1.0 - blink * 0.78).max(0.18);
-    let w = (size * 0.24).max(2.6);
-    let gap = (size * 0.16).max(2.0);
-    let tilt = -4.5_f32.to_radians();
-    row()
-        .center()
-        .gap(gap)
-        .w(size)
-        .h(size)
-        .rotate(tilt)
-        .a11y_hidden()
-        .child(el().w(w).h(h).radius(w * 0.5).fill(color))
-        .child(el().w(w).h(h).radius(w * 0.5).fill(color))
 }
 
 fn spinner_icon(t: &Tokens, size: f32, phase: f32) -> El {
@@ -75,23 +58,6 @@ fn close(s: &mut AppState, _tx: &mut Tx) {
 pub fn indicator(s: &AppState, t: &Tokens) -> El {
     let running = running_watchers(s);
     let open = s.shell.watchers_open;
-    let has_running = !running.is_empty();
-    let phase = if s.frozen_now.is_some() || !has_running {
-        0.18
-    } else {
-        (s.avatar_live.clock() as f32 * 1.1).rem_euclid(1.0)
-    };
-    let blink = if s.frozen_now.is_some() || !has_running {
-        0.0
-    } else {
-        let cycle = (s.avatar_live.clock() as f32).rem_euclid(4.0);
-        if cycle > 3.85 { 1.0 } else { 0.0 }
-    };
-    let status_glyph = if has_running {
-        spinner_icon(t, 13.0, phase)
-    } else {
-        icon(&icons::CLOCK, 13.0).color(t.text_2).a11y_hidden()
-    };
     let pill = row()
         .key(INDICATOR)
         .role("button")
@@ -109,8 +75,12 @@ pub fn indicator(s: &AppState, t: &Tokens) -> El {
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 2.0, t.blue)
-        .child(eyes_icon(t, 14.0, blink))
-        .child(status_glyph)
+        .child(
+            icon(&icons::CLOCK, 13.0)
+                .color(if open { t.text } else { t.text_2 })
+                .group_color(t.text)
+                .a11y_hidden(),
+        )
         .child(
             text(texts::WATCHERS.get(t.lang))
                 .font(sans(12.0, 500.0, 16.0, -0.002))
@@ -120,6 +90,11 @@ pub fn indicator(s: &AppState, t: &Tokens) -> El {
         )
         .on_press(toggle);
     if open {
+        let phase = if s.frozen_now.is_some() || running.is_empty() {
+            0.18
+        } else {
+            (s.avatar_live.clock() as f32 * 1.1).rem_euclid(1.0)
+        };
         pill.portal(ui::POPOVERS, popover(s, t, &running, phase))
     } else {
         pill
@@ -135,7 +110,11 @@ fn popover(s: &AppState, t: &Tokens, running: &[&Watcher], phase: f32) -> El {
             row()
                 .center_y()
                 .gap(7.0)
-                .child(eyes_icon(t, 14.0, 0.0))
+                .child(
+                    icon(&icons::CLOCK, 14.0)
+                        .color(b.text_secondary)
+                        .a11y_hidden(),
+                )
                 .child(
                     text(texts::WATCHERS.get(t.lang))
                         .font(ui::body_medium())

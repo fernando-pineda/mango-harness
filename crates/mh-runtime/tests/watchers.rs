@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use mh_core::{Ctx, Domain, Hub};
+use mh_core::{Ctx, Domain, Hub, Sender};
 use mh_protocol::connectors::{
     Command, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
 };
@@ -220,4 +220,58 @@ async fn escalated_and_always_notify_wake_chief_and_persist_across_restart() {
             .any(|w| w.id == "gh" && w.status == WatcherStatus::Escalated)
     );
     assert!(loaded.iter().any(|w| w.id == "ops"));
+}
+
+#[tokio::test]
+async fn chief_and_owner_can_manage_watchers_while_deployed_agents_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, watchers) = setup(dir.path());
+    let upsert = || {
+        Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "sentry".into(),
+            name: "Sentry".into(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            ..WatcherConfig::default()
+        }))
+    };
+
+    let refused = watchers
+        .handle_from(Sender::Agent("nori-1".into()), upsert())
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("agents cannot change watchers")
+    );
+
+    watchers
+        .handle_from(Sender::Agent("chief".into()), upsert())
+        .await
+        .unwrap();
+    assert_eq!(hub.snapshot().connectors.watchers.len(), 1);
+
+    watchers
+        .handle_from(
+            Sender::Agent("chief".into()),
+            Command::SetWatcherEnabled {
+                id: "sentry".into(),
+                enabled: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!hub.snapshot().connectors.watchers[0].enabled);
+
+    watchers
+        .handle_from(
+            Sender::Owner,
+            Command::RemoveWatcher {
+                id: "sentry".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(hub.snapshot().connectors.watchers.is_empty());
 }

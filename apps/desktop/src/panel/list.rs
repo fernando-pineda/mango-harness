@@ -49,7 +49,7 @@ pub fn width(s: &AppState, cx: &Cx<AppState>) -> f32 {
 }
 
 fn expanded(s: &AppState, agent: &Agent) -> bool {
-    s.panel.expanded.contains(&agent.id)
+    !s.panel.collapsed_subagents.contains(&agent.id)
 }
 
 pub fn joined_rail_width(window_width: f32) -> f32 {
@@ -111,9 +111,16 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
     for agent in shown {
         let active = joined_active == Some(agent.id.as_str());
         rows.push(agent_row(&t, s, agent, now, active, is_joined));
-        if expanded(s, agent) {
-            let base_axis = if is_joined { 14.0 } else { 10.0 } + AVATAR / 2.0;
-            rows.push(subagents(&t, s, agent, now, base_axis));
+        if expanded(s, agent)
+            && let Some(group) = subagents(
+                &t,
+                s,
+                agent,
+                now,
+                if is_joined { 14.0 } else { 10.0 } + AVATAR / 2.0,
+            )
+        {
+            rows.push(group);
         }
     }
     for group in &agents.groups {
@@ -525,8 +532,10 @@ fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
     let mut rows = Vec::new();
     for agent in ordered {
         rows.push(group_agent_row(t, s, agent, now));
-        if expanded(s, agent) {
-            rows.push(subagents(t, s, agent, now, GROUP_AXIS));
+        if expanded(s, agent)
+            && let Some(group) = subagents(t, s, agent, now, GROUP_AXIS)
+        {
+            rows.push(group);
         }
     }
     col()
@@ -1087,16 +1096,21 @@ fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
         )
 }
 
-fn subagents(t: &Tokens, s: &AppState, parent: &Agent, now: i64, base_axis: f32) -> El {
+fn subagents(t: &Tokens, s: &AppState, parent: &Agent, now: i64, base_axis: f32) -> Option<El> {
     let branches = tree::branches(&s.client.state().agents, &parent.id);
+    if branches.is_empty() {
+        return None;
+    }
     let rows = branches.iter().map(|branch| {
         tree_row(subagent(t, s, branch, now, base_axis)).child(guides(t, branch, base_axis))
     });
-    tree_group(rows)
-        .key(format!("agent-children-{}", parent.id))
-        .label(texts::subagents_of(t.lang, &parent.name))
-        .mt(-LIST_GAP)
-        .mb(4.0)
+    Some(
+        tree_group(rows)
+            .key(format!("agent-children-{}", parent.id))
+            .label(texts::subagents_of(t.lang, &parent.name))
+            .mt(-LIST_GAP)
+            .mb(4.0),
+    )
 }
 
 fn axis_from(base_axis: f32, level: usize) -> f32 {

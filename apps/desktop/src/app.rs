@@ -864,6 +864,7 @@ mod tests {
                 profile_id: Some("architect".into()),
                 group: Some("g1".into()),
                 activity: None,
+                plan: Vec::new(),
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),

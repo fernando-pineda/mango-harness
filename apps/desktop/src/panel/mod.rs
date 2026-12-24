@@ -50,7 +50,7 @@ pub struct PanelState {
     empty_composer: TextEdit,
     pub(crate) group_modal: group_modal::GroupModal,
     acting: Option<options::Acting>,
-    expanded: HashSet<AgentId>,
+    collapsed_subagents: HashSet<AgentId>,
     expanded_groups: HashSet<GroupId>,
     hovered_message: Option<String>,
     focused_message: Option<String>,
@@ -285,7 +285,6 @@ pub mod scenes {
             }
         });
         s.panel.expanded_groups.insert("mango-harness".into());
-        s.panel.expanded.insert("milo".into());
     }
 
     pub fn group_chief(s: &mut AppState) {
@@ -318,7 +317,6 @@ pub mod scenes {
 
         let lang = s.lang();
         s.nav.panel_open = true;
-        s.panel.expanded.insert("milo".into());
         s.edit_offline(|state| {
             state.chat.chief_busy = true;
             state.chat.chief_activity = Some(ChiefActivity {

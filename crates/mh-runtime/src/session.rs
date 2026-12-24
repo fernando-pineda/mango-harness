@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use mh_protocol::agents::{PlanStep, PlanStepStatus};
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use mh_protocol::providers::ProviderCommand;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const QUOTA_LIMIT: Duration = Duration::from_secs(45);
 const DELETE_LIMIT: Duration = Duration::from_secs(10);
 const FAILURE_CHARS: usize = 400;
-const SUBAGENT_TITLE_CHARS: usize = 60;
+const SUBAGENT_TITLE_CHARS: usize = 96;
 const COMMAND_DESC_CHARS: usize = 160;
 const COMMAND_HINT_CHARS: usize = 80;
 const BLOCKED_COMMANDS: &[&str] = &[
@@ -112,7 +113,14 @@ struct Subagents {
     real: HashSet<String>,
     real_active: Vec<RealSubagent>,
     aliases: HashMap<String, String>,
-    synthetic: Vec<(String, Option<String>)>,
+    synthetic: Vec<SyntheticSubagent>,
+}
+
+#[derive(Debug)]
+struct SyntheticSubagent {
+    id: String,
+    title: Option<String>,
+    async_capable: bool,
 }
 
 #[derive(Debug)]
@@ -129,7 +137,7 @@ impl Subagents {
     }
 
     fn take_synthetic(&mut self, id: &str) -> bool {
-        let Some(pos) = self.synthetic.iter().position(|(key, _)| key == id) else {
+        let Some(pos) = self.synthetic.iter().position(|entry| entry.id == id) else {
             return false;
         };
         self.synthetic.remove(pos);
@@ -141,8 +149,8 @@ impl Subagents {
         let pos = self
             .synthetic
             .iter()
-            .position(|(_, saved)| saved.as_deref() == Some(norm.as_str()))?;
-        Some(self.synthetic.remove(pos).0)
+            .position(|entry| entry.title.as_deref() == Some(norm.as_str()))?;
+        Some(self.synthetic.remove(pos).id)
     }
 
     fn observe_real(&mut self, update: &Value, on: &mut (dyn FnMut(Step<'_>) + Send)) {
@@ -163,8 +171,9 @@ impl Subagents {
             .find_map(|key| update[key].as_str())
             .filter(|id| !id.is_empty());
 
-        let (id, mut paired) = if let Some(existing) = self.aliases.get(session_id) {
-            (existing.clone(), true)
+        let (id, mut paired) = if let Some(existing) = self.aliases.get(session_id).cloned() {
+            self.take_synthetic(&existing);
+            (existing, true)
         } else if self.take_synthetic(session_id) {
             (session_id.to_owned(), true)
         } else if let Some(tool_id) = linked_tool.filter(|id| self.take_synthetic(id)) {
@@ -258,10 +267,18 @@ impl Subagents {
         if self.real.contains(id) {
             return;
         }
-        let tracked = self.synthetic.iter().any(|(key, _)| key == id);
+        let tracked = self.synthetic.iter().any(|entry| entry.id == id);
         if !tracked && !is_subagent_tool(update) {
             return;
         }
+        let async_capable = self
+            .synthetic
+            .iter()
+            .find(|entry| entry.id == id)
+            .map_or_else(
+                || is_invoke_subagent_tool(update),
+                |entry| entry.async_capable || is_invoke_subagent_tool(update),
+            );
         let title = subagent_title(update, SUBAGENT_TITLE_CHARS);
         let norm = title.as_deref().and_then(normalized_title);
         if !tracked
@@ -275,18 +292,32 @@ impl Subagents {
             self.real.insert(id.to_owned());
             return;
         }
-        let state = tool_subagent_state(kind, update["status"].as_str());
+        let async_launch = async_capable && is_async_subagent_launch(update);
+        if async_capable && let Some(conv_id) = extract_subagent_conversation_id(update) {
+            self.aliases.insert(conv_id.clone(), id.to_owned());
+            self.real.insert(conv_id);
+        }
+        let state = if async_launch {
+            SubagentState::Running
+        } else {
+            tool_subagent_state(kind, update["status"].as_str())
+        };
         match state {
             SubagentState::Done | SubagentState::Failed => {
                 self.take_synthetic(id);
             }
             SubagentState::Running | SubagentState::Unchanged => {
-                if let Some((_, saved)) = self.synthetic.iter_mut().find(|(key, _)| key == id) {
+                if let Some(entry) = self.synthetic.iter_mut().find(|entry| entry.id == id) {
                     if norm.is_some() {
-                        *saved = norm;
+                        entry.title = norm;
                     }
+                    entry.async_capable |= async_capable;
                 } else {
-                    self.synthetic.push((id.to_owned(), norm));
+                    self.synthetic.push(SyntheticSubagent {
+                        id: id.to_owned(),
+                        title: norm,
+                        async_capable,
+                    });
                 }
             }
         }
@@ -433,6 +464,7 @@ pub(crate) enum Step<'a> {
         tool: String,
     },
     Plan {
+        steps: Vec<PlanStep>,
         done: usize,
         active: bool,
         total: usize,
@@ -923,29 +955,94 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
         "tool_call_update" if update["status"] == "failed" => Some(Step::ToolFailed {
             text: failure(update),
         }),
-        "tool_call" => Some(Step::Tool {
-            kind: update["kind"].as_str().unwrap_or("other"),
-            activity: describe_tool(update),
-        }),
-        "tool_call_update"
-            if !matches!(update["status"].as_str(), Some("completed" | "failed")) =>
-        {
+        "tool_call" => {
+            if let Some(plan) = parse_plan_tool(update) {
+                return Some(plan);
+            }
+            Some(Step::Tool {
+                kind: update["kind"].as_str().unwrap_or("other"),
+                activity: describe_tool(update),
+            })
+        }
+        "tool_call_update" => {
+            if let Some(plan) = parse_plan_tool(update) {
+                return Some(plan);
+            }
+            if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+                return None;
+            }
             let activity = describe_tool(update)?;
             Some(Step::Tool {
                 kind: update["kind"].as_str().unwrap_or("other"),
                 activity: Some(activity),
             })
         }
-        "plan" => {
-            let entries = update["entries"].as_array()?;
-            let count = |status: &str| entries.iter().filter(|e| e["status"] == status).count();
-            Some(Step::Plan {
-                done: count("completed"),
-                active: count("in_progress") > 0,
-                total: entries.len(),
-            })
-        }
+        "plan" => build_plan_step(update["entries"].as_array()?),
         "compaction_update" if update["status"] == "completed" => Some(Step::Compacted),
+        _ => None,
+    }
+}
+
+fn parse_plan_status(raw: Option<&str>) -> PlanStepStatus {
+    match raw
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "completed" | "done" | "skipped" => PlanStepStatus::Completed,
+        "in_progress" | "in-progress" | "active" | "running" => PlanStepStatus::InProgress,
+        _ => PlanStepStatus::Pending,
+    }
+}
+
+fn build_plan_step(entries: &[Value]) -> Option<Step<'static>> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut steps = Vec::with_capacity(entries.len());
+    let mut done = 0usize;
+    let mut active = false;
+    for entry in entries {
+        let status = parse_plan_status(entry["status"].as_str());
+        match status {
+            PlanStepStatus::Completed => done += 1,
+            PlanStepStatus::InProgress => active = true,
+            PlanStepStatus::Pending => {}
+        }
+        let title = ["title", "content", "step", "activeForm"]
+            .iter()
+            .find_map(|key| entry[key].as_str().and_then(|s| short_target(s, 140)));
+        if let Some(title) = title {
+            steps.push(PlanStep { title, status });
+        }
+    }
+    Some(Step::Plan {
+        steps,
+        done,
+        active,
+        total: entries.len(),
+    })
+}
+
+fn parse_plan_tool(update: &Value) -> Option<Step<'static>> {
+    let name = tool_name(update)?;
+    let lower = name.to_ascii_lowercase();
+    let own = lower.rsplit("__").next().unwrap_or(&lower);
+    let field = match own {
+        "update_steps" => "steps",
+        "todowrite" | "todo_write" => "todos",
+        "update_plan" => "plan",
+        _ => return None,
+    };
+    let raw = &update["rawInput"];
+    let value = raw.get(field)?;
+    match value {
+        Value::Array(entries) => build_plan_step(entries),
+        Value::String(encoded) => {
+            let parsed: Vec<Value> = serde_json::from_str(encoded).ok()?;
+            build_plan_step(&parsed)
+        }
         _ => None,
     }
 }
@@ -1318,20 +1415,95 @@ fn is_subagent_tool(update: &Value) -> bool {
     is_subagent_tool_name(own)
 }
 
+fn is_invoke_subagent_tool(update: &Value) -> bool {
+    let Some(name) = tool_name(update) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.rsplit("__").next().unwrap_or(&lower) == "invoke_subagent"
+}
+
 fn subagent_title(update: &Value, max_chars: usize) -> Option<String> {
     let raw = &update["rawInput"];
-    [
-        "Role",
-        "role",
-        "description",
-        "TypeName",
-        "subagent_type",
-        "name",
-        "title",
-        "project",
-    ]
-    .iter()
-    .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)))
+    let role = ["Role", "role", "subagent_type", "TypeName", "name"]
+        .iter()
+        .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)));
+    let detail = ["description", "title", "Prompt", "prompt", "task", "Task"]
+        .iter()
+        .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)));
+    match (role, detail) {
+        (Some(role), Some(detail)) if !detail.eq_ignore_ascii_case(&role) => {
+            short_target(&format!("{role} · {detail}"), max_chars)
+        }
+        (Some(role), _) => Some(role),
+        (None, Some(detail)) => Some(detail),
+        (None, None) => raw["project"]
+            .as_str()
+            .and_then(|s| short_target(s, max_chars)),
+    }
+}
+
+fn collect_output_strings(value: &Value, parts: &mut Vec<String>) {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => parts.push(text.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_output_strings(item, parts);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_output_strings(v, parts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn tool_output_text(update: &Value) -> String {
+    let mut parts = Vec::new();
+    collect_output_strings(&update["rawOutput"], &mut parts);
+    if let Some(items) = update["content"].as_array() {
+        for item in items {
+            if let Some(text) = item["content"]["text"]
+                .as_str()
+                .or_else(|| item["text"].as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                parts.push(text.to_owned());
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+fn is_async_subagent_launch(update: &Value) -> bool {
+    if update["status"].as_str() != Some("completed") {
+        return false;
+    }
+    let text = tool_output_text(update);
+    let trimmed = text.trim_start();
+    trimmed.starts_with("Created the following subagent")
+        || (update["rawOutput"]["conversationId"].is_string()
+            && text.contains("will send you a message"))
+}
+
+fn extract_subagent_conversation_id(update: &Value) -> Option<String> {
+    if let Some(id) = update["rawOutput"]["conversationId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(id.to_owned());
+    }
+    let text = tool_output_text(update);
+    let key = "\"conversationId\"";
+    let start = text.find(key)? + key.len();
+    let rest = text[start..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let id = rest[..end].trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 fn normalized_title(raw: &str) -> Option<String> {
@@ -1960,16 +2132,123 @@ mod tests {
         let plan = json!({
             "sessionUpdate": "plan",
             "entries": [
-                { "status": "completed" }, { "status": "completed" },
-                { "status": "in_progress" }, { "status": "pending" },
+                { "content": "Read docs", "status": "completed" },
+                { "content": "Edit code", "status": "completed" },
+                { "content": "Run tests", "status": "in_progress" },
+                { "content": "Open PR", "status": "pending" },
             ],
         });
         assert_eq!(
             step("r", &update("r", plan)),
             Some(Step::Plan {
+                steps: vec![
+                    PlanStep {
+                        title: "Read docs".into(),
+                        status: PlanStepStatus::Completed,
+                    },
+                    PlanStep {
+                        title: "Edit code".into(),
+                        status: PlanStepStatus::Completed,
+                    },
+                    PlanStep {
+                        title: "Run tests".into(),
+                        status: PlanStepStatus::InProgress,
+                    },
+                    PlanStep {
+                        title: "Open PR".into(),
+                        status: PlanStepStatus::Pending,
+                    },
+                ],
                 done: 2,
                 active: true,
                 total: 4
+            })
+        );
+        let update_steps_tool = json!({
+            "sessionUpdate": "tool_call",
+            "name": "update_steps",
+            "rawInput": {
+                "steps": [
+                    { "title": "Inspect CLI", "status": "done" },
+                    { "title": "Fix popover", "status": "in_progress" },
+                    { "title": "Verify build", "status": "pending" },
+                ]
+            }
+        });
+        assert_eq!(
+            step("r", &update("r", update_steps_tool)),
+            Some(Step::Plan {
+                steps: vec![
+                    PlanStep {
+                        title: "Inspect CLI".into(),
+                        status: PlanStepStatus::Completed,
+                    },
+                    PlanStep {
+                        title: "Fix popover".into(),
+                        status: PlanStepStatus::InProgress,
+                    },
+                    PlanStep {
+                        title: "Verify build".into(),
+                        status: PlanStepStatus::Pending,
+                    },
+                ],
+                done: 1,
+                active: true,
+                total: 3,
+            })
+        );
+        let stringified_steps = json!({
+            "sessionUpdate": "tool_call_update",
+            "name": "update_steps",
+            "status": "completed",
+            "rawInput": {
+                "steps": r#"[{"title":"Step A","status":"done"},{"title":"Step B","status":"skipped"}]"#
+            }
+        });
+        assert_eq!(
+            step("r", &update("r", stringified_steps)),
+            Some(Step::Plan {
+                steps: vec![
+                    PlanStep {
+                        title: "Step A".into(),
+                        status: PlanStepStatus::Completed,
+                    },
+                    PlanStep {
+                        title: "Step B".into(),
+                        status: PlanStepStatus::Completed,
+                    },
+                ],
+                done: 2,
+                active: false,
+                total: 2,
+            })
+        );
+        let todo_write = json!({
+            "sessionUpdate": "tool_call",
+            "name": "TodoWrite",
+            "rawInput": {
+                "todos": [
+                    { "content": "Audit watchers", "status": "in_progress" },
+                    { "content": "Write tests", "status": "pending" },
+                ]
+            }
+        });
+        assert_eq!(
+            step("r", &update("r", todo_write)),
+            Some(Step::Plan {
+                steps: vec![
+                    PlanStep {
+                        title: "Audit watchers".into(),
+                        status: PlanStepStatus::InProgress,
+                    },
+                    PlanStep {
+                        title: "Write tests".into(),
+                        status: PlanStepStatus::Pending,
+                    },
+                ],
+                done: 0,
+                active: true,
+                total: 2,
             })
         );
         let failed = json!({
@@ -2356,7 +2635,7 @@ mod tests {
             vec![
                 (
                     "call_1".to_owned(),
-                    Some("Codebase Researcher".to_owned()),
+                    Some("Codebase Researcher · scan".to_owned()),
                     SubagentState::Running,
                 ),
                 ("call_1".to_owned(), None, SubagentState::Running),
@@ -2384,13 +2663,69 @@ mod tests {
     }
 
     #[test]
+    fn async_invoke_subagent_launch_stays_running_and_aliases_conversation_id() {
+        let mut tracker = Subagents::default();
+        let mut emitted = Vec::new();
+        let mut feed = |update: Value| {
+            let mut on = |step: Step<'_>| {
+                if let Step::Subagent { id, title, state } = step {
+                    emitted.push((id.to_owned(), title.map(str::to_owned), state));
+                }
+            };
+            if update["sessionUpdate"] == "subagent_update" {
+                tracker.observe_real(&update, &mut on);
+            } else {
+                tracker.observe_tool(&update, &mut on);
+            }
+        };
+
+        feed(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_async",
+            "name": "invoke_subagent",
+            "status": "in_progress",
+            "rawInput": {
+                "Role": "AgentProgress Researcher",
+                "Prompt": "Map AgentProgress and update_steps across crates"
+            },
+        }));
+        feed(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_async",
+            "status": "completed",
+            "rawOutput": "Created the following subagent:\n{\n  \"conversationId\": \"conv-42\"\n}\nThe subagent will send you a message when it has completed its task.",
+        }));
+        feed(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "conv-42",
+            "state": { "state": "idle", "stopReason": "end_turn" },
+        }));
+
+        assert_eq!(
+            emitted,
+            vec![
+                (
+                    "call_async".to_owned(),
+                    Some(
+                        "AgentProgress Researcher · Map AgentProgress and update_steps across crates"
+                            .to_owned()
+                    ),
+                    SubagentState::Running,
+                ),
+                ("call_async".to_owned(), None, SubagentState::Running),
+                ("call_async".to_owned(), None, SubagentState::Done),
+            ]
+        );
+    }
+
+    #[test]
     fn synthetic_subagent_titles_follow_field_priority_and_cleanup() {
         assert_eq!(
             subagent_title(
                 &json!({ "rawInput": { "Role": "  Lead  \nignored", "description": "Other" } }),
                 SUBAGENT_TITLE_CHARS,
             ),
-            Some("Lead".to_owned())
+            Some("Lead · Other".to_owned())
         );
         assert_eq!(
             subagent_title(

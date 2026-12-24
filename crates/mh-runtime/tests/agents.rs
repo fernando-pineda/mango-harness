@@ -30,9 +30,16 @@ async fn an_agent_works_in_its_own_worktree_with_the_project_instructions() {
     );
 
     let opened = &world.requests("session/new")[0];
-    assert_eq!(
-        opened["systemPrompt"]["content"][0]["text"],
-        "Usa RLS en cada tabla."
+    let system_text = opened["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        system_text.starts_with("Usa RLS en cada tabla."),
+        "{system_text}"
+    );
+    assert!(
+        system_text.contains("Publish a concise plan of your steps"),
+        "{system_text}"
     );
     let cwd = opened["cwd"].as_str().unwrap();
     assert!(cwd.contains("worktrees/shield/") && cwd.ends_with(&agent.id));
@@ -162,6 +169,16 @@ async fn a_plan_moves_the_progress_and_subagents_nest_under_their_agent() {
     assert_eq!(
         (running.progress, running.output.as_str()),
         (Some(25), "25%")
+    );
+    assert_eq!(running.plan.len(), 4);
+    assert_eq!(running.plan[0].title, "step 0");
+    assert_eq!(
+        running.plan[0].status,
+        mh_protocol::agents::PlanStepStatus::Completed
+    );
+    assert_eq!(
+        running.plan[1].status,
+        mh_protocol::agents::PlanStepStatus::Pending
     );
     let child = world
         .until("the subagent", |state| {
@@ -1470,10 +1487,11 @@ async fn a_task_cut_before_it_reached_the_provider_starts_after_the_restart() {
     let world = world.restart(|_| {}).await;
     world.open_the_provider();
     world.agent(&agent.id, Status::Done).await;
-    assert_eq!(
-        world.prompts(),
-        ["Usa RLS en cada tabla.\n\nlínea uno\nlínea dos"]
-    );
+    let prompts = world.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].starts_with("Usa RLS en cada tabla.\n\n"));
+    assert!(prompts[0].contains("Publish a concise plan of your steps"));
+    assert!(prompts[0].ends_with("\n\nlínea uno\nlínea dos"));
 }
 
 #[tokio::test]
@@ -1969,7 +1987,7 @@ async fn invoke_subagent_tool_calls_nest_and_settle_as_subagents() {
             .find(|child| child.task == task)
             .unwrap_or_else(|| panic!("missing child {task}: {children:?}"))
     };
-    let done_child = find("Codebase Researcher");
+    let done_child = find("Codebase Researcher · work");
     assert_eq!(done_child.status, Status::Done);
     assert!(done_child.finished_at.is_some());
     assert_eq!(done_child.parent.as_deref(), Some(agent.id.as_str()));
@@ -1978,7 +1996,7 @@ async fn invoke_subagent_tool_calls_nest_and_settle_as_subagents() {
     assert_eq!(failed_child.status, Status::Failed);
     assert!(failed_child.finished_at.is_some());
 
-    let released_child = find("Hanging Worker");
+    let released_child = find("Hanging Worker · work");
     assert_eq!(released_child.status, Status::Done);
     assert!(released_child.finished_at.is_some());
 }
@@ -1994,7 +2012,7 @@ async fn hanging_synthetic_subagent_fails_when_parent_is_stopped() {
             state
                 .agents
                 .subagents(&agent.id)
-                .find(|child| child.task == "Deep Search" && child.status == Status::Running)
+                .find(|child| child.task == "Deep Search · work" && child.status == Status::Running)
                 .cloned()
         })
         .await;

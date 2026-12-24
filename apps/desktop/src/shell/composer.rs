@@ -110,12 +110,9 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     {
         composer = composer.portal(ui::POPOVERS, picker::view(s, &t, open));
     }
-    let mut status = row().w_full().items_center().justify_between().gap(12.0);
     let mut left = row().min_w(0.0).items_start().gap(12.0).shrink();
-    let mut has_left = false;
     if learning::visible(s) {
         left = left.child(learning::indicator(s, &t, now));
-        has_left = true;
     }
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
     if s.link_lost && (s.disconnected() || waits_at_startup) {
@@ -124,16 +121,16 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
             None => texts::OFFLINE.get(t.lang).into(),
         };
         left = left.child(connection_notice(&t, notice).shrink().min_w(0.0));
-        has_left = true;
     } else if s.shell.working.shown {
         left = left.child(working::line(s, &t));
-        has_left = true;
     }
-    let show_watchers =
-        has_left || s.shell.watchers_open || !watchers::running_watchers(s).is_empty();
-    if show_watchers {
-        status = status.child(left).child(watchers::indicator(s, &t));
-    }
+    let status = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(left)
+        .child(watchers::indicator(s, &t));
     col().w_full().child(status).child(composer)
 }
 

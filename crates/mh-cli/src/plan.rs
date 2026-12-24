@@ -7,7 +7,10 @@ use mh_protocol::agents::{
     Agent, Command, EvidenceRequest, GateFact, GateRequest, Inspector, ShotFile, Status,
     find_project,
 };
-use mh_protocol::connectors::{self, Credentials, Secret, Server, Transport};
+use mh_protocol::connectors::{
+    self, Credentials, Secret, Server, Transport, Watcher, WatcherConfig, WatcherRouting,
+    WatcherSource, WatcherStatus,
+};
 use mh_protocol::journeys;
 use mh_protocol::learning::{self, Category, Store};
 use mh_protocol::settings::{self, AgentProfile, Avatar, Project};
@@ -15,7 +18,7 @@ use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{
     AddConnectorArgs, AgentVerb, ConnectConnectorArgs, ConnectorVerb, CredentialArgs, EvidenceArgs,
-    GateArgs, GroupVerb, JourneyVerb, ProjectVerb, Verb,
+    GateArgs, GroupVerb, JourneyVerb, ProjectVerb, SaveWatcherArgs, Verb, WatcherVerb,
 };
 use crate::journey::comments;
 
@@ -84,6 +87,7 @@ fn plan_with_io(
             | Verb::Group(_)
             | Verb::Project(_)
             | Verb::Connector(_)
+            | Verb::Watcher(_)
     );
     let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
         state.agents.groups.iter().any(|group| {
@@ -165,6 +169,7 @@ fn plan_with_io(
         Verb::Group(verb) => group_plan(verb, state)?,
         Verb::Project(verb) => project_plan(verb, state)?,
         Verb::Connector(verb) => connector_plan(verb, state, get_env, read_stdin)?,
+        Verb::Watcher(verb) => watcher_plan(verb, state, get_env, read_stdin)?,
         Verb::State => Plan::Print(full_state(state, now)),
         Verb::Report { text, progress } => {
             if text.is_none() && progress.is_none() {
@@ -825,6 +830,288 @@ fn format_connectors(servers: &[Server]) -> String {
         .join("\n")
 }
 
+const DEFAULT_WATCHER_DEBOUNCE_SECS: u64 = 30;
+const MAX_WATCHER_DEBOUNCE_SECS: u64 = 3600;
+
+fn watcher_plan(
+    verb: WatcherVerb,
+    state: &WorkspaceState,
+    get_env: impl Fn(&str) -> Option<String>,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Plan> {
+    match verb {
+        WatcherVerb::List => Ok(Plan::Print(format_watchers(&state.connectors.watchers))),
+        WatcherVerb::Save(args) => save_watcher_plan(*args, state, get_env, read_stdin),
+        WatcherVerb::Toggle { id, state: raw } => {
+            let enabled = parse_toggle_state(&raw)?;
+            set_watcher_enabled_plan(state, &id, enabled)
+        }
+        WatcherVerb::Enable { id } => set_watcher_enabled_plan(state, &id, true),
+        WatcherVerb::Disable { id } => set_watcher_enabled_plan(state, &id, false),
+        WatcherVerb::Remove { id } => {
+            let found = find_watcher(state, &id)?;
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::RemoveWatcher {
+                    id: found.id.clone(),
+                }),
+                done: format!("Watcher {} removed.", found.name),
+            })
+        }
+    }
+}
+
+fn save_watcher_plan(
+    args: SaveWatcherArgs,
+    state: &WorkspaceState,
+    get_env: impl Fn(&str) -> Option<String>,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Plan> {
+    if args.secret_env.is_some() && args.secret_stdin {
+        bail!("pass either --secret-env or --secret-stdin, not both");
+    }
+    let id = args.id.trim().to_owned();
+    if id.is_empty() {
+        bail!("watcher id cannot be empty");
+    }
+    if id
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        bail!("watcher id cannot contain whitespace or URL separator characters");
+    }
+    let name = args.name.trim().to_owned();
+    if name.is_empty() {
+        bail!("watcher name cannot be empty");
+    }
+
+    let existing = state.connectors.watchers.iter().find(|w| w.id == id);
+
+    let source = match args.source {
+        Some(raw) => parse_watcher_source(&raw)?,
+        None => existing.map_or(WatcherSource::Webhook, |w| w.source),
+    };
+    let connector = match args.connector {
+        Some(raw) => raw.trim().to_owned(),
+        None => existing.map(|w| w.connector.clone()).unwrap_or_default(),
+    };
+    let filter = match args.filter {
+        Some(raw) => raw.trim().to_owned(),
+        None => existing.map(|w| w.filter.clone()).unwrap_or_default(),
+    };
+    let debounce_secs = match args.debounce {
+        Some(0) => bail!("--debounce must be between 1 and {MAX_WATCHER_DEBOUNCE_SECS} seconds"),
+        Some(secs) if secs > MAX_WATCHER_DEBOUNCE_SECS => {
+            bail!("--debounce must be between 1 and {MAX_WATCHER_DEBOUNCE_SECS} seconds")
+        }
+        Some(secs) => secs,
+        None => existing
+            .map(|w| w.debounce_secs)
+            .filter(|&s| s > 0)
+            .unwrap_or(DEFAULT_WATCHER_DEBOUNCE_SECS),
+    };
+    let provider = match args.provider {
+        Some(raw) => raw.trim().to_owned(),
+        None => existing.map(|w| w.provider.clone()).unwrap_or_default(),
+    };
+    let model = match args.model {
+        Some(raw) => raw.trim().to_owned(),
+        None => existing.map(|w| w.model.clone()).unwrap_or_default(),
+    };
+    let effort = match args.effort {
+        Some(raw) => raw.trim().to_owned(),
+        None => existing.map(|w| w.effort.clone()).unwrap_or_default(),
+    };
+    let routing = match args.route {
+        Some(raw) => parse_watcher_routing(&raw)?,
+        None => existing.map_or(WatcherRouting::NotifyChiefIfActionable, |w| w.routing),
+    };
+    let target_project = match args.project {
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => Some(project(state, &raw)?.id.clone()),
+        None => existing.and_then(|w| w.target_project.clone()),
+    };
+    let enabled = args
+        .enabled
+        .unwrap_or_else(|| existing.is_none_or(|w| w.enabled));
+
+    let secret = if let Some(env_name) = args.secret_env {
+        let value = require_env(&env_name, &get_env)?;
+        validate_header_value(&value, "watcher secret")?;
+        Some(Secret::new(value))
+    } else if args.secret_stdin {
+        let value = read_stdin()?;
+        let value = value.trim_end_matches(['\r', '\n']);
+        if value.is_empty() {
+            bail!("watcher secret from stdin cannot be empty");
+        }
+        validate_header_value(value, "watcher secret")?;
+        Some(Secret::new(value))
+    } else {
+        None
+    };
+
+    Ok(Plan::Send {
+        command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(Box::new(
+            WatcherConfig {
+                id,
+                name: name.clone(),
+                enabled,
+                source,
+                connector,
+                filter,
+                debounce_secs,
+                provider,
+                model,
+                effort,
+                routing,
+                target_project,
+                secret,
+            },
+        ))),
+        done: format!("Watcher {name} saved."),
+    })
+}
+
+fn set_watcher_enabled_plan(
+    state: &WorkspaceState,
+    wanted: &str,
+    enabled: bool,
+) -> anyhow::Result<Plan> {
+    let found = find_watcher(state, wanted)?;
+    let verb = if enabled { "enabled" } else { "paused" };
+    Ok(Plan::Send {
+        command: AnyCommand::Connectors(connectors::Command::SetWatcherEnabled {
+            id: found.id.clone(),
+            enabled,
+        }),
+        done: format!("Watcher {} {verb}.", found.name),
+    })
+}
+
+fn parse_watcher_source(raw: &str) -> anyhow::Result<WatcherSource> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "webhook" => Ok(WatcherSource::Webhook),
+        "github" => Ok(WatcherSource::Github),
+        "sentry" => Ok(WatcherSource::Sentry),
+        "slack" => Ok(WatcherSource::Slack),
+        other => bail!("unknown watcher source {other:?}; use webhook, github, sentry or slack"),
+    }
+}
+
+fn parse_watcher_routing(raw: &str) -> anyhow::Result<WatcherRouting> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "notify_chief_if_actionable" | "if_actionable" | "actionable" => {
+            Ok(WatcherRouting::NotifyChiefIfActionable)
+        }
+        "always_notify_chief" | "always" => Ok(WatcherRouting::AlwaysNotifyChief),
+        "dispatch_to_project" | "dispatch" => Ok(WatcherRouting::DispatchToProject),
+        other => bail!(
+            "unknown watcher route {other:?}; use notify_chief_if_actionable, always_notify_chief or dispatch_to_project"
+        ),
+    }
+}
+
+fn parse_toggle_state(raw: &str) -> anyhow::Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" | "enable" | "enabled" | "true" => Ok(true),
+        "off" | "disable" | "disabled" | "pause" | "paused" | "false" => Ok(false),
+        other => bail!("unknown toggle state {other:?}; use on or off"),
+    }
+}
+
+fn find_watcher<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Watcher> {
+    let watchers = &state.connectors.watchers;
+    watchers
+        .iter()
+        .find(|w| w.id == wanted)
+        .or_else(|| {
+            watchers
+                .iter()
+                .find(|w| w.name.eq_ignore_ascii_case(wanted))
+        })
+        .with_context(|| format!("there is no watcher {wanted}; see mh watcher list"))
+}
+
+fn watcher_source_name(source: WatcherSource) -> &'static str {
+    match source {
+        WatcherSource::Webhook => "webhook",
+        WatcherSource::Github => "github",
+        WatcherSource::Sentry => "sentry",
+        WatcherSource::Slack => "slack",
+    }
+}
+
+fn watcher_status_name(status: WatcherStatus) -> &'static str {
+    match status {
+        WatcherStatus::Idle => "idle",
+        WatcherStatus::Debouncing => "debouncing",
+        WatcherStatus::Evaluating => "evaluating",
+        WatcherStatus::Dismissed => "dismissed",
+        WatcherStatus::Escalated => "escalated",
+        WatcherStatus::Error => "error",
+    }
+}
+
+fn watcher_routing_name(routing: WatcherRouting) -> &'static str {
+    match routing {
+        WatcherRouting::NotifyChiefIfActionable => "notify_chief_if_actionable",
+        WatcherRouting::AlwaysNotifyChief => "always_notify_chief",
+        WatcherRouting::DispatchToProject => "dispatch_to_project",
+    }
+}
+
+fn format_watcher(watcher: &Watcher) -> String {
+    let enabled = if watcher.enabled { "enabled" } else { "paused" };
+    let source = watcher_source_name(watcher.source);
+    let status = watcher_status_name(watcher.status);
+    let routing = watcher_routing_name(watcher.routing);
+    let mut parts = vec![
+        watcher.id.clone(),
+        watcher.name.clone(),
+        enabled.to_owned(),
+        source.to_owned(),
+        status.to_owned(),
+        format!("{}s", watcher.debounce_secs),
+    ];
+    if !watcher.provider.is_empty() || !watcher.model.is_empty() {
+        let mut target = if watcher.model.is_empty() {
+            watcher.provider.clone()
+        } else if watcher.provider.is_empty() {
+            watcher.model.clone()
+        } else {
+            format!("{}/{}", watcher.provider, watcher.model)
+        };
+        if !watcher.effort.is_empty() {
+            target.push_str(&format!(" ({})", watcher.effort));
+        }
+        parts.push(target);
+    }
+    parts.push(format!("route:{routing}"));
+    if let Some(project) = watcher.target_project.as_deref().filter(|p| !p.is_empty()) {
+        parts.push(format!("project:#{project}"));
+    }
+    if !watcher.filter.is_empty() {
+        parts.push(format!("filter:{}", watcher.filter));
+    }
+    parts.push(if watcher.has_secret {
+        "secret:set".to_owned()
+    } else {
+        "secret:none".to_owned()
+    });
+    parts.join("  ")
+}
+
+fn format_watchers(watchers: &[Watcher]) -> String {
+    if watchers.is_empty() {
+        return "No watchers configured yet. Create one with `mh watcher save` or Settings > Connectors > Watchers.".to_owned();
+    }
+    watchers
+        .iter()
+        .map(format_watcher)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn added_connector<'a>(
     state: &'a WorkspaceState,
     before: &[String],
@@ -903,6 +1190,30 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
     sections.push(format!(
         "Journeys ({}): {journeys}",
         state.journeys.journeys.len()
+    ));
+    let watchers = if state.connectors.watchers.is_empty() {
+        "none".to_owned()
+    } else {
+        state
+            .connectors
+            .watchers
+            .iter()
+            .map(|w| {
+                let enabled = if w.enabled { "enabled" } else { "paused" };
+                format!(
+                    "{} ({}, {}, {})",
+                    w.name,
+                    w.id,
+                    enabled,
+                    watcher_status_name(w.status)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    sections.push(format!(
+        "Watchers ({}): {watchers}",
+        state.connectors.watchers.len()
     ));
     sections.join("\n\n")
 }
@@ -1233,6 +1544,7 @@ mod tests {
             profile_id: None,
             group: None,
             activity: None,
+            plan: Vec::new(),
             messages: Vec::new(),
             archived: false,
             recovered: false,
@@ -2175,5 +2487,250 @@ mod tests {
             ..state.connectors.servers[0].clone()
         });
         assert_eq!(added_connector(&state, &before, "docs").unwrap().id, "docs");
+    }
+
+    fn watcher_state() -> WorkspaceState {
+        let mut state = state();
+        state.connectors.watchers.push(Watcher {
+            id: "sentry-prod".to_owned(),
+            name: "Sentry Prod".to_owned(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            connector: "sentry".to_owned(),
+            filter: "level:fatal".to_owned(),
+            debounce_secs: 45,
+            provider: "anthropic".to_owned(),
+            model: "claude-haiku-4.5".to_owned(),
+            effort: "low".to_owned(),
+            routing: WatcherRouting::DispatchToProject,
+            target_project: Some("shield".to_owned()),
+            has_secret: true,
+            status: WatcherStatus::Idle,
+            ..Watcher::default()
+        });
+        state
+    }
+
+    #[test]
+    fn watcher_list_formats_status_without_secrets_and_handles_empty() {
+        let Plan::Print(out) = run_connector(
+            &watcher_state(),
+            Some("chief"),
+            &["watcher", "list"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected print plan");
+        };
+        assert!(out.contains("sentry-prod  Sentry Prod  enabled  sentry  idle  45s"));
+        assert!(out.contains("anthropic/claude-haiku-4.5 (low)"));
+        assert!(out.contains("route:dispatch_to_project"));
+        assert!(out.contains("project:#shield"));
+        assert!(out.contains("filter:level:fatal"));
+        assert!(out.contains("secret:set"));
+
+        let Plan::Print(empty) = run_connector(
+            &WorkspaceState::default(),
+            None,
+            &["watcher", "list"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected print plan");
+        };
+        assert!(empty.contains("No watchers configured yet"), "{empty}");
+    }
+
+    #[test]
+    fn watcher_commands_allow_owner_and_chief_and_block_deployed_agents() {
+        let state = watcher_state();
+        for args in [
+            &["watcher", "list"][..],
+            &[
+                "watcher",
+                "save",
+                "gh-ci",
+                "GitHub CI",
+                "--source",
+                "github",
+                "--filter",
+                "check:failed",
+                "--debounce",
+                "30",
+                "--provider",
+                "anthropic",
+                "--model",
+                "claude-haiku-4.5",
+                "--effort",
+                "low",
+            ],
+            &["watcher", "toggle", "sentry-prod", "off"],
+            &["watcher", "enable", "sentry-prod"],
+            &["watcher", "disable", "sentry-prod"],
+            &["watcher", "remove", "sentry-prod"],
+        ] {
+            let err = run_connector(&state, Some("nori-1"), args, &[], "")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("only the owner"), "{args:?}: {err}");
+            assert!(run_connector(&state, Some("chief"), args, &[], "").is_ok());
+            assert!(run_connector(&state, None, args, &[], "").is_ok());
+        }
+    }
+
+    #[test]
+    fn watcher_save_builds_config_reads_secrets_safely_and_preserves_existing_fields() {
+        let state = watcher_state();
+        let created = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "watcher",
+                "save",
+                "gh-bugs",
+                "GitHub Bugs",
+                "--source",
+                "github",
+                "--filter",
+                "label:bug OR check:failed",
+                "--debounce",
+                "60",
+                "--provider",
+                "google",
+                "--model",
+                "gemini-flash",
+                "--effort",
+                "low",
+                "--project",
+                "#shield",
+                "--route",
+                "dispatch_to_project",
+                "--enabled",
+                "false",
+                "--secret-env",
+                "WH_SECRET",
+            ],
+            &[("WH_SECRET", "top-secret-hmac")],
+            "",
+        )
+        .unwrap();
+        let debug = format!("{created:?}");
+        assert!(!debug.contains("top-secret-hmac"), "{debug}");
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            done,
+        } = created
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(done, "Watcher GitHub Bugs saved.");
+        assert_eq!(cfg.id, "gh-bugs");
+        assert_eq!(cfg.name, "GitHub Bugs");
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.source, WatcherSource::Github);
+        assert_eq!(cfg.filter, "label:bug OR check:failed");
+        assert_eq!(cfg.debounce_secs, 60);
+        assert_eq!(cfg.provider, "google");
+        assert_eq!(cfg.model, "gemini-flash");
+        assert_eq!(cfg.effort, "low");
+        assert_eq!(cfg.routing, WatcherRouting::DispatchToProject);
+        assert_eq!(cfg.target_project.as_deref(), Some("shield"));
+        assert_eq!(
+            cfg.secret.as_ref().map(Secret::expose),
+            Some("top-secret-hmac")
+        );
+
+        let updated = run_connector(
+            &state,
+            None,
+            &[
+                "watcher",
+                "save",
+                "sentry-prod",
+                "Sentry Production",
+                "--secret-stdin",
+            ],
+            &[],
+            "stdin-watcher-secret\n",
+        )
+        .unwrap();
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            ..
+        } = updated
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.source, WatcherSource::Sentry);
+        assert_eq!(cfg.filter, "level:fatal");
+        assert_eq!(cfg.debounce_secs, 45);
+        assert_eq!(cfg.provider, "anthropic");
+        assert_eq!(cfg.target_project.as_deref(), Some("shield"));
+        assert!(cfg.enabled);
+        assert_eq!(
+            cfg.secret.as_ref().map(Secret::expose),
+            Some("stdin-watcher-secret")
+        );
+    }
+
+    #[test]
+    fn watcher_toggle_remove_and_validation_work_cleanly() {
+        let state = watcher_state();
+        assert_eq!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &["watcher", "toggle", "Sentry Prod", "off"],
+                &[],
+                "",
+            )
+            .unwrap(),
+            Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::SetWatcherEnabled {
+                    id: "sentry-prod".to_owned(),
+                    enabled: false,
+                }),
+                done: "Watcher Sentry Prod paused.".to_owned(),
+            }
+        );
+        assert_eq!(
+            run_connector(&state, None, &["watcher", "enable", "sentry-prod"], &[], "").unwrap(),
+            Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::SetWatcherEnabled {
+                    id: "sentry-prod".to_owned(),
+                    enabled: true,
+                }),
+                done: "Watcher Sentry Prod enabled.".to_owned(),
+            }
+        );
+        assert_eq!(
+            run_connector(&state, None, &["watcher", "remove", "sentry-prod"], &[], "").unwrap(),
+            Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::RemoveWatcher {
+                    id: "sentry-prod".to_owned(),
+                }),
+                done: "Watcher Sentry Prod removed.".to_owned(),
+            }
+        );
+
+        for bad in [
+            &["watcher", "save", "w1", "W1", "--source", "jira"][..],
+            &["watcher", "save", "w1", "W1", "--route", "nowhere"],
+            &["watcher", "save", "w1", "W1", "--debounce", "0"],
+            &["watcher", "save", "w1", "W1", "--debounce", "9999"],
+            &["watcher", "save", "w1", "W1", "--project", "#unknown"],
+            &["watcher", "save", "w1", "W1", "--secret-env", "MISSING"],
+            &["watcher", "save", "w1", "W1", "--secret-stdin"],
+            &["watcher", "toggle", "sentry-prod", "maybe"],
+            &["watcher", "toggle", "missing", "on"],
+            &["watcher", "remove", "missing"],
+        ] {
+            let err = run_connector(&state, None, bad, &[("WH_SECRET", "never-leak")], "")
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("never-leak"), "{bad:?}: {err}");
+        }
     }
 }
