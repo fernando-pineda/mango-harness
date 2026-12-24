@@ -93,7 +93,9 @@ struct MessageContent: View {
         case .chief:
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 7) {
-                    ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 22)
+                    ChiefAvatar(
+                        avatar: client.workspace.settings.chief.avatar, size: 22,
+                        isAnimated: isArriving)
                     Text(client.workspace.settings.chief.displayName)
                         .type(14, .semibold)
                         .foregroundStyle(Theme.text2)
@@ -171,7 +173,7 @@ struct Bubble: View {
     }
 }
 
-private struct ChatAttachmentsView: View {
+struct ChatAttachmentsView: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     let attachments: [Chat.Attachment]
@@ -328,7 +330,8 @@ private struct Route: View {
                     } label: {
                         HStack(spacing: 5) {
                             DeployedAvatar(
-                                agent: agent, profiles: client.workspace.settings.agents, size: 19)
+                                agent: agent, profiles: client.workspace.settings.agents, size: 19,
+                                isAnimated: agent.isActive)
                             Text(agent.name).type(13.5, .semibold).foregroundStyle(Theme.text)
                         }
                         .padding(.leading, 6)

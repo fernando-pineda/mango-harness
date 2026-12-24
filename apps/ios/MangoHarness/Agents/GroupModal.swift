@@ -39,6 +39,15 @@ struct GroupModalSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     LineField(label: "Group name", text: $draft.name)
+                    if !client.workspace.settings.projects.isEmpty {
+                        ChoiceField(
+                            label: "Default project",
+                            options: [""] + client.workspace.settings.projects.map(\.id),
+                            selection: Binding(
+                                get: { draft.project ?? "" },
+                                set: { draft.project = $0.isEmpty ? nil : $0 }
+                            ))
+                    }
                     AreaField(label: "Group rules", text: $draft.rules)
                     Text("Group members").type(14, .semibold).foregroundStyle(Theme.text2)
                     VStack(spacing: 4) {

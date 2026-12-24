@@ -20,6 +20,12 @@ public enum Settings {
         @Default public var color: String
 
         public static let defaultValue = Avatar()
+
+        public init(expression: String = "", shape: String = "", color: String = "") {
+            self.expression = expression
+            self.shape = shape
+            self.color = color
+        }
     }
 
     public struct SelfLearning: Model, DefaultValue {
@@ -50,6 +56,21 @@ public enum Settings {
         @Default public var effort: String
         @Default public var instructions: String
         public var defaultProject: String?
+
+        public init(
+            id: String, name: String, avatar: Avatar = Avatar(), provider: String = "",
+            model: String = "", effort: String = "", instructions: String = "",
+            defaultProject: String? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.avatar = avatar
+            self.provider = provider
+            self.model = model
+            self.effort = effort
+            self.instructions = instructions
+            self.defaultProject = defaultProject
+        }
     }
 
     public struct Project: Model, Identifiable {
@@ -82,6 +103,17 @@ public enum Settings {
         @Default public var command: String
         @Default public var defaultModel: String
         @Default public var defaultEffort: String
+
+        public init(
+            id: String, enabled: Bool = true, command: String = "", defaultModel: String = "",
+            defaultEffort: String = ""
+        ) {
+            self.id = id
+            self.enabled = enabled
+            self.command = command
+            self.defaultModel = defaultModel
+            self.defaultEffort = defaultEffort
+        }
     }
 
     public struct BrowserSettings: Model, DefaultValue {
@@ -89,6 +121,11 @@ public enum Settings {
         @Default public var homeUrl: String
 
         public static let defaultValue = BrowserSettings()
+
+        public init(sharedProfile: Bool = false, homeUrl: String = "") {
+            self.sharedProfile = sharedProfile
+            self.homeUrl = homeUrl
+        }
     }
 
     public struct Shortcut: Model {
@@ -114,14 +151,24 @@ public enum Settings {
         @Default public var devices: [Device]
 
         public static let defaultValue = State()
+
+        public func providerConfig(for rawId: String) -> ProviderConfig? {
+            let canonical = Providers.canonicalId(rawId)
+            return providers.first { $0.id == canonical }
+                ?? providers.first { Providers.canonicalId($0.id) == canonical }
+        }
     }
 
     public enum Command: Encodable, Sendable {
         case setGeneral(General)
         case setChief(Chief)
+        case upsertAgent(AgentProfile)
+        case removeAgent(id: String)
         case upsertProject(Project)
         case removeProject(id: String)
         case setRules(Rules)
+        case setProvider(ProviderConfig)
+        case setBrowser(BrowserSettings)
         case revokeDevice(id: String)
 
         public func encode(to encoder: any Encoder) throws {
@@ -132,9 +179,13 @@ public enum Settings {
             switch self {
             case .setGeneral(let general): TaggedCommand("set_general", value: general)
             case .setChief(let chief): TaggedCommand("set_chief", value: chief)
+            case .upsertAgent(let agent): TaggedCommand("upsert_agent", value: agent)
+            case .removeAgent(let id): TaggedCommand("remove_agent", ["id": id])
             case .upsertProject(let project): TaggedCommand("upsert_project", value: project)
             case .removeProject(let id): TaggedCommand("remove_project", ["id": id])
             case .setRules(let rules): TaggedCommand("set_rules", value: rules)
+            case .setProvider(let provider): TaggedCommand("set_provider", value: provider)
+            case .setBrowser(let browser): TaggedCommand("set_browser", value: browser)
             case .revokeDevice(let id): TaggedCommand("revoke_device", ["id": id])
             }
         }
@@ -177,13 +228,40 @@ extension Settings.State {
     public mutating func apply(_ event: Settings.Event) {
         switch event {
         case .general(let general): self.general = general
-        case .chief(let chief): self.chief = chief
-        case .agentUpserted(let agent): agents.upsert(agent)
+        case .chief(let chief):
+            var next = chief
+            next.provider = Providers.canonicalId(next.provider)
+            if !next.selfLearning.provider.isEmpty {
+                next.selfLearning.provider = Providers.canonicalId(next.selfLearning.provider)
+            }
+            self.chief = next
+        case .agentUpserted(let agent):
+            var next = agent
+            if !next.provider.isEmpty {
+                next.provider = Providers.canonicalId(next.provider)
+            }
+            agents.upsert(next)
         case .agentRemoved(let id): agents.remove(id)
         case .projectUpserted(let project): projects.upsert(project)
         case .projectRemoved(let id): projects.remove(id)
         case .rules(let rules): self.rules = rules
-        case .provider(let provider): providers.upsert(provider)
+        case .provider(let provider):
+            var normalized = provider
+            normalized.id = Providers.canonicalId(provider.id)
+            var replaced = false
+            var next: [Settings.ProviderConfig] = []
+            for existing in providers {
+                if Providers.canonicalId(existing.id) == normalized.id {
+                    if !replaced {
+                        next.append(normalized)
+                        replaced = true
+                    }
+                } else {
+                    next.append(existing)
+                }
+            }
+            if !replaced { next.append(normalized) }
+            providers = next
         case .browser(let browser): self.browser = browser
         case .devicePaired(let device): devices.upsert(device)
         case .deviceRevoked(let id): devices.remove(id)

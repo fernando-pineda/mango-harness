@@ -54,6 +54,8 @@
                     seconds: 4,
                     levels: (0..<38).map { Float(3 + $0 * 7 % 17) / 20 })
             case "usage-popover": chat.isUsageOpen = true
+            case "watchers-popover": chat.isWatchersOpen = true
+            case "command-palette": isPaletteOpen = true
             case "chief-memory-wiki": chat.isLearningOpen = true
             case "composer-dispatch":
                 chat.draft = "#kinal-web "
@@ -92,17 +94,20 @@
                             + page.adjustedContentInset.bottom
                     }
                 }
+                if scene == "settings-watchers" { connectorsTab = 1 }
                 settingsPath =
                     switch scene.dropFirst("settings-".count) {
                     case "general": [.general]
                     case "chief", "chief-learning": [.chief]
+                    case "agents": [.agents]
                     case "projects": [.projects]
                     case "project-edit": [.projects, .project("kinal-web")]
                     case "rules-skill": [.rules]
                     case "providers": [.providers]
                     case "browser": [.browser]
-                    case "connectors": [.connectors]
+                    case "connectors", "watchers": [.connectors]
                     case "connector-tools": [.connectors, .connector("slack")]
+                    case "machines": [.machines]
                     default: []
                     }
             default: break

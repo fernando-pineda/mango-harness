@@ -697,6 +697,15 @@ fn commands() -> Vec<Command> {
                 agent_profile: None,
                 parent: None,
             },
+            agents::Command::SetEffort {
+                agent: agent(),
+                effort: s("high"),
+            },
+            agents::Command::SendMessage {
+                agent: agent(),
+                text: s("Looks good, ship it"),
+                attachments: vec![],
+            },
             agents::Command::ApproveGate {
                 agent: agent(),
                 gate: Some(s("g-1")),
@@ -855,6 +864,21 @@ fn commands() -> Vec<Command> {
         [
             settings::Command::SetGeneral(general(settings::Theme::System)),
             settings::Command::SetChief(chief()),
+            settings::Command::UpsertAgent(settings::AgentProfile {
+                id: s("builder"),
+                name: s("Builder"),
+                avatar: settings::Avatar {
+                    expression: s("happy"),
+                    shape: s("pocket"),
+                    color: s("#a3e0df"),
+                },
+                provider: s("anthropic"),
+                model: s("claude-sonnet-4-5"),
+                effort: s("high"),
+                instructions: s("Write clean code with tests."),
+                default_project: Some(s("shield")),
+            }),
+            settings::Command::RemoveAgent { id: s("builder") },
             settings::Command::UpsertProject(project("shield", "Shield")),
             settings::Command::RemoveProject { id: s("shield") },
             settings::Command::SetRules(rules()),

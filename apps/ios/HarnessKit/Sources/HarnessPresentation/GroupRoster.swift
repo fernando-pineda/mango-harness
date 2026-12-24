@@ -9,23 +9,26 @@ public struct GroupDraft: Equatable, Sendable {
     public var id: String?
     public var name: String
     public var rules: String
+    public var project: String?
     public var members: Set<String>
     public var chief: String?
 
     public init(
-        id: String? = nil, name: String = "", rules: String = "", members: Set<String> = [],
-        chief: String? = nil
+        id: String? = nil, name: String = "", rules: String = "", project: String? = nil,
+        members: Set<String> = [], chief: String? = nil
     ) {
         self.id = id
         self.name = name
         self.rules = rules
+        self.project = project
         self.members = members
         self.chief = chief
     }
 
     public init(group: Agents.Group) {
         self.init(
-            id: group.id, name: group.name, rules: group.rules, members: Set(group.members),
+            id: group.id, name: group.name, rules: group.rules, project: group.project,
+            members: Set(group.members),
             chief: group.chief.flatMap { group.members.contains($0) ? $0 : nil })
     }
 
@@ -63,7 +66,8 @@ public struct GroupDraft: Equatable, Sendable {
     public var command: Agents.Command? {
         guard problem == nil, let chief else { return nil }
         return .upsertGroup(
-            id: id, name: trimmedName, rules: trimmedRules, members: members.sorted(), chief: chief)
+            id: id, name: trimmedName, rules: trimmedRules, project: project,
+            members: members.sorted(), chief: chief)
     }
 }
 

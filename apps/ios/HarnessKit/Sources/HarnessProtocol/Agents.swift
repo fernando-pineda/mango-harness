@@ -201,6 +201,11 @@ public enum Agents {
     public struct PlanStep: Model {
         @Default public var title: String
         @Default public var status: PlanStepStatus
+
+        public init(title: String = "", status: PlanStepStatus = .pending) {
+            self.title = title
+            self.status = status
+        }
     }
 
     public struct Agent: Model, Identifiable {
@@ -328,6 +333,8 @@ public enum Agents {
     }
 
     public enum Command: Encodable, Sendable {
+        case setEffort(agent: String, effort: String)
+        case sendMessage(agent: String, text: String, attachments: [Chat.Attachment] = [])
         case approveGate(agent: String, gate: String?)
         case requestChanges(agent: String, gate: String?, note: String)
         case requestChangesAudio(agent: String, gate: String?, mime: String, dataB64: String)
@@ -338,7 +345,7 @@ public enum Agents {
             id: String?, name: String, rules: String? = nil, project: String? = nil,
             members: [String], chief: String?)
         case removeGroup(id: String)
-        case sendGroupMessage(group: String, text: String)
+        case sendGroupMessage(group: String, text: String, attachments: [Chat.Attachment] = [])
 
         public func encode(to encoder: any Encoder) throws {
             try wire.encode(to: encoder)
@@ -346,6 +353,12 @@ public enum Agents {
 
         private var wire: TaggedCommand {
             switch self {
+            case .setEffort(let agent, let effort):
+                TaggedCommand("set_effort", ["agent": agent, "effort": effort])
+            case .sendMessage(let agent, let text, let attachments):
+                TaggedCommand(
+                    "send_message",
+                    ["agent": agent, "text": text, "attachments": attachments])
             case .approveGate(let agent, let gate):
                 TaggedCommand("approve_gate", ["agent": agent, "gate": gate])
             case .requestChanges(let agent, let gate, let note):
@@ -366,10 +379,10 @@ public enum Agents {
                         "members": members, "chief": chief,
                     ])
             case .removeGroup(let id): TaggedCommand("remove_group", ["id": id])
-            case .sendGroupMessage(let group, let text):
+            case .sendGroupMessage(let group, let text, let attachments):
                 TaggedCommand(
                     "send_group_message",
-                    ["group": group, "text": text, "attachments": [Chat.Attachment]()])
+                    ["group": group, "text": text, "attachments": attachments])
             }
         }
     }

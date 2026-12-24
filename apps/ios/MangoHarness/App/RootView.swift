@@ -35,6 +35,23 @@ struct RootView: View {
                     }
                     .toast(isEnabled: app.browser == nil)
                     .preferredColorScheme(client.colorScheme)
+                    .sheet(item: $app.viewingFile) { target in
+                        FileViewerSheet(target: target)
+                            .preferredColorScheme(client.colorScheme)
+                    }
+                }
+                .sheet(
+                    item: Binding(
+                        get: { app.sheet == nil ? app.viewingFile : nil },
+                        set: { if $0 == nil { app.viewingFile = nil } }
+                    )
+                ) { target in
+                    FileViewerSheet(target: target)
+                        .preferredColorScheme(client.colorScheme)
+                }
+                .sheet(isPresented: $app.isPaletteOpen) {
+                    CommandPaletteSheet()
+                        .preferredColorScheme(client.colorScheme)
                 }
                 .environment(client)
                 .preferredColorScheme(client.colorScheme)

@@ -4,6 +4,14 @@ public enum Providers {
         @Default public var usedPct: Int
         @Default public var window: String
         public var resetsAt: Int?
+
+        public init(label: String = "", usedPct: Int = 0, window: String = "", resetsAt: Int? = nil)
+        {
+            self.label = label
+            self.usedPct = usedPct
+            self.window = window
+            self.resetsAt = resetsAt
+        }
     }
 
     public struct Usage: Model {
@@ -50,10 +58,52 @@ public enum Providers {
         }
     }
 
+    public static func canonicalId(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "fireworks" ? "opencode" : lower
+    }
+
+    public static func displayLabel(for raw: String) -> String {
+        switch canonicalId(raw) {
+        case "anthropic": "Anthropic"
+        case "google": "Google"
+        case "openai": "OpenAI"
+        case "opencode": "OpenCode"
+        default: raw.isEmpty ? "Provider" : raw
+        }
+    }
+
+    public static func programName(for raw: String) -> String {
+        switch canonicalId(raw) {
+        case "anthropic": "claude"
+        case "google": "gemini"
+        case "openai": "codex"
+        case "opencode": "opencode"
+        default: raw
+        }
+    }
+
     public struct State: Model, DefaultValue {
         @Default public var providers: [Provider]
 
         public static let defaultValue = State()
+
+        public var deduplicated: [Provider] {
+            var out: [(Provider, Bool)] = []
+            for provider in providers {
+                let canonical = Providers.canonicalId(provider.id)
+                let isCanonical = provider.id == canonical
+                if let index = out.firstIndex(where: { Providers.canonicalId($0.0.id) == canonical })
+                {
+                    if isCanonical && !out[index].1 {
+                        out[index] = (provider, true)
+                    }
+                } else {
+                    out.append((provider, isCanonical))
+                }
+            }
+            return out.map(\.0)
+        }
     }
 
     public enum Command: Encodable, Sendable {
@@ -80,7 +130,23 @@ public enum Providers {
 extension Providers.State {
     public mutating func apply(_ event: Providers.Event) {
         switch event {
-        case .providerUpserted(let provider): providers.upsert(provider)
+        case .providerUpserted(let provider):
+            var normalized = provider
+            normalized.id = Providers.canonicalId(provider.id)
+            var replaced = false
+            var next: [Providers.Provider] = []
+            for existing in providers {
+                if Providers.canonicalId(existing.id) == normalized.id {
+                    if !replaced {
+                        next.append(normalized)
+                        replaced = true
+                    }
+                } else {
+                    next.append(existing)
+                }
+            }
+            if !replaced { next.append(normalized) }
+            providers = next
         }
     }
 }
