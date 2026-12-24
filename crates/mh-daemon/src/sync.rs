@@ -78,7 +78,7 @@ async fn serve(
     else {
         return peer.close("expected hello").await;
     };
-    let same_build = build == app.build || client == ClientKind::Mobile;
+    let same_build = build == app.build || matches!(client, ClientKind::Mobile | ClientKind::Cli);
     if protocol != PROTOCOL_VERSION || !same_build {
         tracing::info!(?client, client_build = build, "client must update");
         let build = app.build.clone();

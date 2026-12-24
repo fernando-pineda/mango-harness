@@ -71,6 +71,11 @@ impl TestDaemon {
     pub async fn stop(self) -> anyhow::Result<()> {
         self.daemon.stop().await
     }
+
+    #[allow(dead_code)]
+    pub async fn detach(self) -> anyhow::Result<()> {
+        self.daemon.detach().await
+    }
 }
 
 impl Deref for TestDaemon {

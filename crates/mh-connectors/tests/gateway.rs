@@ -802,3 +802,79 @@ async fn a_stop_ends_requests_that_were_only_half_sent() {
     assert_eq!(&answer, b"HTTP/1.1 100");
     assert!(harness.stop_releases_the_store().await);
 }
+
+#[tokio::test]
+async fn detach_reuses_healthy_mcpjungle_and_respawns_when_binary_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let make_service = |dir: &std::path::Path| {
+        let store = Arc::new(mh_store::Store::in_memory().unwrap());
+        let hub: Arc<dyn Hub> = store;
+        let ctx = mh_core::Ctx {
+            data_dir: dir.to_path_buf(),
+            hub,
+        };
+        mh_connectors::Service::new(ctx, options())
+    };
+
+    let service1 = make_service(dir.path());
+    service1.start().await.unwrap();
+    let url1 = {
+        let state_file = dir.path().join("connectors").join("mcpjungle.state.json");
+        let _ = service1
+            .handle(Command::AddServer {
+                name: Some("dummy".into()),
+                target: "http://127.0.0.1:9/mcp".into(),
+                credentials: Credentials::default(),
+            })
+            .await;
+        assert!(state_file.is_file(), "state file should exist after launch");
+        state_file
+    };
+
+    let read_pid = || -> u32 {
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&url1).unwrap()).unwrap();
+        raw["pid"].as_u64().unwrap() as u32
+    };
+    let pid1 = read_pid();
+
+    // Detach leaves mcpjungle alive and preserves mcpjungle.state.json.
+    service1.detach().await;
+    assert!(url1.is_file());
+
+    // A fresh Service with the same binary adopts the exact same PID.
+    let service2 = make_service(dir.path());
+    service2.start().await.unwrap();
+    let _ = service2
+        .handle(Command::AddServer {
+            name: Some("dummy2".into()),
+            target: "http://127.0.0.1:9/mcp".into(),
+            credentials: Credentials::default(),
+        })
+        .await;
+    let pid2 = read_pid();
+    assert_eq!(pid2, pid1, "identical mcpjungle binary must be adopted");
+
+    // Mutate stored binary_sha256 to simulate a binary upgrade in a new release.
+    service2.detach().await;
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&url1).unwrap()).unwrap();
+    state["binary_sha256"] = serde_json::json!("00000000000000000000000000000000");
+    std::fs::write(&url1, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let service3 = make_service(dir.path());
+    service3.start().await.unwrap();
+    let _ = service3
+        .handle(Command::AddServer {
+            name: Some("dummy3".into()),
+            target: "http://127.0.0.1:9/mcp".into(),
+            credentials: Credentials::default(),
+        })
+        .await;
+    let pid3 = read_pid();
+    assert_ne!(pid3, pid1, "changed binary sha256 must respawn mcpjungle");
+
+    // Hard stop terminates mcpjungle and removes mcpjungle.state.json.
+    service3.stop().await;
+    assert!(!url1.exists());
+}

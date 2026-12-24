@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mh_client::Config;
@@ -157,10 +158,15 @@ pub(crate) struct Pass {
     hub: Arc<dyn Hub>,
     agent: String,
     token: String,
+    detaching: Arc<AtomicBool>,
+    detachable: bool,
 }
 
 impl Drop for Pass {
     fn drop(&mut self) {
+        if self.detachable && self.detaching.load(Ordering::Acquire) {
+            return;
+        }
         self.hub.revoke_agent_token(&self.agent);
     }
 }
@@ -182,6 +188,7 @@ pub(crate) struct Host {
     env: OnceCell<Vec<(String, String)>>,
     claude: Claude,
     stopping: CancellationToken,
+    detaching: Arc<AtomicBool>,
     tasks: TaskTracker,
 }
 
@@ -197,6 +204,15 @@ impl Host {
         self.stopping.cancel();
         self.tasks.close();
         self.tasks.wait().await;
+    }
+
+    pub(crate) fn begin_detach(&self) {
+        self.detaching.store(true, Ordering::Release);
+    }
+
+    pub(crate) async fn detach(&self) {
+        self.begin_detach();
+        self.stop().await;
     }
 
     pub(crate) fn keep_a_command(&self, agent: &str) -> Kept {
@@ -215,6 +231,7 @@ impl Host {
             env: OnceCell::new(),
             claude: Claude::default(),
             stopping: CancellationToken::new(),
+            detaching: Arc::new(AtomicBool::new(false)),
             tasks: TaskTracker::new(),
         }
     }
@@ -281,6 +298,14 @@ impl Host {
     }
 
     pub(crate) fn pass(&self, agent: &str) -> Result<Pass, ProviderError> {
+        self.issue_pass(agent, true)
+    }
+
+    pub(crate) fn pass_ephemeral(&self, agent: &str) -> Result<Pass, ProviderError> {
+        self.issue_pass(agent, false)
+    }
+
+    fn issue_pass(&self, agent: &str, detachable: bool) -> Result<Pass, ProviderError> {
         let hub = self.ctx.hub.clone();
         let token = hub.issue_agent_token(agent);
         let token = token.ok_or(ProviderError::NoToken)?;
@@ -288,6 +313,8 @@ impl Host {
             hub,
             agent: agent.to_owned(),
             token,
+            detaching: self.detaching.clone(),
+            detachable,
         })
     }
 
@@ -459,10 +486,12 @@ pub(crate) fn resolve_command(
     Err(ProviderError::NotInstalled(kind.label))
 }
 
+fn own_dir_for_exe(exe: PathBuf) -> Option<PathBuf> {
+    mh_update::launch_path(exe).parent().map(Path::to_owned)
+}
+
 fn with_own_dir(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
-    let own = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_owned));
+    let own = std::env::current_exe().ok().and_then(own_dir_for_exe);
     if let Some(dir) = own {
         let path = match path_of(&env) {
             "" => dir.display().to_string(),
@@ -580,5 +609,16 @@ mod tests {
             reason(&[config("google", true, "agy 'acp")], "google"),
             ProviderError::OpenQuote("Google")
         );
+    }
+
+    #[test]
+    fn packaged_exe_resolves_path_through_current_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("releases/0.0.13/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("mango-harnessd");
+        std::fs::write(&exe, b"").unwrap();
+        std::os::unix::fs::symlink("releases/0.0.13", dir.path().join("current")).unwrap();
+        assert_eq!(own_dir_for_exe(exe), Some(dir.path().join("current/bin")));
     }
 }

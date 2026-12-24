@@ -81,7 +81,7 @@ the profile again too early loses them.
   10 second limit.
 - If the daemon dies or replaces itself, the guards see their input close and stop the browser, then
   the display. voxl ends with its display. The guards run in their own process group, so Ctrl+C
-  reaches only the daemon. Under systemd use `KillMode=mixed` for the same reason.
+  reaches only the daemon. Under systemd use `KillMode=process` for the same reason.
 
 ## Control
 

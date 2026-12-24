@@ -72,16 +72,21 @@ async fn run(config: Config) -> anyhow::Result<Option<PathBuf>> {
     }
 
     let stop = daemon.stopper();
+    let detach = daemon.detacher();
     let asked_to_stop = Arc::new(AtomicBool::new(false));
     let asked = asked_to_stop.clone();
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::spawn(async move {
         tokio::select! {
-            _ = terminate.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {
+                asked.store(true, Ordering::Relaxed);
+                detach.cancel();
+            }
+            _ = tokio::signal::ctrl_c() => {
+                asked.store(true, Ordering::Relaxed);
+                stop.cancel();
+            }
         }
-        asked.store(true, Ordering::Relaxed);
-        stop.cancel();
     });
     Ok(match daemon.wait().await? {
         Exit::Restart(exe) if !asked_to_stop.load(Ordering::Relaxed) => Some(exe),

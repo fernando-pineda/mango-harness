@@ -257,7 +257,8 @@ async fn only_matching_clients_sync() {
     for (client, protocol, build, syncs) in [
         (ClientKind::Desktop, PROTOCOL_VERSION, BUILD, true),
         (ClientKind::Desktop, PROTOCOL_VERSION, "old-build", false),
-        (ClientKind::Cli, PROTOCOL_VERSION, "old-build", false),
+        (ClientKind::Cli, PROTOCOL_VERSION, "old-build", true),
+        (ClientKind::Cli, next, BUILD, false),
         (ClientKind::Mobile, PROTOCOL_VERSION, "old-build", true),
         (ClientKind::Mobile, next, BUILD, false),
     ] {
@@ -282,6 +283,30 @@ async fn only_matching_clients_sync() {
         }
     }
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_preserves_persisted_agent_tokens_across_daemon_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon1 = boot(dir.path()).await;
+    let chief_token = daemon1.hub().issue_agent_token("chief").unwrap();
+    daemon1.detach().await.unwrap();
+
+    let daemon2 = boot(dir.path()).await;
+    let mut endpoint = daemon2.endpoint();
+    endpoint.token = chief_token;
+    let mut wire = Wire::open(endpoint).await;
+    wire.send(&ClientMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        build: "older-cli-build".into(),
+        client: ClientKind::Cli,
+        client_id: "mh-agent-test".into(),
+        last_seq: None,
+    })
+    .await;
+    assert!(matches!(wire.next().await, Some(ServerMsg::Welcome { .. })));
+    wire.snapshot().await;
+    daemon2.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

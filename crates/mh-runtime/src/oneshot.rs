@@ -50,7 +50,7 @@ impl OneShots {
         cwd: PathBuf,
     ) -> Result<OneShot, ProviderError> {
         let host = &self.0;
-        let pass = host.pass(&unique("watcher"))?;
+        let pass = host.pass_ephemeral(&unique("watcher"))?;
         let own = host.default_model(provider);
         let launch = host
             .launch(provider, &own, &pass, cwd, Permissions::Allow)
@@ -84,7 +84,7 @@ impl OneShots {
         let host = &self.0;
         let cwd =
             scratch(&host.ctx.data_dir, "scratch").map_err(because(ProviderError::NotSaved))?;
-        let pass = host.pass(&unique("oneshot"))?;
+        let pass = host.pass_ephemeral(&unique("oneshot"))?;
         let own = host.default_model(provider);
         let launch = host.launch(provider, &own, &pass, cwd, Permissions::Deny);
         let session = Session::open(Setup {
