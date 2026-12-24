@@ -619,6 +619,11 @@ pub const WATCHERS_ABOUT: Text = Text::new(
 pub const NEW_WATCHER: Text = Text::new("+ New watcher", "+ Nuevo watcher");
 pub const WATCHER_EVENT_FILTER: Text = Text::new("Event filter", "Filtro de evento");
 pub const WATCHER_DEBOUNCE: Text = Text::new("Debounce", "Debounce");
+pub const WATCHER_POLL_INTERVAL: Text = Text::new("Poll interval", "Intervalo de sondeo");
+pub const WATCHER_POLL_OFF: Text = Text::new("Manual", "Manual");
+pub const WATCHER_CONNECTOR: Text = Text::new("Connector", "Conector");
+pub const WATCHER_CONNECTOR_HINT: Text =
+    Text::new("Connector id or MCP URL", "ID de conector o URL MCP");
 pub const WATCHER_MODEL_EFFORT: Text =
     Text::new("Provider / Model / Effort", "Proveedor / Modelo / Esfuerzo");
 pub const WATCHER_ROUTING: Text = Text::new("Routing rule", "Regla de enrutamiento");

@@ -1777,6 +1777,7 @@ dependencies = [
  "mh-update",
  "mime_guess",
  "percent-encoding",
+ "reqwest",
  "rustix",
  "serde",
  "serde_json",

@@ -21,6 +21,7 @@ mod slack;
 mod texts;
 mod thread;
 mod usage;
+mod watcher_poll;
 mod watchers;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,6 +41,7 @@ pub use sidecar::{
     kill_sidecar_by_key as stop_session, list_sidecars as live_sessions,
 };
 pub use thread::transcript;
+pub use watcher_poll::PollOutcome;
 pub use watchers::{IngestOutcome, TriageDecision, Watchers, matches_filter};
 
 use host::Host;

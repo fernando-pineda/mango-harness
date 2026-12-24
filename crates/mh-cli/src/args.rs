@@ -315,7 +315,7 @@ pub struct SaveWatcherArgs {
     /// Event source: webhook, github, sentry, or slack
     #[arg(long, value_name = "SOURCE")]
     pub source: Option<String>,
-    /// Optional connector label shown in Settings
+    /// MCP connector id/name, '<connector>:<tool>', direct MCP URL ('<url>' or '<url>#<tool>'), or webhook label
     #[arg(long, value_name = "CONNECTOR")]
     pub connector: Option<String>,
     /// Event filter expression (e.g. "level:fatal OR error.unhandled")
@@ -324,6 +324,9 @@ pub struct SaveWatcherArgs {
     /// Debounce window in seconds (1..=3600)
     #[arg(long, value_name = "SECS")]
     pub debounce: Option<u64>,
+    /// MCP polling interval in seconds (0 disables polling; 1..=3600 enables periodic polling; default 30)
+    #[arg(long = "poll-secs", value_name = "SECS")]
+    pub poll_secs: Option<u64>,
     /// Provider id used for triage (anthropic, openai, google, opencode)
     #[arg(long, value_name = "PROVIDER")]
     pub provider: Option<String>,

@@ -145,6 +145,7 @@ private struct WatcherEditorSheet: View {
     @State private var connector = ""
     @State private var filter = ""
     @State private var debounceSecs: UInt64 = 30
+    @State private var pollSecs: UInt64 = 30
     @State private var provider = "anthropic"
     @State private var model = ""
     @State private var effort = "low"
@@ -156,6 +157,13 @@ private struct WatcherEditorSheet: View {
     @State private var isDeleting = false
 
     private static let debounceChoices: [UInt64] = [5, 15, 30, 45, 60, 120]
+    private static let pollChoices: [UInt64] = [0, 15, 30, 60, 120, 300]
+
+    private var availablePollChoices: [UInt64] {
+        Self.pollChoices.contains(pollSecs)
+            ? Self.pollChoices
+            : (Self.pollChoices + [pollSecs]).sorted()
+    }
 
     var body: some View {
         let providers = client.workspace.providers.deduplicated
@@ -238,6 +246,40 @@ private struct WatcherEditorSheet: View {
                                                 .strokeBorder(
                                                     isOn ? Theme.lineStrong : Theme.line)
                                         }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        FieldLabel(text: "Poll interval")
+                        HStack(spacing: 6) {
+                            ForEach(availablePollChoices, id: \.self) { secs in
+                                let isOn = pollSecs == secs
+                                Button {
+                                    pollSecs = secs
+                                } label: {
+                                    Group {
+                                        if secs == 0 {
+                                            Text("Manual")
+                                                .type(12.5, isOn ? .semibold : .regular)
+                                        } else {
+                                            Text(verbatim: "\(secs)s")
+                                                .mono(12.5, isOn ? .semibold : .regular)
+                                        }
+                                    }
+                                    .foregroundStyle(isOn ? Theme.text : Theme.text2)
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(
+                                        isOn ? Theme.selected : .clear,
+                                        in: .rect(cornerRadius: 9)
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .strokeBorder(
+                                                isOn ? Theme.lineStrong : Theme.line)
+                                    }
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -389,6 +431,7 @@ private struct WatcherEditorSheet: View {
             connector = existing.connector
             filter = existing.filter
             debounceSecs = existing.debounceSecs == 0 ? 30 : existing.debounceSecs
+            pollSecs = existing.pollSecs
             provider = existing.provider
             model = existing.model
             effort = existing.effort.isEmpty ? "low" : existing.effort
@@ -436,6 +479,7 @@ private struct WatcherEditorSheet: View {
             connector: connector.trimmingCharacters(in: .whitespacesAndNewlines),
             filter: filter.trimmingCharacters(in: .whitespacesAndNewlines),
             debounceSecs: debounceSecs,
+            pollSecs: pollSecs,
             provider: provider,
             model: model,
             effort: effort,
