@@ -1,3 +1,4 @@
+import HarnessPresentation
 import HarnessProtocol
 import HarnessSync
 import SwiftUI
@@ -24,17 +25,17 @@ struct WatchersIndicator: View {
             HStack(spacing: 5) {
                 Image(systemName: "clock")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(isOpen || runningCount > 0 ? Theme.text : Theme.text2)
+                    .foregroundStyle(isOpen || runningCount > 0 ? Board.textPrimary : Board.textSecondary)
                 Text("Watchers")
-                    .type(12.5, .medium)
-                    .foregroundStyle(isOpen || runningCount > 0 ? Theme.text : Theme.text2)
+                    .boardFont(.body2Medium)
+                    .foregroundStyle(isOpen || runningCount > 0 ? Board.textPrimary : Board.textSecondary)
                 if runningCount > 0 {
-                    Dot(color: Theme.blue, size: 5)
+                    BoardStatusDot(tone: .blue, size: 5)
                 }
             }
             .padding(.horizontal, 9)
             .frame(minHeight: 30)
-            .background(isOpen ? Theme.hover : .clear, in: .capsule)
+            .background(isOpen ? Board.backgroundPrimaryHover : .clear, in: .capsule)
             .contentShape(.capsule.inset(by: -5))
         }
         .buttonStyle(.plain)
@@ -56,12 +57,14 @@ struct WatchersPopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        BoardPopoverSurface(radius: 20, padding: 14, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "clock")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.text3)
-                Text("Watchers").type(16, .bold).foregroundStyle(Theme.text)
+                    .foregroundStyle(Board.foregroundIconSecondary)
+                Text("Watchers")
+                    .boardFont(.headlineMedium)
+                    .foregroundStyle(Board.textPrimary)
                 Spacer(minLength: 0)
                 Button("Manage") {
                     app.chat.isWatchersOpen = false
@@ -69,56 +72,49 @@ struct WatchersPopover: View {
                     app.settingsPath = [.connectors]
                     app.sheet = .settings
                 }
-                .buttonStyle(.plain)
-                .type(13.5, .medium)
-                .foregroundStyle(Theme.blue)
-                IconButton(icon: "close", label: "Close watchers", size: 17, width: 34) {
+                .buttonStyle(BoardLinkButtonStyle(kind: .primary, size: .small))
+                BoardCloseButton(size: .xs, label: "Close watchers") {
                     app.chat.isWatchersOpen = false
                 }
             }
-            .padding(.trailing, -6)
 
-            Hairline().padding(.vertical, 6)
+            BoardHairline().padding(.vertical, 10)
 
             if running.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "clock")
                         .font(.system(size: 13.5))
-                        .foregroundStyle(Theme.muted)
+                        .foregroundStyle(Board.foregroundIconTertiary)
                     Text("No watchers running right now.")
-                        .type(14)
-                        .foregroundStyle(Theme.text3)
+                        .boardFont(.bodyRegular)
+                        .foregroundStyle(Board.textSecondary)
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 4)
             } else {
                 VStack(spacing: 0) {
                     ForEach(running) { watcher in
-                        if watcher.id != running.first?.id { Hairline() }
+                        if watcher.id != running.first?.id { BoardHairline() }
                         HStack(spacing: 10) {
-                            ProgressView()
-                                .controlSize(.small)
+                            ProviderBadge(providerId: watcher.provider, size: 16)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: watcher.name)
-                                    .type(14.5, .semibold)
-                                    .foregroundStyle(Theme.text)
+                                    .boardFont(.bodyMedium)
+                                    .foregroundStyle(Board.textPrimary)
                                     .lineLimit(1)
                                 detailView(watcher)
-                                    .type(12.5)
-                                    .foregroundStyle(Theme.text3)
+                                    .boardFont(.caption1Regular)
+                                    .foregroundStyle(Board.textSecondary)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 0)
+                            BoardStatusDot(tone: .blue)
                         }
                         .padding(.vertical, 8)
                     }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .floating(radius: 18)
-        .transition(.opacity)
+        .boardPopoverTransition(anchor: .bottom)
     }
 
     private func detailView(_ watcher: Connectors.Watcher) -> Text {

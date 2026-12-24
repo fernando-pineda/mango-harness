@@ -1745,6 +1745,16 @@
         }
       }
     },
+    "Clear search" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Borrar la búsqueda"
+          }
+        }
+      }
+    },
     "Client ID" : {
       "localizations" : {
         "es" : {
@@ -2921,6 +2931,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Failed"
+          }
+        }
+      }
+    },
+    "Faster" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más rápido"
           }
         }
       }
@@ -5401,6 +5421,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Delgado"
+          }
+        }
+      }
+    },
+    "Smarter" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más inteligente"
           }
         }
       }

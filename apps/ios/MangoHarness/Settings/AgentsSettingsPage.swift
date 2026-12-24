@@ -180,30 +180,17 @@ struct AgentProfilePage: View {
                 .padding(.top, 12)
             VStack(alignment: .leading, spacing: 16) {
                 LineField(label: "Name", text: profile.name)
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 6) {
                     FieldLabel(text: "Provider and effort")
-                    Button {
+                    ProviderTriggerButton(
+                        providerId: providerId,
+                        modelName: modelDisplay,
+                        effort: effort,
+                        style: .field,
+                        isOpen: isProviderPickerOpen
+                    ) {
                         isProviderPickerOpen = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            ProviderBadge(providerId: providerId, size: 18)
-                            Text(verbatim: modelDisplay)
-                                .type(15.5, .medium)
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
-                            Text(verbatim: "·").type(14).foregroundStyle(Theme.muted)
-                            Text(effortLabel(effort))
-                                .type(14.5)
-                                .foregroundStyle(Theme.text2)
-                            Spacer(minLength: 0)
-                            Icon("chevron-down", 12).foregroundStyle(Theme.muted)
-                        }
-                        .padding(.horizontal, 13)
-                        .frame(minHeight: 46)
-                        .modifier(FieldBox(radius: 12))
-                        .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
                 }
                 if !client.workspace.settings.projects.isEmpty {
                     ChoiceField(
@@ -220,10 +207,8 @@ struct AgentProfilePage: View {
                 }
                 if saved != nil {
                     Button("Delete agent") { isDeleting = true }
-                        .buttonStyle(.plain)
-                        .type(15, .medium)
-                        .foregroundStyle(Theme.red)
-                        .frame(minHeight: 44)
+                        .buttonStyle(BoardButtonStyle(kind: .danger, size: .small))
+                        .padding(.top, 4)
                 }
             }
             .padding(.top, 22)

@@ -8,7 +8,7 @@ struct MicButton: View {
     @State private var starting: Task<Void, Never>?
 
     var body: some View {
-        IconButton(icon: "mic", label: "Record audio") {
+        Button {
             starting = Task {
                 do {
                     try await recorder.start()
@@ -20,7 +20,11 @@ struct MicButton: View {
                     app.notify("Could not record.")
                 }
             }
+        } label: {
+            Icon("mic", 18)
         }
+        .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
+        .accessibilityLabel("Record audio")
         .onDisappear { starting?.cancel() }
     }
 }
@@ -47,23 +51,15 @@ struct RecordingBar: View {
         RecordingLine(recorder: recorder)
         HStack {
             Button("Cancel") { recorder.cancel() }
-                .buttonStyle(.plain)
-                .type(15, .medium)
-                .foregroundStyle(Theme.text2)
-                .frame(minHeight: 44)
+                .buttonStyle(BoardLinkButtonStyle(kind: .secondary, size: .medium))
             Spacer()
             Button(action: onSend) {
-                HStack(spacing: 7) {
-                    Icon("send", 18)
-                    Text("Send audio").type(15, .semibold)
+                HStack(spacing: 6) {
+                    Icon("send", 16)
+                    Text("Send audio")
                 }
-                .foregroundStyle(.white)
-                .padding(.leading, 13)
-                .padding(.trailing, 16)
-                .frame(minHeight: 40)
-                .background(Theme.blueButton, in: .capsule)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
         }
     }
 }

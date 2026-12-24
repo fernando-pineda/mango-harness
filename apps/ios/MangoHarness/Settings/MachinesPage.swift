@@ -22,9 +22,17 @@ struct MachinesPage: View {
         } content: {
             VStack(alignment: .leading, spacing: 0) {
                 if isLoading && info == nil {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 6) {
+                                BoardSkeletonText(width: 160, height: 14)
+                                BoardSkeletonText(width: 220, height: 12)
+                            }
+                            .padding(.vertical, 8)
+                            Hairline()
+                        }
+                    }
+                    .padding(.top, 16)
                 } else if let info {
                     sectionTitle("Daemon host")
                     InfoRow(
@@ -57,7 +65,7 @@ struct MachinesPage: View {
                                 isLast: clientItem.id == info.clients.last?.id
                             ) {
                                 HStack(spacing: 6) {
-                                    Dot(color: clientItem.active ? Theme.green : Theme.muted)
+                                    BoardStatusDot(tone: clientItem.active ? .green : .gray)
                                     Text(clientItem.active ? "Active" : "Idle")
                                 }
                             }
@@ -90,7 +98,7 @@ struct MachinesPage: View {
                                 isLast: device.id == devices.last?.id
                             ) {
                                 Button("Revoke") { revoking = device }
-                                    .buttonStyle(OutlineButtonStyle(height: 32, size: 13, ink: Theme.red))
+                                    .buttonStyle(BoardButtonStyle(kind: .danger, size: .small))
                             }
                         }
                     }

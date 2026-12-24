@@ -14,11 +14,11 @@ struct GeneralPage: View {
         ) {
             VStack(spacing: 0) {
                 InfoRow(title: Text("Theme"), note: Text("Dark, light or system.")) {
-                    Segments(
+                    BoardSegmentedControl(
                         label: "Theme",
-                        options: [.dark, .light, .system],
+                        options: [Settings.Theme.dark, .light, .system],
                         selection: general.theme,
-                        name: { Text($0.label) }
+                        title: { Text($0.label) }
                     ) { theme in
                         var next = general
                         next.theme = theme
@@ -32,7 +32,7 @@ struct GeneralPage: View {
                     )
                 ) {
                     HStack(spacing: 7) {
-                        Dot(color: Theme.green)
+                        BoardStatusDot(tone: .green)
                         Text("Always on")
                     }
                 }
@@ -43,11 +43,11 @@ struct GeneralPage: View {
                 InfoRow(
                     title: Text("Language"), note: Text("Interface language."), isLast: true
                 ) {
-                    Segments(
+                    BoardSegmentedControl(
                         label: "Language",
                         options: ["en", "es"],
                         selection: app.language,
-                        name: { Text(verbatim: $0 == "es" ? "Español" : "English") }
+                        title: { Text(verbatim: $0 == "es" ? "Español" : "English") }
                     ) { language in
                         var next = general
                         next.language = language
@@ -57,44 +57,6 @@ struct GeneralPage: View {
             }
             .padding(.top, 12)
         }
-    }
-}
-
-private struct Segments<Value: Hashable>: View {
-    let label: LocalizedStringKey
-    let options: [Value]
-    let selection: Value
-    let name: (Value) -> Text
-    let choose: (Value) -> Void
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.self) { option in
-                let isOn = option == selection
-                Button {
-                    choose(option)
-                } label: {
-                    name(option)
-                        .type(14, .medium)
-                        .foregroundStyle(isOn ? Theme.text : Theme.muted)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 36)
-                        .background {
-                            if isOn {
-                                RoundedRectangle(cornerRadius: 9).fill(Theme.segment)
-                                    .shadow(color: .black.opacity(0.14), radius: 1, y: 1)
-                            }
-                        }
-                        .contentShape(.rect.inset(by: -4))
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background(Theme.search, in: .rect(cornerRadius: 11))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
     }
 }
 
@@ -137,33 +99,37 @@ private struct ProviderDetailRow: View {
             : Providers.displayLabel(for: provider.label)
         let program = Providers.programName(for: provider.id)
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                ProviderBadge(providerId: provider.id, size: 32)
+            HStack(spacing: 14) {
+                ProviderIconTile(providerId: provider.id)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title).type(16, .semibold).foregroundStyle(Theme.text)
+                    Text(verbatim: title)
+                        .boardFont(.bodyMedium)
+                        .foregroundStyle(Board.textPrimary)
                     HStack(spacing: 5) {
                         Text(verbatim: program).mono(12)
                         Text(verbatim: "·")
                         Text(provider.available ? "Available" : "Not available")
                     }
-                    .type(13)
-                    .foregroundStyle(Theme.muted)
+                    .boardFont(.body2Regular)
+                    .foregroundStyle(Board.textSecondary)
                     if !modelPreview.isEmpty {
                         Text(verbatim: modelPreview)
-                            .type(12.5)
-                            .foregroundStyle(Theme.text3)
+                            .boardFont(.caption1Regular)
+                            .foregroundStyle(Board.textTertiary)
                             .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 6) {
-                    Dot(color: provider.available ? Theme.green : Theme.muted)
+                    BoardStatusDot(tone: provider.available ? .green : .gray)
                     if let usage = provider.usage {
-                        Text("\(usage.usedPct)% used").mono(13).foregroundStyle(Theme.text2)
+                        Text("\(usage.usedPct)% used")
+                            .boardFont(.body2Medium)
+                            .foregroundStyle(Board.textSecondary)
                     } else {
                         Text(provider.available ? "Available" : "Not available")
-                            .type(13)
-                            .foregroundStyle(Theme.muted)
+                            .boardFont(.body2Regular)
+                            .foregroundStyle(Board.textSecondary)
                     }
                 }
             }
@@ -171,10 +137,10 @@ private struct ProviderDetailRow: View {
                 Ticking(every: 60) { now in
                     UsageWindowBars(providerId: provider.id, usage: usage, now: now)
                 }
-                .padding(.leading, 44)
+                .padding(.leading, 46)
             }
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 }
 
@@ -195,8 +161,8 @@ struct BrowserPage: View {
                     title: Text("Shared session"),
                     note: Text("Cookies and logins are kept across agents.")
                 ) {
-                    Toggle(
-                        "Shared session",
+                    BoardSwitch(
+                        label: "Shared session",
                         isOn: Binding(
                             get: { browser.sharedProfile },
                             set: { nextValue in
@@ -206,8 +172,6 @@ struct BrowserPage: View {
                             }
                         )
                     )
-                    .labelsHidden()
-                    .tint(Theme.greenButton)
                 }
                 InfoRow(
                     title: Text("Open sites"),

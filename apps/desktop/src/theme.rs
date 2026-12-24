@@ -67,7 +67,7 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn provider(&self, id: &str) -> Color {
-        match id {
+        match id.trim().to_ascii_lowercase().as_str() {
             "anthropic" => self.provider_anthropic,
             "google" => self.provider_google,
             "openai" => self.provider_openai,
