@@ -1,4 +1,5 @@
 import HarnessPresentation
+import HarnessSync
 import SwiftUI
 
 struct MicButton: View {
@@ -9,13 +10,17 @@ struct MicButton: View {
 
     var body: some View {
         Button {
+            guard starting == nil, !recorder.isStarting, !recorder.isRecording else { return }
             starting = Task {
+                defer { starting = nil }
                 do {
                     try await recorder.start()
                     onStart()
                 } catch is CancellationError {
-                } catch is Recorder.Denied {
+                } catch RecorderFailure.permissionDenied {
                     app.notify("Allow the microphone in Settings to record.")
+                } catch RecorderFailure.noInputAvailable {
+                    app.notify("No microphone is available.")
                 } catch {
                     app.notify("Could not record.")
                 }
@@ -25,7 +30,11 @@ struct MicButton: View {
         }
         .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
         .accessibilityLabel("Record audio")
-        .onDisappear { starting?.cancel() }
+        .disabled(starting != nil || recorder.isStarting)
+        .onDisappear {
+            starting?.cancel()
+            starting = nil
+        }
     }
 }
 
