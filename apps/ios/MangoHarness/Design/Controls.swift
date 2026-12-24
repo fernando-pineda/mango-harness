@@ -1,3 +1,4 @@
+import HarnessPresentation
 import SwiftUI
 
 struct Icon: View {
@@ -22,116 +23,98 @@ struct IconButton: View {
     let icon: String
     let label: LocalizedStringKey
     var size: CGFloat = 20
-    var width: CGFloat = 44
+    var width: CGFloat = 40
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Icon(icon, size)
-                .foregroundStyle(Theme.text3)
-                .frame(width: width, height: 44)
-                .contentShape(.rect.inset(by: min((width - 44) / 2, 0)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        BoardIconButton(icon: icon, label: label, iconSize: size, size: min(width, 36), action: action)
+            .frame(width: width, height: 40)
     }
 }
 
+/// Primary/Secondary action button backed by BoardUI `Button` (`BoardButtonStyle`).
 struct ActionButtonStyle: ButtonStyle {
     enum Kind {
-        case plain, go, approve
+        case plain, go, approve, danger
     }
 
     var kind = Kind.plain
-    var height: CGFloat = 50
-    @Environment(\.isEnabled) private var isEnabled
+    var height: CGFloat = 46
 
-    private var fill: Color {
+    private var boardKind: BoardButtonKind {
         switch kind {
-        case .plain: .clear
-        case .go: Theme.blueButton
-        case .approve: Theme.greenButton
-        }
-    }
-
-    private var ink: Color {
-        switch kind {
-        case .plain: Theme.text
-        case .go: .white
-        case .approve: Theme.greenButtonText
+        case .plain: .secondary
+        case .go, .approve: .primary
+        case .danger: .danger
         }
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .type(16, .semibold)
-            .lineLimit(1)
-            .foregroundStyle(ink)
-            .frame(maxWidth: .infinity, minHeight: height)
-            .background(fill, in: .rect(cornerRadius: 14))
-            .overlay {
-                if kind == .plain {
-                    RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.lineStrong)
-                }
-            }
-            .contentShape(.rect)
-            .opacity(isEnabled ? configuration.isPressed ? 0.7 : 1 : 0.45)
+        BoardButtonStyle(
+            kind: boardKind,
+            size: .medium,
+            fullWidth: true,
+            minHeightOverride: height
+        )
+        .makeBody(configuration: configuration)
     }
 }
 
+/// Primary save/add button backed by BoardUI `Button` (`BoardButtonKind.primary`).
 struct SaveButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .type(15, .semibold)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 38)
-            .background(Theme.blueButton, in: .rect(cornerRadius: 11))
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .contentShape(.rect.inset(by: -4))
+        BoardButtonStyle(kind: .primary, size: .medium, minHeightOverride: 36)
+            .makeBody(configuration: configuration)
     }
 }
 
+/// Secondary outline button backed by BoardUI `Button` (`BoardButtonKind.secondary`).
 struct OutlineButtonStyle: ButtonStyle {
-    var height: CGFloat = 38
-    var size: CGFloat = 14.5
+    var height: CGFloat = 36
+    var size: CGFloat = 14
     var weight = Font.Geist.medium
-    var ink = Theme.text2
+    var ink = Board.textPrimary
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && isEnabled
+        let radius: CGFloat = height <= 32 ? 8 : 10
+        let hitInset = min((height - 44) / 2, 0)
         configuration.label
             .type(size, weight)
-            .foregroundStyle(ink)
+            .foregroundStyle(isEnabled ? ink : Board.textTertiary)
             .lineLimit(1)
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 12)
             .frame(minHeight: height)
             .background(
-                configuration.isPressed ? Theme.selected : .clear, in: .rect(cornerRadius: 11)
+                !isEnabled
+                    ? Board.backgroundPrimaryDisabled
+                    : (pressed ? Board.backgroundPrimaryActive : Board.backgroundPrimaryDefault),
+                in: .rect(cornerRadius: radius)
             )
-            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.lineStrong) }
-            .contentShape(.rect.inset(by: (height - 44) / 2))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(
+                        pressed ? Board.borderButtonActive : Board.borderButtonDefault,
+                        lineWidth: 1
+                    )
+            }
+            .boardShadow(.xs)
+            .scaleEffect(pressed && !reduceMotion ? BoardMotion.pressScale : 1.0)
+            .animation(pressed ? Board.Anim.pressDown : Board.Anim.pressUp, value: pressed)
+            .contentShape(.rect.inset(by: hitInset))
     }
 }
 
 struct SearchField: View {
     let prompt: LocalizedStringKey
     @Binding var text: String
+    var size: BoardFieldSize = .medium
 
     var body: some View {
-        HStack(spacing: 9) {
-            Icon("search", 15).foregroundStyle(Theme.muted)
-            TextField(
-                prompt, text: $text, prompt: Text(prompt).foregroundStyle(Theme.muted)
-            )
-            .type(16)
-            .foregroundStyle(Theme.text)
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-            .submitLabel(.search)
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 42)
-        .background(Theme.search, in: .rect(cornerRadius: 12))
+        BoardSearchField(prompt: prompt, text: $text, size: size)
     }
 }
 
@@ -139,19 +122,13 @@ struct FolderChip: View {
     let folder: String
 
     var body: some View {
-        Text(folder)
-            .mono(11.5)
-            .foregroundStyle(Theme.chipText)
-            .lineLimit(1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Theme.chip, in: .rect(cornerRadius: 6))
+        BoardChip(text: folder, color: .neutral, isMono: true)
     }
 }
 
 struct Dot: View {
     let color: Color
-    var size: CGFloat = 7
+    var size: CGFloat = 6
 
     var body: some View {
         Circle().fill(color).frame(width: size, height: size).accessibilityHidden(true)
@@ -175,14 +152,15 @@ struct Tab: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .type(14.5, isOn ? .semibold : .medium)
-                .foregroundStyle(isOn ? Theme.text : Theme.muted)
-                .padding(.horizontal, 9)
-                .frame(minHeight: 44)
+                .boardFont(isOn ? .bodyMedium : .bodyRegular)
+                .foregroundStyle(isOn ? Board.accent600 : Board.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 40)
                 .overlay(alignment: .bottom) {
                     if isOn {
-                        Capsule().fill(Theme.text).frame(height: 1.5)
-                            .padding(.horizontal, 9).padding(.bottom, 8)
+                        Rectangle()
+                            .fill(Board.accent600)
+                            .frame(height: 2)
                     }
                 }
                 .contentShape(.rect)
@@ -194,7 +172,7 @@ struct Tab: View {
 
 struct Hairline: View {
     var body: some View {
-        Rectangle().fill(Theme.lineSoft).frame(height: 1).accessibilityHidden(true)
+        BoardHairline()
     }
 }
 
@@ -251,35 +229,40 @@ private struct FloatingPanel: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(Theme.menu, in: .rect(cornerRadius: radius))
-            .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.menuBorder) }
-            .shadow(color: Theme.shadow.opacity(0.6), radius: 28, y: 14)
+            .background(Board.backgroundPrimaryDefault, in: .rect(cornerRadius: radius))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(Board.borderButtonDefault, lineWidth: 1)
+            }
+            .boardShadow(.dropdown)
     }
 }
 
 private struct ToastLayer: ViewModifier {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isEnabled: Bool
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
+        let transition: AnyTransition =
+            reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+        content.overlay(alignment: .top) {
             if isEnabled, let toast = app.toast {
-                Text(toast)
-                    .type(14.5)
-                    .foregroundStyle(Theme.text)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .floating(radius: 13)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 78)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-                    .onAppear { AccessibilityNotification.Announcement(toast).post() }
-                    .id(toast)
+                BoardToastCard(
+                    message: toast,
+                    status: app.toastStatus,
+                    duration: BoardMotion.toastLifetimeSeconds
+                ) {
+                    app.dismissToast()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .transition(transition)
+                .onAppear { AccessibilityNotification.Announcement(toast).post() }
+                .id(app.toastRun)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: app.toast)
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : Board.Anim.toastEnter, value: app.toast)
     }
 }
 

@@ -53,30 +53,17 @@ struct ChiefPage: View {
                 .padding(.top, 12)
             VStack(alignment: .leading, spacing: 16) {
                 LineField(label: "Name", text: chief.name)
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 6) {
                     FieldLabel(text: "Provider and effort")
-                    Button {
+                    ProviderTriggerButton(
+                        providerId: providerId,
+                        modelName: modelDisplay,
+                        effort: currentEffort,
+                        style: .field,
+                        isOpen: isProviderPickerOpen
+                    ) {
                         isProviderPickerOpen = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            ProviderBadge(providerId: providerId, size: 18)
-                            Text(verbatim: modelDisplay)
-                                .type(15.5, .medium)
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
-                            Text(verbatim: "·").type(14).foregroundStyle(Theme.muted)
-                            Text(effortLabel(currentEffort))
-                                .type(14.5)
-                                .foregroundStyle(Theme.text2)
-                            Spacer(minLength: 0)
-                            Icon("chevron-down", 12).foregroundStyle(Theme.muted)
-                        }
-                        .padding(.horizontal, 13)
-                        .frame(minHeight: 46)
-                        .modifier(FieldBox(radius: 12))
-                        .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
                 }
                 VStack(alignment: .leading, spacing: 7) {
                     AreaField(label: "Global instructions", text: chief.instructions)
@@ -93,14 +80,19 @@ struct ChiefPage: View {
                     }
                     HStack(alignment: .top, spacing: 12) {
                         ChoiceField(
-                            label: "Provider", options: providers.map(\.id),
+                            label: "Provider",
+                            options: providers.map(\.id),
                             selection: Binding {
                                 chief.wrappedValue.selfLearning.provider
                             } set: { id in
                                 chief.wrappedValue.selfLearning.provider = id
                                 chief.wrappedValue.selfLearning.model =
                                     providers.first { $0.id == id }?.models.first ?? ""
-                            })
+                            },
+                            displayName: { Providers.displayLabel(for: $0) }
+                        ) { id in
+                            ProviderBadge(providerId: id, size: 14)
+                        }
                         ChoiceField(
                             label: "Model",
                             options: providers.first {

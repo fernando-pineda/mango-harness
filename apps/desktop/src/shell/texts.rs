@@ -166,6 +166,13 @@ pub fn unreadable_config(lang: Lang, error: &str) -> String {
     }
 }
 
+pub fn local_daemon_failed(lang: Lang, error: &str) -> String {
+    match lang {
+        En => format!("The local daemon could not start: {error}"),
+        Es => format!("No se pudo iniciar el daemon local: {error}"),
+    }
+}
+
 pub fn failed(lang: Lang, error: &str) -> String {
     match lang {
         En => format!("The action could not be completed: {error}"),

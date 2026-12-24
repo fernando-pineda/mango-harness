@@ -67,7 +67,7 @@
             case "filter-open": (sheet, isFilterOpen) = (.agents, true)
             case "filtered-active":
                 agentFilter.status = .active
-                (sheet, expandedAgents) = (.agents, ["milo", "sora"])
+                sheet = .agents
             case "agent-pr": show(agent: "brisa")
             case "agent-visual": show(agent: "tito")
             case "agent-gate": show(agent: "nori")

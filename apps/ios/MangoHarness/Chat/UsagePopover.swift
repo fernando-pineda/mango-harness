@@ -15,26 +15,27 @@ struct UsagePopover: View {
                 .onTapGesture { app.chat.isUsageOpen = false }
                 .accessibilityLabel("Close provider usage")
                 .accessibilityAddTraits(.isButton)
-            VStack(spacing: 0) {
+            BoardPopoverSurface(radius: 20, padding: 14, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Usage").type(16, .bold).foregroundStyle(Theme.text)
+                    Text("Usage")
+                        .boardFont(.headlineMedium)
+                        .foregroundStyle(Board.textPrimary)
                     Spacer()
-                    Text("Providers · current window").type(13).foregroundStyle(Theme.muted)
+                    Text("Providers · current window")
+                        .boardFont(.caption1Regular)
+                        .foregroundStyle(Board.textSecondary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 8)
                 ForEach(providers) { provider in
-                    if provider.id != providers.first?.id { Hairline().padding(.horizontal, 10) }
+                    if provider.id != providers.first?.id { BoardHairline() }
                     UsageRow(provider: provider)
                 }
             }
-            .padding(8)
-            .floating(radius: 16)
             .padding(.horizontal, 12)
-            .padding(.top, 48)
+            .padding(.top, 50)
         }
-        .transition(.opacity)
+        .boardPopoverTransition(anchor: .top)
     }
 }
 
@@ -58,32 +59,16 @@ struct UsageWindowBars: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(windows.indices, id: \.self) { index in
                 let entry = windows[index]
-                let pct = min(max(entry.usedPct, 0), 100)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        localizedWindowLabel(entry.label, fallback: entry.window)
-                            .type(12.5, .medium)
-                            .foregroundStyle(Theme.text2)
-                        if let reset = entry.resetsAt,
-                            let left = Moment.left(until: reset, now: now)
-                        {
-                            Text(verbatim: "·").type(12).foregroundStyle(Theme.muted)
-                            Text("resets in \(left)").type(12).foregroundStyle(Theme.muted)
-                        }
-                        Spacer(minLength: 4)
-                        Text("\(pct)% used").mono(11.5).foregroundStyle(Theme.text3)
+                let reset: Text? =
+                    entry.resetsAt.flatMap { Moment.left(until: $0, now: now) }.map { left in
+                        Text("resets in \(left)")
                     }
-                    .lineLimit(1)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Theme.line)
-                            Capsule()
-                                .fill(Theme.provider(Providers.canonicalId(providerId)))
-                                .frame(width: geo.size.width * CGFloat(pct) / 100)
-                        }
-                    }
-                    .frame(height: 5)
-                }
+                BoardUsageWindowBar(
+                    providerId: providerId,
+                    label: localizedWindowLabel(entry.label, fallback: entry.window),
+                    reset: reset,
+                    usedPct: entry.usedPct
+                )
             }
         }
     }
@@ -103,16 +88,20 @@ private struct UsageRow: View {
                                 ? Providers.displayLabel(for: provider.id)
                                 : Providers.displayLabel(for: provider.label)
                         )
-                        .type(15.5, .semibold)
-                        .foregroundStyle(Theme.text)
+                        .boardFont(.bodyMedium)
+                        .foregroundStyle(Board.textPrimary)
                         Spacer()
                         if let usage = provider.usage {
-                            Text("\(usage.usedPct)% used").mono(12.5).foregroundStyle(Theme.text2)
+                            Text("\(usage.usedPct)% used")
+                                .boardFont(.body2Medium)
+                                .foregroundStyle(Board.textSecondary)
                         }
                     }
                     if provider.usage == nil {
                         Ticking(every: 60) { now in
-                            provider.windowNote(now: now).type(13).foregroundStyle(Theme.muted)
+                            provider.windowNote(now: now)
+                                .boardFont(.body2Regular)
+                                .foregroundStyle(Board.textSecondary)
                         }
                     }
                 }
@@ -124,8 +113,8 @@ private struct UsageRow: View {
                 .padding(.leading, 44)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 10)
         .accessibilityElement(children: .combine)
     }
 }

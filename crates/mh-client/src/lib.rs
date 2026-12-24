@@ -1,6 +1,7 @@
 mod config;
 mod fs;
 mod link;
+pub mod local_daemon;
 mod outbox;
 mod texts;
 pub mod update;

@@ -53,13 +53,7 @@ struct AgentDetail: View {
                 Button("Remove", role: .destructive) { dismissAgent(agent) }
             }
         } message: {
-            let subagentCount =
-                agent.map { client.workspace.agents.subagents(of: $0.id).count } ?? 0
-            if subagentCount > 0 {
-                Text("Removes the agent and its \(subagentCount) subagents from the panel.")
-            } else {
-                Text("Removes this agent from the panel.")
-            }
+            Text("Removes this agent from the panel.")
         }
         .photosPicker(
             isPresented: $isPhotoPickerOpen,
@@ -125,33 +119,16 @@ struct AgentDetail: View {
             }
             Spacer(minLength: 4)
             if let agent, agent.hasLiveBrowser(in: client.workspace.browser) {
-                Button {
+                BoardUsingBrowserPill(label: "Using browser") {
                     app.browser = agent.id
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "globe").font(.system(size: 12, weight: .medium))
-                        Text("Using browser").type(12, .medium)
-                    }
-                    .foregroundStyle(Theme.browserInk)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(Theme.browserBg, in: Capsule())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("Open the live browser of \(agent.name)")
             }
             if let agent, isFinished {
-                Button {
+                Button("Close") {
                     dismissAgent(agent)
-                } label: {
-                    Text("Close")
-                        .type(12.5, .medium)
-                        .foregroundStyle(Theme.text2)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 28)
-                        .background(Theme.hover, in: .rect(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BoardButtonStyle(kind: .secondary, size: .xs))
                 .accessibilityLabel("Close \(agent.name)")
             }
             if let agent, agent.parent == nil {
@@ -167,13 +144,14 @@ struct AgentDetail: View {
                     }
                 } label: {
                     Icon("more", 18)
-                        .foregroundStyle(Theme.text3)
-                        .frame(width: 34, height: 38)
+                        .foregroundStyle(Board.foregroundIconSecondary)
+                        .frame(width: 34, height: 34)
                         .contentShape(.rect)
                 }
                 .accessibilityLabel("Options for \(agent.name)")
             }
-            IconButton(icon: "close", label: "Close", size: 18, width: 34) { app.sheet = nil }
+            BoardCloseButton(size: .sm, label: "Close") { app.sheet = nil }
+                .padding(.trailing, 4)
         }
         .padding(.top, 14)
         .padding(.leading, 4)
@@ -245,7 +223,7 @@ struct AgentDetail: View {
                 .padding(.horizontal, 4)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            BoardComposerCard(isActive: focus == .message) {
                 if !stagedAttachments.isEmpty {
                     StagedAttachmentStrip(items: stagedAttachments) { rid in
                         stagedAttachments.removeAll { $0.id == rid }
@@ -253,11 +231,11 @@ struct AgentDetail: View {
                 }
                 let prompt: LocalizedStringKey = "Message \(agent.name)..."
                 TextField(
-                    prompt, text: $draft, prompt: Text(prompt).foregroundStyle(Theme.muted),
+                    prompt, text: $draft, prompt: Text(prompt).foregroundStyle(Board.textTertiary),
                     axis: .vertical
                 )
                 .type(16)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Board.textPrimary)
                 .lineLimit(1...7)
                 .focused($focus, equals: .message)
                 .disabled(isSending)
@@ -279,16 +257,19 @@ struct AgentDetail: View {
                         }
                     } label: {
                         Icon("plus", 18)
-                            .foregroundStyle(Theme.text2)
-                            .frame(width: 40, height: 40)
-                            .contentShape(.rect)
+                            .foregroundStyle(Board.foregroundIconSecondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(.circle.inset(by: -4))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
                     .accessibilityLabel("Attach files")
-                    .padding(.leading, -11)
+                    .padding(.leading, -8)
 
                     ProviderTriggerButton(
-                        providerId: providerId, modelName: modelLabel, effort: effort
+                        providerId: providerId,
+                        modelName: modelLabel,
+                        effort: effort,
+                        isOpen: isProviderPickerOpen
                     ) {
                         isProviderPickerOpen = true
                     }
@@ -296,43 +277,19 @@ struct AgentDetail: View {
                     Spacer(minLength: 0)
 
                     if isWorking {
-                        Button {
+                        BoardComposerStopButton(size: 36) {
                             app.perform(.agents(.stop(agent: agent.id)))
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(Theme.canvas)
-                                .frame(width: 40, height: 40)
-                                .background(Theme.text, in: .circle)
-                                .contentShape(.circle.inset(by: -4))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Stop")
                     }
                     if !isWorking || hasDraft {
-                        Button {
+                        BoardComposerSendButton(
+                            size: 36, disabled: isSending || client.isReadOnly
+                        ) {
                             send(to: agent)
-                        } label: {
-                            Icon("send", 18)
-                                .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .background(Theme.blueButton, in: .circle)
-                                .contentShape(.circle.inset(by: -4))
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isSending || client.isReadOnly)
-                        .accessibilityLabel("Send message")
                     }
                 }
-                .frame(height: 40)
-            }
-            .padding(.top, 13)
-            .padding(.leading, 16)
-            .padding([.trailing, .bottom], 8)
-            .background(Theme.composer, in: .rect(cornerRadius: 24))
-            .overlay {
-                RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(focus == .message ? Theme.lineStrong : Theme.composerBorder)
+                .frame(height: 36)
             }
             .disabled(client.isReadOnly)
         }

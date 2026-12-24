@@ -103,7 +103,7 @@ public enum GroupRoster {
     }
 
     public static func agents(in group: Agents.Group, of state: Agents.State) -> [Agents.Agent] {
-        let found = state.groupAgents(group)
+        let found = state.groupAgents(group).filter { $0.parent == nil }
         var ordered: [Agents.Agent] = []
         if let chief = state.groupChief(for: group),
             found.contains(where: { $0.id == chief.id })
@@ -141,7 +141,8 @@ public enum GroupRoster {
                     .localizedCaseInsensitiveContains(q)
         }) { return true }
         return state.groupAgents(group).contains { agent in
-            "\(agent.name) \(agent.folder) \(agent.task)".localizedCaseInsensitiveContains(q)
+            agent.parent == nil
+                && "\(agent.name) \(agent.folder) \(agent.task)".localizedCaseInsensitiveContains(q)
         }
     }
 

@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 
+use mh_client::local_daemon::BootstrapOutcome;
 use mh_client::{Client, Config, ConfigError, Failure};
 use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
@@ -60,10 +62,14 @@ pub struct Nav {
 }
 
 type LoadConfig = fn() -> Result<Config, ConfigError>;
+type BootstrapRx = Receiver<Result<BootstrapOutcome, String>>;
 
 pub struct AppState {
     pub client: Client,
     load_config: Option<LoadConfig>,
+    needs_local_bootstrap: bool,
+    local_bootstrap: Option<BootstrapRx>,
+    bootstrap_error: Option<String>,
     waker: Option<Waker>,
     retry_at: f64,
     focused: bool,
@@ -105,6 +111,7 @@ impl AppState {
     pub fn live() -> Self {
         Self {
             keep_awake: Controller::native(),
+            needs_local_bootstrap: cfg!(target_os = "macos"),
             ..Self::loading(|| Config::load(ClientKind::Desktop))
         }
     }
@@ -122,6 +129,9 @@ impl AppState {
         Self {
             client: Client::offline(state),
             load_config: None,
+            needs_local_bootstrap: false,
+            local_bootstrap: None,
+            bootstrap_error: None,
             waker: None,
             retry_at: 0.0,
             focused: false,
@@ -238,6 +248,19 @@ pub fn setup(s: &mut AppState, waker: Waker) {
     s.keep_awake.restore_stale();
     settings::setup(s, waker.clone());
     s.images = ImageCache::new(waker.clone());
+    if s.needs_local_bootstrap && s.local_bootstrap.is_none() {
+        let (tx, rx) = mpsc::channel();
+        s.local_bootstrap = Some(rx);
+        let wake = waker.clone();
+        let _ = std::thread::Builder::new()
+            .name("mh-local-daemon".into())
+            .spawn(move || {
+                let outcome =
+                    mh_client::local_daemon::ensure_running().map_err(|error| error.to_string());
+                let _ = tx.send(outcome);
+                wake();
+            });
+    }
     s.waker = Some(waker);
 }
 
@@ -271,19 +294,57 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
             if let Some(folder) = folder {
                 shell::open(s, &folder, tx);
             }
-            s.startup_notice = None;
+            if s.bootstrap_error.is_none() {
+                s.startup_notice = None;
+            }
             true
         }
         Err(error) => {
             s.retry_at = clock + CONFIG_RETRY_SECS;
             tx.wake_at(s.retry_at);
-            let notice = Some(shell::texts::unreadable_config(
-                s.lang(),
-                &error.to_string(),
-            ));
+            let notice = Some(match &s.bootstrap_error {
+                Some(boot_err) => shell::texts::local_daemon_failed(s.lang(), boot_err),
+                None => shell::texts::unreadable_config(s.lang(), &error.to_string()),
+            });
             let changed = s.startup_notice != notice;
             s.startup_notice = notice;
             changed
+        }
+    }
+}
+
+fn poll_local_bootstrap(s: &mut AppState, clock: f64, tx: &mut Tx) -> Option<bool> {
+    let rx = s.local_bootstrap.as_ref()?;
+    match rx.try_recv() {
+        Ok(Ok(_)) => {
+            s.local_bootstrap = None;
+            s.needs_local_bootstrap = false;
+            s.bootstrap_error = None;
+            None
+        }
+        Ok(Err(error)) => {
+            s.local_bootstrap = None;
+            s.needs_local_bootstrap = false;
+            s.bootstrap_error = Some(error.clone());
+            let notice = Some(shell::texts::local_daemon_failed(s.lang(), &error));
+            let changed = s.startup_notice != notice;
+            s.startup_notice = notice;
+            Some(changed)
+        }
+        Err(mpsc::TryRecvError::Disconnected) => {
+            s.local_bootstrap = None;
+            s.needs_local_bootstrap = false;
+            None
+        }
+        Err(mpsc::TryRecvError::Empty) => {
+            if clock < CONNECT_GRACE_SECS {
+                tx.wake_at(CONNECT_GRACE_SECS);
+                return Some(false);
+            }
+            let notice = shell::texts::CONNECTING.get(s.lang());
+            let changed = s.startup_notice.as_deref() != Some(notice);
+            s.startup_notice = Some(notice.into());
+            Some(changed)
         }
     }
 }
@@ -295,13 +356,20 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     if s.client.online() {
         s.ready = true;
         s.startup_notice = None;
+        s.bootstrap_error = None;
         return true;
+    }
+    if let Some(changed) = poll_local_bootstrap(s, clock, tx) {
+        return changed;
     }
     if let Some(load) = s.load_config.filter(|_| s.client.endpoint().is_none()) {
         return connect(s, load, clock, tx);
     }
     let notice = match s.client.outdated() {
         Some(outdated) => outdated.text(s.lang()),
+        None if s.bootstrap_error.is_some() => {
+            shell::texts::local_daemon_failed(s.lang(), s.bootstrap_error.as_deref().unwrap_or(""))
+        }
         None if clock < CONNECT_GRACE_SECS => {
             tx.wake_at(CONNECT_GRACE_SECS);
             return false;
@@ -890,5 +958,50 @@ mod tests {
         assert!(needs_live_animation(&rt.state));
         rt.frame(0.1);
         assert!(rt.state.avatar_live.clock() > clock_after_panel);
+    }
+
+    #[test]
+    fn startup_waits_for_local_daemon_bootstrap_before_loading_config() {
+        let (tx_boot, rx_boot) = mpsc::channel();
+        let mut state = AppState::loading(|| Err(ConfigError::NoHome));
+        state.local_bootstrap = Some(rx_boot);
+        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.state.startup_notice.is_none());
+        rt.frame(CONNECT_GRACE_SECS + 0.1);
+        assert_eq!(
+            rt.state.startup_notice.as_deref(),
+            Some(shell::texts::CONNECTING.get(Lang::En))
+        );
+        tx_boot
+            .send(Ok(BootstrapOutcome::Remote {
+                url: "http://100.64.0.7:4870".into(),
+            }))
+            .unwrap();
+        rt.frame(CONNECT_GRACE_SECS + 0.2);
+        assert!(rt.state.local_bootstrap.is_none());
+        assert!(
+            rt.state
+                .startup_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("HOME is not set"))
+        );
+
+        let (tx_err, rx_err) = mpsc::channel();
+        let mut err_state = AppState::loading(|| Err(ConfigError::NoHome));
+        err_state.local_bootstrap = Some(rx_err);
+        let mut rt_err =
+            crate::app_with(err_state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        tx_err.send(Err("port 4870 busy".into())).unwrap();
+        rt_err.frame(0.1);
+        assert_eq!(
+            rt_err.state.startup_notice.as_deref(),
+            Some(shell::texts::local_daemon_failed(Lang::En, "port 4870 busy").as_str())
+        );
+        rt_err.frame(0.2);
+        assert_eq!(
+            rt_err.state.startup_notice.as_deref(),
+            Some(shell::texts::local_daemon_failed(Lang::En, "port 4870 busy").as_str())
+        );
     }
 }

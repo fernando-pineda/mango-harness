@@ -9,17 +9,19 @@ use std::time::Duration;
 use mh_core::{BoxFuture, Domain, DomainError, Sender};
 use mh_protocol::Event as AnyEvent;
 use mh_protocol::connectors::{
-    Command, Event, Watcher, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
+    Command, DEFAULT_WATCHER_POLL_SECS, Event, Watcher, WatcherConfig, WatcherRouting,
+    WatcherSource, WatcherStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::oneshot::OneShots;
+use crate::watcher_poll::{MAX_POLL_SECS, PollOutcome, PollState};
 use crate::{Runtime, lock, now_ms, unique};
 
 const MAX_BATCH_EVENTS: usize = 50;
 const MAX_SUMMARY_CHARS: usize = 160;
-const MAX_EVENT_PREVIEW_CHARS: usize = 400;
+const MAX_EVENT_PREVIEW_CHARS: usize = 800;
 const DEFAULT_DEBOUNCE_SECS: u64 = 30;
 const MAX_DEBOUNCE_SECS: u64 = 3600;
 
@@ -39,8 +41,8 @@ pub struct TriageDecision {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct WatcherRecord {
-    watcher: Watcher,
+pub(crate) struct WatcherRecord {
+    pub(crate) watcher: Watcher,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     secret: Option<String>,
 }
@@ -53,9 +55,10 @@ struct PendingBatch {
 
 #[derive(Default)]
 pub(crate) struct WatchersState {
-    records: Mutex<HashMap<String, WatcherRecord>>,
+    pub(crate) records: Mutex<HashMap<String, WatcherRecord>>,
     pending: Mutex<HashMap<String, PendingBatch>>,
     loaded: Mutex<bool>,
+    pub(crate) poll: PollState,
 }
 
 pub struct Watchers(pub Arc<Runtime>);
@@ -101,6 +104,10 @@ impl Watchers {
     {
         self.0.flush_watcher_with(id, evaluator).await
     }
+
+    pub async fn poll_once(&self, id: &str) -> PollOutcome {
+        self.0.poll_watcher_once(id).await
+    }
 }
 
 impl Domain for Watchers {
@@ -128,11 +135,23 @@ impl Domain for Watchers {
     }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(async move { self.0.load_watchers() })
+        Box::pin(async move {
+            self.0.load_watchers()?;
+            self.0.start_watcher_poller();
+            Ok(())
+        })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
+            self.0.stop_watcher_poller();
+            lock(&self.0.watchers.pending).clear();
+        })
+    }
+
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            self.0.stop_watcher_poller();
             lock(&self.0.watchers.pending).clear();
         })
     }
@@ -326,6 +345,23 @@ fn matches_term(term: &str, payload: &Value, serialized_lower: &str) -> bool {
 fn lookup_field<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
     if let Some(v) = payload.get(key) {
         return Some(v);
+    }
+    if key.contains('.') {
+        let mut current = payload;
+        let mut matched = true;
+        for segment in key.split('.') {
+            if let Value::Object(map) = current
+                && let Some((_, next)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case(segment))
+            {
+                current = next;
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return Some(current);
+        }
     }
     if let Value::Object(map) = payload {
         for (k, v) in map {
@@ -553,6 +589,10 @@ impl Runtime {
 
         let mut records = lock(&self.watchers.records);
         let existing = records.get(&id);
+        let poll_secs = match config.poll_secs {
+            Some(secs) => secs.min(MAX_POLL_SECS),
+            None => existing.map_or(DEFAULT_WATCHER_POLL_SECS, |r| r.watcher.poll_secs),
+        };
         let secret = match config.secret {
             None => existing.and_then(|r| r.secret.clone()),
             Some(s) if s.is_empty() => None,
@@ -572,6 +612,7 @@ impl Runtime {
             connector,
             filter: config.filter.trim().to_owned(),
             debounce_secs,
+            poll_secs,
             provider: config.provider.trim().to_owned(),
             model: config.model.trim().to_owned(),
             effort: config.effort.trim().to_owned(),
@@ -597,6 +638,7 @@ impl Runtime {
             .map_err(DomainError::Internal)?;
         drop(records);
         self.emit_connector(Event::WatcherUpserted(Box::new(watcher)));
+        self.notify_watcher_poller();
         Ok(())
     }
 
@@ -621,6 +663,7 @@ impl Runtime {
             .map_err(DomainError::Internal)?;
         drop(records);
         self.emit_connector(Event::WatcherUpserted(Box::new(updated)));
+        self.notify_watcher_poller();
         Ok(())
     }
 
@@ -633,7 +676,9 @@ impl Runtime {
         self.persist_watchers(&records)
             .map_err(DomainError::Internal)?;
         drop(records);
+        self.remove_watcher_cursor(id);
         self.emit_connector(Event::WatcherRemoved { id: id.to_owned() });
+        self.notify_watcher_poller();
         Ok(())
     }
 
@@ -890,6 +935,42 @@ mod tests {
         let slack = json!({ "text": "prod returned 500" });
         assert!(matches_filter("mention:prod OR keyword:500", &slack));
         assert!(!matches_filter("mention:staging AND keyword:404", &slack));
+
+        let slack_mention = json!({
+            "source": "mcp_poll",
+            "connector": "winlabs-slack",
+            "event": {
+                "type": "app_mention",
+                "channel": "C123",
+                "user": "U456",
+                "ts": "1798082500.512619",
+                "text": "<@U0OWNER001> check this"
+            }
+        });
+        let slack_dm = json!({
+            "source": "mcp_poll",
+            "connector": "winlabs-slack",
+            "event": {
+                "type": "message",
+                "channel": "D123",
+                "user": "U456",
+                "ts": "1798082501.000001",
+                "text": "hey"
+            }
+        });
+        let slack_other = json!({
+            "source": "mcp_poll",
+            "connector": "winlabs-slack",
+            "event": {
+                "type": "reaction_added",
+                "channel": "C123",
+                "text": "message about app_mention"
+            }
+        });
+        let filter = "event.type:app_mention OR event.type:message";
+        assert!(matches_filter(filter, &slack_mention));
+        assert!(matches_filter(filter, &slack_dm));
+        assert!(!matches_filter(filter, &slack_other));
     }
 
     #[test]

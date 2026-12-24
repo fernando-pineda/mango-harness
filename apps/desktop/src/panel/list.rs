@@ -8,17 +8,15 @@ use rune::{
     canvas_with, canvas_with_live, col, el, icon, row, spacer, text,
 };
 
-use super::tree::Branch;
-use super::{ProgressPopover, actions, drawer, progress, texts, time, tree};
+use super::{ProgressPopover, actions, drawer, progress, texts, time};
 use crate::app::{ActiveChat, AppState};
 use crate::avatar;
 use crate::settings;
 use crate::shell::{group_chat, working};
 use crate::theme::{ROW_H, Tokens};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, ContextEntry, Elbow, FieldSize, Guides,
-    caption_1_regular, context_menu, icons, mono, sans, skeleton_circle, skeleton_text, tree_group,
-    tree_guides, tree_row,
+    self, Button, ButtonKind, ButtonSize, ContextEntry, FieldSize, caption_1_regular, context_menu,
+    icons, mono, sans, skeleton_circle, skeleton_text,
 };
 
 const PANEL_SHARE: f32 = 0.36;
@@ -27,12 +25,9 @@ const JOINED_RAIL_MIN: f32 = 300.0;
 const LIST_GAP: f32 = 2.0;
 const AVATAR: f32 = 36.0;
 const AVATAR_FACE: f32 = 24.0;
-const SUB_AVATAR: f32 = 24.0;
-const SUB_AVATAR_FACE: f32 = 17.0;
+const GROUP_AGENT_AVATAR: f32 = 24.0;
+const GROUP_AGENT_AVATAR_FACE: f32 = 17.0;
 const AGENT_ROW_H: f32 = 58.0;
-const GROUP_AXIS: f32 = 18.0 + SUB_AVATAR / 2.0;
-const REACH: f32 = 16.0;
-const STEP: f32 = REACH + SUB_AVATAR / 2.0;
 const BRIDGE_R: f32 = 14.0;
 
 pub fn row_key(agent: &str) -> String {
@@ -51,8 +46,10 @@ pub fn width(s: &AppState, cx: &Cx<AppState>) -> f32 {
     }
 }
 
-fn expanded(s: &AppState, agent: &Agent) -> bool {
-    !s.panel.collapsed_subagents.contains(&agent.id)
+fn root_agents(state: &mh_protocol::agents::State) -> impl Iterator<Item = &Agent> {
+    state.agents.iter().filter(|agent| {
+        agent.is_active_in_panel() && agent.parent.is_none() && !state.belongs_to_group(agent)
+    })
 }
 
 pub fn joined_rail_width(window_width: f32) -> f32 {
@@ -101,7 +98,7 @@ fn group_matches(s: &AppState, group: &Group, query: &str) -> bool {
         .agents
         .group_agents(group)
         .into_iter()
-        .any(|agent| agent_matches(agent, query))
+        .any(|agent| agent.parent.is_none() && agent_matches(agent, query))
 }
 
 fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>) -> El {
@@ -110,19 +107,12 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
     let rail_w = joined_rail_width(cx.window_width());
     let agents = &s.client.state().agents;
     let query = s.panel.search.text.trim().to_ascii_lowercase();
-    let mut all_roots: Vec<&Agent> = tree::roots(agents).collect();
-    all_roots.sort_by_key(|agent| {
-        !(agent.status == Status::Gate || tree::waits_for_owner(agents, &agent.id))
-    });
+    let mut all_roots: Vec<&Agent> = root_agents(agents).collect();
+    all_roots.sort_by_key(|agent| agent.status != Status::Gate);
     let idle = all_roots.is_empty() && agents.groups.is_empty();
     let shown: Vec<&Agent> = all_roots
         .into_iter()
-        .filter(|agent| {
-            agent_matches(agent, &query)
-                || tree::descendants(agents, &agent.id)
-                    .into_iter()
-                    .any(|sub| agent_matches(sub, &query))
-        })
+        .filter(|agent| agent_matches(agent, &query))
         .collect();
     let groups: Vec<&Group> = agents
         .groups
@@ -166,17 +156,6 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
     for agent in shown {
         let active = joined_active == Some(agent.id.as_str());
         rows.push(agent_row(&t, s, agent, now, active, is_joined));
-        if expanded(s, agent)
-            && let Some(group) = subagents(
-                &t,
-                s,
-                agent,
-                now,
-                if is_joined { 14.0 } else { 10.0 } + AVATAR / 2.0,
-            )
-        {
-            rows.push(group);
-        }
     }
     for group in groups {
         rows.push(group_row(&t, s, group, now));
@@ -421,17 +400,9 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
         .agents
         .group_agents(group)
         .into_iter()
-        .filter(|agent| agent.is_active_in_panel())
+        .filter(|agent| agent.is_active_in_panel() && agent.parent.is_none())
         .collect();
-    let group_roots_count = group_agents
-        .iter()
-        .filter(|agent| {
-            agent
-                .parent
-                .as_deref()
-                .is_none_or(|pid| !group_agents.iter().any(|other| other.id == pid))
-        })
-        .count();
+    let group_roots_count = group_agents.len();
     let live = group_agents
         .iter()
         .copied()
@@ -595,21 +566,11 @@ fn group_row(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
 
 fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
     let state = s.client.state();
-    let found: Vec<&Agent> = state
+    let roots: Vec<&Agent> = state
         .agents
         .group_agents(group)
         .into_iter()
-        .filter(|agent| agent.is_active_in_panel())
-        .collect();
-    let roots: Vec<&Agent> = found
-        .iter()
-        .copied()
-        .filter(|agent| {
-            agent
-                .parent
-                .as_deref()
-                .is_none_or(|pid| !found.iter().any(|other| other.id == pid))
-        })
+        .filter(|agent| agent.is_active_in_panel() && agent.parent.is_none())
         .collect();
     let mut ordered: Vec<&Agent> = Vec::new();
     if let Some(chief) = state.agents.group_chief_for(group)
@@ -622,15 +583,9 @@ fn group_agents(t: &Tokens, s: &AppState, group: &Group, now: i64) -> El {
             ordered.push(agent);
         }
     }
-    let mut rows = Vec::new();
-    for agent in ordered {
-        rows.push(group_agent_row(t, s, agent, now));
-        if expanded(s, agent)
-            && let Some(group) = subagents(t, s, agent, now, GROUP_AXIS)
-        {
-            rows.push(group);
-        }
-    }
+    let rows = ordered
+        .into_iter()
+        .map(|agent| group_agent_row(t, s, agent, now));
     col()
         .key(format!("group-agents-{}", group.id))
         .role("list")
@@ -663,7 +618,6 @@ fn live_activity_row(s: &AppState, t: &Tokens, agent: &Agent) -> Option<El> {
 }
 
 fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
-    let subs = tree::descendants(&s.client.state().agents, &agent.id).len();
     let activity = live_activity_row(s, t, agent);
     let has_activity = activity.is_some();
     let head = row()
@@ -676,7 +630,6 @@ fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
                 .color(t.text),
         )
         .child(folder(t, &agent.folder, 10.0))
-        .children((subs > 0).then(|| sub_toggle(t, s, agent, subs)))
         .child(spacer())
         .child(
             text(time::elapsed(agent, now))
@@ -698,11 +651,11 @@ fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
             avatar::deployed_live(
                 agent,
                 &s.client.state().settings,
-                SUB_AVATAR_FACE,
+                GROUP_AGENT_AVATAR_FACE,
                 &s.avatar_live,
                 s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
             ),
-            SUB_AVATAR,
+            GROUP_AGENT_AVATAR,
             agent.status,
             &agent.id,
         ))
@@ -720,10 +673,6 @@ fn group_agent_row(t: &Tokens, s: &AppState, agent: &Agent, now: i64) -> El {
                 )
                 .children(activity),
         )
-        .children((subs > 0 && expanded(s, agent)).then(|| {
-            let row_h = if has_activity { 64.0 } else { 46.0 };
-            bridge(t, GROUP_AXIS, row_h, SUB_AVATAR)
-        }))
 }
 
 fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
@@ -996,8 +945,6 @@ fn agent_row(
     joined_active: bool,
     is_joined: bool,
 ) -> El {
-    let subs = tree::descendants(&s.client.state().agents, &agent.id).len();
-    let has_expanded_subs = subs > 0 && expanded(s, agent);
     let progress_pill = progress_trigger(t, s, agent);
 
     let head = row()
@@ -1047,65 +994,40 @@ fn agent_row(
                         .truncate(),
                 ),
         )
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .shrink()
-                .children((subs > 0).then(|| sub_toggle(t, s, agent, subs)))
-                .children(progress_pill),
-        );
+        .children(progress_pill);
 
     let left_pad = if is_joined { 14.0 } else { 10.0 };
-    let stem = has_expanded_subs.then(|| {
-        let guide = t.guide;
-        let x = left_pad + AVATAR / 2.0 + 0.5;
-        canvas_with(move |[_, h], _| {
-            let from = 9.0 + AVATAR + 1.0;
-            if h <= from {
-                Shape::new()
-            } else {
-                Shape::new().line([x, from], [x, h], 1.0, rune::LineCap::Butt, guide)
-            }
-        })
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .a11y_hidden()
-    });
-
-    let base_row = pressable_row(t, s, agent).w_full().min_h(AGENT_ROW_H);
-    let mut row_el = if has_expanded_subs {
-        base_row.items_start()
-    } else {
-        base_row.center_y()
-    }
-    .pt(9.0)
-    .pb(9.0)
-    .pl(left_pad)
-    .pr(10.0)
-    .gap(10.0)
-    .child(avatar_with_ring(
-        t,
-        s,
-        avatar::deployed_live(
-            agent,
-            &s.client.state().settings,
-            AVATAR_FACE,
-            &s.avatar_live,
-            s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
-        ),
-        AVATAR,
-        agent.status,
-        &agent.id,
-    ))
-    .child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(3.0)
-            .child(head)
-            .child(meta_row),
-    )
-    .children(stem);
+    let mut row_el = pressable_row(t, s, agent)
+        .w_full()
+        .min_h(AGENT_ROW_H)
+        .center_y()
+        .pt(9.0)
+        .pb(9.0)
+        .pl(left_pad)
+        .pr(10.0)
+        .gap(10.0)
+        .child(avatar_with_ring(
+            t,
+            s,
+            avatar::deployed_live(
+                agent,
+                &s.client.state().settings,
+                AVATAR_FACE,
+                &s.avatar_live,
+                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
+            ),
+            AVATAR,
+            agent.status,
+            &agent.id,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(head)
+                .child(meta_row),
+        );
 
     if joined_active {
         row_el = row_el
@@ -1123,169 +1045,6 @@ fn agent_row(
     }
 
     row_el
-}
-
-fn bridge(t: &Tokens, axis_base: f32, row_h: f32, avatar_size: f32) -> El {
-    let bridge = Some((axis_base, (row_h + avatar_size) / 2.0));
-    let guides = Guides {
-        bridge,
-        ..Guides::default()
-    };
-    tree_guides(t, guides).key("bridge")
-}
-
-fn sub_toggle(t: &Tokens, s: &AppState, agent: &Agent, count: usize) -> El {
-    let open = expanded(s, agent);
-    let ink = if tree::waits_for_owner(&s.client.state().agents, &agent.id) {
-        t.board.status_dot_yellow
-    } else {
-        t.board.text_secondary
-    };
-    let help = if open {
-        texts::HIDE_SUBAGENTS
-    } else {
-        texts::SHOW_SUBAGENTS
-    };
-    let id = agent.id.clone();
-    row()
-        .key(format!("agent-subs-{}", agent.id))
-        .role("button")
-        .label(texts::toggle_subagents(t.lang, open, count, &agent.name))
-        .help(help.get(t.lang))
-        .expanded(open)
-        .h(18.0)
-        .pl(1.0)
-        .pr(5.0)
-        .gap(2.0)
-        .center_y()
-        .radius(6.0)
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| actions::toggle_subagents(s, &id, tx))
-        .child(
-            icon(&icons::CHEVRON_RIGHT, 16.0)
-                .color(ink)
-                .group_color(t.board.foreground_icon_primary)
-                .icon_rotation(if open {
-                    std::f32::consts::FRAC_PI_2
-                } else {
-                    0.0
-                })
-                .a11y_hidden(),
-        )
-        .child(
-            text(format!("{count} sub"))
-                .font(caption_1_regular())
-                .color(ink)
-                .group_color(t.board.text_primary)
-                .a11y_hidden(),
-        )
-}
-
-fn subagents(t: &Tokens, s: &AppState, parent: &Agent, now: i64, base_axis: f32) -> Option<El> {
-    let branches = tree::branches(&s.client.state().agents, &parent.id);
-    if branches.is_empty() {
-        return None;
-    }
-    let rows = branches.iter().map(|branch| {
-        tree_row(subagent(t, s, branch, now, base_axis)).child(guides(t, branch, base_axis))
-    });
-    Some(
-        tree_group(rows)
-            .key(format!("agent-children-{}", parent.id))
-            .label(texts::subagents_of(t.lang, &parent.name))
-            .mt(-LIST_GAP)
-            .mb(4.0),
-    )
-}
-
-fn axis_from(base_axis: f32, level: usize) -> f32 {
-    base_axis + STEP * level as f32
-}
-
-fn guides(t: &Tokens, branch: &Branch, base_axis: f32) -> El {
-    let level = branch.lasts.len() - 1;
-    let top = 5.0;
-    let guides = Guides {
-        trunks: (0..level)
-            .filter(|above| !branch.lasts[*above])
-            .map(|above| axis_from(base_axis, above))
-            .collect(),
-        elbow: Some(Elbow {
-            axis: axis_from(base_axis, level),
-            reach: REACH,
-            middle: top + SUB_AVATAR / 2.0,
-            last: branch.lasts[level],
-        }),
-        bridge: branch
-            .parent
-            .then(|| (axis_from(base_axis, level + 1), top + SUB_AVATAR)),
-    };
-    tree_guides(t, guides)
-}
-
-fn subagent(t: &Tokens, s: &AppState, branch: &Branch, now: i64, base_axis: f32) -> El {
-    let agent = branch.agent;
-    let activity = live_activity_row(s, t, agent);
-    row()
-        .key(row_key(&agent.id))
-        .role("listitem")
-        .label(format!("{}, {}", agent.name, status_line(s, agent)))
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .pt(5.0)
-        .pr(8.0)
-        .pb(5.0)
-        .pl(axis_from(base_axis, branch.lasts.len() - 1) + REACH)
-        .radius(12.0)
-        .opacity(0.66)
-        .child(avatar_with_ring(
-            t,
-            s,
-            avatar::deployed_live(
-                agent,
-                &s.client.state().settings,
-                SUB_AVATAR_FACE,
-                &s.avatar_live,
-                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(agent),
-            ),
-            SUB_AVATAR,
-            agent.status,
-            &agent.id,
-        ))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    row()
-                        .h(15.0)
-                        .center_y()
-                        .justify_between()
-                        .child(
-                            text(agent.name.clone())
-                                .font(sans(11.5, 500.0, 15.0, -0.004))
-                                .color(t.text_2),
-                        )
-                        .child(
-                            text(time::elapsed(agent, now))
-                                .font(mono(9.5, 400.0, 15.0, -0.03))
-                                .color(t.muted),
-                        ),
-                )
-                .child(
-                    text(agent.task.clone())
-                        .font(sans(11.0, 400.0, 14.0, 0.0))
-                        .color(t.text_3)
-                        .truncate(),
-                )
-                .children(activity),
-        )
 }
 
 fn placeholders(t: &Tokens) -> El {

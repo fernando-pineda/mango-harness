@@ -21,9 +21,16 @@ daemon: same state, same commands, no data of its own beyond a cache and the mes
 No third-party dependencies.
 
 The project uses Xcode's synchronized folders, so a new file in `MangoHarness` needs no change in
-`project.pbxproj`. The design is Mango Design Journey #7. The font is Geist, with Geist Mono for code,
-numbers and paths: static weights of v1.10.0 in `MangoHarness/Fonts` with their license, scaled with
-Dynamic Type.
+`project.pbxproj`. Controls, tokens, shadows, motion curves, and the Geist type scale are ported
+from the desktop BoardUI Rust port (`HarnessPresentation/BoardSpec.swift` and
+`MangoHarness/Design/BoardUI/`). Provider marks (`provider-anthropic`, `provider-google`,
+`provider-openai`, `provider-opencode`, and `provider-generic`) live in `Assets.xcassets` as
+vector SVGs mapped through `HarnessPresentation/ProviderLogo.swift`. The font is Geist, with Geist
+Mono for code, numbers and paths: static weights of v1.10.0 in `MangoHarness/Fonts` with their
+license, scaled with Dynamic Type.
+
+In debug builds, `-gallery board` and `-gallery providers` (with `-theme light` or `-theme dark`)
+open the BoardUI component gallery and provider logo showcase directly.
 
 | Bundle id | Target |
 |---|---|

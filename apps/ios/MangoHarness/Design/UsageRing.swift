@@ -1,28 +1,34 @@
+import HarnessPresentation
 import HarnessProtocol
 import SwiftUI
 
+/// Desktop-parity provider usage ring ported from `apps/desktop/src/ui/usage.rs`.
 struct UsageRing: View {
     let provider: Providers.Provider
     let size: CGFloat
 
-    private var used: Double { Double(provider.usage?.usedPct ?? 0) / 100 }
+    private var used: Double { Double(min(max(provider.usage?.usedPct ?? 0, 0), 100)) / 100.0 }
 
     var body: some View {
-        let unit = size / 24
-        let stroke = StrokeStyle(lineWidth: 2.3 * unit, lineCap: .round)
+        let lineWidth = CGFloat(ProviderLogo.ringStrokeWidth(for: Double(size)))
+        let logoSize = CGFloat(ProviderLogo.ringLogoSize(for: Double(size)))
+        let stroke = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+        let ringSide = max(size - lineWidth, 4)
+
         ZStack {
-            Circle().stroke(Theme.lineStrong, lineWidth: 2.3 * unit)
-            Circle().trim(from: 0, to: used)
-                .stroke(Theme.provider(provider.id), style: stroke)
-                .rotationEffect(.degrees(-90))
+            Circle()
+                .stroke(Board.borderButtonDefault, lineWidth: lineWidth)
+                .frame(width: ringSide, height: ringSide)
+            if used > 0 {
+                Circle()
+                    .trim(from: 0, to: used)
+                    .stroke(Theme.provider(provider.id), style: stroke)
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: ringSide, height: ringSide)
+            }
+            ProviderBadge(providerId: provider.id, size: logoSize)
         }
-        .frame(width: 17.2 * unit, height: 17.2 * unit)
         .frame(width: size, height: size)
-        .overlay {
-            Text(provider.id.prefix(1).uppercased())
-                .font(.geist(fixed: size > 30 ? 11 : 8, .bold))
-                .foregroundStyle(Theme.text3)
-        }
         .accessibilityHidden(true)
     }
 }

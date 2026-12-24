@@ -85,14 +85,14 @@ fn escape_closes_the_menu_and_then_the_drawer() {
 }
 
 #[test]
-fn removing_an_agent_says_that_its_subagents_go_too() {
+fn removing_an_agent_with_subagents_does_not_mention_subagents() {
     let mut ui = with_menu("tito", Status::Done);
     ui.click(ACTION_KEY);
-    assert!(!ui.labels().contains("This also removes"));
+    assert!(!ui.labels().contains("subagent"));
 
     let mut ui = with_menu("sora", Status::Done);
     ui.click(ACTION_KEY);
-    assert!(ui.labels().contains("This also removes 1 subagent."));
+    assert!(!ui.labels().contains("subagent"));
 }
 
 #[test]

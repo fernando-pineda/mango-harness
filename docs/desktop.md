@@ -101,7 +101,7 @@ takes a unique `key`.
 | `drawer`, `drawer_backdrop` | Sheet from the right edge of a layer that stays mounted, so it can slide out |
 | `status_dot(&t, DotTone::Green)` | State of something, beside its word |
 | `segmented_control`, `segment` | One choice out of a few |
-| `tree_group`, `tree_row`, `tree_guides` | Nested rows with their lines |
+| `tree_row`, `tree_guides` | Tree rows with their guide lines |
 | `skeleton`, `skeleton_text`, `skeleton_circle` | Shape of what is loading. Draw it only while something is on its way, because it repaints on every frame |
 | `scrim`, `hairline`, `dot`, `usage_ring(&t, id, pct, RingSize::Md)` | Surfaces and marks |
 | `body_medium()`, `caption_1_semibold()`, ... | BoardUI's type scale, for controls |
@@ -147,7 +147,7 @@ and its values are ported to Rust. Screens never draw their own control: they ca
 | Agent drawer | Drawer | `drawer`, `drawer_backdrop` | ported |
 | Toast | Toast, Notification | `ui::Toasts` | ported |
 | State of agents and journeys | Status Dot | `status_dot` | ported |
-| Nested agents | Tree View | `tree_group`, `tree_row`, `tree_guides` | ported |
+| Tree rows | Tree View | `tree_row`, `tree_guides` | ported |
 | Agents, journeys and captures that are loading | Skeleton | `skeleton` | ported |
 | Theme of a journey | Segmented Control | `segmented_control` | ported |
 | Settings window | Modal, Settings Modal | `modal` and its parts | ported |
@@ -178,8 +178,6 @@ Differences from BoardUI:
   switches it to BoardUI's floating shape.
 - Status Dot has green, yellow and indigo. A running agent uses the accent blue, a failed one the red
   and a published journey the gray of BoardUI's presence dots.
-- The lines of the nested agents start at the avatar and step in 28 px, not 20, because the rows have
-  an avatar in place of the arrow. The rows keep the colors of the panel.
 - No screen opens a menu with a right click, so only the rows of Context Menu are ported.
 - Settings keeps the prototype's size, 1080x700 at most, its subtitles and its `Save` buttons, which sit
   beside the close button. Its rows are flat with a line between them: BoardUI boxes each group.

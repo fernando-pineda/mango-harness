@@ -835,6 +835,7 @@ fn format_connectors(servers: &[Server]) -> String {
 
 const DEFAULT_WATCHER_DEBOUNCE_SECS: u64 = 30;
 const MAX_WATCHER_DEBOUNCE_SECS: u64 = 3600;
+const MAX_WATCHER_POLL_SECS: u64 = 3600;
 
 fn watcher_plan(
     verb: WatcherVerb,
@@ -918,6 +919,12 @@ fn save_watcher_plan(
             .filter(|&s| s > 0)
             .unwrap_or(DEFAULT_WATCHER_DEBOUNCE_SECS),
     };
+    let poll_secs = match args.poll_secs {
+        Some(secs) if secs > MAX_WATCHER_POLL_SECS => {
+            bail!("--poll-secs must be between 0 and {MAX_WATCHER_POLL_SECS} seconds")
+        }
+        other => other,
+    };
     let provider = match args.provider {
         Some(raw) => raw.trim().to_owned(),
         None => existing.map(|w| w.provider.clone()).unwrap_or_default(),
@@ -979,6 +986,7 @@ fn save_watcher_plan(
                 connector,
                 filter,
                 debounce_secs,
+                poll_secs,
                 provider,
                 model,
                 effort,
@@ -1085,6 +1093,11 @@ fn format_watcher(watcher: &Watcher) -> String {
     let source = watcher_source_name(watcher.source);
     let status = watcher_status_name(watcher.status);
     let routing = watcher_routing_name(watcher.routing);
+    let poll = if watcher.poll_secs == 0 {
+        "poll:off".to_owned()
+    } else {
+        format!("poll:{}s", watcher.poll_secs)
+    };
     let mut parts = vec![
         watcher.id.clone(),
         watcher.name.clone(),
@@ -1092,6 +1105,7 @@ fn format_watcher(watcher: &Watcher) -> String {
         source.to_owned(),
         status.to_owned(),
         format!("{}s", watcher.debounce_secs),
+        poll,
     ];
     if !watcher.provider.is_empty() || !watcher.model.is_empty() {
         let mut target = if watcher.model.is_empty() {
@@ -2558,7 +2572,7 @@ mod tests {
         .unwrap() else {
             panic!("expected print plan");
         };
-        assert!(out.contains("sentry-prod  Sentry Prod  enabled  sentry  idle  45s"));
+        assert!(out.contains("sentry-prod  Sentry Prod  enabled  sentry  idle  45s  poll:30s"));
         assert!(out.contains("anthropic/claude-haiku-4.5 (low)"));
         assert!(out.contains("route:dispatch_to_project"));
         assert!(out.contains("project:#shield"));
@@ -2577,6 +2591,89 @@ mod tests {
             panic!("expected print plan");
         };
         assert!(empty.contains("No watchers configured yet"), "{empty}");
+
+        let mut off_state = watcher_state();
+        off_state.connectors.watchers[0].poll_secs = 0;
+        let Plan::Print(off_out) =
+            run_connector(&off_state, None, &["watcher", "list"], &[], "").unwrap()
+        else {
+            panic!("expected print plan");
+        };
+        assert!(off_out.contains("poll:off"), "{off_out}");
+    }
+
+    #[test]
+    fn watcher_save_supports_poll_secs_flag_zero_and_omit() {
+        let state = watcher_state();
+
+        // Explicit --poll-secs sets poll_secs.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "watcher",
+                "save",
+                "slack-winlabs",
+                "WinLabs Slack",
+                "--source",
+                "slack",
+                "--connector",
+                "winlabs-slack",
+                "--poll-secs",
+                "45",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.poll_secs, Some(45));
+
+        // --poll-secs 0 disables polling explicitly.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            ..
+        } = run_connector(
+            &state,
+            None,
+            &[
+                "watcher",
+                "save",
+                "sentry-prod",
+                "Sentry Prod",
+                "--poll-secs",
+                "0",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.poll_secs, Some(0));
+
+        // Omitting --poll-secs sends None so the daemon preserves existing or uses default 30.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            ..
+        } = run_connector(
+            &state,
+            None,
+            &["watcher", "save", "sentry-prod", "Sentry Prod"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.poll_secs, None);
     }
 
     #[test]
@@ -2848,6 +2945,7 @@ mod tests {
             &["watcher", "save", "w1", "W1", "--route", "nowhere"],
             &["watcher", "save", "w1", "W1", "--debounce", "0"],
             &["watcher", "save", "w1", "W1", "--debounce", "9999"],
+            &["watcher", "save", "w1", "W1", "--poll-secs", "9999"],
             &["watcher", "save", "w1", "W1", "--project", "#unknown"],
             &["watcher", "save", "w1", "W1", "--secret-env", "MISSING"],
             &["watcher", "save", "w1", "W1", "--secret-stdin"],

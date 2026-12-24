@@ -9,75 +9,59 @@ struct AgentRow: View {
     let agent: Agents.Agent
 
     var body: some View {
-        let subagents = client.workspace.agents.subagents(of: agent.id)
-        let hasGate = subagents.contains { $0.status == .gate }
-        let isExpanded = hasGate != app.expandedAgents.contains(agent.id)
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                AvatarWithStatus(
-                    agent: agent, profiles: client.workspace.settings.agents, size: 38)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(agent.task)
-                            .type(15.5, .semibold)
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        ElapsedText(agent: agent)
-                    }
-                    .frame(minHeight: 20)
-                    HStack(spacing: 5) {
-                        Text(agent.name)
-                            .type(13, .medium)
-                            .foregroundStyle(Theme.text2)
-                            .lineLimit(1)
-                        Text(verbatim: "·")
-                            .type(13)
-                            .foregroundStyle(Theme.muted)
-                        ProviderBadge(providerId: agent.provider, size: 12)
-                        Text(agent.providerDisplayName)
-                            .type(13)
-                            .foregroundStyle(Theme.text3)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if !subagents.isEmpty {
-                            SubagentToggle(
-                                name: agent.name, count: subagents.count, isExpanded: isExpanded
-                            ) { app.expandedAgents.formSymmetricDifference([agent.id]) }
-                        }
-                        StepProgressPill(agent: agent)
-                    }
-                    .lineLimit(1)
-                    .frame(minHeight: 18)
+        HStack(spacing: 12) {
+            AvatarWithStatus(
+                agent: agent, profiles: client.workspace.settings.agents, size: 38)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(agent.task)
+                        .type(15.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    ElapsedText(agent: agent)
                 }
-            }
-            .padding(.vertical, 10)
-            .padding(.leading, 14)
-            .padding(.trailing, 16)
-            .contentShape(.rect)
-            .onTapGesture { app.agentPath = [.agent(agent.id)] }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { app.agentPath = [.agent(agent.id)] }
-            .contextMenu {
-                Button("Open chat") { app.agentPath = [.agent(agent.id)] }
-                if agent.isActive {
-                    Button("Stop", role: .destructive) {
-                        app.perform(.agents(.stop(agent: agent.id)))
-                    }
-                } else {
-                    Button("Remove", role: .destructive) {
-                        app.perform(.agents(.dismiss(agent: agent.id)))
-                    }
+                .frame(minHeight: 20)
+                HStack(spacing: 5) {
+                    Text(agent.name)
+                        .type(13, .medium)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                    Text(verbatim: "·")
+                        .type(13)
+                        .foregroundStyle(Theme.muted)
+                    ProviderBadge(providerId: agent.provider, size: 12)
+                    Text(agent.providerDisplayName)
+                        .type(13)
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    StepProgressPill(agent: agent)
                 }
-            }
-            if isExpanded {
-                VStack(spacing: 0) { ForEach(subagents) { SubagentRow(agent: $0) } }
-                    .padding(.leading, 64)
-                    .padding(.bottom, 4)
+                .lineLimit(1)
+                .frame(minHeight: 18)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: isExpanded)
+        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 16)
+        .contentShape(.rect)
+        .onTapGesture { app.agentPath = [.agent(agent.id)] }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { app.agentPath = [.agent(agent.id)] }
+        .contextMenu {
+            Button("Open chat") { app.agentPath = [.agent(agent.id)] }
+            if agent.isActive {
+                Button("Stop", role: .destructive) {
+                    app.perform(.agents(.stop(agent: agent.id)))
+                }
+            } else {
+                Button("Remove", role: .destructive) {
+                    app.perform(.agents(.dismiss(agent: agent.id)))
+                }
+            }
+        }
     }
 }
 
@@ -123,28 +107,6 @@ private struct StepProgressPill: View {
     }
 }
 
-private struct SubagentToggle: View {
-    let name: String
-    let count: Int
-    let isExpanded: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Icon("disclosure", 9).rotationEffect(.degrees(isExpanded ? 90 : 0))
-                Text(verbatim: "\(count) sub").mono(11.5)
-            }
-            .foregroundStyle(Theme.muted)
-            .fixedSize()
-            .contentShape(.rect.inset(by: -12))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            isExpanded ? "Hide the subagents of \(name)" : "Show the subagents of \(name)")
-    }
-}
-
 struct AvatarWithStatus: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var spinning = false
@@ -181,41 +143,6 @@ struct AvatarWithStatus: View {
                 agent: agent, profiles: profiles, size: faceSize, isAnimated: isWorking)
         }
         .frame(width: size, height: size)
-    }
-}
-
-private struct SubagentRow: View {
-    @Environment(AppModel.self) private var app
-    @Environment(SyncClient.self) private var client
-    let agent: Agents.Agent
-
-    var body: some View {
-        HStack(spacing: 10) {
-            AvatarWithStatus(
-                agent: agent, profiles: client.workspace.settings.agents, size: 24)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(agent.name).type(14.5, .semibold).foregroundStyle(Theme.text)
-                    Spacer(minLength: 0)
-                    ElapsedText(agent: agent)
-                }
-                .frame(minHeight: 22)
-                Text(agent.task).type(13.5).foregroundStyle(Theme.text2)
-                if (agent.status == .planning || agent.status == .running),
-                    let activity = agent.activity
-                {
-                    WorkingLine(name: agent.name, activity: activity)
-                }
-            }
-            .lineLimit(1)
-        }
-        .padding(.vertical, 7)
-        .padding(.trailing, 16)
-        .contentShape(.rect)
-        .onTapGesture { app.agentPath = [.agent(agent.id)] }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { app.agentPath = [.agent(agent.id)] }
     }
 }
 

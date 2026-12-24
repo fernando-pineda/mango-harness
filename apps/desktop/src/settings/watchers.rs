@@ -19,6 +19,7 @@ use crate::ui::{
 };
 
 const DEBOUNCE_OPTIONS: [u64; 6] = [5, 15, 30, 45, 60, 120];
+const POLL_OPTIONS: [u64; 6] = [0, 15, 30, 60, 120, 300];
 
 #[derive(Default)]
 pub struct WatchersUiState {
@@ -32,6 +33,7 @@ pub struct WatchersUiState {
     pub draft_secret: TextEdit,
     pub draft_source: WatcherSource,
     pub draft_debounce: u64,
+    pub draft_poll_secs: u64,
     pub draft_provider: String,
     pub draft_model: String,
     pub draft_effort: String,
@@ -59,6 +61,7 @@ impl WatchersUiState {
         } else {
             w.debounce_secs
         };
+        self.draft_poll_secs = w.poll_secs;
         self.draft_provider = w.provider.clone();
         self.draft_model = w.model.clone();
         self.draft_effort = w.effort.clone();
@@ -77,6 +80,7 @@ impl WatchersUiState {
         self.draft_secret = TextEdit::default();
         self.draft_source = WatcherSource::Webhook;
         self.draft_debounce = 30;
+        self.draft_poll_secs = 30;
         self.draft_provider = if default_provider.is_empty() {
             "anthropic".into()
         } else {
@@ -362,6 +366,40 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
     .open(ui_state.open_select.as_deref() == Some(debounce_select_key.as_str()))
     .build(t);
 
+    let mut poll_values = POLL_OPTIONS.to_vec();
+    if !poll_values.contains(&ui_state.draft_poll_secs) {
+        poll_values.push(ui_state.draft_poll_secs);
+        poll_values.sort_unstable();
+    }
+    let poll_options: Vec<(String, String)> = poll_values
+        .into_iter()
+        .map(|secs| {
+            let label = if secs == 0 {
+                texts::WATCHER_POLL_OFF.get(t.lang).to_owned()
+            } else {
+                format!("{secs}s")
+            };
+            (secs.to_string(), label)
+        })
+        .collect();
+    let poll_select_key = format!("watcher-poll-{id}");
+    let psk = poll_select_key.clone();
+    let poll_select = Select::new(
+        poll_select_key.clone(),
+        texts::WATCHER_POLL_INTERVAL.get(t.lang),
+        ui_state.draft_poll_secs.to_string(),
+        poll_options,
+        move |s: &mut AppState, _: &mut Tx| s.settings.watchers.toggle_select(&psk),
+        |s: &mut AppState, chosen: &str, _: &mut Tx| {
+            if let Ok(secs) = chosen.parse::<u64>() {
+                s.settings.watchers.draft_poll_secs = secs;
+            }
+            s.settings.watchers.open_select = None;
+        },
+    )
+    .open(ui_state.open_select.as_deref() == Some(poll_select_key.as_str()))
+    .build(t);
+
     let picker_key = format!("watcher-provider-{id}");
     let pk_toggle = picker_key.clone();
     let pk_close = picker_key.clone();
@@ -455,6 +493,16 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
     .open(ui_state.open_select.as_deref() == Some(routing_key.as_str()))
     .build(t);
 
+    let connector_field = text_field(
+        t,
+        &format!("watcher-connector-{id}"),
+        &ui_state.draft_connector,
+        texts::WATCHER_CONNECTOR.get(t.lang),
+        texts::WATCHER_CONNECTOR_HINT.get(t.lang),
+        true,
+        |s: &mut AppState| &mut s.settings.watchers.draft_connector,
+    );
+
     let secret_field = text_field(
         t,
         &format!("watcher-secret-{id}"),
@@ -479,7 +527,7 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         |s: &mut AppState| &mut s.settings.watchers.draft_target,
     );
 
-    let grid_2x2 = col()
+    let fields_grid = col()
         .w_full()
         .grid_columns(&[GridTrack::new(0.0, 1.0), GridTrack::new(0.0, 1.0)])
         .gaps(12.0, 16.0)
@@ -492,6 +540,16 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
             t,
             texts::WATCHER_DEBOUNCE.get(t.lang),
             debounce_select,
+        ))
+        .child(field(
+            t,
+            texts::WATCHER_POLL_INTERVAL.get(t.lang),
+            poll_select,
+        ))
+        .child(field(
+            t,
+            texts::WATCHER_CONNECTOR.get(t.lang),
+            connector_field,
         ))
         .child(field(
             t,
@@ -582,7 +640,7 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         .pl(42.0)
         .pb(16.0)
         .gap(12.0)
-        .child(grid_2x2)
+        .child(fields_grid)
         .child(extra_row)
         .child(instructions_block)
         .children(w.has_secret.then(|| {
@@ -648,6 +706,43 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         |s: &mut AppState| &mut s.settings.watchers.draft_name,
     );
 
+    let connector_field = text_field(
+        t,
+        "watcher-new-connector",
+        &ui_state.draft_connector,
+        texts::WATCHER_CONNECTOR.get(t.lang),
+        texts::WATCHER_CONNECTOR_HINT.get(t.lang),
+        true,
+        |s: &mut AppState| &mut s.settings.watchers.draft_connector,
+    );
+
+    let poll_options: Vec<(String, String)> = POLL_OPTIONS
+        .iter()
+        .map(|&secs| {
+            let label = if secs == 0 {
+                texts::WATCHER_POLL_OFF.get(t.lang).to_owned()
+            } else {
+                format!("{secs}s")
+            };
+            (secs.to_string(), label)
+        })
+        .collect();
+    let poll_select = Select::new(
+        "watcher-new-poll",
+        texts::WATCHER_POLL_INTERVAL.get(t.lang),
+        ui_state.draft_poll_secs.to_string(),
+        poll_options,
+        |s: &mut AppState, _: &mut Tx| s.settings.watchers.toggle_select("watcher-new-poll"),
+        |s: &mut AppState, chosen: &str, _: &mut Tx| {
+            if let Ok(secs) = chosen.parse::<u64>() {
+                s.settings.watchers.draft_poll_secs = secs;
+            }
+            s.settings.watchers.open_select = None;
+        },
+    )
+    .open(ui_state.open_select.as_deref() == Some("watcher-new-poll"))
+    .build(t);
+
     let filter_field = text_field(
         t,
         "watcher-new-filter",
@@ -674,6 +769,16 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         .gaps(12.0, 16.0)
         .child(field(t, texts::NAME.get(t.lang), name_field))
         .child(field(t, texts::WATCHER_SOURCE.get(t.lang), src_select))
+        .child(field(
+            t,
+            texts::WATCHER_CONNECTOR.get(t.lang),
+            connector_field,
+        ))
+        .child(field(
+            t,
+            texts::WATCHER_POLL_INTERVAL.get(t.lang),
+            poll_select,
+        ))
         .child(field(
             t,
             texts::WATCHER_EVENT_FILTER.get(t.lang),
@@ -755,6 +860,7 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
         connector: ui_state.draft_connector.text.trim().to_owned(),
         filter: ui_state.draft_filter.text.trim().to_owned(),
         debounce_secs: ui_state.draft_debounce.max(5),
+        poll_secs: Some(ui_state.draft_poll_secs),
         provider: ui_state.draft_provider.clone(),
         model: ui_state.draft_model.clone(),
         effort: ui_state.draft_effort.clone(),

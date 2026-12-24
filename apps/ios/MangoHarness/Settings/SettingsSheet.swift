@@ -36,8 +36,8 @@ struct SettingsSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(22)
-        .presentationBackground(Theme.canvas)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
     }
 }
 
@@ -95,7 +95,7 @@ struct SettingsScaffold<Action: View, Content: View>: View {
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(Theme.canvas)
+        .background(Board.backgroundFull)
         .toolbarVisibility(.hidden, for: .navigationBar)
     }
 }
@@ -114,7 +114,8 @@ private struct CloseSettings: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        IconButton(icon: "close", label: "Close Settings", size: 18) { app.sheet = nil }
+        BoardCloseButton(size: .sm, label: "Close Settings") { app.sheet = nil }
+            .padding(.trailing, 10)
     }
 }
 
@@ -250,7 +251,7 @@ struct SettingsHome: View {
             }
             .scrollIndicators(.hidden)
         }
-        .background(Theme.canvas)
+        .background(Board.backgroundFull)
         .toolbarVisibility(.hidden, for: .navigationBar)
     }
 

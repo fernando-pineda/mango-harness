@@ -14,7 +14,7 @@ struct CommandPaletteSheet: View {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let workspace = client.workspace
         let agents = workspace.agents.agents
-            .filter { $0.isActiveInPanel }
+            .filter { $0.parent == nil && $0.isActiveInPanel }
             .filter {
                 q.isEmpty || $0.name.lowercased().contains(q) || $0.folder.lowercased().contains(q)
                     || $0.task.lowercased().contains(q)

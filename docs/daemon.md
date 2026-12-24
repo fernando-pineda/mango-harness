@@ -244,14 +244,36 @@ mango-harnessd install   # installs the newest release of the feed and prints it
 
 The repository is private, so nobody can read a feed from GitHub without an account. The daemon on the
 server reads a folder of that server instead, `~/mango-harness-feed` below, and serves the release to
-its desktops. The GitHub release holds the same programs for people to download.
+its desktops. The GitHub release holds the same programs (Linux `.tar.gz`, macOS `.zip`, and macOS
+drag-and-drop `.dmg`) for people to download.
+
+Use `packaging/release.sh` to build and publish a complete lockstep release (Linux + macOS zip +
+macOS DMG + signed feed + optional iOS TestFlight IPA) in one step:
+
+```sh
+packaging/release.sh \
+  --build 0.0.16 \
+  --mac nomac \
+  --update-key ~/keys/mango-update \
+  --feed ~/mango-harness-feed \
+  --out ./release-0.0.16 \
+  --publish
+```
+
+`--mac` defaults to `nomac` (the authenticated `nomac` cloud Mac CLI, which starts a VM on demand
+and stops it automatically when done); pass an SSH host name to use a self-hosted Mac instead.
+Pass `--ios-build`, `--ios-cert`, `--ios-cert-pass`, `--ios-profile`, `--ios-asc-key` and
+`--ios-asc-env` to also archive and validate the iOS IPA in the same release run.
+
+Or run the individual steps directly:
 
 ```sh
 mh-bundle() { cargo run -q --release -p mh-update --bin mh-bundle -- "$@"; }
 mh-bundle keygen ~/keys/mango-update      # once, prints the public key
 
 packaging/stage.sh 0.0.1 <public key> stage/linux-x86_64 &&
-  packaging/macos/remote.sh <ssh host of a Mac> 0.0.1 <public key> stage/macos-aarch64 &&
+  packaging/macos/remote.sh nomac 0.0.1 <public key> stage/macos-aarch64 \
+    mango-harness-0.0.1-macos-aarch64.dmg &&
   mh-bundle write ~/keys/mango-update 0.0.1 ~/mango-harness-feed \
     linux-x86_64=stage/linux-x86_64 macos-aarch64=stage/macos-aarch64
 
@@ -264,7 +286,8 @@ gh release create v0.0.1 mango-harness-0.0.1-*
   `write` puts `bundle.json` in the feed last, so a daemon never reads half a release.
 - `stage.sh` builds on the platform it runs on. It fails when `mcpjungle`, `voxl` or one of their
   license files is missing, and leaves no folder behind. `scripts/build-voxl.sh` needs the tools in
-  `docs/browser.md`. voxl only exists for Linux, so a daemon on a Mac has no agent browser.
+  `docs/browser.md`. `voxl` only exists for Linux today, so a local daemon on macOS runs without the
+  shared agent browser.
 - `packaging/icon.png` is the only source of the app icon, 1024 x 1024 with the transparent margin of a
   macOS icon. `build-app.sh` makes the `.icns` from it. On Linux it ships with a menu entry:
   `tar -C ~/.local --no-overwrite-dir -xzf mango-harness-0.0.1-linux-x86_64.tar.gz ./bin/mango-harness ./share`
@@ -274,11 +297,15 @@ gh release create v0.0.1 mango-harness-0.0.1-*
   icon by that name, if `mango-harness` is in the `PATH` of the session.
 - Never put the signing key in the repository.
 
-### The macOS app
+### The macOS app and DMG installer
 
-`remote.sh` sends the current commit to a Mac, runs `stage.sh` and `packaging/macos/build-app.sh` there
-and brings the result back: `Mango Harness.app` and, in `bin`, the programs of the daemon. On a Mac, run
-the two scripts yourself. They sign and notarize with these variables:
+`remote.sh` sends the current commit to `nomac` (a clean cloud Mac started/stopped automatically)
+or an SSH Mac host, runs `stage.sh`, `packaging/macos/build-app.sh`, and
+(when a DMG output path is given) `packaging/macos/build-dmg.sh` there and brings back both the
+staged tree (`Mango Harness.app` + `bin`) and the signed, notarized, stapled `.dmg`. On a Mac, run
+`stage.sh` and `build-app.sh` (with an optional third argument for the `.dmg` output) or call
+`packaging/macos/build-dmg.sh <Mango Harness.app> <out.dmg>` directly. They sign and notarize with
+these variables:
 
 | Variable | Value |
 |---|---|
@@ -295,11 +322,37 @@ signature is ad-hoc, only good to try the app: macOS ties the microphone permiss
 then, and forgets it on every update. With a Developer ID it ties the permission to the team and the
 bundle id `app.mango.harness.desktop`, so never change either.
 
-The signature covers the whole app, `Info.plist` and resources included. So the release holds the whole
-`Mango Harness.app`, and an update replaces the folder in one atomic swap, whatever its name or place.
+`Mango Harness.app` is self-contained: `Contents/Helpers/` holds the signed local daemon binaries
+(`mango-harnessd`, `mh`, `mh-session`, `mcpjungle`) and `Contents/Resources/` holds their licenses
+and the `dev.mango.harnessd.plist` LaunchAgent template. `stage/bin/` keeps identical signed copies
+so lockstep feeds deduplicate by SHA-256 and existing `.zip` installs continue to work.
 
-To install it, unpack it into `/Applications`. Files that `gh` or `curl` download carry no browser
-quarantine:
+The signature covers the whole app, `Info.plist`, `Contents/Helpers/*` and resources included. So the
+release holds the whole `Mango Harness.app`, and an update replaces the folder in one atomic swap,
+whatever its name or place.
+
+#### Installing from the DMG (local mode by default)
+
+Open `mango-harness-<build>-macos-aarch64.dmg` and drag `Mango Harness.app` to `Applications` (or
+open it directly from the DMG). On a clean Mac with no `~/.config/mango-harness/client.toml`:
+
+1. Opening `Mango Harness.app` automatically generates an owner token at
+   `~/.config/mango-harness/token` (`0600`), installs `~/Library/LaunchAgents/dev.mango.harnessd.plist`,
+   starts the bundled local `mango-harnessd` on `http://127.0.0.1:4870`, and connects without any
+   terminal steps.
+2. If opened from a read-only or translocated path (`/Volumes/...` or `AppTranslocation`), the app
+   stages a persistent copy of the signed helpers into `~/.local/share/mango-harness/local/bin/` so
+   the LaunchAgent survives DMG ejection and reboots. Moving the app to `/Applications/` switches the
+   LaunchAgent to `/Applications/Mango Harness.app/Contents/Helpers/mango-harnessd`.
+3. If `~/.config/mango-harness/client.toml` already points to a remote daemon (for example a Linux
+   VPS over Tailscale), the app leaves `client.toml` untouched and does not install or start a local
+   daemon.
+4. If the daemon is managed by an `[update]` feed (`~/.local/share/mango-harness/current/bin/mango-harnessd`),
+   the app preserves that path so lockstep auto-updates never conflict with the bundled binaries.
+5. Inspect or manage the local daemon from the CLI with `mh daemon status`, `mh daemon install`,
+   `mh daemon start`, `mh daemon stop`, and `mh daemon restart`.
+
+To install from the zip archive instead:
 
 ```sh
 gh release download v0.0.1 --pattern '*macos-aarch64.zip'

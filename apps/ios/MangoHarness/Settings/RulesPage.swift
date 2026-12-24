@@ -72,26 +72,11 @@ private struct ThresholdPicker: View {
     @Binding var threshold: Int
 
     var body: some View {
-        HStack(spacing: 7) {
-            ForEach([70, 75, 80, 85, 90], id: \.self) { value in
-                let isOn = value == threshold
-                Button {
-                    threshold = value
-                } label: {
-                    Text(verbatim: "\(value)%")
-                        .type(15, isOn ? .semibold : .medium)
-                        .foregroundStyle(isOn ? Theme.text : Theme.text2)
-                        .frame(maxWidth: .infinity, minHeight: 42)
-                        .background(isOn ? Theme.selected : .clear, in: .rect(cornerRadius: 11))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 11)
-                                .strokeBorder(isOn ? Theme.lineStrong : Theme.line)
-                        }
-                        .contentShape(.rect.inset(by: -1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
+        BoardSegmentedControl(
+            label: "Auto-compaction",
+            options: [70, 75, 80, 85, 90],
+            selection: threshold,
+            title: { Text(verbatim: "\($0)%") }
+        ) { threshold = $0 }
     }
 }

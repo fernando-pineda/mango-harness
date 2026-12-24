@@ -1745,6 +1745,16 @@
         }
       }
     },
+    "Clear search" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Borrar la búsqueda"
+          }
+        }
+      }
+    },
     "Client ID" : {
       "localizations" : {
         "es" : {
@@ -2925,6 +2935,16 @@
         }
       }
     },
+    "Faster" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más rápido"
+          }
+        }
+      }
+    },
     "File not found." : {
       "localizations" : {
         "es" : {
@@ -3231,16 +3251,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ocultar agentes del grupo"
-          }
-        }
-      }
-    },
-    "Hide the subagents of %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar subagentes de %@"
           }
         }
       }
@@ -3651,6 +3661,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mango · un solo endpoint global compartido por todos los agentes"
+          }
+        }
+      }
+    },
+    "Manual" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manual"
           }
         }
       }
@@ -4525,6 +4545,16 @@
         }
       }
     },
+    "Poll interval" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intervalo de sondeo"
+          }
+        }
+      }
+    },
     "Preview truncated for size." : {
       "localizations" : {
         "es" : {
@@ -4781,46 +4811,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quitar proyecto"
-          }
-        }
-      }
-    },
-    "Removes the agent and its %lld subagents from the panel." : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Removes the agent and its %lld subagent from the panel."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Removes the agent and its %lld subagents from the panel."
-                }
-              }
-            }
-          }
-        },
-        "es" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Quita el agente y su %lld subagente del panel."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Quita el agente y sus %lld subagentes del panel."
-                }
-              }
-            }
           }
         }
       }
@@ -5375,16 +5365,6 @@
         }
       }
     },
-    "Show the subagents of %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar subagentes de %@"
-          }
-        }
-      }
-    },
     "Shy" : {
       "localizations" : {
         "es" : {
@@ -5451,6 +5431,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Delgado"
+          }
+        }
+      }
+    },
+    "Smarter" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más inteligente"
           }
         }
       }

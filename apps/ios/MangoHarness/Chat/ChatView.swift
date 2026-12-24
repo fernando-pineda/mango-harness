@@ -73,15 +73,15 @@ private struct ChatHeader: View {
                 Button {
                     app.chat.isUsageOpen.toggle()
                 } label: {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 4) {
                         ForEach(usageProviders.prefix(4)) { provider in
-                            UsageRing(provider: provider, size: 22)
+                            UsageRing(provider: provider, size: 24)
                         }
                     }
                     .padding(.horizontal, 6)
                     .frame(minHeight: 36)
                     .background(
-                        app.chat.isUsageOpen ? Theme.selected : .clear,
+                        app.chat.isUsageOpen ? Board.backgroundPrimaryHover : .clear,
                         in: .capsule
                     )
                     .contentShape(.rect.inset(by: -4))
@@ -189,13 +189,10 @@ private struct Welcome: View {
             .padding(.top, 10)
             if let project = client.workspace.settings.projects.first {
                 HStack(spacing: 9) {
-                    Text(verbatim: "#\(project.id)")
-                        .mono(12)
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Theme.chip, in: .rect(cornerRadius: 7))
-                    Text("assigns straight to a folder").type(14).foregroundStyle(Theme.text3)
+                    BoardChip(text: "#\(project.id)", color: .neutral, isMono: true)
+                    Text("assigns straight to a folder")
+                        .boardFont(.bodyRegular)
+                        .foregroundStyle(Board.textSecondary)
                 }
                 .padding(.top, 20)
             }

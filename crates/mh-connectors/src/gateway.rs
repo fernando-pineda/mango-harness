@@ -433,8 +433,20 @@ async fn is_ours(pid: Pid, files: &Files) -> bool {
     if !pid_alive(pid) {
         return false;
     }
+    let pid_text = pid.as_raw_nonzero().to_string();
+    let Ok(comm_output) = Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid_text])
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !comm_output.status.success() {
+        return false;
+    }
+    let comm = String::from_utf8_lossy(&comm_output.stdout);
     let Ok(output) = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.as_raw_nonzero().to_string()])
+        .args(["-o", "command=", "-p", &pid_text])
         .output()
         .await
     else {
@@ -445,17 +457,33 @@ async fn is_ours(pid: Pid, files: &Files) -> bool {
     }
     let line = String::from_utf8_lossy(&output.stdout);
     let db = files.database.display().to_string();
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let has_bin = tokens
-        .first()
-        .is_some_and(|arg| arg.ends_with("/mcpjungle") || *arg == "mcpjungle");
-    let has_db = tokens
-        .windows(2)
-        .any(|pair| pair[0] == "--sqlite-db-path" && pair[1] == db)
-        || tokens
-            .iter()
-            .any(|arg| arg.strip_prefix("--sqlite-db-path=") == Some(db.as_str()));
+    command_matches_mcpjungle(&comm, &line, &db)
+}
+
+fn command_matches_mcpjungle(comm: &str, command_line: &str, db: &str) -> bool {
+    let comm_matches = Path::new(comm.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "mcpjungle");
+    let line_matches = command_line
+        .split_whitespace()
+        .next()
+        .is_some_and(|arg| arg.ends_with("/mcpjungle") || arg == "mcpjungle");
+    let has_bin = comm_matches || line_matches;
+    let has_db = matches_flag_value(command_line, "--sqlite-db-path ", db)
+        || matches_flag_value(command_line, "--sqlite-db-path=", db);
     has_bin && has_db
+}
+
+fn matches_flag_value(command_line: &str, prefix: &str, value: &str) -> bool {
+    let needle = format!("{prefix}{value}");
+    command_line.match_indices(&needle).any(|(start, _)| {
+        let before_ok = start == 0 || command_line[..start].ends_with(char::is_whitespace);
+        let end = start + needle.len();
+        let after_ok =
+            end == command_line.len() || command_line[end..].starts_with(char::is_whitespace);
+        before_ok && after_ok
+    })
 }
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
@@ -588,4 +616,36 @@ fn process_id(id: u32) -> Option<Pid> {
 fn free_port() -> io::Result<u16> {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(listener.local_addr()?.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_mcpjungle_inside_app_bundle_paths_with_spaces() {
+        let db = "/Users/fernando/.local/share/mango-harness/connectors/mcpjungle.db";
+        assert!(command_matches_mcpjungle(
+            "/Applications/Mango Harness.app/Contents/Helpers/mcpjungle",
+            &format!(
+                "/Applications/Mango Harness.app/Contents/Helpers/mcpjungle start --port 1234 --sqlite-db-path {db}"
+            ),
+            db,
+        ));
+        assert!(command_matches_mcpjungle(
+            "mcpjungle",
+            &format!("/home/me/bin/mcpjungle start --sqlite-db-path={db}"),
+            db,
+        ));
+        assert!(!command_matches_mcpjungle(
+            "sleep",
+            &format!("sleep 10 --sqlite-db-path {db}"),
+            db,
+        ));
+        assert!(!command_matches_mcpjungle(
+            "mcpjungle",
+            &format!("/home/me/bin/mcpjungle start --sqlite-db-path {db}-other"),
+            db,
+        ));
+    }
 }

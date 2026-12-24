@@ -63,7 +63,12 @@ pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
             ordered.push(member.clone());
         }
     }
-    let group_agents = state.agents.group_agents(group);
+    let group_agents: Vec<_> = state
+        .agents
+        .group_agents(group)
+        .into_iter()
+        .filter(|a| a.parent.is_none())
+        .collect();
     for member_id in &ordered {
         if shown.len() >= 3 {
             break;

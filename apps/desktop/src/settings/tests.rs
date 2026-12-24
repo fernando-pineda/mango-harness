@@ -1938,20 +1938,25 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
         "event filter should not show on collapsed row: {slack_row:?}"
     );
 
-    // Expanding Sentry reveals the 2x2 inline editor fields and Instructions textarea.
+    // Expanding Sentry reveals the inline editor fields and Instructions textarea.
     click(&mut rt, "watcher-row-sentry-prod");
     assert!(shows(&rt, "Event filter"));
     assert!(shows(&rt, "Debounce"));
+    assert!(shows(&rt, "Poll interval"));
+    assert!(shows(&rt, "Connector"));
     assert!(shows(&rt, "Provider / Model / Effort"));
     assert!(shows(&rt, "Routing rule"));
     assert!(shows(&rt, "Instructions"));
 
-    // Saving preserves/sends watcher instructions in UpsertWatcher.
+    // Saving preserves/sends watcher instructions and poll_secs in UpsertWatcher.
+    rt.update(|_, tx| tx.scroll_into_view("watcher-save-sentry-prod"));
+    rt.frame(STEP.into());
     click(&mut rt, "watcher-save-sentry-prod");
     assert!(sent(&rt).iter().any(|cmd| matches!(
         cmd,
         Command::Connectors(connectors::Command::UpsertWatcher(cfg))
             if cfg.id == "sentry-prod"
+                && cfg.poll_secs == Some(30)
                 && cfg
                     .instructions
                     .as_deref()
@@ -1959,10 +1964,19 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
     )));
 
     // Toggling the switch sends SetWatcherEnabled.
+    rt.update(|_, tx| tx.scroll_into_view("watcher-toggle-sentry-prod"));
+    rt.frame(STEP.into());
     click(&mut rt, "watcher-toggle-sentry-prod");
     assert!(sent(&rt).iter().any(|cmd| matches!(
         cmd,
         Command::Connectors(connectors::Command::SetWatcherEnabled { id, enabled: false })
             if id == "sentry-prod"
     )));
+
+    // New watcher form exposes Connector and Poll interval matching iOS parity.
+    rt.update(|_, tx| tx.scroll_into_view("watcher-add"));
+    rt.frame(STEP.into());
+    click(&mut rt, "watcher-add");
+    assert!(shows(&rt, "Connector"));
+    assert!(shows(&rt, "Poll interval"));
 }

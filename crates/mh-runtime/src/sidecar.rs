@@ -228,7 +228,7 @@ pub(crate) fn is_mh_session_pid(pid: u32) -> bool {
         return false;
     }
     let Ok(output) = std::process::Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
+        .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
     else {
         return false;
@@ -236,14 +236,17 @@ pub(crate) fn is_mh_session_pid(pid: u32) -> bool {
     if !output.status.success() {
         return false;
     }
-    let line = String::from_utf8_lossy(&output.stdout);
-    let Some(program) = line.split_whitespace().next() else {
-        return false;
-    };
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name == "mh-session")
+    let comm = String::from_utf8_lossy(&output.stdout);
+    comm_is_mh_session(&comm)
+}
+
+fn comm_is_mh_session(comm: &str) -> bool {
+    let trimmed = comm.trim();
+    !trimmed.is_empty()
+        && Path::new(trimmed)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "mh-session")
 }
 
 pub(crate) fn remove_record_files(meta: &Path, socket: Option<&Path>) {
@@ -1141,5 +1144,20 @@ async fn clear_attached(state: &Arc<Mutex<SharedState>>, my_gen: u64) {
     if st.attached_gen == Some(my_gen) {
         st.attached_gen = None;
         st.detached_since = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_mh_session_inside_app_bundle_paths_with_spaces() {
+        assert!(comm_is_mh_session("mh-session\n"));
+        assert!(comm_is_mh_session(
+            "/Applications/Mango Harness.app/Contents/Helpers/mh-session\n"
+        ));
+        assert!(!comm_is_mh_session("/bin/sh\n"));
+        assert!(!comm_is_mh_session(""));
     }
 }

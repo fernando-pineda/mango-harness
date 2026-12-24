@@ -6,16 +6,16 @@ license, because MIT and the OFL ask for their notices in every copy.
 
 | Material | Where | License |
 |---|---|---|
-| BoardUI free components, tokens and type scale, ported to Rust | `apps/desktop/src/theme/board.rs`, `apps/desktop/src/ui/` | MIT, notice below |
+| BoardUI free components, tokens and type scale, ported to Rust and SwiftUI | `apps/desktop/src/theme/board.rs`, `apps/desktop/src/ui/`, `apps/ios/HarnessKit/Sources/HarnessPresentation/BoardSpec.swift`, `apps/ios/MangoHarness/Design/BoardUI/` | MIT, notice below |
 | BoardUI Pro components, ported to Rust | none yet | [BoardUI license](https://www.boardui.com/license), see below |
-| Geist and Geist Mono 1.10.0 | `apps/desktop/assets/fonts/` | SIL OFL 1.1, `apps/desktop/assets/fonts/Geist-OFL.txt` |
+| Geist and Geist Mono 1.10.0 | `apps/desktop/assets/fonts/`, `apps/ios/MangoHarness/Fonts/` | SIL OFL 1.1, `apps/desktop/assets/fonts/Geist-OFL.txt` and `apps/ios/MangoHarness/Fonts/OFL.txt` |
 | Remix Icon 4.9.1 | `apps/desktop/src/ui/icons.rs` | [Remix Icon License 1.0](https://github.com/Remix-Design/RemixIcon/blob/master/License) |
 
 ## BoardUI Pro
 
 The Pro license allows modified source inside an end product and in private repositories. It forbids
 publishing the source and shipping it as a UI kit. So this repository stays private, and it holds
-only the Rust port: never BoardUI's own TSX or CSS, and never the license key.
+only the Rust and SwiftUI ports: never BoardUI's own TSX or CSS, and never the license key.
 
 ## Remix Icon
 

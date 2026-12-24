@@ -31,7 +31,7 @@ struct GroupModalSheet: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 Spacer(minLength: 0)
-                IconButton(icon: "close", label: "Close", size: 18) { dismiss() }
+                BoardCloseButton(size: .sm, label: "Close") { dismiss() }
             }
             .padding(.top, 18)
             .padding(.horizontal, 18)
@@ -81,13 +81,13 @@ struct GroupModalSheet: View {
                                     }
                                 }
                             }
-                            .buttonStyle(OutlineButtonStyle(ink: Theme.red))
+                            .buttonStyle(BoardButtonStyle(kind: .danger, size: .medium))
                         }
                         Spacer(minLength: 0)
                         Button("Cancel") { dismiss() }
-                            .buttonStyle(OutlineButtonStyle())
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .medium))
                         Button("Save group", action: save)
-                            .buttonStyle(SaveButtonStyle())
+                            .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
                     }
                     .padding(.top, 8)
                 }
@@ -98,12 +98,12 @@ struct GroupModalSheet: View {
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(Theme.canvas)
+        .background(Board.backgroundFull)
         .toast()
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(22)
-        .presentationBackground(Theme.canvas)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
     }
 
     private func candidateRow(

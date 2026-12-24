@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use mh_client::local_daemon::{self, BootstrapOutcome, DaemonStatus, Mode};
 use mh_client::{Config, Endpoint};
 use mh_protocol::envelope::ClientKind;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -78,10 +79,51 @@ pub fn run_session(verb: SessionVerb, me: Option<&str>) -> anyhow::Result<String
 }
 
 pub fn run_daemon(verb: DaemonVerb, me: Option<&str>) -> anyhow::Result<String> {
+    if matches!(verb, DaemonVerb::Status) {
+        if me.is_some_and(|agent| agent != "chief") {
+            bail!("only the owner and the Chief can inspect daemon status");
+        }
+        return Ok(format_daemon_status(&local_daemon::status()?));
+    }
     if me.is_some() {
         bail!("only the owner can manage the daemon");
     }
     match verb {
+        DaemonVerb::Status => unreachable!(),
+        DaemonVerb::Install => local_daemon::install_launch_agent(),
+        DaemonVerb::Start => match local_daemon::ensure_running()? {
+            BootstrapOutcome::Remote { url } => Ok(format!(
+                "Remote daemon configured ({url}); local daemon was not started."
+            )),
+            BootstrapOutcome::NoBundledDaemon => {
+                bail!("no bundled or installed mango-harnessd binary found")
+            }
+            BootstrapOutcome::AlreadyRunning {
+                url,
+                build,
+                daemon_exe,
+            } => Ok(format!(
+                "Local daemon already running at {url} (build {build}, {}).",
+                daemon_exe.display()
+            )),
+            BootstrapOutcome::Started {
+                url,
+                daemon_exe,
+                via_launch_agent,
+            } => Ok(format!(
+                "Started local daemon at {url} ({}, launch_agent={via_launch_agent}).",
+                daemon_exe.display()
+            )),
+            BootstrapOutcome::Restarted {
+                url,
+                daemon_exe,
+                via_launch_agent,
+            } => Ok(format!(
+                "Restarted local daemon at {url} ({}, launch_agent={via_launch_agent}).",
+                daemon_exe.display()
+            )),
+        },
+        DaemonVerb::Stop => local_daemon::stop_local_daemon(),
         DaemonVerb::Restart => {
             let endpoint = Config::load(ClientKind::Cli)?.endpoint;
             let body = request_post_once(&endpoint, "/v1/daemon/restart")?;
@@ -92,6 +134,72 @@ pub fn run_daemon(verb: DaemonVerb, me: Option<&str>) -> anyhow::Result<String> 
             ))
         }
     }
+}
+
+fn format_daemon_status(status: &DaemonStatus) -> String {
+    let mut lines = Vec::new();
+    match &status.mode {
+        Mode::Local { url, config_exists } => {
+            lines.push(format!(
+                "mode: local ({url}, client.toml={})",
+                if *config_exists { "present" } else { "default" }
+            ));
+        }
+        Mode::Remote { url, from_env } => {
+            lines.push(format!(
+                "mode: remote ({url}, source={})",
+                if *from_env { "env" } else { "client.toml" }
+            ));
+        }
+    }
+    lines.push(format!("config: {}", status.config_path.display()));
+    lines.push(format!(
+        "token: {}",
+        if status.token_exists {
+            "present"
+        } else {
+            "missing"
+        }
+    ));
+    if let Some(src) = &status.daemon_source {
+        let kind = if status.feed_managed {
+            "feed"
+        } else {
+            "bundled"
+        };
+        lines.push(format!("daemon_binary: {} ({kind})", src.display()));
+    } else {
+        lines.push("daemon_binary: none".to_owned());
+    }
+    if let Some(plist) = &status.launch_agent_path {
+        let state = match (&status.launch_agent_exe, status.launch_agent_loaded) {
+            (Some(exe), Some(true)) => format!("loaded -> {}", exe.display()),
+            (Some(exe), Some(false)) => format!("installed (not loaded) -> {}", exe.display()),
+            (Some(exe), None) => format!("installed -> {}", exe.display()),
+            (None, _) => "not installed".to_owned(),
+        };
+        lines.push(format!("launch_agent: {} ({state})", plist.display()));
+    }
+    if status.reachable {
+        let detail = match (
+            &status.running_build,
+            &status.running_os,
+            &status.running_arch,
+        ) {
+            (Some(build), Some(os), Some(arch)) => format!("v{build} ({os}/{arch})"),
+            _ => "reachable".to_owned(),
+        };
+        lines.push(format!("status: running — {detail}"));
+        if !status.running_addrs.is_empty() {
+            lines.push(format!("addrs: {}", status.running_addrs.join(", ")));
+        }
+        if let Some(data_dir) = &status.running_data_dir {
+            lines.push(format!("data_dir: {data_dir}"));
+        }
+    } else {
+        lines.push("status: stopped".to_owned());
+    }
+    lines.join("\n")
 }
 
 fn format_sessions(sessions: &[SessionSummary]) -> String {
@@ -251,5 +359,67 @@ mod tests {
             out,
             "chief  anthropic  attached  pid=100  provider_pid=101  in_flight=1  seq=42"
         );
+    }
+
+    #[test]
+    fn formats_local_and_remote_daemon_status_without_secrets() {
+        let local = DaemonStatus {
+            mode: Mode::Local {
+                url: "http://127.0.0.1:4870".into(),
+                config_exists: false,
+            },
+            config_path: "/tmp/home/.config/mango-harness/client.toml".into(),
+            token_exists: true,
+            daemon_source: Some(
+                "/Applications/Mango Harness.app/Contents/Helpers/mango-harnessd".into(),
+            ),
+            feed_managed: false,
+            launch_agent_path: Some(
+                "/tmp/home/Library/LaunchAgents/dev.mango.harnessd.plist".into(),
+            ),
+            launch_agent_exe: Some(
+                "/Applications/Mango Harness.app/Contents/Helpers/mango-harnessd".into(),
+            ),
+            launch_agent_loaded: Some(true),
+            reachable: true,
+            running_build: Some("0.0.15".into()),
+            running_os: Some("macos".into()),
+            running_arch: Some("aarch64".into()),
+            running_data_dir: Some("/tmp/home/.local/share/mango-harness".into()),
+            running_addrs: vec!["127.0.0.1:4870".into()],
+        };
+        let rendered = format_daemon_status(&local);
+        assert!(rendered.contains("mode: local (http://127.0.0.1:4870, client.toml=default)"));
+        assert!(rendered.contains("token: present"));
+        assert!(
+            rendered.contains(
+                "loaded -> /Applications/Mango Harness.app/Contents/Helpers/mango-harnessd"
+            )
+        );
+        assert!(rendered.contains("status: running — v0.0.15 (macos/aarch64)"));
+
+        let remote = DaemonStatus {
+            mode: Mode::Remote {
+                url: "http://100.117.74.1:4870".into(),
+                from_env: false,
+            },
+            token_exists: false,
+            launch_agent_path: None,
+            launch_agent_exe: None,
+            launch_agent_loaded: None,
+            reachable: false,
+            running_build: None,
+            running_os: None,
+            running_arch: None,
+            running_data_dir: None,
+            running_addrs: Vec::new(),
+            ..local
+        };
+        let remote_rendered = format_daemon_status(&remote);
+        assert!(
+            remote_rendered.contains("mode: remote (http://100.117.74.1:4870, source=client.toml)")
+        );
+        assert!(remote_rendered.contains("token: missing"));
+        assert!(remote_rendered.contains("status: stopped"));
     }
 }

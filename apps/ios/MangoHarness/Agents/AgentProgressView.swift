@@ -8,32 +8,25 @@ struct AgentProgressPill: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if model.isDone {
-                    Icon("check", 12).foregroundStyle(Theme.green)
+                    BoardCompletedCheckGlyph(size: 14)
                 } else {
-                    ZStack {
-                        Circle().stroke(Theme.lineStrong, lineWidth: 2)
-                        Circle()
-                            .trim(from: 0, to: model.fraction)
-                            .stroke(Theme.blue, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 13, height: 13)
-                    .accessibilityHidden(true)
+                    BoardProgressRingGlyph(
+                        fraction: max(model.fraction, 0.18), size: 14, lineWidth: 2.2)
                 }
                 progressTitle(model)
-                    .type(12.5, .medium)
+                    .font(.geist(11.5, .medium))
                     .foregroundStyle(isOpen ? Theme.text : Theme.text2)
                     .lineLimit(1)
+                Icon("chevron-down", 11)
+                    .foregroundStyle(Theme.text3)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 28)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 24)
             .background(isOpen ? Theme.selected : Theme.hover, in: .capsule)
-            .overlay {
-                Capsule().strokeBorder(isOpen ? Theme.lineStrong : Theme.line)
-            }
-            .contentShape(.capsule.inset(by: -4))
+            .contentShape(.capsule.inset(by: -8))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
@@ -46,42 +39,39 @@ struct AgentProgressPopover: View {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        BoardPopoverSurface(radius: 16, padding: 12, spacing: 8) {
             HStack(spacing: 8) {
+                if model.isDone {
+                    BoardCompletedCheckGlyph(size: 16)
+                } else {
+                    BoardProgressRingGlyph(
+                        fraction: max(model.fraction, 0.18), size: 16, lineWidth: 2.4)
+                }
                 progressTitle(model)
-                    .type(15, .bold)
-                    .foregroundStyle(Theme.text)
+                    .boardFont(.body2Medium)
+                    .foregroundStyle(Theme.text2)
                 Spacer(minLength: 0)
-                IconButton(icon: "close", label: "Minimize progress", size: 16, width: 32) {
-                    onClose()
-                }
+                BoardCloseButton(size: .xs, label: "Minimize progress", action: onClose)
             }
-            .padding(.trailing, -6)
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.line)
-                    Capsule()
-                        .fill(model.isDone ? Theme.green : Theme.blue)
-                        .frame(width: geo.size.width * model.fraction)
-                }
-            }
-            .frame(height: 4)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 3) {
                     ForEach(model.steps) { step in
-                        HStack(alignment: .top, spacing: 9) {
+                        HStack(spacing: 8) {
                             stepBadge(step.state)
-                                .padding(.top, 2)
                             Text(verbatim: step.label)
-                                .type(14, step.state == .active ? .semibold : .regular)
-                                .foregroundStyle(
-                                    step.state == .pending ? Theme.text3 : Theme.text
+                                .boardFont(
+                                    step.state == .active ? .body2Medium : .body2Regular
                                 )
-                                .strikethrough(step.state == .done, color: Theme.muted)
+                                .foregroundStyle(stepColor(step.state))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                        .background(
+                            step.state == .active ? Board.backgroundPrimaryHover : .clear,
+                            in: .rect(cornerRadius: 12)
+                        )
                     }
                 }
             }
@@ -89,32 +79,26 @@ struct AgentProgressPopover: View {
             .frame(maxHeight: 220)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .floating(radius: 18)
-        .transition(.opacity)
+        .boardPopoverTransition(anchor: .bottom)
+    }
+
+    private func stepColor(_ state: AgentProgressModel.StepState) -> Color {
+        switch state {
+        case .done: Theme.text3
+        case .active: Theme.text
+        case .pending: Theme.text2
+        }
     }
 
     @ViewBuilder
     private func stepBadge(_ state: AgentProgressModel.StepState) -> some View {
         switch state {
         case .done:
-            ZStack {
-                Circle().fill(Theme.green)
-                Icon("check", 8).foregroundStyle(.white)
-            }
-            .frame(width: 15, height: 15)
+            BoardCompletedCheckGlyph(size: 15)
         case .active:
-            ZStack {
-                Circle().fill(Theme.blue.opacity(0.2))
-                Circle().fill(Theme.blue).frame(width: 7, height: 7)
-            }
-            .frame(width: 15, height: 15)
+            BoardProgressRingGlyph(fraction: 0.58, size: 15, lineWidth: 1.8)
         case .pending:
-            Circle()
-                .strokeBorder(Theme.lineStrong, lineWidth: 1.4)
-                .frame(width: 15, height: 15)
+            BoardPendingCircleGlyph(size: 15)
         }
     }
 }

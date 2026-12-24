@@ -22,13 +22,6 @@ fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
     }
 }
 
-pub fn toggle_subagents(s: &mut AppState, agent: &str, tx: &mut Tx) {
-    tx.motion_curve(UNFOLD);
-    if !s.panel.collapsed_subagents.remove(agent) {
-        s.panel.collapsed_subagents.insert(agent.to_string());
-    }
-}
-
 pub fn toggle_group(s: &mut AppState, group: &str, tx: &mut Tx) {
     tx.motion_curve(UNFOLD);
     if !s.panel.expanded_groups.remove(group) {
