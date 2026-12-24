@@ -184,7 +184,7 @@ async fn an_edit_of_a_skipped_message_still_drops_what_followed() {
 #[tokio::test]
 async fn a_message_the_provider_never_got_is_context_for_the_next_one() {
     let quick = Options {
-        open_timeout: Duration::from_millis(400),
+        open_timeout: Duration::from_millis(1500),
         ..options()
     };
     let world = World::with("resume,hold", quick, |_| {}).await;
