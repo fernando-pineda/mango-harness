@@ -665,6 +665,18 @@ impl Fake {
                         return Ok(json!({ "stopReason": "cancelled" }));
                     }
                 }
+                "flood" => {
+                    let count: usize = rest.trim().parse().unwrap_or(100);
+                    for _ in 0..count {
+                        update(
+                            &session,
+                            json!({
+                                "sessionUpdate": "agent_thought_chunk",
+                                "content": { "type": "text", "text": "thinking" },
+                            }),
+                        );
+                    }
+                }
                 "crash" => std::process::exit(3),
                 "leave" => self.leaving = true,
                 "signin" => {

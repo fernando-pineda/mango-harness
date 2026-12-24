@@ -2,29 +2,41 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mh_protocol::chat::Attachment;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep_until};
 
-use crate::acp::Response;
+use crate::acp::{Connection, Response};
 use crate::attachments;
 use crate::context::{self, Line, Speaker};
 use crate::error::{Early, ProviderError, because};
 use crate::host::{Host, Kept, Pass};
 use crate::rules::Permissions;
-use crate::session::{End, Session, Setup, Step, Wish, stopped, text_block};
-use crate::thread::Thread;
+use crate::session::{End, Session, Setup, SidecarConfig, Step, Wish, stopped, text_block};
+use crate::sidecar;
+use crate::thread::{Thread, TurnProgress};
 
 const CONTINUE: &str = "Continue.";
 const CUT: &str = "The subagents and commands you had left working in the background were stopped before they ended, so their work is not finished. Check what they left before you count on it.";
 const MAX_FAILURES: usize = 40;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Need {
     pub provider: String,
     pub model: String,
     pub effort: String,
     pub cwd: PathBuf,
     pub system: String,
+}
+
+pub(crate) enum Reattached {
+    None,
+    Idle,
+    Background,
+    InFlight {
+        prompt: Option<(u64, Response)>,
+        progress: Box<TurnProgress>,
+    },
 }
 
 pub(crate) enum Input {
@@ -130,6 +142,7 @@ impl Conversation {
 
     pub(crate) fn rewind(&mut self, dropped: &[String]) -> Result<(), ProviderError> {
         self.live = None;
+        let _ = sidecar::kill_sidecar_by_key(&self.host.ctx.data_dir, &self.key);
         self.thread.rewind(dropped).map_err(stored)
     }
 
@@ -141,7 +154,111 @@ impl Conversation {
 
     pub(crate) fn halt(&mut self) {
         self.live = None;
+        let _ = sidecar::kill_sidecar_by_key(&self.host.ctx.data_dir, &self.key);
+        self.thread.record.in_flight_turn = None;
         put_down(&mut self.thread);
+    }
+
+    pub(crate) async fn try_reattach(&mut self) -> Reattached {
+        let meta_path = sidecar::meta_path(&self.host.ctx.data_dir, &self.key);
+        if !meta_path.is_file() {
+            return Reattached::None;
+        }
+        let last_seq = self.thread.record.sidecar_seq;
+        let expected_prompt_id = self
+            .thread
+            .record
+            .in_flight_turn
+            .as_ref()
+            .and_then(|p| p.prompt_id);
+        let Ok(attached) = Connection::attach(
+            &meta_path,
+            last_seq,
+            expected_prompt_id,
+            self.host.detaching_flag(),
+        )
+        .await
+        else {
+            return Reattached::None;
+        };
+        if attached.overflowed {
+            tracing::warn!(
+                key = self.key,
+                last_seq,
+                tail_seq = attached.tail_seq,
+                "sidecar ring buffer overflowed while detached; some intermediate events were dropped"
+            );
+        }
+        if !attached.alive && attached.in_flight_prompt.is_none() && attached.tail_seq <= last_seq {
+            let _ = sidecar::kill_sidecar(&meta_path);
+            return Reattached::None;
+        }
+        let Some(reattached) = Session::reattach(attached, last_seq) else {
+            let _ = sidecar::kill_sidecar(&meta_path);
+            return Reattached::None;
+        };
+        let Ok(need) = serde_json::from_value::<Need>(reattached.need) else {
+            let _ = sidecar::kill_sidecar(&meta_path);
+            return Reattached::None;
+        };
+        let Ok(pass) = self.host.pass(&self.key) else {
+            let _ = sidecar::kill_sidecar(&meta_path);
+            return Reattached::None;
+        };
+        self.live = Some(Live {
+            _pass: pass,
+            session: reattached.session,
+            need,
+            kept: None,
+        });
+        self.tell_kept_commands();
+        self.idle_since = Instant::now();
+        if let Some(progress) = self.thread.record.in_flight_turn.clone() {
+            return Reattached::InFlight {
+                prompt: reattached.in_flight_prompt,
+                progress: Box::new(progress),
+            };
+        }
+        if let Some(prompt) = reattached.in_flight_prompt {
+            return Reattached::InFlight {
+                prompt: Some(prompt),
+                progress: Box::new(TurnProgress::default()),
+            };
+        }
+        if self.at_work() {
+            Reattached::Background
+        } else {
+            Reattached::Idle
+        }
+    }
+
+    pub(crate) async fn detach(&mut self) {
+        if let Some(live) = self.live.take() {
+            let need = serde_json::to_value(&live.need).unwrap_or(serde_json::Value::Null);
+            let seq = live.session.detach(need).await;
+            self.thread.record.sidecar_seq = seq;
+            if let Err(error) = self.thread.save() {
+                tracing::error!(%error, key = self.key, "cannot store detached session sequence");
+            }
+        }
+    }
+
+    pub(crate) fn record_detach_meta(
+        &mut self,
+        heard_ids: Vec<String>,
+        reply_group: Option<String>,
+        streaming_msg_id: Option<String>,
+        chief_msg_id: Option<String>,
+    ) {
+        if let Some(progress) = self.thread.record.in_flight_turn.as_mut() {
+            progress.heard_ids = heard_ids;
+            progress.reply_group = reply_group;
+            progress.streaming_msg_id = streaming_msg_id;
+            progress.chief_msg_id = chief_msg_id;
+            if let Err(error) = self.thread.save() {
+                tracing::error!(%error, key = self.key, "cannot store detach UI metadata");
+            }
+        }
     }
 
     pub(crate) async fn turn(
@@ -154,9 +271,62 @@ impl Conversation {
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
         let result = self.run(asked, notice, stop, steer, news, on).await;
+        if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
+            return result;
+        }
+        self.finalize_turn(result)
+    }
+
+    pub(crate) async fn resume_turn(
+        &mut self,
+        prompt: Option<(u64, Response)>,
+        progress: TurnProgress,
+        stop: &mut watch::Receiver<u64>,
+        steer: Option<&mut watch::Receiver<u64>>,
+        news: &Notify,
+        on: &mut (dyn FnMut(Step<'_>) + Send),
+    ) -> Result<Turn, ProviderError> {
+        let heard = Heard {
+            failures: progress.failures,
+            words: progress.words,
+            shared: progress.shared,
+            acted: progress.acted,
+            reply: progress.reply,
+            last: progress.last,
+            fresh: progress.fresh,
+            closing: progress.closing,
+        };
+        let result = self
+            .finish_inner(
+                prompt,
+                heard,
+                progress.message,
+                progress.rejected,
+                stop,
+                steer,
+                news,
+                on,
+            )
+            .await;
+        if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
+            return result;
+        }
+        self.finalize_turn(result)
+    }
+
+    fn finalize_turn(
+        &mut self,
+        result: Result<Turn, ProviderError>,
+    ) -> Result<Turn, ProviderError> {
         self.idle_since = Instant::now();
         self.thread.record.in_flight =
             matches!(&result, Ok(turn) if matches!(turn.end, End::Open | End::Steered));
+        self.thread.record.in_flight_turn = None;
+        if let Some(live) = &self.live {
+            self.thread.record.sidecar_seq = live.session.last_seq();
+            let need = serde_json::to_value(&live.need).unwrap_or(serde_json::Value::Null);
+            live.session.sync_meta(need);
+        }
         let saved = self.thread.save().map_err(stored);
         if saved.is_err() || !matches!(&result, Ok(turn) if turn.end != End::Cancelled) {
             self.live = None;
@@ -186,6 +356,15 @@ impl Conversation {
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
+        if self.host.detach_signal().is_cancelled() {
+            self.detach().await;
+            return Ok(Turn {
+                end: End::Detached {
+                    prompt_pending: false,
+                },
+                text: String::new(),
+            });
+        }
         self.thread.record.in_flight = true;
         let prompt = match asked {
             None => {
@@ -194,6 +373,15 @@ impl Conversation {
             }
             Some((need, input)) => {
                 let sent = self.send(need, input, notice, stop).await?;
+                if self.host.detach_signal().is_cancelled() {
+                    self.detach().await;
+                    return Ok(Turn {
+                        end: End::Detached {
+                            prompt_pending: false,
+                        },
+                        text: String::new(),
+                    });
+                }
                 if sent.is_none() {
                     return Ok(Turn {
                         end: End::Cancelled,
@@ -203,17 +391,40 @@ impl Conversation {
                 sent
             }
         };
+        let shared = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.session.is_working());
+        let heard = Heard {
+            shared,
+            ..Heard::default()
+        };
+        self.finish_inner(prompt, heard, None, None, stop, steer, news, on)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_inner(
+        &mut self,
+        prompt: Option<(u64, Response)>,
+        mut heard: Heard,
+        mut message: Option<String>,
+        mut rejected: Option<String>,
+        stop: &mut watch::Receiver<u64>,
+        steer: Option<&mut watch::Receiver<u64>>,
+        news: &Notify,
+        on: &mut (dyn FnMut(Step<'_>) + Send),
+    ) -> Result<Turn, ProviderError> {
+        let (prompt_id, prompt_rx) = match prompt {
+            Some((id, rx)) => (Some(id), Some(rx)),
+            None => (None, None),
+        };
+        let detach = self.host.detach_signal();
         let Some(live) = self.live.as_mut() else {
             return Err(ProviderError::Stopped);
         };
         let thread = &mut self.thread;
-        let mut heard = Heard {
-            shared: live.session.is_working(),
-            ..Heard::default()
-        };
         let mut kept = Ok(());
-        let mut message: Option<String> = None;
-        let mut rejected = None;
         let mut observe = |step: Step<'_>| {
             let acts = matches!(
                 step,
@@ -282,8 +493,43 @@ impl Conversation {
         let options = &self.host.options;
         let end = live
             .session
-            .finish(prompt, options, stop, steer, news, &mut observe)
+            .finish(prompt_rx, options, stop, steer, &detach, news, &mut observe)
             .await;
+        if let Ok(End::Detached { prompt_pending }) = end {
+            let progress = TurnProgress {
+                prompt_id: prompt_id.filter(|_| prompt_pending),
+                failures: heard.failures,
+                words: heard.words,
+                shared: heard.shared,
+                acted: heard.acted,
+                reply: heard.reply,
+                last: heard.last,
+                fresh: heard.fresh,
+                closing: heard.closing,
+                message,
+                rejected,
+                heard_ids: Vec::new(),
+                reply_group: None,
+                streaming_msg_id: None,
+                chief_msg_id: None,
+            };
+            let seq = if let Some(live) = self.live.take() {
+                let need = serde_json::to_value(&live.need).unwrap_or(serde_json::Value::Null);
+                live.session.detach(need).await
+            } else {
+                self.thread.record.sidecar_seq
+            };
+            self.thread.record.in_flight = true;
+            self.thread.record.sidecar_seq = seq;
+            self.thread.record.in_flight_turn = Some(progress);
+            if let Err(error) = self.thread.save() {
+                tracing::error!(%error, key = self.key, "cannot store detached turn progress");
+            }
+            return Ok(Turn {
+                end: End::Detached { prompt_pending },
+                text: String::new(),
+            });
+        }
         if !heard.acted && heard.is_answer(&end) {
             on(Step::Acted);
         }
@@ -327,7 +573,7 @@ impl Conversation {
         input: Input,
         notice: Option<&str>,
         stop: &mut watch::Receiver<u64>,
-    ) -> Result<Option<Response>, ProviderError> {
+    ) -> Result<Option<(u64, Response)>, ProviderError> {
         let attached = match &input {
             Input::Say { attachments, .. } => attachments.clone(),
             Input::Continue => Vec::new(),
@@ -336,12 +582,14 @@ impl Conversation {
         self.thread.save().map_err(stored)?;
 
         let known_system = self.thread.record.system.clone();
+        let detach = self.host.detach_signal();
         let opened = tokio::select! {
             biased;
+            () = detach.cancelled() => return Ok(None),
             () = stopped(stop) => return Ok(None),
             opened = self.ensure(&need) => opened?,
         };
-        if stop.has_changed().unwrap_or(false) {
+        if detach.is_cancelled() || stop.has_changed().unwrap_or(false) {
             return Ok(None);
         }
         let Some(live) = self.live.as_mut() else {
@@ -372,11 +620,14 @@ impl Conversation {
         if live.session.image {
             blocks.extend(attachments::image_blocks(&self.host.ctx.data_dir, &attached).await);
         }
-        let response = live.session.send(blocks)?;
+        let (prompt_id, response) = live.session.send(blocks)?;
+        let need_val = serde_json::to_value(&live.need).unwrap_or(serde_json::Value::Null);
+        live.session.sync_meta(need_val);
         self.thread.record.delivered = count;
         self.thread.record.background &= !cut;
+        self.thread.record.sidecar_seq = live.session.last_seq();
         self.thread.save().map_err(stored)?;
-        Ok(Some(response))
+        Ok(Some((prompt_id, response)))
     }
 
     async fn ensure(&mut self, need: &Need) -> Result<bool, ProviderError> {
@@ -393,6 +644,7 @@ impl Conversation {
             .session
             .clone()
             .filter(|_| record.provider == need.provider);
+        let sidecar_bin = sidecar::binary_path(&self.host.options);
         let setup = Setup {
             launch: self
                 .host
@@ -410,8 +662,16 @@ impl Conversation {
             servers: self.host.servers(&pass).await,
             resume: resume.as_deref(),
             limit: self.host.options.open_timeout,
+            sidecar: sidecar_bin.as_deref().map(|binary| SidecarConfig {
+                binary,
+                data_dir: &self.host.ctx.data_dir,
+                key: &self.key,
+                host_detaching: self.host.detaching_flag(),
+            }),
         };
         let session = Session::open(setup).await?;
+        let need_val = serde_json::to_value(need).unwrap_or(serde_json::Value::Null);
+        session.sync_meta(need_val);
         let record = &mut self.thread.record;
         record.provider.clone_from(&need.provider);
         record.session = Some(session.id.clone());
@@ -419,6 +679,8 @@ impl Conversation {
             record.delivered = 0;
         }
         record.system = Some(need.system.clone());
+        record.sidecar_seq = session.last_seq();
+        record.in_flight_turn = None;
         self.thread.save().map_err(stored)?;
         self.live = Some(Live {
             _pass: pass,

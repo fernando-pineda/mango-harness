@@ -15,6 +15,8 @@ mod providers;
 mod routing;
 mod rules;
 mod session;
+#[doc(hidden)]
+pub mod sidecar;
 mod slack;
 mod texts;
 mod thread;
@@ -33,6 +35,10 @@ pub use context::{Line, SKILL, Speaker};
 pub use error::{ProviderError, lang_of};
 pub use host::Options;
 pub use oneshot::{OneShot, OneShots};
+pub use sidecar::{
+    MH_SESSION_PROTOCOL, SessionSummary, kill_all_sidecars as stop_all_sessions,
+    kill_sidecar_by_key as stop_session, list_sidecars as live_sessions,
+};
 pub use thread::transcript;
 pub use watchers::{IngestOutcome, TriageDecision, Watchers, matches_filter};
 
@@ -112,7 +118,7 @@ impl Domain for Chat {
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async {
-            let started = self.0.clone().start_chief();
+            let started = self.0.clone().start_chief().await;
             started.map_err(|refused| refused.into_error(Lang::En))
         })
     }
@@ -151,7 +157,8 @@ impl Domain for Agents {
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {
         Box::pin(async {
-            self.0.clone().resume_agents();
+            self.0.clone().resume_agents().await;
+            self.0.sweep_orphaned_sidecars();
             self.0.host.spawn(self.0.clone().deliver_comments());
             Ok(())
         })

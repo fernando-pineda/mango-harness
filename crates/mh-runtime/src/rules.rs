@@ -5,6 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 
 use mh_connectors::policy::{READING, SLACK_SENDS};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::ProviderError;
@@ -37,7 +38,8 @@ const OPEN_CODE_TOOLS: [&str; 11] = [
     "websearch",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Permissions {
     Allow,
     Deny,
@@ -57,7 +59,7 @@ pub(crate) struct Tested {
     pub since: [u64; 3],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Guard {
     pub permissions: Permissions,
     pub slack: Slack,

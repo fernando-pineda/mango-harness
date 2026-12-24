@@ -19,13 +19,14 @@ use mh_protocol::settings::{AgentProfile, Project};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
+use crate::acp::Response as AcpResponse;
 use crate::chief::Voice;
 use crate::context::{Speaker, agent_system_with_group, collapse, first_words, truncate};
-use crate::conversation::{Conversation, Input, Need, Turn};
+use crate::conversation::{Conversation, Input, Need, Reattached, Turn};
 use crate::error::{ProviderError, Refusal, failed};
 use crate::session::{End, Step, SubagentState};
 use crate::texts;
-use crate::thread::write_atomic;
+use crate::thread::{TurnProgress, write_atomic};
 use crate::{CHIEF, Runtime, git, lock, names, now_ms, random, routing, unique};
 
 const OUTPUT_CHARS: usize = 28;
@@ -120,6 +121,7 @@ struct Papers {
     checks_pending: bool,
     said: String,
     note: String,
+    children: HashMap<String, AgentId>,
 }
 
 impl Papers {
@@ -1044,18 +1046,46 @@ impl Runtime {
     fn hire(
         self: &Arc<Self>,
         live: &mut HashMap<AgentId, Handle>,
-        mut desk: Desk,
+        desk: Desk,
         conversation: Conversation,
         resumed: bool,
     ) -> Handle {
+        self.hire_with(
+            live,
+            desk,
+            conversation,
+            resumed,
+            Reattached::None,
+            HashMap::new(),
+        )
+    }
+
+    fn hire_with(
+        self: &Arc<Self>,
+        live: &mut HashMap<AgentId, Handle>,
+        mut desk: Desk,
+        conversation: Conversation,
+        resumed: bool,
+        reattached: Reattached,
+        children: HashMap<String, Agent>,
+    ) -> Handle {
         let id = desk.agent.id.clone();
+        let in_flight_ids: HashSet<String> = match &reattached {
+            Reattached::InFlight { progress, .. } => progress.heard_ids.iter().cloned().collect(),
+            _ => HashSet::new(),
+        };
         let asked = desk.papers.asked.as_ref().map(|asked| &asked.gate);
         for note in &mut desk.papers.pending {
+            if in_flight_ids.contains(&note.id) {
+                note.taken = true;
+                continue;
+            }
             let unheard = asked.is_some() && note.gate.as_ref() == asked;
             let known = conversation.thread.lines.iter().any(|l| l.id == note.id);
             note.taken = known && !unheard;
         }
-        desk.papers.settle(|note| note.taken);
+        desk.papers
+            .settle(|note| note.taken && !in_flight_ids.contains(&note.id));
         let handle = Handle {
             wake: Arc::default(),
             stop: Arc::new(watch::Sender::new(0)),
@@ -1070,9 +1100,9 @@ impl Runtime {
             desk: handle.desk.clone(),
             stop: handle.stop.subscribe(),
             steer: handle.steer.subscribe(),
-            children: HashMap::new(),
+            children,
         };
-        self.host.spawn(worker.work(resumed));
+        self.host.spawn_detachable(worker.work(resumed, reattached));
         handle
     }
 
@@ -1293,6 +1323,7 @@ impl Runtime {
                 self.dismiss(live, &child);
             }
         }
+        let _ = crate::sidecar::kill_sidecar_by_key(&self.host.ctx.data_dir, &agent.id);
         let removed = Event::AgentRemoved {
             id: agent.id.clone(),
         };
@@ -1396,23 +1427,90 @@ impl Runtime {
         })
     }
 
-    pub(crate) fn resume_agents(self: Arc<Self>) {
-        let mut live = lock(&self.agents.live);
-        for agent in self.known_agents() {
-            let waits = |papers: Papers| papers.checks_pending || !papers.pending.is_empty();
-            if !working(&agent) && !self.papers(&agent).is_ok_and(waits) {
+    pub(crate) async fn resume_agents(self: Arc<Self>) {
+        let known = self.known_agents();
+        let (top_level, child_agents): (Vec<_>, Vec<_>) =
+            known.iter().cloned().partition(|a| a.parent.is_none());
+        let mut reattached_parents = HashSet::new();
+
+        for agent in top_level {
+            let waits = |papers: &Papers| papers.checks_pending || !papers.pending.is_empty();
+            let papers = match self.papers(&agent) {
+                Ok(papers) => papers,
+                Err(error) => {
+                    if working(&agent) {
+                        tracing::info!(?error, agent = agent.id, "an agent does not resume");
+                        self.emit_agent(Event::AgentUpserted(Box::new(Agent {
+                            status: Status::Failed,
+                            finished_at: Some(now_ms()),
+                            output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
+                            ..agent
+                        })));
+                    }
+                    continue;
+                }
+            };
+            if !working(&agent) && !waits(&papers) {
                 continue;
             }
-            if let Err(error) = self.employ(&mut live, &agent.id) {
-                tracing::info!(?error, agent = agent.id, "an agent does not resume");
+            let Ok(mut conversation) = Conversation::open(self.host.clone(), &agent.id) else {
+                tracing::info!(agent = agent.id, "an agent does not resume");
                 self.emit_agent(Event::AgentUpserted(Box::new(Agent {
                     status: Status::Failed,
                     finished_at: Some(now_ms()),
                     output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
                     ..agent
                 })));
+                continue;
+            };
+            let reattached = conversation.try_reattach().await;
+            let mut restored_children = HashMap::new();
+            if !matches!(reattached, Reattached::None) {
+                reattached_parents.insert(agent.id.clone());
+                for (session_key, child_id) in &papers.children {
+                    if let Some(child) = known.iter().find(|a| a.id == *child_id) {
+                        restored_children.insert(session_key.clone(), child.clone());
+                    }
+                }
             }
+            let resumed = working(&agent);
+            let desk = self.desk(agent, papers);
+            let mut live = lock(&self.agents.live);
+            self.hire_with(
+                &mut live,
+                desk,
+                conversation,
+                resumed,
+                reattached,
+                restored_children,
+            );
         }
+
+        for agent in child_agents {
+            if agent
+                .parent
+                .as_deref()
+                .is_some_and(|parent| reattached_parents.contains(parent))
+            {
+                continue;
+            }
+            if !working(&agent) {
+                continue;
+            }
+            tracing::info!(agent = agent.id, "a nested agent does not resume");
+            self.emit_agent(Event::AgentUpserted(Box::new(Agent {
+                status: Status::Failed,
+                finished_at: Some(now_ms()),
+                output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
+                ..agent
+            })));
+        }
+    }
+
+    pub(crate) fn sweep_orphaned_sidecars(&self) {
+        let mut keep: HashSet<String> = self.known_agents().into_iter().map(|a| a.id).collect();
+        keep.insert(CHIEF.to_owned());
+        crate::sidecar::sweep_orphaned_sidecars(&self.host.ctx.data_dir, &keep);
     }
 }
 
@@ -1438,25 +1536,66 @@ struct Worker {
 }
 
 impl Worker {
-    async fn work(mut self, resumed: bool) {
+    async fn work(mut self, resumed: bool, reattached: Reattached) {
         let checks_every = self.runtime.host.options.checks_every;
+        let detach = self.runtime.host.detach_signal();
         let gated = lock(&self.desk).papers.gate.is_some();
-        let mut cut = resumed && !gated && self.conversation.interrupted();
-        if resumed && !cut {
-            self.look_for_pr().await;
-            let mut desk = lock(&self.desk);
-            if working(&desk.agent) {
-                self.runtime.settle(&mut desk, Status::Done, "");
+        let mut cut = false;
+        match reattached {
+            Reattached::InFlight { prompt, progress } => {
+                self.resume_turn(prompt, *progress).await;
+                if detach.is_cancelled() {
+                    return;
+                }
+            }
+            Reattached::Background => {
+                self.turn(None, Vec::new(), None).await;
+                if detach.is_cancelled() {
+                    return;
+                }
+            }
+            Reattached::Idle => {
+                if resumed {
+                    self.look_for_pr().await;
+                    let mut desk = lock(&self.desk);
+                    if working(&desk.agent) {
+                        self.runtime.settle(&mut desk, Status::Done, "");
+                    }
+                }
+            }
+            Reattached::None => {
+                cut = resumed && !gated && self.conversation.interrupted();
+                if resumed && !cut {
+                    self.look_for_pr().await;
+                    let mut desk = lock(&self.desk);
+                    if working(&desk.agent) {
+                        self.runtime.settle(&mut desk, Status::Done, "");
+                    }
+                }
             }
         }
         while let Some(next) = self.next(&mut cut) {
+            if detach.is_cancelled() {
+                self.conversation.detach().await;
+                return;
+            }
             match next {
                 Next::Turn {
                     asked,
                     heard,
                     reply_group,
-                } => self.turn(asked, heard, reply_group).await,
+                } => {
+                    self.turn(asked, heard, reply_group).await;
+                    if detach.is_cancelled() {
+                        return;
+                    }
+                }
                 Next::Rest { checks } => tokio::select! {
+                    biased;
+                    () = detach.cancelled() => {
+                        self.conversation.detach().await;
+                        return;
+                    }
                     () = self.wake.notified() => {}
                     () = self.conversation.rest() => {}
                     () = tokio::time::sleep(checks_every), if checks => self.look_for_pr().await,
@@ -1485,7 +1624,7 @@ impl Worker {
         if stopped && (ended || self.conversation.at_work()) {
             self.conversation.halt();
             self.runtime
-                .release(&mut self.children, &desk, Status::Failed);
+                .release(&mut self.children, &mut desk, Status::Failed);
         }
         let decided = desk
             .papers
@@ -1660,12 +1799,36 @@ impl Worker {
         reply_group: Option<String>,
     ) {
         let result = match asked {
-            None => self.run(None).await,
+            None => self.run(None, &heard, reply_group.as_deref()).await,
             Some(input) => match self.prepare().await {
-                Ok(need) => self.run(Some((need, input))).await,
+                Ok(need) => {
+                    self.run(Some((need, input)), &heard, reply_group.as_deref())
+                        .await
+                }
                 Err(error) => self.conversation.keep(input).and(Err(error)),
             },
         };
+        self.finish_worker_turn(result, heard, reply_group).await;
+    }
+
+    async fn resume_turn(&mut self, prompt: Option<(u64, AcpResponse)>, progress: TurnProgress) {
+        let heard = progress.heard_ids.clone();
+        let reply_group = progress.reply_group.clone();
+        let result = self
+            .resume_run(prompt, progress, &heard, reply_group.as_deref())
+            .await;
+        self.finish_worker_turn(result, heard, reply_group).await;
+    }
+
+    async fn finish_worker_turn(
+        &mut self,
+        result: Result<Turn, ProviderError>,
+        heard: Vec<String>,
+        reply_group: Option<String>,
+    ) {
+        if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
+            return;
+        }
         let ended = |end| matches!(&result, Ok(turn) if turn.end == end);
         let (done, open, steered) = (ended(End::Done), ended(End::Open), ended(End::Steered));
         let pre_stop = self.stop.has_changed().unwrap_or(true);
@@ -1673,7 +1836,7 @@ impl Worker {
         if !open && !interrupted_for_steer {
             let status = if done { Status::Done } else { Status::Failed };
             self.runtime
-                .release(&mut self.children, &lock(&self.desk), status);
+                .release(&mut self.children, &mut lock(&self.desk), status);
         }
         if done {
             self.look_for_pr().await;
@@ -1760,7 +1923,33 @@ impl Worker {
         }
     }
 
-    async fn run(&mut self, asked: Option<(Need, Input)>) -> Result<Turn, ProviderError> {
+    async fn run(
+        &mut self,
+        asked: Option<(Need, Input)>,
+        heard: &[String],
+        reply_group: Option<&str>,
+    ) -> Result<Turn, ProviderError> {
+        self.run_inner(asked, None, heard, reply_group).await
+    }
+
+    async fn resume_run(
+        &mut self,
+        prompt: Option<(u64, AcpResponse)>,
+        progress: TurnProgress,
+        heard: &[String],
+        reply_group: Option<&str>,
+    ) -> Result<Turn, ProviderError> {
+        self.run_inner(None, Some((prompt, progress)), heard, reply_group)
+            .await
+    }
+
+    async fn run_inner(
+        &mut self,
+        asked: Option<(Need, Input)>,
+        resuming: Option<(Option<(u64, AcpResponse)>, TurnProgress)>,
+        heard: &[String],
+        reply_group: Option<&str>,
+    ) -> Result<Turn, ProviderError> {
         let runtime = self.runtime.clone();
         let desk = self.desk.clone();
         let children = &mut self.children;
@@ -1780,7 +1969,11 @@ impl Worker {
         let undecided = undecided.filter(|_| asked.is_some());
         let notice = undecided.as_ref().map(Asked::notice);
         let mut last_activity: Option<ChiefActivity> = None;
-        let mut streaming_msg_id: Option<String> = None;
+        let mut streaming_msg_id: Option<String> = resuming
+            .as_ref()
+            .and_then(|(_, progress)| progress.streaming_msg_id.clone());
+        let streaming_ref = Arc::new(Mutex::new(streaming_msg_id.clone()));
+        let streaming_cb = streaming_ref.clone();
         let mut set_activity = |activity: ChiefActivity| {
             if last_activity.as_ref() != Some(&activity) {
                 last_activity = Some(activity.clone());
@@ -1832,7 +2025,8 @@ impl Worker {
                         agent: agent_id.clone(),
                         message: Box::new(msg),
                     });
-                    streaming_msg_id = Some(mid);
+                    streaming_msg_id = Some(mid.clone());
+                    *lock(&streaming_cb) = Some(mid);
                 }
             }
             Step::Tool { kind, activity } => {
@@ -1872,17 +2066,42 @@ impl Worker {
         };
         let mut stop = self.stop.clone();
         let mut steer = self.steer.clone();
-        let turn = self
-            .conversation
-            .turn(
-                asked,
-                notice.as_deref(),
-                &mut stop,
-                Some(&mut steer),
-                &self.wake,
-                &mut on,
-            )
-            .await?;
+        let turn = match resuming {
+            Some((prompt, progress)) => {
+                self.conversation
+                    .resume_turn(
+                        prompt,
+                        progress,
+                        &mut stop,
+                        Some(&mut steer),
+                        &self.wake,
+                        &mut on,
+                    )
+                    .await?
+            }
+            None => {
+                self.conversation
+                    .turn(
+                        asked,
+                        notice.as_deref(),
+                        &mut stop,
+                        Some(&mut steer),
+                        &self.wake,
+                        &mut on,
+                    )
+                    .await?
+            }
+        };
+        if matches!(turn.end, End::Detached { .. }) {
+            let final_streaming = lock(&streaming_ref).clone();
+            self.conversation.record_detach_meta(
+                heard.to_vec(),
+                reply_group.map(str::to_owned),
+                final_streaming,
+                None,
+            );
+            return Ok(turn);
+        }
         if let Some(told) = undecided.filter(|_| turn.end != End::Cancelled) {
             lock(&self.desk).papers.forget(&told.gate);
         }
@@ -1896,8 +2115,15 @@ impl Worker {
     }
 
     async fn look_for_pr(&self) {
-        if let Err(error) = self.runtime.refresh_pr(&self.desk).await {
-            tracing::warn!(%error, "cannot read the pull request of an agent");
+        let detach = self.runtime.host.detach_signal();
+        tokio::select! {
+            biased;
+            () = detach.cancelled() => {}
+            res = self.runtime.refresh_pr(&self.desk) => {
+                if let Err(error) = res {
+                    tracing::warn!(%error, "cannot read the pull request of an agent");
+                }
+            }
         }
     }
 }
@@ -1907,7 +2133,11 @@ impl Runtime {
         !desk.dismissed && self.known_agents().iter().any(|a| a.id == child.id)
     }
 
-    fn release(&self, children: &mut HashMap<String, Agent>, desk: &Desk, status: Status) {
+    fn release(&self, children: &mut HashMap<String, Agent>, desk: &mut Desk, status: Status) {
+        if !desk.papers.children.is_empty() {
+            desk.papers.children.clear();
+            let _ = self.store(desk);
+        }
         for (_, child) in children.drain() {
             if child.status == Status::Running && self.still_shown(desk, &child) {
                 self.emit_agent(Event::AgentUpserted(Box::new(Agent {
@@ -1955,7 +2185,7 @@ impl Runtime {
         title: Option<&str>,
         state: SubagentState,
     ) {
-        let desk = lock(desk);
+        let mut desk = lock(desk);
         if desk.dismissed {
             return;
         }
@@ -1997,6 +2227,10 @@ impl Runtime {
             child
         });
         if inserted {
+            desk.papers
+                .children
+                .insert(session.to_owned(), child.id.clone());
+            let _ = self.store(&mut desk);
             return;
         }
         let status = match state {

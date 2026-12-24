@@ -35,6 +35,7 @@ const SHELL_NOISE: &[&str] = &[
 pub struct Options {
     pub env: Option<Vec<(String, String)>>,
     pub daemon: Option<String>,
+    pub session_bin: Option<PathBuf>,
     pub idle_stop: Duration,
     pub compact_after: Duration,
     pub compact_min_messages: usize,
@@ -56,6 +57,7 @@ impl Default for Options {
         Self {
             env: None,
             daemon: None,
+            session_bin: None,
             idle_stop: Duration::from_secs(10 * 60),
             compact_after: Duration::from_secs(30 * 60),
             compact_min_messages: 4,
@@ -188,8 +190,10 @@ pub(crate) struct Host {
     env: OnceCell<Vec<(String, String)>>,
     claude: Claude,
     stopping: CancellationToken,
+    detach_signal: CancellationToken,
     detaching: Arc<AtomicBool>,
     tasks: TaskTracker,
+    detachable: TaskTracker,
 }
 
 impl Host {
@@ -200,10 +204,26 @@ impl Host {
         });
     }
 
+    pub(crate) fn spawn_detachable(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let stopping = self.stopping.clone();
+        self.detachable.spawn(async move {
+            stopping.run_until_cancelled(work).await;
+        });
+    }
+
+    pub(crate) fn detach_signal(&self) -> CancellationToken {
+        self.detach_signal.clone()
+    }
+
+    pub(crate) fn detaching_flag(&self) -> Arc<AtomicBool> {
+        self.detaching.clone()
+    }
+
     pub(crate) async fn stop(&self) {
         self.stopping.cancel();
         self.tasks.close();
-        self.tasks.wait().await;
+        self.detachable.close();
+        tokio::join!(self.tasks.wait(), self.detachable.wait());
     }
 
     pub(crate) fn begin_detach(&self) {
@@ -212,7 +232,12 @@ impl Host {
 
     pub(crate) async fn detach(&self) {
         self.begin_detach();
-        self.stop().await;
+        self.detach_signal.cancel();
+        self.detachable.close();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.detachable.wait()).await;
+        self.stopping.cancel();
+        self.tasks.close();
+        tokio::join!(self.tasks.wait(), self.detachable.wait());
     }
 
     pub(crate) fn keep_a_command(&self, agent: &str) -> Kept {
@@ -231,8 +256,10 @@ impl Host {
             env: OnceCell::new(),
             claude: Claude::default(),
             stopping: CancellationToken::new(),
+            detach_signal: CancellationToken::new(),
             detaching: Arc::new(AtomicBool::new(false)),
             tasks: TaskTracker::new(),
+            detachable: TaskTracker::new(),
         }
     }
 

@@ -1,15 +1,19 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use mh_protocol::agents::{PlanStep, PlanStepStatus};
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use mh_protocol::providers::ProviderCommand;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
+use tokio_util::sync::CancellationToken;
 
-use crate::acp::{ASK, Connection, Launch, Notice, Response};
+use crate::acp::{ASK, Attached, Connection, Launch, Notice, Response};
 use crate::context::truncate;
 use crate::error::{Early, ProviderError};
 use crate::host::{Options, Server, kind};
@@ -75,6 +79,13 @@ const OWN_MESSAGE: &str = "_claude/sdkMessage";
 const NOTICE: &str = "\n\n> ";
 const LIGHT: &[&str] = &["nano", "lite", "mini", "haiku", "flash", "small", "low"];
 
+pub(crate) struct SidecarConfig<'a> {
+    pub binary: &'a Path,
+    pub data_dir: &'a Path,
+    pub key: &'a str,
+    pub host_detaching: Arc<AtomicBool>,
+}
+
 pub(crate) struct Setup<'a> {
     pub launch: Launch,
     pub system: &'a str,
@@ -83,6 +94,39 @@ pub(crate) struct Setup<'a> {
     pub servers: Vec<Server>,
     pub resume: Option<&'a str>,
     pub limit: Duration,
+    pub sidecar: Option<SidecarConfig<'a>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ActivitySnapshot {
+    working: bool,
+    speaking: bool,
+    tasks: Vec<Task>,
+    failure: Option<String>,
+    refused: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SessionMeta {
+    session_id: Option<String>,
+    system_delivered: bool,
+    model: Option<String>,
+    models: Vec<String>,
+    model_names: BTreeMap<String, String>,
+    effort: Option<String>,
+    efforts: Vec<String>,
+    commands: Vec<ProviderCommand>,
+    audio: bool,
+    image: bool,
+    quota: bool,
+    context: Option<(u64, u64)>,
+    compacted: bool,
+    delete: bool,
+    activity: ActivitySnapshot,
+    subagents: Subagents,
+    need: Value,
 }
 
 pub(crate) struct Session {
@@ -91,6 +135,7 @@ pub(crate) struct Session {
     held: VecDeque<Notice>,
     activity: Activity,
     subagents: Subagents,
+    last_seq: u64,
     pub id: String,
     pub resumed: bool,
     pub system_delivered: bool,
@@ -108,7 +153,8 @@ pub(crate) struct Session {
     delete: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Subagents {
     real: HashSet<String>,
     real_active: Vec<RealSubagent>,
@@ -116,14 +162,14 @@ struct Subagents {
     synthetic: Vec<SyntheticSubagent>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct SyntheticSubagent {
     id: String,
     title: Option<String>,
     async_capable: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct RealSubagent {
     id: String,
     title: Option<String>,
@@ -339,7 +385,7 @@ struct Activity {
     refused: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Task {
     id: String,
     command: bool,
@@ -442,6 +488,7 @@ pub(crate) enum End {
     Open,
     Cancelled,
     Steered,
+    Detached { prompt_pending: bool },
 }
 
 #[derive(Debug, PartialEq)]
@@ -520,6 +567,12 @@ async fn steered(steer: &mut Option<&mut watch::Receiver<u64>>) {
     }
 }
 
+pub(crate) struct ReattachedSession {
+    pub session: Session,
+    pub in_flight_prompt: Option<(u64, Response)>,
+    pub need: Value,
+}
+
 impl Session {
     pub(crate) async fn open(setup: Setup<'_>) -> Result<Self, ProviderError> {
         let late = ProviderError::SlowToOpen(setup.launch.label);
@@ -529,7 +582,19 @@ impl Session {
     }
 
     async fn negotiate(setup: Setup<'_>) -> Result<Self, ProviderError> {
-        let (connection, notices) = Connection::spawn(&setup.launch)?;
+        let (connection, notices) = match &setup.sidecar {
+            Some(cfg) => {
+                Connection::spawn_sidecar(
+                    &setup.launch,
+                    cfg.binary,
+                    cfg.data_dir,
+                    cfg.key,
+                    cfg.host_detaching.clone(),
+                )
+                .await?
+            }
+            None => Connection::spawn_direct(&setup.launch)?,
+        };
         let mut cli = connection.initialize().await?;
         setup.launch.rules.hold_in(&cli["agentInfo"])?;
         let capabilities = cli["agentCapabilities"].take();
@@ -581,6 +646,7 @@ impl Session {
             held: VecDeque::new(),
             activity: Activity::default(),
             subagents: Subagents::default(),
+            last_seq: 0,
             id,
             resumed: is_resumed,
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
@@ -604,9 +670,98 @@ impl Session {
         while let Ok(notice) = opened.notices.try_recv() {
             if notice.method == OWN_MESSAGE || is_available_commands_notice(&notice) {
                 opened.take(&notice, &mut |_| {});
+            } else if notice.seq > opened.last_seq {
+                opened.last_seq = notice.seq;
             }
         }
+        opened.last_seq = opened.last_seq.max(opened.connection.last_response_seq());
+        opened.connection.ack(opened.last_seq);
         Ok(opened)
+    }
+
+    pub(crate) fn reattach(attached: Attached, last_seq: u64) -> Option<ReattachedSession> {
+        let meta: SessionMeta = serde_json::from_value(attached.meta).ok()?;
+        let id = attached.session_id.or(meta.session_id)?;
+        let session = Self {
+            connection: attached.connection,
+            notices: attached.notices,
+            held: VecDeque::new(),
+            activity: Activity {
+                working: meta.activity.working,
+                speaking: meta.activity.speaking,
+                tasks: meta.activity.tasks,
+                left: None,
+                failure: meta.activity.failure,
+                refused: meta.activity.refused,
+            },
+            subagents: meta.subagents,
+            last_seq,
+            id,
+            resumed: true,
+            system_delivered: meta.system_delivered,
+            model: meta.model,
+            models: meta.models,
+            model_names: meta.model_names,
+            effort: meta.effort,
+            efforts: meta.efforts,
+            commands: meta.commands,
+            audio: meta.audio,
+            image: meta.image,
+            quota: meta.quota,
+            context: meta.context,
+            compacted: meta.compacted,
+            delete: meta.delete,
+        };
+        Some(ReattachedSession {
+            session,
+            in_flight_prompt: attached.in_flight_prompt,
+            need: meta.need,
+        })
+    }
+
+    fn meta_value(&self, need: Value) -> Value {
+        serde_json::to_value(SessionMeta {
+            session_id: Some(self.id.clone()),
+            system_delivered: self.system_delivered,
+            model: self.model.clone(),
+            models: self.models.clone(),
+            model_names: self.model_names.clone(),
+            effort: self.effort.clone(),
+            efforts: self.efforts.clone(),
+            commands: self.commands.clone(),
+            audio: self.audio,
+            image: self.image,
+            quota: self.quota,
+            context: self.context,
+            compacted: self.compacted,
+            delete: self.delete,
+            activity: ActivitySnapshot {
+                working: self.activity.working,
+                speaking: self.activity.speaking,
+                tasks: self.activity.tasks.clone(),
+                failure: self.activity.failure.clone(),
+                refused: self.activity.refused,
+            },
+            subagents: self.subagents.clone(),
+            need,
+        })
+        .unwrap_or(Value::Null)
+    }
+
+    pub(crate) fn sync_meta(&self, need: Value) {
+        self.connection
+            .set_session_meta(Some(self.id.clone()), self.meta_value(need));
+    }
+
+    pub(crate) fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
+
+    pub(crate) async fn detach(self, need: Value) -> u64 {
+        self.sync_meta(need);
+        self.connection.ack(self.last_seq);
+        self.connection.detach().await;
+        self.last_seq
     }
 
     async fn choose_effort(
@@ -705,9 +860,9 @@ impl Session {
         }
     }
 
-    pub(crate) fn send(&self, blocks: Vec<Value>) -> Result<Response, ProviderError> {
+    pub(crate) fn send(&self, blocks: Vec<Value>) -> Result<(u64, Response), ProviderError> {
         let params = json!({ "sessionId": self.id, "prompt": blocks });
-        self.connection.start("session/prompt", params)
+        self.connection.start_tracked("session/prompt", params)
     }
 
     pub(crate) fn is_working(&self) -> bool {
@@ -741,30 +896,34 @@ impl Session {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn finish(
         &mut self,
         prompt: Option<Response>,
         options: &Options,
         stop: &mut watch::Receiver<u64>,
         steer: Option<&mut watch::Receiver<u64>>,
+        detach: &CancellationToken,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<End, ProviderError> {
         let result = self
-            .finish_turn(prompt, options, stop, steer, news, on)
+            .finish_turn(prompt, options, stop, steer, detach, news, on)
             .await;
-        if !matches!(&result, Ok(End::Open | End::Steered)) {
+        if !matches!(&result, Ok(End::Open | End::Steered | End::Detached { .. })) {
             self.subagents.clear_turn();
         }
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn finish_turn(
         &mut self,
         mut prompt: Option<Response>,
         options: &Options,
         stop: &mut watch::Receiver<u64>,
         mut steer: Option<&mut watch::Receiver<u64>>,
+        detach: &CancellationToken,
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<End, ProviderError> {
@@ -775,7 +934,13 @@ impl Session {
             self.take(&notice, on);
         }
         loop {
+            if detach.is_cancelled() {
+                return Ok(End::Detached {
+                    prompt_pending: prompt.is_some(),
+                });
+            }
             if prompt.is_none() && self.activity.is_over() {
+                self.connection.ack(self.last_seq);
                 return match self.activity.failure.take() {
                     Some(message) => Err(ProviderError::Refused { code: 0, message }),
                     None => Ok(End::Done),
@@ -792,6 +957,11 @@ impl Session {
             let follow_up = self.activity.left.map(|left| left + options.follow_up_wait);
             tokio::select! {
                 biased;
+                () = detach.cancelled() => {
+                    return Ok(End::Detached {
+                        prompt_pending: prompt.is_some(),
+                    });
+                }
                 () = stopped(stop), if !cancelled => {
                     cancelled = true;
                     last_sign = Instant::now();
@@ -819,6 +989,8 @@ impl Session {
                     while let Ok(notice) = self.notices.try_recv() {
                         self.take(&notice, on);
                     }
+                    self.last_seq = self.last_seq.max(self.connection.last_response_seq());
+                    self.connection.ack(self.last_seq);
                     if cancelled {
                         return Ok(End::Cancelled);
                     }
@@ -860,6 +1032,9 @@ impl Session {
     }
 
     fn take(&mut self, notice: &Notice, on: &mut (dyn FnMut(Step<'_>) + Send)) {
+        if notice.seq > self.last_seq {
+            self.last_seq = notice.seq;
+        }
         if notice.method == OWN_MESSAGE {
             if let Some(step) = self.activity.take(&notice.params["message"]) {
                 on(step);

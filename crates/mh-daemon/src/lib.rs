@@ -7,6 +7,7 @@ mod info;
 mod pairing;
 mod partial;
 mod permissions;
+mod sessions;
 mod sockets;
 mod sync;
 mod texts;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Extension, Router};
 use mh_core::{Ctx, Hub, Sender};
 use mh_i18n::Lang;
@@ -56,6 +57,8 @@ pub(crate) struct App {
     started: CancellationToken,
     stop: CancellationToken,
     detach: CancellationToken,
+    restart: CancellationToken,
+    restart_exe: Mutex<Option<PathBuf>>,
     tasks: TaskTracker,
     settled: Notify,
     settings_turn: Mutex<()>,
@@ -86,6 +89,8 @@ impl App {
             started: CancellationToken::new(),
             stop: CancellationToken::new(),
             detach: CancellationToken::new(),
+            restart: CancellationToken::new(),
+            restart_exe: Mutex::new(None),
             tasks: TaskTracker::new(),
             settled: Notify::new(),
             settings_turn: Mutex::default(),
@@ -242,6 +247,10 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .route("/v1/machines", get(info::machines))
         .route("/v1/fs/list", get(info::fs_list))
         .route("/v1/fs/read", get(fs_read::read_file))
+        .route("/v1/sessions", get(sessions::list))
+        .route("/v1/sessions/stop-all", post(sessions::stop_all))
+        .route("/v1/sessions/{key}/stop", post(sessions::stop_one))
+        .route("/v1/daemon/restart", post(sessions::restart))
         .with_state(app.clone())
         .nest_service("/v1/update", ServeDir::new(feed))
         .merge(app.domains.routes())
@@ -310,6 +319,16 @@ async fn run(
     let (result, detach_domains) = tokio::select! {
         () = app.stop.cancelled() => (Ok(Exit::Stopped), false),
         () = app.detach.cancelled() => (Ok(Exit::Stopped), true),
+        () = app.restart.cancelled() => {
+            let exe = app
+                .restart_exe
+                .lock()
+                .await
+                .clone()
+                .or_else(|| std::env::current_exe().ok().map(mh_update::launch_path));
+            let exit = exe.map_or(Exit::Stopped, Exit::Restart);
+            (Ok(exit), true)
+        }
         exe = updated => {
             let ok = exe.is_ok();
             (exe.map(Exit::Restart), ok)

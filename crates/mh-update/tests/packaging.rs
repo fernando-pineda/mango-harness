@@ -19,7 +19,7 @@ root=$(dirname "$3")
 mkdir -p "$CARGO_TARGET_DIR/release"
 built=$CARGO_TARGET_DIR/built
 if [ ! -e "$built" ] || [ "$root/Cargo.toml" -nt "$built" ]; then
-  for program in mango-harness mango-harnessd mh; do
+  for program in mango-harness mango-harnessd mh mh-session; do
     cp "$root/Cargo.toml" "$CARGO_TARGET_DIR/release/$program"
   done
   touch "$built"

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use jsonc_parser::{ParseOptions, parse_to_serde_value};
 use mh_connectors::policy::{self, Rule, SLACK_SENDS};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) const NAMED: [&str; 3] = ["slack", "Slack", "SLACK"];
@@ -58,8 +59,9 @@ pub(crate) const INTERPRETERS: [&str; 11] = [
 ];
 const CARRIERS: [&str; 4] = ["Bash", "execute", "run_command", "shell"];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Slack {
+    #[serde(default)]
     servers: Vec<String>,
 }
 

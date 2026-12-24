@@ -1,26 +1,35 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ProviderError;
 use crate::lock;
 use crate::rules::{Guard, Rules, Verdict};
+use crate::sidecar::{
+    self, ClientFrame, MH_SESSION_PROTOCOL, READY_LINE, ServerFrame, SidecarEvent, SidecarSpec,
+};
 use crate::slack::tool_name;
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
 const AUTH_REQUIRED: i64 = -32000;
-const STDERR_TAIL: usize = 16 * 1024;
+const SIDECAR_STOPPED: i64 = -32099;
+pub(crate) const STDERR_TAIL: usize = 16 * 1024;
 pub(crate) const ASK: &str = "session/request_permission";
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
+const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) struct Launch {
     pub provider: String,
@@ -32,6 +41,7 @@ pub(crate) struct Launch {
 }
 
 pub(crate) struct Notice {
+    pub seq: u64,
     pub method: String,
     pub params: Value,
 }
@@ -39,8 +49,17 @@ pub(crate) struct Notice {
 impl Notice {
     fn new(method: &str, params: &Value) -> Self {
         Self {
+            seq: 0,
             method: method.to_owned(),
             params: params.clone(),
+        }
+    }
+
+    fn sequenced(seq: u64, method: String, params: Value) -> Self {
+        Self {
+            seq,
+            method,
+            params,
         }
     }
 }
@@ -50,17 +69,43 @@ pub(crate) type Response = oneshot::Receiver<Result<Value, ProviderError>>;
 
 type Pending = Mutex<HashMap<u64, Reply>>;
 
+pub(crate) struct Attached {
+    pub connection: Connection,
+    pub notices: mpsc::UnboundedReceiver<Notice>,
+    pub in_flight_prompt: Option<(u64, Response)>,
+    pub session_id: Option<String>,
+    pub meta: Value,
+    pub alive: bool,
+    pub overflowed: bool,
+    pub tail_seq: u64,
+}
+
+enum Backend {
+    Direct {
+        outgoing: mpsc::UnboundedSender<Value>,
+        group: Option<Pid>,
+        _child: Child,
+    },
+    Sidecar {
+        outgoing: mpsc::UnboundedSender<ClientFrame>,
+        meta_path: PathBuf,
+        socket_path: PathBuf,
+        detached: Arc<AtomicBool>,
+        host_detaching: Arc<AtomicBool>,
+        detached_ack: Arc<Notify>,
+    },
+}
+
 pub(crate) struct Connection {
-    outgoing: mpsc::UnboundedSender<Value>,
+    backend: Backend,
     pending: Arc<Pending>,
     closed: CancellationToken,
     next_id: AtomicU64,
-    group: Option<Pid>,
-    _child: Child,
+    last_response_seq: Arc<AtomicU64>,
 }
 
 impl Connection {
-    pub(crate) fn spawn(
+    pub(crate) fn spawn_direct(
         launch: &Launch,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Notice>), ProviderError> {
         let program = launch.command.first().cloned().unwrap_or_default();
@@ -104,15 +149,220 @@ impl Connection {
         ));
         Ok((
             Self {
-                outgoing,
+                backend: Backend::Direct {
+                    outgoing,
+                    group,
+                    _child: child,
+                },
                 pending,
                 closed,
                 next_id: AtomicU64::new(1),
-                group,
-                _child: child,
+                last_response_seq: Arc::new(AtomicU64::new(0)),
             },
             received,
         ))
+    }
+
+    pub(crate) async fn spawn_sidecar(
+        launch: &Launch,
+        sidecar_bin: &Path,
+        data_dir: &Path,
+        key: &str,
+        host_detaching: Arc<AtomicBool>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<Notice>), ProviderError> {
+        let failed = |reason: String| {
+            tracing::error!(key, %reason, "session sidecar did not start");
+            ProviderError::Spawn(launch.label)
+        };
+        let meta_path = sidecar::meta_path(data_dir, key);
+        let socket_path = sidecar::socket_path(data_dir, key);
+        // Clean up any stale sidecar for this key before spawning a new one.
+        if meta_path.is_file() {
+            let meta_c = meta_path.clone();
+            let _ = tokio::task::spawn_blocking(move || sidecar::kill_sidecar(&meta_c)).await;
+        }
+        let spec = SidecarSpec {
+            protocol: MH_SESSION_PROTOCOL,
+            key: key.to_owned(),
+            provider: launch.provider.clone(),
+            label: launch.label.to_owned(),
+            command: launch.command.clone(),
+            env: launch.env.clone(),
+            cwd: launch.cwd.clone(),
+            guard: launch.rules.guard.clone(),
+            socket_path: socket_path.clone(),
+            meta_path: meta_path.clone(),
+            detached_idle_secs: 3_600,
+        };
+        let encoded = serde_json::to_vec(&spec).map_err(|e| failed(e.to_string()))?;
+        let mut child = Command::new(sidecar_bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(false)
+            .spawn()
+            .map_err(|e| failed(e.to_string()))?;
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(failed("sidecar missing stdio pipes".to_owned()));
+        };
+        if let Err(e) = stdin.write_all(&encoded).await {
+            drop(stdin);
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(failed(format!("cannot write sidecar spec: {e}")));
+        }
+        drop(stdin);
+        let mut lines = BufReader::new(stdout).lines();
+        let ready = match tokio::time::timeout(READY_TIMEOUT, lines.next_line()).await {
+            Ok(Ok(line)) => line,
+            Ok(Err(e)) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(failed(format!("cannot read sidecar ready line: {e}")));
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(failed("sidecar did not report ready in time".to_owned()));
+            }
+        };
+        if ready.as_deref().map(str::trim) != Some(READY_LINE) {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(failed(format!("unexpected sidecar ready line: {ready:?}")));
+        }
+        let attached = match Self::attach(&meta_path, 0, None, host_detaching).await {
+            Ok(attached) => attached,
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(failed("cannot connect to spawned sidecar".to_owned()));
+            }
+        };
+        // Reap the sidecar if it exits while this daemon is still running.
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok((attached.connection, attached.notices))
+    }
+
+    pub(crate) async fn attach(
+        meta_path: &Path,
+        last_seq: u64,
+        expected_prompt_id: Option<u64>,
+        host_detaching: Arc<AtomicBool>,
+    ) -> Result<Attached, ProviderError> {
+        let record = sidecar::read_record(meta_path).ok_or(ProviderError::Stopped)?;
+        let pid = record.pid;
+        let alive_sidecar = tokio::task::spawn_blocking(move || sidecar::is_mh_session_pid(pid))
+            .await
+            .unwrap_or(false);
+        if record.protocol != MH_SESSION_PROTOCOL || !alive_sidecar {
+            sidecar::remove_record_files(meta_path, Some(&record.socket_path));
+            return Err(ProviderError::Stopped);
+        }
+        let stream = UnixStream::connect(&record.socket_path)
+            .await
+            .map_err(|_| ProviderError::Stopped)?;
+        let (read_half, mut write_half) = stream.into_split();
+        let hello = serde_json::to_string(&ClientFrame::Hello {
+            protocol: MH_SESSION_PROTOCOL,
+            last_seq,
+        })
+        .map_err(|_| ProviderError::Stopped)?;
+        write_half
+            .write_all(hello.as_bytes())
+            .await
+            .map_err(|_| ProviderError::Stopped)?;
+        write_half
+            .write_all(b"\n")
+            .await
+            .map_err(|_| ProviderError::Stopped)?;
+        write_half
+            .flush()
+            .await
+            .map_err(|_| ProviderError::Stopped)?;
+
+        let mut lines = BufReader::new(read_half).lines();
+        let first = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .map_err(|_| ProviderError::Stopped)?
+            .map_err(|_| ProviderError::Stopped)?
+            .ok_or(ProviderError::Stopped)?;
+        let ServerFrame::Welcome {
+            protocol,
+            alive,
+            head_seq: _,
+            tail_seq,
+            overflowed,
+            in_flight,
+            pinned_response_ids,
+            next_client_id,
+            session_id,
+            meta,
+            ..
+        } = serde_json::from_str::<ServerFrame>(&first).map_err(|_| ProviderError::Stopped)?
+        else {
+            return Err(ProviderError::Stopped);
+        };
+        if protocol != MH_SESSION_PROTOCOL {
+            return Err(ProviderError::Stopped);
+        }
+
+        let (outgoing, to_sidecar) = mpsc::unbounded_channel();
+        let (notices, received) = mpsc::unbounded_channel();
+        let pending = Arc::new(Pending::default());
+        let closed = CancellationToken::new();
+        let detached = Arc::new(AtomicBool::new(false));
+        let detached_ack = Arc::new(Notify::new());
+        let last_response_seq = Arc::new(AtomicU64::new(last_seq));
+
+        let in_flight_prompt = match expected_prompt_id {
+            Some(pid) if in_flight.contains(&pid) || pinned_response_ids.contains(&pid) => {
+                let (tx, rx) = oneshot::channel();
+                lock(&pending).insert(pid, tx);
+                Some((pid, rx))
+            }
+            _ => None,
+        };
+
+        tokio::spawn(write_sidecar_frames(write_half, to_sidecar));
+        tokio::spawn(read_sidecar_frames(
+            lines,
+            notices,
+            pending.clone(),
+            closed.clone(),
+            detached_ack.clone(),
+            last_response_seq.clone(),
+        ));
+
+        let connection = Self {
+            backend: Backend::Sidecar {
+                outgoing,
+                meta_path: meta_path.to_path_buf(),
+                socket_path: record.socket_path,
+                detached,
+                host_detaching,
+                detached_ack,
+            },
+            pending,
+            closed,
+            next_id: AtomicU64::new(next_client_id.max(1)),
+            last_response_seq,
+        };
+        Ok(Attached {
+            connection,
+            notices: received,
+            in_flight_prompt,
+            session_id,
+            meta,
+            alive,
+            overflowed,
+            tail_seq,
+        })
     }
 
     pub(crate) async fn initialize(&self) -> Result<Value, ProviderError> {
@@ -140,16 +390,61 @@ impl Connection {
         self.closed.cancelled().await;
     }
 
+    pub(crate) fn last_response_seq(&self) -> u64 {
+        self.last_response_seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_session_meta(&self, session_id: Option<String>, meta: Value) {
+        if let Backend::Sidecar { outgoing, .. } = &self.backend {
+            let _ = outgoing.send(ClientFrame::SetSessionMeta { session_id, meta });
+        }
+    }
+
+    pub(crate) fn ack(&self, seq: u64) {
+        if seq == 0 {
+            return;
+        }
+        if let Backend::Sidecar { outgoing, .. } = &self.backend {
+            let _ = outgoing.send(ClientFrame::Ack { seq });
+        }
+    }
+
+    pub(crate) async fn detach(&self) {
+        if let Backend::Sidecar {
+            outgoing,
+            detached,
+            detached_ack,
+            ..
+        } = &self.backend
+        {
+            detached.store(true, Ordering::Release);
+            let notified = detached_ack.notified();
+            tokio::pin!(notified);
+            let _ = outgoing.send(ClientFrame::Detach);
+            let _ = tokio::time::timeout(DETACH_TIMEOUT, async {
+                tokio::select! {
+                    () = &mut notified => {}
+                    () = self.closed.cancelled() => {}
+                }
+            })
+            .await;
+        }
+    }
+
     pub(crate) async fn request(
         &self,
         method: &str,
         params: Value,
     ) -> Result<Value, ProviderError> {
-        let response = self.start(method, params)?;
+        let (_, response) = self.start_tracked(method, params)?;
         response.await.unwrap_or(Err(ProviderError::Stopped))
     }
 
-    pub(crate) fn start(&self, method: &str, params: Value) -> Result<Response, ProviderError> {
+    pub(crate) fn start_tracked(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(u64, Response), ProviderError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
         {
@@ -159,16 +454,38 @@ impl Connection {
             }
             pending.insert(id, reply);
         }
-        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if self.outgoing.send(message).is_err() {
+        let sent = match &self.backend {
+            Backend::Direct { outgoing, .. } => outgoing
+                .send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+                .is_ok(),
+            Backend::Sidecar { outgoing, .. } => outgoing
+                .send(ClientFrame::Request {
+                    id,
+                    method: method.to_owned(),
+                    params,
+                })
+                .is_ok(),
+        };
+        if !sent {
+            lock(&self.pending).remove(&id);
             return Err(ProviderError::Stopped);
         }
-        Ok(response)
+        Ok((id, response))
     }
 
     pub(crate) fn notify(&self, method: &str, params: Value) {
-        let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        if self.outgoing.send(message).is_err() {
+        let sent = match &self.backend {
+            Backend::Direct { outgoing, .. } => outgoing
+                .send(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+                .is_ok(),
+            Backend::Sidecar { outgoing, .. } => outgoing
+                .send(ClientFrame::Notify {
+                    method: method.to_owned(),
+                    params,
+                })
+                .is_ok(),
+        };
+        if !sent {
             tracing::warn!(method, "provider stopped before a notification");
         }
     }
@@ -176,33 +493,62 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let Some(group) = self.group else {
-            return;
-        };
-        let tools = running_processes()
-            .map(|listed| descendants(group, &listed))
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "cannot list the processes of a provider");
-                Vec::new()
-            });
-        let killed = std::iter::once(kill_process_group(group, Signal::KILL))
-            .chain(tools.into_iter().map(|pid| kill_process(pid, Signal::KILL)));
-        for error in killed.filter_map(Result::err) {
-            if error != rustix::io::Errno::SRCH {
-                tracing::warn!(%error, "cannot stop a provider process");
+        match &self.backend {
+            Backend::Direct { group, .. } => {
+                let Some(group) = *group else {
+                    return;
+                };
+                let tools = running_processes()
+                    .map(|listed| descendants(group, &listed))
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "cannot list the processes of a provider");
+                        Vec::new()
+                    });
+                let killed = std::iter::once(kill_process_group(group, Signal::KILL))
+                    .chain(tools.into_iter().map(|pid| kill_process(pid, Signal::KILL)));
+                for error in killed.filter_map(Result::err) {
+                    if error != rustix::io::Errno::SRCH {
+                        tracing::warn!(%error, "cannot stop a provider process");
+                    }
+                }
+            }
+            Backend::Sidecar {
+                outgoing,
+                meta_path,
+                socket_path,
+                detached,
+                host_detaching,
+                ..
+            } => {
+                if detached.load(Ordering::Acquire) || host_detaching.load(Ordering::Acquire) {
+                    return;
+                }
+                if outgoing.send(ClientFrame::Kill).is_ok() {
+                    return;
+                }
+                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                    if let Ok(frame) = serde_json::to_string(&ClientFrame::Kill) {
+                        let _ = stream.write_all(frame.as_bytes());
+                        let _ = stream.write_all(b"\n");
+                        let _ = stream.flush();
+                        return;
+                    }
+                }
+                let _ = sidecar::kill_sidecar(meta_path);
             }
         }
     }
 }
 
-fn running_processes() -> std::io::Result<String> {
+pub(crate) fn running_processes() -> std::io::Result<String> {
     let listed = std::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid="])
         .output()?;
     Ok(String::from_utf8_lossy(&listed.stdout).into_owned())
 }
 
-fn descendants(root: Pid, listed: &str) -> Vec<Pid> {
+pub(crate) fn descendants(root: Pid, listed: &str) -> Vec<Pid> {
     let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
     for line in listed.lines() {
         let mut ids = line
@@ -293,6 +639,72 @@ async fn read_lines(
     }
 }
 
+async fn write_sidecar_frames(
+    mut writer: tokio::net::unix::OwnedWriteHalf,
+    mut rx: mpsc::UnboundedReceiver<ClientFrame>,
+) {
+    while let Some(frame) = rx.recv().await {
+        let Ok(mut line) = serde_json::to_string(&frame) else {
+            continue;
+        };
+        line.push('\n');
+        if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn read_sidecar_frames(
+    mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    notices: mpsc::UnboundedSender<Notice>,
+    pending: Arc<Pending>,
+    closed: CancellationToken,
+    detached_ack: Arc<Notify>,
+    last_response_seq: Arc<AtomicU64>,
+) {
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(frame) = serde_json::from_str::<ServerFrame>(&line) else {
+            continue;
+        };
+        match frame {
+            ServerFrame::Event { seq, event } => match event {
+                SidecarEvent::Notice { method, params } => {
+                    if notices
+                        .send(Notice::sequenced(seq, method, params))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                SidecarEvent::Response { id, result, error } => {
+                    last_response_seq.fetch_max(seq, Ordering::Release);
+                    if let Some(reply) = lock(&pending).remove(&id) {
+                        let outcome = match error {
+                            Some(err) => Err(refusal(&err)),
+                            None => Ok(result.unwrap_or(Value::Null)),
+                        };
+                        let _ = reply.send(outcome);
+                    }
+                }
+                SidecarEvent::Exited { stderr_tail, .. } => {
+                    tracing::debug!(stderr = %stderr_tail, "sidecar provider closed its output");
+                    break;
+                }
+            },
+            ServerFrame::Detached => {
+                detached_ack.notify_waiters();
+                return;
+            }
+            ServerFrame::Welcome { .. } | ServerFrame::Status(_) => {}
+        }
+    }
+    let mut pending = lock(&pending);
+    closed.cancel();
+    for (_, reply) in pending.drain() {
+        let _ = reply.send(Err(ProviderError::Stopped));
+    }
+}
+
 fn complete(pending: &Pending, id: &Value, message: &Value) {
     let Some(reply) = id.as_u64().and_then(|id| lock(pending).remove(&id)) else {
         return;
@@ -306,6 +718,9 @@ fn complete(pending: &Pending, id: &Value, message: &Value) {
 
 fn refusal(error: &Value) -> ProviderError {
     let code = error["code"].as_i64().unwrap_or_default();
+    if code == SIDECAR_STOPPED {
+        return ProviderError::Stopped;
+    }
     if code == AUTH_REQUIRED {
         return ProviderError::SignIn;
     }
@@ -323,7 +738,7 @@ fn refusal(error: &Value) -> ProviderError {
     }
 }
 
-fn track_tool(tools: &mut HashMap<String, String>, update: &Value) {
+pub(crate) fn track_tool(tools: &mut HashMap<String, String>, update: &Value) {
     let Some(id) = update["toolCallId"].as_str() else {
         return;
     };
@@ -334,12 +749,12 @@ fn track_tool(tools: &mut HashMap<String, String>, update: &Value) {
     }
 }
 
-fn judge(guard: &Guard, call: &Value, tools: &HashMap<String, String>) -> Verdict {
+pub(crate) fn judge(guard: &Guard, call: &Value, tools: &HashMap<String, String>) -> Verdict {
     let announced = call["toolCallId"].as_str().and_then(|id| tools.get(id));
     guard.judge(call, announced.map(String::as_str))
 }
 
-fn answer(id: &Value, method: &str, params: &Value, allowed: bool) -> Value {
+pub(crate) fn answer(id: &Value, method: &str, params: &Value, allowed: bool) -> Value {
     if method != ASK {
         return json!({
             "jsonrpc": "2.0",

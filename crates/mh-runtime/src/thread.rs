@@ -13,6 +13,26 @@ pub(crate) struct Compaction {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub(crate) struct TurnProgress {
+    pub prompt_id: Option<u64>,
+    pub failures: Vec<String>,
+    pub words: String,
+    pub shared: bool,
+    pub acted: bool,
+    pub reply: String,
+    pub last: usize,
+    pub fresh: bool,
+    pub closing: String,
+    pub message: Option<String>,
+    pub rejected: Option<String>,
+    pub heard_ids: Vec<String>,
+    pub reply_group: Option<String>,
+    pub streaming_msg_id: Option<String>,
+    pub chief_msg_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Record {
     pub provider: String,
     pub session: Option<String>,
@@ -21,6 +41,9 @@ pub(crate) struct Record {
     pub in_flight: bool,
     pub background: bool,
     pub delivered: usize,
+    pub sidecar_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_flight_turn: Option<TurnProgress>,
 }
 
 pub(crate) struct Thread {
@@ -69,6 +92,7 @@ impl Thread {
         self.record.session = None;
         self.record.in_flight = false;
         self.record.background = false;
+        self.record.in_flight_turn = None;
         self.record.compaction.take_if(|made| made.upto > at);
         let text = self
             .lines
