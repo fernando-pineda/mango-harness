@@ -1,7 +1,4 @@
-use rune::{
-    Color, Curve, Easing, Edge, Effect, El, LineCap, Reveal, Shape, Transition, Vec2, canvas_with,
-    col, el,
-};
+use rune::{Color, Curve, Easing, El, LineCap, Shape, canvas_with, col, el};
 
 use crate::theme::Tokens;
 
@@ -39,28 +36,6 @@ pub fn tree_guides(t: &Tokens, guides: Guides) -> El {
 
 pub fn tree_row(row: El) -> El {
     col().py(1.0).child(row)
-}
-
-pub fn tree_group(rows: impl IntoIterator<Item = El>) -> El {
-    let folded = Effect {
-        opacity: 0.0,
-        offset: Vec2::new(0.0, -4.0),
-        blur: 4.0,
-        reveal: Some(Reveal {
-            edge: Edge::Top,
-            feather: 0.0,
-        }),
-        ..Effect::IDENTITY
-    };
-    col()
-        .role("group")
-        .children(rows)
-        .transition(Transition {
-            insertion: folded,
-            removal: folded,
-            ..Transition::identity()
-        })
-        .transition_motion(UNFOLD, UNFOLD)
 }
 
 impl Guides {

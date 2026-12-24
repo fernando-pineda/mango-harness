@@ -32,8 +32,6 @@ pub const NO_AGENTS_ABOUT: Text = Text::new(
     "When you start a task, it appears here with its folder, progress and provider.",
     "Cuando lances una tarea, aparecerá aquí con su carpeta, avance y proveedor.",
 );
-pub const SHOW_SUBAGENTS: Text = Text::new("Show subagents", "Mostrar subagentes");
-pub const HIDE_SUBAGENTS: Text = Text::new("Hide subagents", "Ocultar subagentes");
 
 pub fn filter_by(lang: Lang, filter: &str) -> String {
     match lang {
@@ -44,32 +42,6 @@ pub fn filter_by(lang: Lang, filter: &str) -> String {
 
 pub fn agents(lang: Lang, n: usize) -> String {
     count(lang, n, ["agent", "agents"], ["agente", "agentes"])
-}
-
-fn subagents(lang: Lang, n: usize) -> String {
-    count(
-        lang,
-        n,
-        ["subagent", "subagents"],
-        ["subagente", "subagentes"],
-    )
-}
-
-pub fn toggle_subagents(lang: Lang, open: bool, n: usize, agent: &str) -> String {
-    let subagents = subagents(lang, n);
-    match (lang, open) {
-        (En, true) => format!("Hide {agent}'s {subagents}"),
-        (En, false) => format!("Show {agent}'s {subagents}"),
-        (Es, true) => format!("Ocultar {subagents} de {agent}"),
-        (Es, false) => format!("Mostrar {subagents} de {agent}"),
-    }
-}
-
-pub fn subagents_of(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("{agent}'s subagents"),
-        Es => format!("Subagentes de {agent}"),
-    }
 }
 
 pub const CLOSE_CHAT: Text = Text::new("Close chat", "Cerrar chat");
@@ -108,14 +80,6 @@ pub const REMOVE_ABOUT: Text = Text::new(
     "Its worktree is deleted. Its branch stays, and so does a worktree with uncommitted changes.",
     "Se borra su worktree. Su rama se conserva, y también un worktree con cambios sin commit.",
 );
-
-pub fn also_removes(lang: Lang, n: usize) -> String {
-    let subagents = subagents(lang, n);
-    match lang {
-        En => format!("This also removes {subagents}."),
-        Es => format!("Esto también quita {subagents}."),
-    }
-}
 
 pub fn removes(lang: Lang, agent: &str) -> String {
     match lang {
@@ -353,8 +317,8 @@ mod tests {
         assert_eq!(both(0), ["0 agents", "0 agentes"]);
         assert_eq!(both(1), ["1 agent", "1 agente"]);
         assert_eq!(
-            Lang::ALL.map(|lang| toggle_subagents(lang, false, 1, "Sora")),
-            ["Show Sora's 1 subagent", "Mostrar 1 subagente de Sora"]
+            Lang::ALL.map(|lang| toggle_group_agents(lang, false, 1, "Crew")),
+            ["Show Crew's 1 agent", "Mostrar 1 agente de Crew"]
         );
     }
 }

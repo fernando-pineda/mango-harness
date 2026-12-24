@@ -53,13 +53,7 @@ struct AgentDetail: View {
                 Button("Remove", role: .destructive) { dismissAgent(agent) }
             }
         } message: {
-            let subagentCount =
-                agent.map { client.workspace.agents.subagents(of: $0.id).count } ?? 0
-            if subagentCount > 0 {
-                Text("Removes the agent and its \(subagentCount) subagents from the panel.")
-            } else {
-                Text("Removes this agent from the panel.")
-            }
+            Text("Removes this agent from the panel.")
         }
         .photosPicker(
             isPresented: $isPhotoPickerOpen,

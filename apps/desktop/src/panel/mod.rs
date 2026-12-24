@@ -10,7 +10,6 @@ mod options;
 pub(crate) mod progress;
 mod texts;
 mod time;
-mod tree;
 
 #[cfg(test)]
 pub mod testing;
@@ -51,7 +50,6 @@ pub struct PanelState {
     empty_composer: TextEdit,
     pub(crate) group_modal: group_modal::GroupModal,
     acting: Option<options::Acting>,
-    collapsed_subagents: HashSet<AgentId>,
     expanded_groups: HashSet<GroupId>,
     hovered_message: Option<String>,
     focused_message: Option<String>,

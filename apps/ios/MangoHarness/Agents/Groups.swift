@@ -67,7 +67,7 @@ struct GroupStack: View {
                 add("profile-\(profile.id)", AnyView(ChiefAvatar(avatar: profile.avatar, size: size)))
             }
         }
-        for agent in state.groupAgents(group) {
+        for agent in state.groupAgents(group) where agent.parent == nil {
             if entries.count >= 3 { break }
             add(
                 "agent-\(agent.id)",

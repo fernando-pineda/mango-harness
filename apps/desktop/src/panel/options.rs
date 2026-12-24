@@ -2,7 +2,7 @@ use mh_protocol::AgentId;
 use mh_protocol::agents::{Agent, Status};
 use rune::{Align, El, HasPopup, Side, Tx, row, text};
 
-use super::{actions, texts, tree};
+use super::{actions, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
@@ -43,7 +43,7 @@ pub fn button(t: &Tokens, s: &AppState, agent: &Agent) -> Option<El> {
         return Some(button);
     };
     let (surface, gap) = if acting.removes && !works {
-        (confirmation(t, s, agent), POPOVER_GAP)
+        (confirmation(t, agent), POPOVER_GAP)
     } else {
         (choices(t, agent, works), MENU_GAP)
     };
@@ -68,9 +68,8 @@ fn choices(t: &Tokens, agent: &Agent, works: bool) -> El {
     menu(t, "agent-options", texts::options_of(t.lang, &agent.name)).child(choice)
 }
 
-fn confirmation(t: &Tokens, s: &AppState, agent: &Agent) -> El {
+fn confirmation(t: &Tokens, agent: &Agent) -> El {
     let title = texts::removes(t.lang, &agent.name);
-    let subagents = tree::descendants(&s.client.state().agents, &agent.id).len();
     let about = |about: String| {
         text(about)
             .font(body_2_regular())
@@ -98,6 +97,5 @@ fn confirmation(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 .wrap(),
         )
         .child(about(texts::REMOVE_ABOUT.get(t.lang).into()))
-        .children((subagents > 0).then(|| about(texts::also_removes(t.lang, subagents))))
         .child(row().gap(8.0).justify_end().child(cancel).child(remove))
 }

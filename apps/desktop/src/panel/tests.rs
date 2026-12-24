@@ -157,22 +157,7 @@ fn root_agents_show_status_ring_and_provider_without_activity_row_or_folder() {
 }
 
 #[test]
-fn subagents_expand_and_collapse_without_opening_the_drawer() {
-    let mut ui = Harness::new(|_| ());
-    // Subagents start expanded by default for all parents.
-    assert!(ui.shows(&list::row_key("duna")) && ui.shows(&list::row_key("rolo")));
-    assert!(ui.shows(&list::row_key("vera")));
-    ui.click("agent-subs-milo");
-    assert!(!ui.shows(&list::row_key("duna")));
-    assert!(ui.shows(&list::row_key("vera")));
-    assert_eq!(ui.state().nav.drawer, None);
-    ui.click("agent-subs-milo");
-    assert!(ui.shows(&list::row_key("duna")) && ui.shows(&list::row_key("rolo")));
-    assert_eq!(ui.state().nav.drawer, None);
-}
-
-#[test]
-fn subagents_are_read_only_activity_rows() {
+fn subagents_never_appear_in_the_sidebar_even_when_spawned_dynamically() {
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let duna = agent(&mut state.agents, "duna");
@@ -181,22 +166,80 @@ fn subagents_are_read_only_activity_rows() {
                 kind: mh_protocol::chat::ActivityKind::Reading,
                 target: Some("build.gradle".into()),
             });
+            agent(&mut state.agents, "vera").parent = Some("duna".into());
         });
     });
-    assert!(ui.shows(&list::row_key("duna")));
-    assert!(ui.shows("agent-activity-duna"));
-    assert!(!ui.shows("agent-stop-duna"));
-    assert!(!ui.shows("agent-close-duna"));
-    let elements = ui.0.elements();
-    let duna = elements
+
+    for sub in ["duna", "rolo", "vera"] {
+        assert!(!ui.shows(&list::row_key(sub)), "{sub} should not render");
+    }
+    assert!(!ui.shows("agent-subs-milo"));
+    assert!(!ui.shows("agent-subs-sora"));
+    assert!(!ui.shows("agent-children-milo"));
+    assert!(!ui.shows("agent-children-sora"));
+
+    let mut spawned = ui
+        .state()
+        .client
+        .state()
+        .agents
+        .agents
         .iter()
-        .find(|e| e.key.as_deref() == Some(&list::row_key("duna")))
-        .expect("duna row");
-    assert_ne!(duna.role, "button");
-    let [x, y, w, h] = duna.rect;
-    ui.click_at(x + w / 2.0, y + h / 2.0);
-    assert_eq!(inspected(&ui), None);
-    assert!(ui.sent().is_empty());
+        .find(|a| a.id == "duna")
+        .unwrap()
+        .clone();
+    spawned.id = "pipo-reviewer".into();
+    spawned.name = "Pipo · Code Reviewer".into();
+    spawned.task = "Review sidebar diff".into();
+    spawned.parent = Some("milo".into());
+    spawned.status = Status::Running;
+    ui.receive(&Event::Agents(AgentEvent::AgentUpserted(Box::new(spawned))));
+
+    assert!(
+        ui.state()
+            .client
+            .state()
+            .agents
+            .agents
+            .iter()
+            .any(|a| a.id == "pipo-reviewer")
+    );
+    assert!(!ui.shows(&list::row_key("pipo-reviewer")));
+    assert!(!ui.shows("agent-subs-milo"));
+    assert!(!ui.shows("agent-children-milo"));
+
+    let pane_texts: Vec<String> =
+        ui.0.elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/agents-pane/"))
+            .flat_map(|e| [e.text, e.label])
+            .flatten()
+            .collect();
+    assert!(
+        !pane_texts.iter().any(|t| {
+            t.contains(" sub")
+                || t.contains("Pipo")
+                || t.contains("Duna")
+                || t.contains("Rolo")
+                || t.contains("Vera")
+        }),
+        "unexpected subagent text in sidebar: {pane_texts:?}"
+    );
+
+    // Searching by a subagent name does not pull its parent into results.
+    ui.click("agents-search");
+    ui.type_text("pipo-reviewer");
+    assert!(ui.shows("agents-no-matches"));
+    ui.click("agents-search-clear-empty");
+
+    // Even an orphaned subagent whose parent is absent stays out of the sidebar.
+    ui.update(|s| {
+        s.edit_offline(|state| {
+            state.agents.agents.retain(|a| a.id != "milo");
+        });
+    });
+    assert!(!ui.shows(&list::row_key("duna")));
+    assert!(!ui.shows(&list::row_key("pipo-reviewer")));
 }
 
 #[test]
@@ -288,23 +331,6 @@ fn the_drawer_keeps_its_inset_on_every_side() {
     assert!((left + width - px).abs() < 0.5);
     assert!((px + pw - (sx + sw)).abs() < 0.5);
     assert!((top - sy).abs() < 0.5 && (height - sh).abs() < 0.5);
-}
-
-#[test]
-fn subagents_of_subagents_step_in_under_their_parent() {
-    let ui = Harness::new(|s| {
-        s.edit_offline(|state| agent(&mut state.agents, "vera").parent = Some("duna".into()));
-    });
-    let avatar = |id: &str| {
-        let row = list::row_key(id);
-        let elements = ui.0.elements();
-        let row = elements.iter().find(|e| e.key.as_deref() == Some(&row));
-        let inside = format!("{}/", row.unwrap().path);
-        let first = elements.iter().find(|e| e.path.starts_with(&inside));
-        first.unwrap().rect[0]
-    };
-    assert_eq!(avatar("vera") - avatar("duna"), 28.0);
-    assert_eq!(avatar("rolo"), avatar("duna"));
 }
 
 #[test]

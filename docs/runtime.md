@@ -151,7 +151,8 @@ In a repository without any commit there is nothing to branch from, so the agent
 folder itself, on its current branch, and `Dismiss` leaves the folder as it is. Agents that work there at
 the same time share it. The first line of the task is its title. A name is never shared by two
 agents in the panel, and neither is an avatar while one is free. Its shape is one of `AGENT_SHAPES`
-in `mh-protocol`, the list every client draws. Subagents of the provider show nested under their agent.
+in `mh-protocol`, the list every client draws. Native subagents of the provider stay internal to the
+agent's session and are not shown in the Agents sidebar.
 
 | Command | Effect |
 |---|---|
