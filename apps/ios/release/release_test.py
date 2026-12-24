@@ -57,6 +57,10 @@ if tool == "xcodebuild":
         if bundle == app and expanded_dsn is not None and not os.environ.get("BREAK_DSN"):
             info["MHSentryDSN"] = expanded_dsn
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+    if os.environ.get("WITH_FRAMEWORK"):
+        fw = app / "Frameworks/Sentry.framework"
+        fw.mkdir(parents=True)
+        (fw / "Sentry").write_bytes(b"macho")
     if not os.environ.get("NO_DSYM"):
         dwarf = archive / "dSYMs/MangoHarness.app.dSYM/Contents/Resources/DWARF/MangoHarness"
         dwarf.parent.mkdir(parents=True)
@@ -84,7 +88,10 @@ elif args[0] == "find-identity":
 elif args[0] == "delete-keychain":
     keychain.unlink()
 elif tool == "codesign" and "--force" in args:
-    shutil.copy(after("--entitlements"), pathlib.Path(args[-1]) / "signature")
+    if "--entitlements" in args:
+        shutil.copy(after("--entitlements"), pathlib.Path(args[-1]) / "signature")
+    else:
+        (pathlib.Path(args[-1]) / "framework-signed").write_text("signed")
 elif tool == "codesign" and "-d" in args:
     sys.stdout.write((pathlib.Path(args[-1]) / "signature").read_text())
 elif tool == "ditto" and args[0] == "-c":
@@ -183,6 +190,19 @@ class ReleaseTest(unittest.TestCase):
             del expected["keychain-access-groups"]
             self.assertEqual(plistlib.loads((bundle / "signature").read_bytes()), expected)
             self.assertEqual((bundle / "embedded.mobileprovision").read_bytes(), profile.read_bytes())
+        self.assert_clean()
+
+    def test_embedded_frameworks_are_signed_before_extensions_and_app(self):
+        output = self.release(WITH_FRAMEWORK="1")
+        self.assertIn("validated by App Store Connect", output)
+        signed = [Path(args[-1]) for _, args, _ in self.calls("codesign") if "--force" in args]
+        self.assertEqual(
+            [path.name for path in signed],
+            ["Sentry.framework", "Notifications.appex", "MangoHarness.app"],
+        )
+        fw_calls = [args for _, args, _ in self.calls("codesign") if args[-1].endswith("Sentry.framework")]
+        self.assertEqual(len(fw_calls), 1)
+        self.assertNotIn("--entitlements", fw_calls[0])
         self.assert_clean()
 
     def test_the_temporary_keychain_is_searched_while_signing(self):

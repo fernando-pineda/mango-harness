@@ -149,6 +149,22 @@ def signing_identity(certificate, password_file):
                 subprocess.run(command, capture_output=True)
 
 
+def sign_framework(path, identity, keychain):
+    run("codesign", "--force", "--sign", identity, "--keychain", keychain, path)
+
+
+def embedded_frameworks(app):
+    found = []
+    for root in [*sorted(app.glob("PlugIns/*.appex")), app]:
+        frameworks_dir = root / "Frameworks"
+        if not frameworks_dir.is_dir():
+            continue
+        for item in sorted(frameworks_dir.iterdir()):
+            if item.suffix in (".framework", ".dylib"):
+                found.append(item)
+    return found
+
+
 def sign(bundle, profile, identity, keychain):
     if identity not in profile["signers"]:
         sys.exit(f"{profile['path'].name} does not accept this certificate")
@@ -267,6 +283,8 @@ def main():
         bundles[bundle] = checks.read_info(bundle)["CFBundleIdentifier"]
     stop_on([f"there is no profile for {item}" for item in bundles.values() if item not in profiles])
     with signing_identity(options.certificate, options.certificate_password) as (identity, keychain):
+        for framework in embedded_frameworks(app):
+            sign_framework(framework, identity, keychain)
         for bundle, bundle_id in bundles.items():
             sign(bundle, profiles[bundle_id], identity, keychain)
     run("codesign", "--verify", "--deep", "--strict", app)
