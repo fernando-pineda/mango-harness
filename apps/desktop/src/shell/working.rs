@@ -60,6 +60,12 @@ impl Default for Working {
     }
 }
 
+impl Working {
+    pub(crate) fn agent_spinner_live(&self) -> (&LiveRev, &Rc<Cell<u64>>) {
+        (&self.agent_dots_rev, &self.agent_step_live)
+    }
+}
+
 pub fn is_agent_working(agent: &Agent) -> bool {
     matches!(agent.status, Status::Planning | Status::Running)
 }

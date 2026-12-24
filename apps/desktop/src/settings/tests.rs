@@ -1916,6 +1916,27 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
     assert!(shows(&rt, "GitHub"));
     assert!(shows(&rt, "Slack"));
     assert!(shows(&rt, "Webhook"));
+    let row_texts = |rt: &Runtime<AppState>, key: &str| -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains(&format!("/{key}/")))
+            .filter_map(|e| e.text)
+            .collect()
+    };
+    let slack_row = row_texts(&rt, "watcher-row-slack-alerts");
+    assert!(slack_row.iter().any(|t| t == "Slack"), "{slack_row:?}");
+    assert!(
+        !slack_row.iter().any(|t| t == "60s" || t == "30s"),
+        "debounce chip should not show on collapsed row: {slack_row:?}"
+    );
+    assert!(
+        !slack_row.iter().any(|t| t.contains("Notify Chief")),
+        "routing rule should not show on collapsed row: {slack_row:?}"
+    );
+    assert!(
+        !slack_row.iter().any(|t| t.contains("mention:")),
+        "event filter should not show on collapsed row: {slack_row:?}"
+    );
 
     // Expanding Sentry reveals the 2x2 inline editor fields and Instructions textarea.
     click(&mut rt, "watcher-row-sentry-prod");

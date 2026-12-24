@@ -33,25 +33,35 @@ struct AgentList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     @State private var editor: GroupEditor?
+    @State private var query = ""
 
     var body: some View {
         let agents = client.workspace.agents
-        let rows = agents.ungroupedTopLevel
-        let groups = agents.groups
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        var filter = AgentFilter()
+        filter.query = trimmed
+        let rows = filter.apply(to: agents)
+        let groups = agents.groups.filter { group in
+            trimmed.isEmpty
+                || group.name.localizedCaseInsensitiveContains(trimmed)
+                || (group.project?.localizedCaseInsensitiveContains(trimmed) ?? false)
+                || GroupRoster.agents(in: group, of: agents).contains { $0.matches(query: trimmed) }
+        }
+        let isIdle = agents.ungroupedTopLevel.isEmpty && agents.groups.isEmpty
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text("Deployed agents").type(20, .bold).foregroundStyle(Theme.text)
+            HStack(spacing: 12) {
+                Text("Agents").type(20, .bold).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                IconButton(icon: "plus", label: "New group", size: 18, width: 36) {
-                    editor = GroupEditor(draft: GroupDraft())
-                }
+                    .fixedSize()
+                SearchField(prompt: "Search agents...", text: $query)
             }
             .frame(minHeight: 40)
             .padding(.top, 22)
             .padding(.horizontal, 16)
-            if rows.isEmpty && groups.isEmpty {
+            if isIdle {
                 NoAgents()
+            } else if rows.isEmpty && groups.isEmpty {
+                NoMatches { query = "" }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -74,6 +84,27 @@ struct AgentList: View {
         }
         .background(Theme.panel)
         .toolbarVisibility(.hidden, for: .navigationBar)
+    }
+}
+
+private struct NoMatches: View {
+    let onClear: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("No matches").type(18, .bold).foregroundStyle(Theme.text)
+            Text("No agent matches this filter.")
+                .type(15)
+                .foregroundStyle(Theme.text3)
+                .padding(.top, 6)
+            Button("Clear filter", action: onClear)
+                .buttonStyle(OutlineButtonStyle(height: 36, ink: Theme.text))
+                .padding(.top, 14)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 46)
+        .padding(.bottom, 90)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

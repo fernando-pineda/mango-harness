@@ -145,6 +145,28 @@ fn the_chief_stays_beside_its_text_in_a_wide_window() {
 }
 
 #[test]
+fn main_chat_expands_when_panel_is_closed() {
+    let mut rt = demo(|s| s.nav.panel_open = true);
+    rt.set_viewport((1440.0, 900.0), 1.0);
+    rt.frame(FRAME);
+    let open_w = element(&rt, "chat-messages").rect[2];
+
+    rt.update(|s, _| s.nav.panel_open = false);
+    rt.frame(FRAME);
+    let closed_w = element(&rt, "chat-messages").rect[2];
+
+    assert!(
+        (open_w - super::chat::COLUMN_W).abs() < 0.5,
+        "open={open_w}"
+    );
+    assert!(
+        (closed_w - super::chat::EXPANDED_COLUMN_W).abs() < 0.5,
+        "closed={closed_w}"
+    );
+    assert!(closed_w > open_w + 180.0);
+}
+
+#[test]
 fn the_reader_keeps_the_place_when_the_chief_changes_place() {
     let mut rt = demo(|s| {
         s.nav.panel_open = true;

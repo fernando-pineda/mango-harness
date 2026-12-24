@@ -74,6 +74,15 @@ struct AgentFilterTests {
         #expect(live.map(\.id) == ["milo"])
     }
 
+    @Test func queryMatchesProviderAndDisplayName() throws {
+        let state = try workspace().agents
+        var filter = AgentFilter()
+        filter.query = "openai"
+        #expect(filter.apply(to: state).map(\.id) == ["beto", "nori"])
+        filter.query = "google"
+        #expect(filter.apply(to: state).map(\.id) == ["milo", "tito"])
+    }
+
     @Test func groupedAgentsLeaveTheTopLevelListAndItsCounts() throws {
         let json = #"""
             {"agents":{"agents":[

@@ -12,8 +12,8 @@ pub const CANCEL: Text = Text::new("Cancel", "Cancelar");
 pub const CLOSE: Text = Text::new("Close", "Cerrar");
 pub const NO_IMAGE: Text = Text::new("Image not available", "Captura no disponible");
 
-pub const AGENTS: Text = Text::new("Deployed agents", "Deployed agents");
-pub const SEARCH: Text = Text::new("Filter by folder…", "Filtrar por carpeta…");
+pub const AGENTS: Text = Text::new("Agents", "Agents");
+pub const SEARCH: Text = Text::new("Search agents...", "Buscar agentes...");
 pub const FILTER: Text = Text::new("Filter agents", "Filtrar agentes");
 pub const STATUS: Text = Text::new("Status", "Estado");
 pub const PROVIDER: Text = Text::new("Provider", "Proveedor");

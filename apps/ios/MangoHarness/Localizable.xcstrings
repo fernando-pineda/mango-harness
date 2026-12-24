@@ -4907,6 +4907,76 @@
           }
         }
       }
+    },
+    "%lld steps left" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faltan %lld pasos"
+          }
+        }
+      }
+    },
+    "1 step left" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falta 1 paso"
+          }
+        }
+      }
+    },
+    "Agents" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agents"
+          }
+        }
+      }
+    },
+    "All steps completed" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todos los pasos completados"
+          }
+        }
+      }
+    },
+    "No agent matches this filter." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ningún agente coincide con este filtro."
+          }
+        }
+      }
+    },
+    "Search agents..." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar agentes..."
+          }
+        }
+      }
+    },
+    "Using browser" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usando navegador"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
