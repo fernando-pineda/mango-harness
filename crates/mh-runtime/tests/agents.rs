@@ -45,7 +45,43 @@ async fn an_agent_works_in_its_own_worktree_with_the_project_instructions() {
     assert!(cwd.contains("worktrees/shield/") && cwd.ends_with(&agent.id));
     assert!(std::path::Path::new(cwd).join("where.txt").is_file());
     assert!(!world.repo().join("where.txt").exists());
-    assert!(git(&world.repo(), &["branch"]).contains("mh/run-pwd"));
+    let branches = git(&world.repo(), &["branch"]);
+    assert!(branches.contains("work/run-pwd"), "{branches}");
+    assert!(!branches.contains("mh/"), "{branches}");
+    assert!(!branches.contains("mango-harness"), "{branches}");
+}
+
+#[tokio::test]
+async fn worktree_branches_sanitize_forbidden_terms_and_dismiss_cleans_up() {
+    let world = World::new("resume").await;
+    let agent = world
+        .dispatch("Fix mh-runtime for mango-harness\n!say Listo.")
+        .await;
+    world.agent(&agent.id, Status::Done).await;
+
+    let branches = git(&world.repo(), &["branch"]);
+    assert!(
+        branches.contains("work/fix-runtime-for-"),
+        "expected neutral work/ branch, got: {branches}"
+    );
+    assert!(!branches.contains("mh"), "{branches}");
+    assert!(!branches.contains("mango-harness"), "{branches}");
+
+    let worktree = world.data().join("worktrees/shield").join(&agent.id);
+    assert!(worktree.is_dir());
+    world
+        .agents(Command::Dismiss {
+            agent: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(support::LIMIT, async {
+        while worktree.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the clean worktree is removed");
 }
 
 #[tokio::test]
@@ -1592,7 +1628,7 @@ async fn an_agent_dismissed_before_its_worktree_exists_never_runs() {
     exists(&world, bin.path().join("adding")).await;
     dismiss(&world, &agent.id).await;
     std::fs::write(bin.path().join("go"), "").unwrap();
-    exists(&world, world.repo().join(".git/refs/heads/mh")).await;
+    exists(&world, world.repo().join(".git/refs/heads/work")).await;
     gone(&world, &agent.id).await;
     assert!(world.requests("initialize").is_empty());
 }
@@ -1677,7 +1713,7 @@ async fn a_pull_request_shows_its_diff_and_its_checks_keep_updating_after_a_rest
     let reply = bin.path().join("reply.json");
     let checks = |result: &str| {
         let text = format!(
-            r#"{{"number":219,"title":"Webhook","url":"u","headRefName":"mh/x","baseRefName":"main",
+            r#"{{"number":219,"title":"Webhook","url":"u","headRefName":"work/webhook","baseRefName":"main",
             "additions":1,"deletions":0,"mergeable":"MERGEABLE","updatedAt":"2026-12-21T20:00:00Z",
             "statusCheckRollup":[{{"conclusion":"{result}"}}]}}"#
         );
