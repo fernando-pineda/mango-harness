@@ -33,15 +33,18 @@ static GENERIC_LOGO: Icon = Icon::svg(
 const EFFORT_SUFFIXES: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub fn canonical_provider_id(id: &str) -> &str {
-    match id {
-        "fireworks" => "opencode",
-        "" => "anthropic",
-        other => other,
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        "anthropic"
+    } else if trimmed.eq_ignore_ascii_case("fireworks") {
+        "opencode"
+    } else {
+        trimmed
     }
 }
 
 pub fn provider_logo(provider: &str) -> &'static Icon {
-    match provider.to_ascii_lowercase().as_str() {
+    match provider.trim().to_ascii_lowercase().as_str() {
         "anthropic" => &ANTHROPIC_LOGO,
         "google" => &GOOGLE_LOGO,
         "openai" => &OPENAI_LOGO,
@@ -51,7 +54,7 @@ pub fn provider_logo(provider: &str) -> &'static Icon {
 }
 
 pub fn provider_label(id: &str) -> String {
-    match id.to_ascii_lowercase().as_str() {
+    match id.trim().to_ascii_lowercase().as_str() {
         "anthropic" => "Anthropic".into(),
         "google" => "Google".into(),
         "openai" => "OpenAI".into(),
@@ -194,7 +197,7 @@ pub fn model_display_name(
 
 pub fn provider_icon(t: &Tokens, provider: &str, size: f32) -> El {
     let glyph = icon(provider_logo(provider), size).a11y_hidden();
-    if provider.eq_ignore_ascii_case("google") {
+    if provider.trim().eq_ignore_ascii_case("google") {
         glyph
     } else {
         glyph.color(t.provider(provider))
@@ -328,4 +331,54 @@ pub fn usage_ring(t: &Tokens, provider: &str, used_pct: u8, size: RingSize) -> E
                 .a11y_hidden(),
         )
         .child(provider_icon(t, provider, size.logo()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::tokens;
+
+    #[test]
+    fn provider_logo_maps_known_aliases_and_fallback() {
+        assert_eq!(provider_logo("anthropic").name, "provider-anthropic");
+        assert_eq!(provider_logo("  Anthropic ").name, "provider-anthropic");
+        assert_eq!(provider_logo("google").name, "provider-google");
+        assert_eq!(provider_logo("GOOGLE").name, "provider-google");
+        assert_eq!(provider_logo("openai").name, "provider-openai");
+        assert_eq!(provider_logo("opencode").name, "provider-opencode");
+        assert_eq!(provider_logo("fireworks").name, "provider-opencode");
+        assert_eq!(provider_logo("Fireworks").name, "provider-opencode");
+        assert_eq!(provider_logo("").name, "provider-generic");
+        assert_eq!(provider_logo("custom-vendor").name, "provider-generic");
+    }
+
+    #[test]
+    fn canonical_provider_and_labels_handle_aliases_and_case() {
+        assert_eq!(canonical_provider_id(""), "anthropic");
+        assert_eq!(canonical_provider_id("   "), "anthropic");
+        assert_eq!(canonical_provider_id("fireworks"), "opencode");
+        assert_eq!(canonical_provider_id("  Fireworks "), "opencode");
+        assert_eq!(canonical_provider_id("openai"), "openai");
+        assert_eq!(provider_label("anthropic"), "Anthropic");
+        assert_eq!(provider_label("google"), "Google");
+        assert_eq!(provider_label("openai"), "OpenAI");
+        assert_eq!(provider_label("opencode"), "OpenCode");
+        assert_eq!(provider_label("Fireworks"), "OpenCode");
+        assert_eq!(provider_label("custom-vendor"), "Custom Vendor");
+    }
+
+    #[test]
+    fn provider_colors_normalize_case_and_fallback() {
+        for dark in [false, true] {
+            let t = tokens(dark);
+            assert_eq!(t.provider("anthropic"), t.provider_anthropic);
+            assert_eq!(t.provider(" Anthropic "), t.provider_anthropic);
+            assert_eq!(t.provider("GOOGLE"), t.provider_google);
+            assert_eq!(t.provider("OpenAI"), t.provider_openai);
+            assert_eq!(t.provider("opencode"), t.provider_opencode);
+            assert_eq!(t.provider("Fireworks"), t.provider_opencode);
+            assert_eq!(t.provider("unknown-provider"), t.text_3);
+            assert_eq!(t.provider(""), t.text_3);
+        }
+    }
 }

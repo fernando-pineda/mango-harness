@@ -17,7 +17,7 @@ struct Composer: View {
 
     var body: some View {
         let chat = app.chat
-        VStack(alignment: .leading, spacing: 8) {
+        BoardComposerCard(isActive: isActive) {
             if chat.recorder.isRecording {
                 RecordingBar(recorder: chat.recorder, onSend: sendRecording)
             } else {
@@ -31,19 +31,6 @@ struct Composer: View {
                 }
                 field
                 toolbar
-            }
-        }
-        .padding(.top, 13)
-        .padding(.leading, 16)
-        .padding([.trailing, .bottom], 8)
-        .background(Theme.composer, in: .rect(cornerRadius: 24))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24)
-                .strokeBorder(isActive ? Theme.lineStrong : Theme.composerBorder)
-        }
-        .background {
-            if isActive {
-                RoundedRectangle(cornerRadius: 28).fill(Theme.focusRing).padding(-4)
             }
         }
         .disabled(client.isReadOnly)
@@ -152,47 +139,31 @@ struct Composer: View {
                 }
             } label: {
                 Icon("plus", 18)
-                    .foregroundStyle(Theme.text2)
-                    .frame(width: 40, height: 40)
-                    .contentShape(.rect)
+                    .foregroundStyle(Board.foregroundIconSecondary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(.circle.inset(by: -4))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
             .accessibilityLabel("Attach files")
-            .padding(.leading, -11)
+            .padding(.leading, -8)
             ProviderTriggerButton(
-                providerId: providerId, modelName: modelLabel, effort: chief.effort
+                providerId: providerId,
+                modelName: modelLabel,
+                effort: chief.effort,
+                isOpen: isProviderPickerOpen
             ) {
                 isProviderPickerOpen = true
             }
             Spacer(minLength: 0)
             MicButton(recorder: app.chat.recorder) { focus = nil }
             if showsStop {
-                Button(action: stop) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Theme.canvas)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.text, in: .circle)
-                        .contentShape(.circle.inset(by: -4))
-                }
-                .buttonStyle(.plain)
-                .disabled(isSending)
-                .accessibilityLabel("Stop")
+                BoardComposerStopButton(size: 36, disabled: isSending, action: stop)
             }
             if !showsStop || hasSteerDraft {
-                Button(action: send) {
-                    Icon("send", 18)
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.blueButton, in: .circle)
-                        .contentShape(.circle.inset(by: -4))
-                }
-                .buttonStyle(.plain)
-                .disabled(isSending)
-                .accessibilityLabel("Send message")
+                BoardComposerSendButton(size: 36, disabled: isSending, action: send)
             }
         }
-        .frame(height: 40)
+        .frame(height: 36)
     }
 
     private var showsStop: Bool {
@@ -380,11 +351,11 @@ private struct EditingLine: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Icon(parts.icon, 14).foregroundStyle(Theme.muted)
-            Text(parts.title).type(13, .semibold).foregroundStyle(Theme.text2)
-            Text(parts.text).type(13).foregroundStyle(Theme.muted).lineLimit(1)
+            Icon(parts.icon, 14).foregroundStyle(Board.foregroundIconSecondary)
+            Text(parts.title).boardFont(.body2Medium).foregroundStyle(Board.textPrimary)
+            Text(parts.text).boardFont(.body2Regular).foregroundStyle(Board.textSecondary).lineLimit(1)
             Spacer(minLength: 0)
-            IconButton(icon: "close", label: "Cancel", size: 14, action: onCancel)
+            BoardCloseButton(size: .xs, label: "Cancel", action: onCancel)
         }
         .frame(height: 26)
     }

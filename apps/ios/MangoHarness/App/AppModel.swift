@@ -25,6 +25,8 @@ final class AppModel {
     private(set) var client: SyncClient?
     private(set) var language: String
     private(set) var toast: String?
+    private(set) var toastStatus: BoardToastStatus = .neutral
+    private(set) var toastRun: Int = 0
     private(set) var failure: LocalizedStringResource?
     var pages: [Page] = []
     var sheet: Sheet?
@@ -132,10 +134,10 @@ final class AppModel {
         do {
             guard let client else { throw CommandError.offline }
             try await client.perform(command)
-            if let done { notify(done) }
+            if let done { notify(done, status: .success) }
             return true
         } catch {
-            show(words(for: error))
+            show(words(for: error), status: .error)
             return false
         }
     }
@@ -152,12 +154,12 @@ final class AppModel {
             let isExplained =
                 sheet == .agents && agentPath.last == .agent(agent.id)
                 && client.requests[agent.id]?.problem != nil
-            if !isExplained { show(words(for: error)) }
+            if !isExplained { show(words(for: error), status: .error) }
         }
     }
 
     func save(_ change: () throws -> Void) {
-        do { try change() } catch { show(words(for: error)) }
+        do { try change() } catch { show(words(for: error), status: .error) }
     }
 
     func say(
@@ -171,7 +173,14 @@ final class AppModel {
         }
     }
 
-    func notify(_ text: LocalizedStringResource) { show(words(text)) }
+    func notify(_ text: LocalizedStringResource, status: BoardToastStatus = .neutral) {
+        show(words(text), status: status)
+    }
+
+    func dismissToast() {
+        toastTimer?.cancel()
+        toast = nil
+    }
 
     func words(for error: any Error) -> String {
         switch error as? CommandError {
@@ -189,11 +198,13 @@ final class AppModel {
         return String(localized: text)
     }
 
-    private func show(_ text: String) {
+    private func show(_ text: String, status: BoardToastStatus = .neutral) {
+        toastStatus = status
+        toastRun += 1
         toast = text
         toastTimer?.cancel()
         toastTimer = Task {
-            try await Task.sleep(for: .seconds(2.4))
+            try await Task.sleep(for: .seconds(BoardMotion.toastLifetimeSeconds))
             toast = nil
         }
     }

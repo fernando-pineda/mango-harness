@@ -30,35 +30,31 @@ struct ConnectorsPage: View {
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 Endpoint(url: connectors.gatewayUrl).padding(.top, 14)
-                HStack(spacing: 4) {
-                    Tab(title: "Servers", isOn: app.connectorsTab == 0) {
-                        app.connectorsTab = 0
-                    }
-                    Tab(title: "Watchers", isOn: app.connectorsTab == 1) {
-                        app.connectorsTab = 1
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, -9)
-                .padding(.top, 6)
-                Hairline()
+                BoardTabList(
+                    options: [0, 1],
+                    selection: app.connectorsTab,
+                    title: { $0 == 0 ? "Servers" : "Watchers" }
+                ) { app.connectorsTab = $0 }
+                .padding(.top, 8)
 
                 if app.connectorsTab == 1 {
                     WatchersTabContent()
                 } else {
                     SearchField(prompt: "Search servers or tools...", text: $query)
                         .padding(.top, 10)
-                    HStack(spacing: 0) {
-                        Tab(title: "Active servers", isOn: onlyActive) { onlyActive = true }
-                        Tab(title: "All servers", isOn: !onlyActive) { onlyActive = false }
-                        Spacer(minLength: 0)
+                    HStack(spacing: 8) {
+                        BoardTabList(
+                            options: [true, false],
+                            selection: onlyActive,
+                            showsDivider: false,
+                            title: { $0 ? "Active servers" : "All servers" }
+                        ) { onlyActive = $0 }
                         Button("+ Add server") { form = .add }
-                            .buttonStyle(OutlineButtonStyle())
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
                     }
-                    .padding(.leading, -9)
-                    .frame(minHeight: 48)
+                    .overlay(alignment: .bottom) { BoardHairline() }
                     .padding(.top, 4)
-                    .padding(.bottom, 2)
+                    .padding(.bottom, 4)
                     ForEach(shown(connectors.servers)) { server in
                         ServerRow(server: server) {
                             if form == nil {
@@ -165,15 +161,15 @@ private struct ServerRow: View {
                 }
                 if server.connected {
                     HStack(spacing: 6) {
-                        Dot(color: Theme.green)
-                        server.policy.type(13)
+                        BoardStatusDot(tone: .green)
+                        server.policy.boardFont(.body2Regular)
                     }
                 } else if server.needsCredentials {
                     HStack(spacing: 6) {
-                        Dot(color: Theme.amber)
+                        BoardStatusDot(tone: .yellow)
                         (server.refused.isEmpty
                             ? Text("Needs details to connect") : Text("Refused the saved details"))
-                            .type(13)
+                            .boardFont(.body2Regular)
                     }
                 } else {
                     (server.isCustom ? Text("Remote URL or stdio") : Text(server.endpoint)).mono(
@@ -308,19 +304,15 @@ struct ConnectorPage: View {
                             }
                         }
                         Spacer(minLength: 0)
-                        toggle("Allow \(tool.name)", isOn: tool.enabled) {
+                        toggle("Allow \(tool.name)", isOn: tool.enabled, locked: tool.blocked) {
                             .setToolEnabled(server: id, tool: tool.name, enabled: $0)
                         }
-                        .disabled(tool.blocked)
                     }
                     .padding(.vertical, 9)
                     .frame(minHeight: 61)
                 }
                 Button("Disconnect \(server.name)") { isDisconnecting = true }
-                    .buttonStyle(.plain)
-                    .type(15, .medium)
-                    .foregroundStyle(Theme.red)
-                    .frame(minHeight: 44)
+                    .buttonStyle(BoardButtonStyle(kind: .danger, size: .small))
                     .padding(.top, 16)
                     .modifier(DisconnectQuestion(server: server, isAsking: $isDisconnecting))
             }
@@ -332,17 +324,17 @@ struct ConnectorPage: View {
     }
 
     private func toggle(
-        _ label: LocalizedStringKey, isOn: Bool, _ command: @escaping (Bool) -> Connectors.Command
+        _ label: LocalizedStringKey, isOn: Bool, locked: Bool = false,
+        _ command: @escaping (Bool) -> Connectors.Command
     ) -> some View {
-        Toggle(
-            label,
+        BoardSwitch(
+            label: label,
             isOn: Binding {
                 isOn
             } set: {
                 app.perform(.connectors(command($0)))
-            }
+            },
+            locked: locked
         )
-        .labelsHidden()
-        .tint(Theme.greenButton)
     }
 }

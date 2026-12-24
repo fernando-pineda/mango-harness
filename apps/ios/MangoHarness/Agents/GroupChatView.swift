@@ -202,9 +202,10 @@ struct GroupChatView: View {
             IconButton(icon: "edit", label: "Edit group", size: 18, width: 36) {
                 editor = GroupEditor(draft: GroupDraft(group: group))
             }
-            IconButton(icon: "close", label: "Close", size: 18, width: 34) {
+            BoardCloseButton(size: .sm, label: "Close") {
                 app.sheet = nil
             }
+            .padding(.trailing, 4)
         }
         .padding(.top, 12)
         .padding(.leading, 4)
@@ -213,7 +214,7 @@ struct GroupChatView: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        BoardComposerCard(isActive: focus == .message) {
             if !stagedAttachments.isEmpty {
                 StagedAttachmentStrip(items: stagedAttachments) { rid in
                     stagedAttachments.removeAll { $0.id == rid }
@@ -221,10 +222,11 @@ struct GroupChatView: View {
             }
             TextField(
                 "Message the group", text: $draft,
-                prompt: Text("Message the group").foregroundStyle(Theme.muted), axis: .vertical
+                prompt: Text("Message the group").foregroundStyle(Board.textTertiary),
+                axis: .vertical
             )
             .type(16)
-            .foregroundStyle(Theme.text)
+            .foregroundStyle(Board.textPrimary)
             .lineLimit(1...6)
             .focused($focus, equals: .message)
             .padding(.trailing, 8)
@@ -244,34 +246,17 @@ struct GroupChatView: View {
                     }
                 } label: {
                     Icon("plus", 18)
-                        .foregroundStyle(Theme.text2)
-                        .frame(width: 40, height: 40)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Attach files")
-                .padding(.leading, -11)
-                Spacer(minLength: 0)
-                Button(action: send) {
-                    Icon("send", 18)
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.blueButton, in: .circle)
+                        .foregroundStyle(Board.foregroundIconSecondary)
+                        .frame(width: 36, height: 36)
                         .contentShape(.circle.inset(by: -4))
                 }
-                .buttonStyle(.plain)
-                .disabled(client.isReadOnly)
-                .accessibilityLabel("Send message")
+                .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
+                .accessibilityLabel("Attach files")
+                .padding(.leading, -8)
+                Spacer(minLength: 0)
+                BoardComposerSendButton(size: 36, disabled: client.isReadOnly, action: send)
             }
-            .frame(height: 40)
-        }
-        .padding(.top, 13)
-        .padding(.leading, 16)
-        .padding([.trailing, .bottom], 8)
-        .background(Theme.composer, in: .rect(cornerRadius: 24))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24)
-                .strokeBorder(focus == .message ? Theme.lineStrong : Theme.composerBorder)
+            .frame(height: 36)
         }
         .disabled(client.isReadOnly)
     }

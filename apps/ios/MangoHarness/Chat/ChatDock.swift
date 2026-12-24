@@ -82,12 +82,12 @@ private struct OfflineLine: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Dot(color: Theme.amber, size: 6)
-            Text("Offline").type(13.5, .semibold).foregroundStyle(Theme.text2)
+            BoardStatusDot(tone: .yellow)
+            Text("Offline").boardFont(.body2Medium).foregroundStyle(Board.textPrimary)
             if waiting > 0 {
                 Text("\(waiting) messages queued, sent when you reconnect")
-                    .type(13.5)
-                    .foregroundStyle(Theme.muted)
+                    .boardFont(.body2Regular)
+                    .foregroundStyle(Board.textSecondary)
             }
         }
         .lineLimit(1)
@@ -199,43 +199,40 @@ private struct LearningPanel: View {
         let entries = client.workspace.learning.entries
             .filter { $0.store == app.chat.learningStore }
             .sorted { $0.at > $1.at }
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Text("Learning").type(16, .bold).foregroundStyle(Theme.text)
-                    .padding(.trailing, 10)
-                ForEach(Learning.Store.allCases, id: \.self) { store in
-                    Tab(
-                        title: store == .memorias ? "Memories" : "Wiki",
-                        isOn: store == app.chat.learningStore
-                    ) { app.chat.learningStore = store }
-                }
+        BoardPopoverSurface(radius: 20, padding: 14, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Learning")
+                    .boardFont(.headlineMedium)
+                    .foregroundStyle(Board.textPrimary)
                 Spacer(minLength: 0)
-                IconButton(icon: "plus", label: "Add entry", size: 16, width: 34) {
+                BoardIconButton(icon: "plus", label: "Add entry", iconSize: 16, size: 28) {
                     if newFolder.isEmpty {
                         newFolder = client.workspace.settings.projects.first?.id ?? "general"
                     }
                     isAdding.toggle()
                 }
-                IconButton(icon: "close", label: "Close learning", size: 18, width: 34) {
+                BoardCloseButton(size: .xs, label: "Close learning") {
                     app.chat.isLearningOpen = false
                 }
             }
-            .padding(.trailing, -6)
+            BoardTabList(
+                options: Learning.Store.allCases,
+                selection: app.chat.learningStore,
+                title: { $0 == .memorias ? "Memories" : "Wiki" }
+            ) { app.chat.learningStore = $0 }
+            .padding(.top, 4)
 
             if isAdding {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         TextField("Folder", text: $newFolder)
                             .mono(12.5)
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(Board.textPrimary)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .padding(.horizontal, 10)
                             .frame(minHeight: 34)
-                            .background(Theme.composer, in: .rect(cornerRadius: 9))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line)
-                            }
+                            .modifier(BoardFieldBox(radius: 10))
                         Menu {
                             ForEach(
                                 [Learning.Category.decision, .lesson, .avoidedMistake], id: \.self
@@ -243,54 +240,42 @@ private struct LearningPanel: View {
                                 Button(cat.label) { newCategory = cat }
                             }
                         } label: {
-                            HStack(spacing: 4) {
-                                Text(newCategory.label).type(12.5, .medium)
-                                    .foregroundStyle(Theme.text2)
-                                Icon("chevron-down", 10).foregroundStyle(Theme.muted)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 34)
-                            .background(Theme.composer, in: .rect(cornerRadius: 9))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line)
-                            }
+                            BoardSelectTrigger(text: Text(newCategory.label), minHeight: 34)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     TextField("Write a memory or wiki note...", text: $newText, axis: .vertical)
-                        .type(14)
-                        .foregroundStyle(Theme.text)
+                        .boardFont(.bodyRegular)
+                        .foregroundStyle(Board.textPrimary)
                         .lineLimit(2...4)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(Theme.composer, in: .rect(cornerRadius: 9))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line)
-                        }
+                        .modifier(BoardFieldBox(radius: 10))
                     HStack(spacing: 8) {
                         Spacer()
                         Button("Cancel") {
                             isAdding = false
                             newText = ""
                         }
-                        .buttonStyle(OutlineButtonStyle(height: 32, size: 13))
+                        .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
                         Button("Save") { saveEntry() }
-                            .buttonStyle(SaveButtonStyle())
+                            .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
                     }
                 }
-                .padding(.vertical, 8)
-                Hairline()
+                .padding(.vertical, 10)
+                BoardHairline()
             }
 
             ScrollView {
                 VStack(spacing: 0) {
                     if entries.isEmpty {
                         Text("Nothing saved yet.")
-                            .type(15)
-                            .foregroundStyle(Theme.text3)
+                            .boardFont(.bodyRegular)
+                            .foregroundStyle(Board.textSecondary)
                             .padding(.vertical, 18)
                     }
                     ForEach(entries) { entry in
-                        if entry.id != entries.first?.id { Hairline() }
+                        if entry.id != entries.first?.id { BoardHairline() }
                         LessonRow(entry: entry)
                     }
                 }
@@ -299,11 +284,7 @@ private struct LearningPanel: View {
             .frame(maxHeight: 300)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
-        .floating(radius: 18)
-        .transition(.opacity)
+        .boardPopoverTransition(anchor: .bottom)
     }
 
     private func saveEntry() {
