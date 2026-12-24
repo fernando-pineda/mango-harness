@@ -3235,16 +3235,6 @@
         }
       }
     },
-    "Hide the subagents of %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar subagentes de %@"
-          }
-        }
-      }
-    },
     "High" : {
       "localizations" : {
         "es" : {
@@ -4775,46 +4765,6 @@
         }
       }
     },
-    "Removes the agent and its %lld subagents from the panel." : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Removes the agent and its %lld subagent from the panel."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Removes the agent and its %lld subagents from the panel."
-                }
-              }
-            }
-          }
-        },
-        "es" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Quita el agente y su %lld subagente del panel."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Quita el agente y sus %lld subagentes del panel."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "Removes this agent from the panel." : {
       "localizations" : {
         "es" : {
@@ -5361,16 +5311,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mostrar agentes del grupo"
-          }
-        }
-      }
-    },
-    "Show the subagents of %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar subagentes de %@"
           }
         }
       }

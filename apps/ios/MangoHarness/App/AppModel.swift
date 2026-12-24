@@ -33,7 +33,6 @@ final class AppModel {
     var browser: String?
     var agentFilter = AgentFilter()
     var isFilterOpen = false
-    var expandedAgents: Set<String> = []
     var expandedGroups: Set<String> = []
     var connectorsTab: Int = 0
     var viewingFile: FileTarget?
@@ -101,7 +100,6 @@ final class AppModel {
         client?.stop()
         client = nil
         (pages, sheet, agentPath, settingsPath, browser) = ([], nil, [], [], nil)
-        expandedAgents = []
         expandedGroups = []
         viewingFile = nil
         isPaletteOpen = false

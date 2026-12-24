@@ -132,16 +132,54 @@ struct AgentFilterTests {
         #expect(AgentFilter.count(provider: "google", in: agents) == 2)
     }
 
-    @Test func aSubagentsGateReachesItsTopLevelAgent() throws {
+    @Test func subagentsStayOutOfFilterSearchGateAndGroupRoster() throws {
         var agents = try workspace().agents
         var deep = agents.agents[1]
-        (deep.id, deep.parent, deep.status) = ("rolo", "duna", .gate)
+        (deep.id, deep.name, deep.parent, deep.status) = ("rolo", "Rolo", "duna", .gate)
         agents.agents.append(deep)
         #expect(agents.subagents(of: "milo").map(\.id) == ["duna", "rolo"])
-        #expect(AgentFilter.count(.gate, in: agents) == 2)
+        #expect(AgentFilter.count(.gate, in: agents) == 1)
+
         var filter = AgentFilter()
         filter.status = .gate
-        #expect(filter.apply(to: agents).map(\.id) == ["milo", "nori"])
+        #expect(filter.apply(to: agents).map(\.id) == ["nori"])
+
+        filter = AgentFilter()
+        filter.query = "duna"
+        #expect(filter.apply(to: agents).isEmpty)
+        filter.query = "rolo"
+        #expect(filter.apply(to: agents).isEmpty)
+
+        let groupJson = #"""
+            {"agents":{"agents":[
+              {"id":"milo","name":"Milo","folder":"kinal-app","group":"g","provider":"google","status":"done"},
+              {"id":"duna","name":"Duna","folder":"kinal-app","parent":"milo","provider":"google","status":"running"}
+            ],"groups":[
+              {"id":"g","name":"Group","members":["milo"],"chief":"milo"}
+            ]}}
+            """#
+        let grouped = try Wire.decoder().decode(WorkspaceState.self, from: Data(groupJson.utf8))
+            .agents
+        let group = try #require(grouped.groups.first)
+        #expect(GroupRoster.agents(in: group, of: grouped).map(\.id) == ["milo"])
+        #expect(!GroupRoster.matches(query: "Duna", group: group, state: grouped, profiles: []))
+        #expect(GroupRoster.liveAgent(in: group, of: grouped) == nil)
+
+        // Dynamically upserted and orphaned subagents also never appear in the panel filter.
+        var dynamic = try workspace()
+        let spawnedJson = #"""
+            {"id":"pipo-reviewer","name":"Pipo · Code Reviewer","folder":"kinal-app","parent":"milo","provider":"google","status":"running"}
+            """#
+        let spawned = try Wire.decoder().decode(Agents.Agent.self, from: Data(spawnedJson.utf8))
+        dynamic.agents.apply(.agentUpserted(spawned))
+        #expect(dynamic.agents.agents.contains { $0.id == "pipo-reviewer" })
+        #expect(!AgentFilter().apply(to: dynamic.agents).contains { $0.id == "pipo-reviewer" })
+
+        var orphan = spawned
+        (orphan.id, orphan.parent) = ("orphan-sub", "missing-parent")
+        dynamic.agents.apply(.agentUpserted(orphan))
+        #expect(!dynamic.agents.ungroupedTopLevel.contains { $0.id == "orphan-sub" })
+        #expect(!AgentFilter().apply(to: dynamic.agents).contains { $0.id == "orphan-sub" })
     }
 
     @Test func statusProviderAndQueryCombine() throws {

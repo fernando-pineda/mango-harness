@@ -249,11 +249,10 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
     for agent in ["milo", "sora", "beto", "nori"] {
         assert!(ui.shows(&list::row_key(agent)), "{agent}");
     }
-    assert!(ui.shows(&list::row_key("duna")));
-    ui.click("agent-subs-milo");
     assert!(!ui.shows(&list::row_key("duna")));
-    ui.click("agent-subs-milo");
-    assert!(ui.shows(&list::row_key("duna")));
+    assert!(!ui.shows(&list::row_key("rolo")));
+    assert!(!ui.shows("agent-subs-milo"));
+    assert!(!ui.shows("agent-children-milo"));
     let expanded = shown_texts(&ui);
     for part in [
         "Milo is running",
@@ -266,6 +265,11 @@ fn group_agents_live_inside_the_expanded_group_not_as_loose_rows() {
         );
     }
     assert!(ui.state().panel.expanded_groups.contains("release-crew"));
+    ui.click("agents-search");
+    ui.type_text("duna");
+    assert!(!ui.shows("group-row-release-crew"));
+    ui.click("agents-search-clear-empty");
+    assert!(ui.shows("group-row-release-crew"));
     ui.click("group-expand-release-crew");
     assert!(!ui.shows("group-agents-release-crew"));
     assert!(!ui.shows(&list::row_key("sora")));
