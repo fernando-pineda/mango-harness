@@ -176,10 +176,10 @@ impl Connection {
         };
         let meta_path = sidecar::meta_path(data_dir, key);
         let socket_path = sidecar::socket_path(data_dir, key);
-        // Clean up any stale sidecar for this key before spawning a new one.
-        if meta_path.is_file() {
-            let meta_c = meta_path.clone();
-            let _ = tokio::task::spawn_blocking(move || sidecar::kill_sidecar(&meta_c)).await;
+        // Tear down any previous sidecar asynchronously without delaying the fresh spawn;
+        // each instance uses a unique socket nonce and only unlinks its own sidecar.json.
+        if let Some(old) = sidecar::read_record(&meta_path) {
+            tokio::task::spawn_blocking(move || sidecar::kill_sidecar_record(None, old));
         }
         let spec = SidecarSpec {
             protocol: MH_SESSION_PROTOCOL,
