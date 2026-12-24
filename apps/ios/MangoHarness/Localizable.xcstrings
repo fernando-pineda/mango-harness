@@ -3985,6 +3985,16 @@
         }
       }
     },
+    "No microphone is available." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ningún micrófono disponible."
+          }
+        }
+      }
+    },
     "No open comments" : {
       "localizations" : {
         "es" : {
