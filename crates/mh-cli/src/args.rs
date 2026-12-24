@@ -60,6 +60,9 @@ pub enum Verb {
     /// Manage MCP connectors
     #[command(subcommand)]
     Connector(ConnectorVerb),
+    /// Manage event watchers in Settings > Connectors > Watchers
+    #[command(subcommand)]
+    Watcher(WatcherVerb),
     /// Inspect full harness state (agents, groups, projects, journeys, providers, connectors)
     State,
     /// Report the progress of this agent
@@ -295,6 +298,80 @@ pub enum ConnectorVerb {
     /// Remove a custom connector or disconnect a catalog connector
     #[command(alias = "disconnect")]
     Remove { server: String },
+}
+
+#[derive(Debug, Args)]
+pub struct SaveWatcherArgs {
+    /// Watcher id slug (e.g. sentry-prod)
+    pub id: String,
+    /// Display name (e.g. "Sentry Prod")
+    pub name: String,
+    /// Event source: webhook, github, sentry, or slack
+    #[arg(long, value_name = "SOURCE")]
+    pub source: Option<String>,
+    /// Optional connector label shown in Settings
+    #[arg(long, value_name = "CONNECTOR")]
+    pub connector: Option<String>,
+    /// Event filter expression (e.g. "level:fatal OR error.unhandled")
+    #[arg(long, value_name = "EXPR")]
+    pub filter: Option<String>,
+    /// Debounce window in seconds (1..=3600)
+    #[arg(long, value_name = "SECS")]
+    pub debounce: Option<u64>,
+    /// Provider id used for triage (anthropic, openai, google, opencode)
+    #[arg(long, value_name = "PROVIDER")]
+    pub provider: Option<String>,
+    /// Model id used for triage
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Effort level used for triage
+    #[arg(long, value_name = "EFFORT")]
+    pub effort: Option<String>,
+    /// Target project folder (e.g. '#mango-harness')
+    #[arg(long, value_name = "PROJECT")]
+    pub project: Option<String>,
+    /// Routing policy: notify_chief_if_actionable, always_notify_chief, or dispatch_to_project
+    #[arg(long, alias = "routing", value_name = "ROUTE")]
+    pub route: Option<String>,
+    /// Whether the watcher is enabled (defaults to true for new watchers)
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub enabled: Option<bool>,
+    /// Read webhook signing secret from this environment variable
+    #[arg(long, value_name = "ENV", conflicts_with = "secret_stdin")]
+    pub secret_env: Option<String>,
+    /// Read webhook signing secret from stdin
+    #[arg(long, conflicts_with = "secret_env")]
+    pub secret_stdin: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WatcherVerb {
+    /// List configured event watchers (no secrets shown)
+    List,
+    /// Create or update an event watcher
+    Save(Box<SaveWatcherArgs>),
+    /// Enable or pause a watcher (`on` / `off` / `enable` / `disable`)
+    Toggle {
+        /// Watcher id or name
+        id: String,
+        /// Target state: on, off, enable, disable, true, or false
+        state: String,
+    },
+    /// Enable a paused watcher
+    Enable {
+        /// Watcher id or name
+        id: String,
+    },
+    /// Pause an enabled watcher
+    Disable {
+        /// Watcher id or name
+        id: String,
+    },
+    /// Remove a watcher
+    Remove {
+        /// Watcher id or name
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

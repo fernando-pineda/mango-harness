@@ -1104,6 +1104,7 @@ fn a_route_chip_opens_its_agent() {
                 profile_id: None,
                 group: None,
                 activity: None,
+                plan: Vec::new(),
                 messages: Vec::new(),
                 archived: false,
                 recovered: false,

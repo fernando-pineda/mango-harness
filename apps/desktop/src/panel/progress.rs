@@ -1,8 +1,7 @@
 use mh_i18n::Lang;
-use mh_protocol::agents::{Agent, Inspector, State as AgentsState, Status};
+use mh_protocol::agents::{Agent, Inspector, PlanStepStatus, State as AgentsState, Status};
 
 use super::texts;
-use crate::shell::texts as shell_texts;
 use crate::ui::{ProgressStep, StepState};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +15,22 @@ pub struct AgentProgressModel {
 pub fn short_label(lang: Lang, agent: &Agent) -> Option<String> {
     if matches!(agent.status, Status::Done) {
         return Some(texts::ALL_STEPS_COMPLETED.get(lang).to_owned());
+    }
+    let plan_steps: Vec<_> = agent
+        .plan
+        .iter()
+        .filter(|step| !step.title.trim().is_empty())
+        .collect();
+    if !plan_steps.is_empty() {
+        let remaining = plan_steps
+            .iter()
+            .filter(|step| step.status != PlanStepStatus::Completed)
+            .count();
+        return Some(if remaining == 0 {
+            texts::ALL_STEPS_COMPLETED.get(lang).to_owned()
+        } else {
+            texts::steps_left(lang, remaining)
+        });
     }
     if let Some(Inspector::Gate(gate)) = &agent.inspector
         && !gate.facts.is_empty()
@@ -40,113 +55,28 @@ pub fn short_label(lang: Lang, agent: &Agent) -> Option<String> {
 pub fn build(
     lang: Lang,
     agent: &Agent,
-    agents: &AgentsState,
+    _agents: &AgentsState,
     demo_steps: Option<&[ProgressStep]>,
 ) -> Option<AgentProgressModel> {
-    if let Some(steps) = demo_steps.filter(|s| !s.is_empty()) {
-        let done_count = steps.iter().filter(|s| s.state == StepState::Done).count();
-        let remaining = steps.len().saturating_sub(done_count);
-        let done = remaining == 0 || agent.status == Status::Done;
-        let pct = if done {
-            1.0
-        } else {
-            (done_count as f32 / steps.len() as f32).clamp(0.18, 0.96)
-        };
-        let label = if done {
-            texts::ALL_STEPS_COMPLETED.get(lang).to_owned()
-        } else {
-            texts::steps_left(lang, remaining)
-        };
-        return Some(AgentProgressModel {
-            label,
-            pct,
-            done,
-            steps: steps.to_vec(),
-        });
-    }
-
-    let mut steps = Vec::new();
-    let children: Vec<&Agent> = agents.subagents(&agent.id).collect();
-    if !children.is_empty() {
-        for child in children {
-            let state = match child.status {
-                Status::Done => StepState::Done,
-                Status::Running | Status::Planning => StepState::Active,
-                Status::Gate | Status::Failed => StepState::Pending,
-            };
-            steps.push(ProgressStep {
-                label: format!("{} · {}", child.name, child.task),
-                state,
-            });
-        }
-    }
-
-    if let Some(inspector) = &agent.inspector {
-        match inspector {
-            Inspector::Gate(gate) => {
-                for fact in &gate.facts {
-                    steps.push(ProgressStep {
-                        label: fact.text.clone(),
-                        state: if agent.status == Status::Done {
-                            StepState::Done
-                        } else {
-                            StepState::Pending
-                        },
-                    });
-                }
-            }
-            Inspector::Pr(pr) => {
-                for file in &pr.files {
-                    steps.push(ProgressStep {
-                        label: file.path.clone(),
-                        state: StepState::Done,
-                    });
-                }
-                if pr.checks_total > 0 {
-                    steps.push(ProgressStep {
-                        label: texts::task_checks(lang, pr.checks_passed, pr.checks_total),
-                        state: if pr.checks_passed >= pr.checks_total {
-                            StepState::Done
-                        } else {
-                            StepState::Active
-                        },
-                    });
-                }
-            }
-            Inspector::Visual(ev) => {
-                for note in &ev.notes {
-                    steps.push(ProgressStep {
-                        label: note.clone(),
-                        state: StepState::Done,
-                    });
-                }
-            }
-            Inspector::Task { .. } => {}
-        }
-    }
-
-    if steps.is_empty() {
-        if let Some(activity) = &agent.activity {
-            let label = shell_texts::working(lang, &agent.name, Some(activity));
-            steps.push(ProgressStep {
-                label,
-                state: if agent.status == Status::Done {
-                    StepState::Done
-                } else {
-                    StepState::Active
+    let steps: Vec<ProgressStep> = if let Some(steps) = demo_steps.filter(|s| !s.is_empty()) {
+        steps.to_vec()
+    } else if !agent.plan.is_empty() {
+        agent
+            .plan
+            .iter()
+            .filter(|step| !step.title.trim().is_empty())
+            .map(|step| ProgressStep {
+                label: step.title.clone(),
+                state: match step.status {
+                    PlanStepStatus::Completed => StepState::Done,
+                    PlanStepStatus::InProgress => StepState::Active,
+                    PlanStepStatus::Pending => StepState::Pending,
                 },
-            });
-        } else if !agent.task.trim().is_empty() {
-            steps.push(ProgressStep {
-                label: agent.task.clone(),
-                state: match agent.status {
-                    Status::Done => StepState::Done,
-                    Status::Planning | Status::Running => StepState::Active,
-                    Status::Gate | Status::Failed => StepState::Pending,
-                },
-            });
-        }
-    }
+            })
+            .collect()
+    } else {
+        return None;
+    };
 
     if steps.is_empty() {
         return None;
@@ -154,22 +84,16 @@ pub fn build(
 
     let done_count = steps.iter().filter(|s| s.state == StepState::Done).count();
     let remaining = steps.len().saturating_sub(done_count);
-    let done = agent.status == Status::Done || remaining == 0;
+    let done = remaining == 0 || agent.status == Status::Done;
     let pct = if done {
         1.0
-    } else if let Some(p) = agent.progress {
-        (f32::from(p.min(100)) / 100.0).clamp(0.12, 0.96)
-    } else if steps.len() > 1 {
-        (done_count as f32 / steps.len() as f32).clamp(0.18, 0.95)
     } else {
-        0.35
+        (done_count as f32 / steps.len() as f32).clamp(0.18, 0.96)
     };
     let label = if done {
         texts::ALL_STEPS_COMPLETED.get(lang).to_owned()
-    } else if steps.len() > 1 {
-        texts::steps_left(lang, remaining)
     } else {
-        short_label(lang, agent).unwrap_or_else(|| texts::steps_left(lang, remaining))
+        texts::steps_left(lang, remaining)
     };
 
     Some(AgentProgressModel {
@@ -178,4 +102,69 @@ pub fn build(
         done,
         steps,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use mh_protocol::agents::{PlanStep, PlanStepStatus};
+    use mh_protocol::chat::{ActivityKind, ChiefActivity};
+
+    use super::*;
+
+    #[test]
+    fn hides_when_no_real_plan_steps_even_with_activity_and_subagents() {
+        let mut state = mh_fixtures::demo().agents;
+        let milo = state.agents.iter_mut().find(|a| a.id == "milo").unwrap();
+        milo.plan.clear();
+        milo.status = Status::Running;
+        milo.activity = Some(ChiefActivity {
+            kind: ActivityKind::Reading,
+            target: Some("progress.rs".into()),
+        });
+        let milo = state.agents.iter().find(|a| a.id == "milo").unwrap();
+        assert!(state.subagents("milo").count() > 0);
+        assert_eq!(build(Lang::En, milo, &state, None), None);
+    }
+
+    #[test]
+    fn shows_only_real_plan_steps_and_never_mixes_subagents() {
+        let mut state = mh_fixtures::demo().agents;
+        let milo = state.agents.iter_mut().find(|a| a.id == "milo").unwrap();
+        milo.status = Status::Running;
+        milo.plan = vec![
+            PlanStep {
+                title: "Read docs".into(),
+                status: PlanStepStatus::Completed,
+            },
+            PlanStep {
+                title: "Implement CLI".into(),
+                status: PlanStepStatus::InProgress,
+            },
+            PlanStep {
+                title: "Run checks".into(),
+                status: PlanStepStatus::Pending,
+            },
+        ];
+        let milo = state.agents.iter().find(|a| a.id == "milo").unwrap();
+        let model = build(Lang::En, milo, &state, None).unwrap();
+        assert!(!model.done);
+        assert_eq!(model.label, "2 steps left");
+        assert_eq!(
+            model.steps,
+            vec![
+                ProgressStep {
+                    label: "Read docs".into(),
+                    state: StepState::Done,
+                },
+                ProgressStep {
+                    label: "Implement CLI".into(),
+                    state: StepState::Active,
+                },
+                ProgressStep {
+                    label: "Run checks".into(),
+                    state: StepState::Pending,
+                },
+            ]
+        );
+    }
 }

@@ -324,7 +324,7 @@ pub fn agent_progress_popover(
                 .center_y()
                 .radius(14.0)
                 .fill(if step.state == StepState::Active {
-                    t.hover
+                    t.board.background_primary_hover
                 } else {
                     Color::TRANSPARENT
                 })
@@ -345,7 +345,6 @@ pub fn agent_progress_popover(
         .radius(16.0)
         .padding(12.0)
         .gap(8.0)
-        .fill(t.panel)
         .child(head)
         .child(list)
 }

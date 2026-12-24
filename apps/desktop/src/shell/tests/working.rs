@@ -132,14 +132,43 @@ fn the_lines_share_one_row_and_the_composer_stays() {
     let measure = |prepare: fn(&mut AppState)| {
         let mut rt = demo(prepare);
         rt.frame(FRAME);
+        assert!(shown(&rt, "watchers-indicator"));
         let chat = element(&rt, "chat-scroll").rect[3];
         (chat, element(&rt, "composer").rect)
     };
     let (rest, composer) = measure(|_| ());
     let (one, still) = measure(scenes::chief_working);
-    assert_eq!((rest - one, still), (32.0, composer));
+    assert_eq!((rest, still), (one, composer));
     assert_eq!(measure(scenes::chief_learning_bg), (one, composer));
     assert_eq!(measure(scenes::chief_working_learning), (one, composer));
+}
+
+#[test]
+fn watchers_button_stays_visible_at_rest_and_toggles_popover() {
+    let mut rt = demo(|s| {
+        s.edit_offline(|state| {
+            state.connectors.watchers.clear();
+        });
+    });
+    rt.frame(FRAME);
+    assert!(shown(&rt, "watchers-indicator"));
+    assert!(!shown(&rt, "watchers-popover"));
+    rt.click("watchers-indicator");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "watchers-popover"));
+    assert!(rt.find_by_role("button", "Watchers, none running").is_ok());
+
+    rt.update(|s, _| {
+        s.edit_offline(|state| state.settings.general.language = Lang::Es.code().into());
+    });
+    rt.frame(FRAME);
+    assert!(
+        rt.find_by_role("button", "Watchers, ninguno en ejecución")
+            .is_ok()
+    );
+    rt.click("watchers-close");
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "watchers-popover"));
 }
 
 #[test]

@@ -115,13 +115,16 @@ fn live_activity_line_shows_only_for_working_agents_with_active_activity() {
 #[test]
 fn subagents_expand_and_collapse_without_opening_the_drawer() {
     let mut ui = Harness::new(|_| ());
-    assert!(!ui.shows(&list::row_key("duna")));
-    ui.click("agent-subs-milo");
+    // Subagents start expanded by default for all parents.
     assert!(ui.shows(&list::row_key("duna")) && ui.shows(&list::row_key("rolo")));
-    assert!(!ui.shows(&list::row_key("vera")));
+    assert!(ui.shows(&list::row_key("vera")));
+    ui.click("agent-subs-milo");
+    assert!(!ui.shows(&list::row_key("duna")));
+    assert!(ui.shows(&list::row_key("vera")));
     assert_eq!(ui.state().nav.drawer, None);
     ui.click("agent-subs-milo");
-    assert!(!ui.shows(&list::row_key("duna")));
+    assert!(ui.shows(&list::row_key("duna")) && ui.shows(&list::row_key("rolo")));
+    assert_eq!(ui.state().nav.drawer, None);
 }
 
 #[test]
@@ -136,7 +139,6 @@ fn subagents_are_read_only_activity_rows() {
             });
         });
     });
-    ui.click("agent-subs-milo");
     assert!(ui.shows(&list::row_key("duna")));
     assert!(ui.shows("agent-activity-duna"));
     assert!(!ui.shows("agent-stop-duna"));
@@ -246,10 +248,9 @@ fn the_drawer_keeps_its_inset_on_every_side() {
 
 #[test]
 fn subagents_of_subagents_step_in_under_their_parent() {
-    let mut ui = Harness::new(|s| {
+    let ui = Harness::new(|s| {
         s.edit_offline(|state| agent(&mut state.agents, "vera").parent = Some("duna".into()));
     });
-    ui.click("agent-subs-milo");
     let avatar = |id: &str| {
         let row = list::row_key(id);
         let elements = ui.0.elements();
@@ -526,4 +527,50 @@ fn chief_no_task_list_shows_stop_and_steer_send_together() {
     assert!(ui.shows("composer-stop"));
     assert!(ui.shows("composer-send"));
     assert!(ui.shows("chief-working"));
+}
+
+#[test]
+fn agent_progress_hides_without_plan_steps_and_shows_only_real_plan() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.plan.clear();
+            milo.activity = Some(mh_protocol::chat::ChiefActivity {
+                kind: mh_protocol::chat::ActivityKind::Reading,
+                target: Some("progress.rs".into()),
+            });
+        });
+    });
+    // Milo has subagents and live activity, but no real plan steps -> no progress pill.
+    assert!(!ui.shows("agent-progress-milo"));
+    assert!(ui.shows("agent-activity-milo"));
+
+    ui.update(|s| {
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.plan = vec![
+                mh_protocol::agents::PlanStep {
+                    title: "Inspect ACP parser".into(),
+                    status: mh_protocol::agents::PlanStepStatus::Completed,
+                },
+                mh_protocol::agents::PlanStep {
+                    title: "Fix progress pill".into(),
+                    status: mh_protocol::agents::PlanStepStatus::InProgress,
+                },
+            ];
+        });
+    });
+    assert!(ui.shows("agent-progress-milo"));
+    ui.click("agent-progress-milo");
+    assert!(ui.shows("sidebar-progress-popover"));
+    let popover_texts: Vec<String> =
+        ui.0.elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/sidebar-progress-popover/"))
+            .filter_map(|e| e.text)
+            .collect();
+    assert!(popover_texts.iter().any(|t| t == "Inspect ACP parser"));
+    assert!(popover_texts.iter().any(|t| t == "Fix progress pill"));
+    assert!(!popover_texts.iter().any(|t| t.contains("Duna")));
+    assert!(!popover_texts.iter().any(|t| t.contains("reading")));
 }

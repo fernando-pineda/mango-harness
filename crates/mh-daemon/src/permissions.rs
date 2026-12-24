@@ -491,6 +491,22 @@ mod tests {
             Command::Connectors(connectors::Command::Disconnect {
                 server: "slack".into(),
             }),
+            Command::Connectors(connectors::Command::UpsertWatcher(Box::new(
+                connectors::WatcherConfig {
+                    id: "sentry-prod".into(),
+                    name: "Sentry Prod".into(),
+                    enabled: true,
+                    source: connectors::WatcherSource::Sentry,
+                    ..connectors::WatcherConfig::default()
+                },
+            ))),
+            Command::Connectors(connectors::Command::SetWatcherEnabled {
+                id: "sentry-prod".into(),
+                enabled: false,
+            }),
+            Command::Connectors(connectors::Command::RemoveWatcher {
+                id: "sentry-prod".into(),
+            }),
         ];
         assert_eq!(refused(&Sender::Owner, &commands), 0);
         assert_eq!(refused(&agent(CHIEF), &commands), 0);
@@ -561,6 +577,7 @@ mod tests {
             profile_id: Some("architect".into()),
             group: Some("mango-harness".into()),
             activity: None,
+            plan: Vec::new(),
             archived: false,
             recovered: false,
             messages: Vec::new(),
