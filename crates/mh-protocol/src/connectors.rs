@@ -244,6 +244,8 @@ pub struct WatcherConfig {
     pub routing: WatcherRouting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<Secret>,
 }
@@ -264,6 +266,8 @@ pub struct Watcher {
     pub routing: WatcherRouting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_project: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
     pub has_secret: bool,
     pub status: WatcherStatus,
     pub grouped_events: u64,

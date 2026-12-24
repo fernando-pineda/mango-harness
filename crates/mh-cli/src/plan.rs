@@ -869,6 +869,12 @@ fn save_watcher_plan(
     if args.secret_env.is_some() && args.secret_stdin {
         bail!("pass either --secret-env or --secret-stdin, not both");
     }
+    if args.instructions.is_some() && args.instructions_stdin {
+        bail!("pass either --instructions or --instructions-stdin, not both");
+    }
+    if args.secret_stdin && args.instructions_stdin {
+        bail!("cannot read both --secret-stdin and --instructions-stdin from stdin");
+    }
     let id = args.id.trim().to_owned();
     if id.is_empty() {
         bail!("watcher id cannot be empty");
@@ -934,12 +940,22 @@ fn save_watcher_plan(
         .enabled
         .unwrap_or_else(|| existing.is_none_or(|w| w.enabled));
 
+    let mut stdin_reader = Some(read_stdin);
+    let instructions = if let Some(raw) = args.instructions {
+        Some(raw.trim().to_owned())
+    } else if args.instructions_stdin {
+        let reader = stdin_reader.take().expect("stdin not consumed yet");
+        Some(reader()?.trim().to_owned())
+    } else {
+        None
+    };
     let secret = if let Some(env_name) = args.secret_env {
         let value = require_env(&env_name, &get_env)?;
         validate_header_value(&value, "watcher secret")?;
         Some(Secret::new(value))
     } else if args.secret_stdin {
-        let value = read_stdin()?;
+        let reader = stdin_reader.take().expect("stdin not consumed yet");
+        let value = reader()?;
         let value = value.trim_end_matches(['\r', '\n']);
         if value.is_empty() {
             bail!("watcher secret from stdin cannot be empty");
@@ -965,6 +981,7 @@ fn save_watcher_plan(
                 effort,
                 routing,
                 target_project,
+                instructions,
                 secret,
             },
         ))),
@@ -1092,6 +1109,20 @@ fn format_watcher(watcher: &Watcher) -> String {
     }
     if !watcher.filter.is_empty() {
         parts.push(format!("filter:{}", watcher.filter));
+    }
+    let instructions = watcher.instructions.trim();
+    if !instructions.is_empty() {
+        let flat: String = instructions
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let preview = if flat.chars().count() > 80 {
+            let head: String = flat.chars().take(77).collect();
+            format!("{head}...")
+        } else {
+            flat
+        };
+        parts.push(format!("instructions:{preview}"));
     }
     parts.push(if watcher.has_secret {
         "secret:set".to_owned()
@@ -2504,6 +2535,7 @@ mod tests {
             effort: "low".to_owned(),
             routing: WatcherRouting::DispatchToProject,
             target_project: Some("shield".to_owned()),
+            instructions: "Draft reply in Slack if no bug fix is needed.".to_owned(),
             has_secret: true,
             status: WatcherStatus::Idle,
             ..Watcher::default()
@@ -2528,6 +2560,7 @@ mod tests {
         assert!(out.contains("route:dispatch_to_project"));
         assert!(out.contains("project:#shield"));
         assert!(out.contains("filter:level:fatal"));
+        assert!(out.contains("instructions:Draft reply in Slack if no bug fix is needed."));
         assert!(out.contains("secret:set"));
 
         let Plan::Print(empty) = run_connector(
@@ -2541,6 +2574,98 @@ mod tests {
             panic!("expected print plan");
         };
         assert!(empty.contains("No watchers configured yet"), "{empty}");
+    }
+
+    #[test]
+    fn watcher_save_supports_instructions_flag_stdin_preserve_and_clear() {
+        let state = watcher_state();
+
+        // Explicit --instructions sets instructions.
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "watcher",
+                "save",
+                "slack-ops",
+                "Slack Ops",
+                "--instructions",
+                "Leave a draft when no fix is needed.",
+            ],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected send plan");
+        };
+        let AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)) = command else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(
+            cfg.instructions.as_deref(),
+            Some("Leave a draft when no fix is needed.")
+        );
+
+        // --instructions-stdin reads multiline instructions from stdin.
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            None,
+            &[
+                "watcher",
+                "save",
+                "slack-ops",
+                "Slack Ops",
+                "--instructions-stdin",
+            ],
+            &[],
+            "Line 1\nLine 2\n",
+        )
+        .unwrap() else {
+            panic!("expected send plan");
+        };
+        let AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)) = command else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.instructions.as_deref(), Some("Line 1\nLine 2"));
+
+        // Updating an existing watcher without --instructions sends None so the daemon preserves stored instructions.
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &["watcher", "save", "sentry-prod", "Sentry Prod"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected send plan");
+        };
+        let AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)) = command else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.instructions, None);
+
+        // Passing --instructions "" clears instructions.
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "watcher",
+                "save",
+                "sentry-prod",
+                "Sentry Prod",
+                "--instructions",
+                "",
+            ],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected send plan");
+        };
+        let AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)) = command else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.instructions.as_deref(), Some(""));
     }
 
     #[test]

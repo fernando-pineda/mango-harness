@@ -1917,12 +1917,25 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
     assert!(shows(&rt, "Slack"));
     assert!(shows(&rt, "Webhook"));
 
-    // Expanding Sentry reveals the 2x2 inline editor fields.
+    // Expanding Sentry reveals the 2x2 inline editor fields and Instructions textarea.
     click(&mut rt, "watcher-row-sentry-prod");
     assert!(shows(&rt, "Event filter"));
     assert!(shows(&rt, "Debounce"));
     assert!(shows(&rt, "Provider / Model / Effort"));
     assert!(shows(&rt, "Routing rule"));
+    assert!(shows(&rt, "Instructions"));
+
+    // Saving preserves/sends watcher instructions in UpsertWatcher.
+    click(&mut rt, "watcher-save-sentry-prod");
+    assert!(sent(&rt).iter().any(|cmd| matches!(
+        cmd,
+        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
+            if cfg.id == "sentry-prod"
+                && cfg
+                    .instructions
+                    .as_deref()
+                    .is_some_and(|text| text.contains("global MCP"))
+    )));
 
     // Toggling the switch sends SetWatcherEnabled.
     click(&mut rt, "watcher-toggle-sentry-prod");

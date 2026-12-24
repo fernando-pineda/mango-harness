@@ -338,13 +338,19 @@ impl Host {
         env
     }
 
+    pub(crate) async fn connectors_server(&self) -> Option<Server> {
+        self.gateway()
+            .await
+            .filter(|url| !url.is_empty())
+            .map(|url| Server {
+                name: "connectors",
+                url,
+                token: None,
+            })
+    }
+
     pub(crate) async fn servers(&self, pass: &Pass) -> Vec<Server> {
-        let gateway = self.gateway().await.filter(|url| !url.is_empty());
-        let gateway = gateway.map(|url| Server {
-            name: "connectors",
-            url,
-            token: None,
-        });
+        let gateway = self.connectors_server().await;
         let browser = self
             .ctx
             .hub

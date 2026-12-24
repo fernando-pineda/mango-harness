@@ -493,6 +493,7 @@
             "model": "claude-haiku-4.5",
             "effort": "low",
             "routing": "notify_chief_if_actionable",
+            "instructions": "Leave a Slack draft if no fix needs delegation.",
             "secret": "whsec-1"
           }
         }

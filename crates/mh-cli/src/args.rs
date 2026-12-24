@@ -330,6 +330,12 @@ pub struct SaveWatcherArgs {
     /// Target project folder (e.g. '#mango-harness')
     #[arg(long, value_name = "PROJECT")]
     pub project: Option<String>,
+    /// Custom triage/action instructions for this watcher (pass empty string to clear)
+    #[arg(long, value_name = "TEXT", conflicts_with = "instructions_stdin")]
+    pub instructions: Option<String>,
+    /// Read watcher instructions from stdin
+    #[arg(long, conflicts_with = "instructions", conflicts_with = "secret_stdin")]
+    pub instructions_stdin: bool,
     /// Routing policy: notify_chief_if_actionable, always_notify_chief, or dispatch_to_project
     #[arg(long, alias = "routing", value_name = "ROUTE")]
     pub route: Option<String>,
@@ -340,7 +346,11 @@ pub struct SaveWatcherArgs {
     #[arg(long, value_name = "ENV", conflicts_with = "secret_stdin")]
     pub secret_env: Option<String>,
     /// Read webhook signing secret from stdin
-    #[arg(long, conflicts_with = "secret_env")]
+    #[arg(
+        long,
+        conflicts_with = "secret_env",
+        conflicts_with = "instructions_stdin"
+    )]
     pub secret_stdin: bool,
 }
 
