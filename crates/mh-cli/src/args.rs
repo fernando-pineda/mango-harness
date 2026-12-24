@@ -63,6 +63,12 @@ pub enum Verb {
     /// Manage event watchers in Settings > Connectors > Watchers
     #[command(subcommand)]
     Watcher(WatcherVerb),
+    /// Inspect or stop live session sidecars
+    #[command(subcommand, alias = "sessions")]
+    Session(SessionVerb),
+    /// Manage the local Mango Harness daemon
+    #[command(subcommand)]
+    Daemon(DaemonVerb),
     /// Inspect full harness state (agents, groups, projects, journeys, providers, connectors)
     State,
     /// Report the progress of this agent
@@ -486,4 +492,25 @@ pub struct EvidenceArgs {
     /// A check that was done; repeat it for more
     #[arg(long)]
     pub note: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionVerb {
+    /// List live provider session sidecars
+    List,
+    /// Stop one live session sidecar by key, or all with --all
+    Stop {
+        /// Session key (for example 'chief' or an agent id)
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        key: Option<String>,
+        /// Stop all live session sidecars
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonVerb {
+    /// Gracefully restart the daemon while preserving running agents
+    Restart,
 }

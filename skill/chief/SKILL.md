@@ -43,6 +43,7 @@ mh watcher list                            list event watchers (no secrets shown
 mh watcher save ID "Name" [--source webhook|github|sentry|slack] [--filter EXPR] [--debounce SECS] [--provider P] [--model M] [--effort E] [--project '#folder'] [--route notify_chief_if_actionable|always_notify_chief|dispatch_to_project] [--instructions "..."|--instructions-stdin] [--enabled true|false] [--secret-env ENV|--secret-stdin]
 mh watcher toggle ID on|off                enable or pause a watcher (or `mh watcher enable|disable ID`)
 mh watcher remove ID                       remove a watcher
+mh session list                            list live provider session sidecars (owner-only: `mh session stop KEY|--all`, `mh daemon restart`)
 mh agent list                              list saved reusable agents (Settings > Agents)
 mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
 mh agent remove ID

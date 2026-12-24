@@ -27,9 +27,11 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 cargo build --manifest-path "$root/Cargo.toml" --locked --release \
   -p mh-daemon -p mango-harness-desktop -p mh-cli
+cargo build --manifest-path "$root/Cargo.toml" --locked --release \
+  -p mh-runtime --bin mh-session
 
 target=${CARGO_TARGET_DIR:-$root/target}/release
-programs=(mango-harnessd mango-harness mh mcpjungle)
+programs=(mango-harnessd mango-harness mh mh-session mcpjungle)
 notices=(mcpjungle.LICENSE)
 "$root/scripts/fetch-mcpjungle.sh" "$target"
 if [ "$(uname -s)" = Linux ]; then

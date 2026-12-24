@@ -4,6 +4,7 @@ use std::sync::Arc;
 use mh_core::Ctx;
 use serde_json::Value;
 use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::{ProviderError, because};
 use crate::host::{Host, Options, Pass};
@@ -64,6 +65,7 @@ impl OneShots {
             servers,
             resume: None,
             limit: host.options.open_timeout,
+            sidecar: None,
         })
         .await?;
         let pending_system = (!system.trim().is_empty() && !session.system_delivered)
@@ -95,6 +97,7 @@ impl OneShots {
             servers: Vec::new(),
             resume: None,
             limit: host.options.open_timeout,
+            sidecar: None,
         })
         .await?;
         Ok(OneShot {
@@ -137,13 +140,14 @@ impl OneShot {
                 reply.push_str(text);
             }
         };
-        let response = self.session.send(blocks)?;
+        let (_, response) = self.session.send(blocks)?;
         self.session
             .finish(
                 Some(response),
                 &self.host.options,
                 &mut stop,
                 None,
+                &CancellationToken::new(),
                 &Notify::new(),
                 &mut collect,
             )

@@ -152,6 +152,7 @@ pub fn options() -> Options {
                 .collect(),
         ),
         daemon: Some("http://127.0.0.1:4871".to_owned()),
+        session_bin: Some(PathBuf::from(env!("CARGO_BIN_EXE_mh-session"))),
         gateway_wait: Duration::ZERO,
         usage_every: None,
         ..Options::default()
@@ -298,6 +299,31 @@ impl World {
 
     pub async fn stop(&self) {
         Chat(self.runtime.clone()).stop().await;
+    }
+
+    pub async fn detach(&self) {
+        Chat(self.runtime.clone()).detach().await;
+    }
+
+    pub async fn detach_into_parts(self) -> (tempfile::TempDir, Arc<OwnerHub>, Options) {
+        self.detach().await;
+        let Self {
+            dir,
+            hub,
+            options,
+            runtime,
+        } = self;
+        drop(runtime);
+        assert_eq!(Arc::strong_count(&hub), 1, "detach left work running");
+        (dir, hub, options)
+    }
+
+    pub async fn resume_from_parts(
+        dir: tempfile::TempDir,
+        hub: Arc<OwnerHub>,
+        options: Options,
+    ) -> Self {
+        Self::start(dir, hub, options).await
     }
 
     pub async fn restart(self, change: impl FnOnce(&mut WorkspaceState)) -> Self {

@@ -111,6 +111,9 @@ fn plan_with_io(
             .context("this command only works inside a deployed agent")
     };
     Ok(match verb {
+        Verb::Session(_) | Verb::Daemon(_) => {
+            bail!("handled directly before opening the websocket link")
+        }
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status { all, finished } => Plan::Print(status(state, now, all, finished)),
         Verb::Journey(verb) => journey(verb, state)?,

@@ -9,12 +9,14 @@ use mh_protocol::{AgentId, MessageId, UnixMs};
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use crate::acp::Response;
 use crate::attachments;
 use crate::context::{self, Speaker, chief_system};
-use crate::conversation::{Conversation, Input, Need};
+use crate::conversation::{Conversation, Input, Need, Reattached};
 use crate::error::{ProviderError, Refusal, because, failed};
 use crate::oneshot::{OneShot, OneShots};
 use crate::session::{End, Step, Wish, scratch, stopped};
+use crate::thread::TurnProgress;
 use crate::{CHIEF, Runtime, lock, now_ms, texts, unique};
 
 const COMPACT: &str = "/compact";
@@ -328,7 +330,7 @@ impl Runtime {
         }
         let lang = self.host.ctx.hub.lang();
         let error = match result {
-            Ok(End::Cancelled) => return,
+            Ok(End::Cancelled | End::Detached { .. }) => return,
             Ok(_) if live.is_some() => None,
             Ok(End::Open | End::Steered) => return,
             Ok(End::Done) if answered => return,
@@ -339,13 +341,18 @@ impl Runtime {
         self.emit_chat(Event::MessageUpserted(Message { error, ..live }));
     }
 
-    pub(crate) fn start_chief(self: Arc<Self>) -> Result<(), Refusal> {
+    pub(crate) async fn start_chief(self: Arc<Self>) -> Result<(), Refusal> {
         let Some(waiting) = lock(&self.chief.waiting).take() else {
             return Ok(());
         };
-        let conversation = Conversation::open(self.host.clone(), CHIEF).map_err(failed)?;
+        let mut conversation = Conversation::open(self.host.clone(), CHIEF).map_err(failed)?;
+        let reattached = conversation.try_reattach().await;
+        let resuming_live = matches!(
+            reattached,
+            Reattached::InFlight { .. } | Reattached::Background
+        );
         let chat = self.host.ctx.hub.snapshot().chat;
-        if conversation.interrupted() {
+        if !resuming_live && conversation.interrupted() {
             self.ask(Ask::Continue)?;
         }
         if chat.chief_busy {
@@ -364,12 +371,12 @@ impl Runtime {
                     voice: None,
                 })?;
             }
-            if waiting.is_empty() {
+            if !resuming_live && waiting.is_empty() {
                 self.emit_chat(Event::ChiefBusy(false));
             }
         }
         let host = self.host.clone();
-        host.spawn(self.lead(conversation, waiting));
+        host.spawn_detachable(self.lead(conversation, waiting, reattached));
         Ok(())
     }
 
@@ -377,13 +384,57 @@ impl Runtime {
         self: Arc<Self>,
         mut conversation: Conversation,
         mut inbox: mpsc::UnboundedReceiver<Ask>,
+        reattached: Reattached,
     ) {
+        let detach = self.host.detach_signal();
         let mut epoch = 0;
+        match reattached {
+            Reattached::InFlight { prompt, progress } => {
+                pin!(self.chief.news.notified()).as_mut().enable();
+                if !inbox.is_empty() {
+                    self.chief.news.notify_one();
+                }
+                self.emit_chat(Event::ChiefBusy(true));
+                epoch = self
+                    .resume_chief_turn(&mut conversation, prompt, *progress)
+                    .await;
+                if detach.is_cancelled() {
+                    return;
+                }
+                if inbox.is_empty() && !conversation.at_work() {
+                    self.emit_chat(Event::ChiefBusy(false));
+                }
+            }
+            Reattached::Background => {
+                pin!(self.chief.news.notified()).as_mut().enable();
+                if !inbox.is_empty() {
+                    self.chief.news.notify_one();
+                }
+                self.emit_chat(Event::ChiefBusy(true));
+                epoch = self.answer(&mut conversation, Ask::Listen { epoch }).await;
+                if detach.is_cancelled() {
+                    return;
+                }
+                if inbox.is_empty() && !conversation.at_work() {
+                    self.emit_chat(Event::ChiefBusy(false));
+                }
+            }
+            Reattached::None | Reattached::Idle => {}
+        }
         loop {
+            if detach.is_cancelled() {
+                conversation.detach().await;
+                return;
+            }
             let ask = if conversation.at_work() {
                 inbox.try_recv().unwrap_or(Ask::Listen { epoch })
             } else {
                 tokio::select! {
+                    biased;
+                    () = detach.cancelled() => {
+                        conversation.detach().await;
+                        return;
+                    }
                     ask = inbox.recv() => match ask {
                         Some(ask) => ask,
                         None => return,
@@ -404,10 +455,79 @@ impl Runtime {
             }
             self.emit_chat(Event::ChiefBusy(true));
             epoch = self.answer(&mut conversation, ask).await;
+            if detach.is_cancelled() {
+                return;
+            }
             if inbox.is_empty() && !conversation.at_work() {
                 self.emit_chat(Event::ChiefBusy(false));
             }
         }
+    }
+
+    async fn resume_chief_turn(
+        &self,
+        conversation: &mut Conversation,
+        prompt: Option<(u64, Response)>,
+        progress: TurnProgress,
+    ) -> u64 {
+        let mut stop = self.chief.stop.subscribe();
+        let epoch = *stop.borrow_and_update();
+        {
+            let mut reply = lock(&self.chief.reply);
+            if reply.epoch != epoch {
+                if conversation.at_work() {
+                    conversation.halt();
+                }
+                return epoch;
+            }
+            reply.active = true;
+            reply.answered = false;
+            if let Some(msg_id) = progress.chief_msg_id.as_deref() {
+                let chat = self.host.ctx.hub.snapshot().chat;
+                reply.message = chat.messages.into_iter().find(|m| m.id == msg_id);
+            }
+        }
+        let provider = conversation.provider().to_owned();
+        let mut last_activity: Option<ChiefActivity> = None;
+        let mut set_activity = |activity: ChiefActivity| {
+            if last_activity.as_ref() != Some(&activity) {
+                last_activity = Some(activity.clone());
+                self.emit_chat(Event::ChiefActivity(Some(activity)));
+            }
+        };
+        let mut on = |step: Step<'_>| match step {
+            Step::Text { text, .. } => {
+                set_activity(ChiefActivity {
+                    kind: ActivityKind::Replying,
+                    target: None,
+                });
+                self.write(epoch, text);
+            }
+            Step::Thinking => set_activity(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            }),
+            Step::Tool {
+                activity: Some(activity),
+                ..
+            } => set_activity(activity),
+            Step::Said(_) => self.said(epoch),
+            Step::Quota(status) => self.observe_quota(&provider, status),
+            _ => {}
+        };
+        let result = conversation
+            .resume_turn(prompt, progress, &mut stop, None, &self.chief.news, &mut on)
+            .await
+            .map(|turn| turn.end);
+        if matches!(result, Ok(End::Detached { .. })) {
+            let chief_msg_id = lock(&self.chief.reply)
+                .message
+                .as_ref()
+                .map(|m| m.id.clone());
+            conversation.record_detach_meta(Vec::new(), None, None, chief_msg_id);
+        }
+        self.finish(epoch, result);
+        epoch
     }
 
     async fn answer(&self, conversation: &mut Conversation, ask: Ask) -> u64 {
@@ -461,8 +581,14 @@ impl Runtime {
             Ask::Continue => Some(Input::Continue),
             Ask::Say { id, voice, .. } => {
                 if let Some(voice) = voice {
+                    let detach = self.host.detach_signal();
                     tokio::select! {
                         biased;
+                        () = detach.cancelled() => {
+                            return Ok(End::Detached {
+                                prompt_pending: false,
+                            });
+                        }
                         () = stopped(stop) => return Ok(End::Cancelled),
                         heard = self.hear(&id, voice) => heard?,
                     }
@@ -519,6 +645,14 @@ impl Runtime {
         let turn = conversation
             .turn(asked, None, stop, None, news, &mut on)
             .await?;
+        if let End::Detached { prompt_pending } = turn.end {
+            let chief_msg_id = lock(&self.chief.reply)
+                .message
+                .as_ref()
+                .map(|m| m.id.clone());
+            conversation.record_detach_meta(Vec::new(), None, None, chief_msg_id);
+            return Ok(End::Detached { prompt_pending });
+        }
         if compacts && compacted && turn.end != End::Cancelled && turn.text.is_empty() {
             self.write(epoch, texts::COMPACTED.get(self.host.ctx.hub.lang()));
         }

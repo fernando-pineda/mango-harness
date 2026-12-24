@@ -56,6 +56,7 @@ fn may_open(agent: &str, method: &Method, path: &str) -> bool {
                 )
             }
             ["", "v1", "agents", _, "evidence", _] => method == Method::GET,
+            ["", "v1", "sessions"] => method == Method::GET,
             ["", "v1", "attachments"] | ["", "v1", "attachments", _] => {
                 matches!(*method, Method::GET | Method::POST)
             }
@@ -381,6 +382,10 @@ mod tests {
             .route("/v1/journeys/{journey}", any(open))
             .route("/v1/journeys/{journey}/{file}", any(open))
             .route("/v1/agents/{agent}/evidence/{file}", get(open))
+            .route("/v1/sessions", any(open))
+            .route("/v1/sessions/stop-all", any(open))
+            .route("/v1/sessions/{key}/stop", any(open))
+            .route("/v1/daemon/restart", any(open))
             .route("/v1/browser/{agent}/{*rest}", get(open))
             .layer(from_fn(limit_agents))
             .layer(Extension(caller.clone()));
@@ -648,8 +653,35 @@ mod tests {
                 StatusCode::FORBIDDEN,
             ),
             (Method::PUT, "/v1/journeys", StatusCode::FORBIDDEN),
+            (Method::GET, "/v1/sessions", StatusCode::FORBIDDEN),
+            (
+                Method::POST,
+                "/v1/sessions/chief/stop",
+                StatusCode::FORBIDDEN,
+            ),
+            (Method::POST, "/v1/sessions/stop-all", StatusCode::FORBIDDEN),
+            (Method::POST, "/v1/daemon/restart", StatusCode::FORBIDDEN),
         ] {
             assert_eq!(asked(&nico, &method, path).await, answer, "{method} {path}");
+        }
+        let chief = Caller::Agent {
+            id: CHIEF.into(),
+            grant: 0,
+        };
+        assert_eq!(
+            asked(&chief, &Method::GET, "/v1/sessions").await,
+            StatusCode::OK
+        );
+        for path in [
+            "/v1/sessions/chief/stop",
+            "/v1/sessions/stop-all",
+            "/v1/daemon/restart",
+        ] {
+            assert_eq!(
+                asked(&chief, &Method::POST, path).await,
+                StatusCode::FORBIDDEN,
+                "POST {path}"
+            );
         }
     }
 }

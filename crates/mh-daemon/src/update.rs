@@ -104,7 +104,15 @@ impl Updater {
             if ready.0 != latest.release {
                 ready = (latest.release, Instant::now());
             }
-            wait_until_idle(store, hub, self.config.quiet, ready.1 + LONGEST_HOLD).await?;
+            let preserve_agents = self.mcpjungle_unchanged(&build).await;
+            wait_until_idle(
+                store,
+                hub,
+                self.config.quiet,
+                ready.1 + LONGEST_HOLD,
+                preserve_agents,
+            )
+            .await?;
             match self.activate(&build).await {
                 Ok(exe) => return Ok(exe),
                 Err(error) => tracing::warn!(build, %error, "cannot switch to an update yet"),
@@ -201,6 +209,18 @@ impl Updater {
         self.releases.current_dir().join(DAEMON)
     }
 
+    async fn mcpjungle_unchanged(&self, next_build: &str) -> bool {
+        let running_dir = self.releases.dir(&self.running);
+        let sidecar = running_dir.join("bin/mh-session");
+        let current = running_dir.join("bin/mcpjungle");
+        let next = self.releases.dir(next_build).join("bin/mcpjungle");
+        tokio::task::spawn_blocking(move || {
+            sidecar.is_file() && same_file_contents(&current, &next)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     async fn with_releases<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Releases) -> Result<T, UpdateError> + Send + 'static,
@@ -225,24 +245,55 @@ fn is_news(running: &str, current: &Current, latest: &Manifest) -> bool {
     }
 }
 
+fn same_file_contents(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (Ok(ma), Ok(mb)) = (fa.metadata(), fb.metadata()) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let Ok(na) = fa.read(&mut ba) else {
+            return false;
+        };
+        if na == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
+}
+
 async fn wait_until_idle(
     store: &Arc<Store>,
     hub: &DaemonHub,
     quiet: Duration,
     deadline: Instant,
+    preserve_agents: bool,
 ) -> Result<(), StoreError> {
     let mut follower = store.follow(None)?;
     let mut state = store.snapshot();
     let mut commands = hub.commands();
     loop {
-        let idle = commands.borrow_and_update().is_empty() && is_idle(&state);
+        let idle = if preserve_agents {
+            state.learning.active_tasks.is_empty()
+        } else {
+            commands.borrow_and_update().is_empty() && is_idle(&state)
+        };
         tokio::select! {
             biased;
             update = follower.next() => match update? {
                 Update::Snapshot { state: fresh, .. } => state = *fresh,
                 Update::Event(event) => state.apply(&event.1),
             },
-            Ok(()) = commands.changed() => {}
+            Ok(()) = commands.changed(), if !preserve_agents => {}
             _ = timeout_at(deadline, hub.until_unused_for(quiet)), if idle => return Ok(()),
         }
     }
@@ -296,8 +347,12 @@ mod tests {
         }
 
         async fn wait(&self) {
+            self.wait_mode(false).await;
+        }
+
+        async fn wait_mode(&self, preserve_agents: bool) {
             let deadline = Instant::now() + LONGEST_HOLD;
-            let idle = wait_until_idle(&self.store, &self.hub, QUIET, deadline);
+            let idle = wait_until_idle(&self.store, &self.hub, QUIET, deadline, preserve_agents);
             idle.await.unwrap();
         }
     }
@@ -361,6 +416,16 @@ mod tests {
         bench.store.emit(Event::Chat(removed));
         holds_for(&mut waiting, QUIET).await;
         bench.chief_is_busy(false);
+        ends_now(waiting).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sidecar_preserving_update_does_not_wait_for_working_agents() {
+        let bench = Bench::new();
+        sleep(QUIET).await;
+        bench.chief_is_busy(true);
+        bench.hub.keeps_a_command("nico", true);
+        let waiting = pin!(bench.wait_mode(true));
         ends_now(waiting).await;
     }
 
