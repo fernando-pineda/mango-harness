@@ -8,6 +8,7 @@ use mh_update::{SecretKey, bundle};
 
 const USAGE: &str = "usage:
   mh-bundle keygen <secret-key-file>
+  mh-bundle pubkey <secret-key-file>
   mh-bundle write <secret-key-file> <build> <out-dir> <platform>=<folder>...
 
 A folder holds what the release installs, as packaging/stage.sh and packaging/macos/build-app.sh leave
@@ -27,6 +28,12 @@ fn main() -> anyhow::Result<()> {
                 .open(secret)
                 .with_context(|| format!("cannot create {secret}"))?
                 .write_all(key.to_hex().as_bytes())?;
+            println!("{}", key.public());
+        }
+        ["pubkey", secret] => {
+            let key: SecretKey = std::fs::read_to_string(secret)
+                .with_context(|| format!("cannot read {secret}"))?
+                .parse()?;
             println!("{}", key.public());
         }
         ["write", secret, build, out, ref trees @ ..] if !trees.is_empty() => {

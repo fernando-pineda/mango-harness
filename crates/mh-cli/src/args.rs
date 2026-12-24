@@ -511,6 +511,14 @@ pub enum SessionVerb {
 
 #[derive(Debug, Subcommand)]
 pub enum DaemonVerb {
+    /// Inspect local or remote daemon mode, reachability, and LaunchAgent status
+    Status,
+    /// Install or update the local macOS LaunchAgent and owner token
+    Install,
+    /// Ensure the local daemon is started and reachable
+    Start,
+    /// Stop the local LaunchAgent daemon
+    Stop,
     /// Gracefully restart the daemon while preserving running agents
     Restart,
 }
