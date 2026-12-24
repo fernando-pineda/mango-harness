@@ -95,6 +95,10 @@ pub trait Domain: Send + Sync + 'static {
         Box::pin(async {})
     }
 
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        self.stop()
+    }
+
     fn routes(&self) -> axum::Router {
         axum::Router::new()
     }

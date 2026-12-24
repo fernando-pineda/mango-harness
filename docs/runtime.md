@@ -238,7 +238,7 @@ provider yet is sent then. One that failed or was stopped before it got there go
 message, as context. If the provider cannot reopen the session, a new session gets the summary and
 the recent messages. Agents waiting on a gate keep waiting.
 
-Run the daemon so that only it gets the stop signal (`KillMode=mixed` in a systemd unit). If the
+Run the daemon so that only it gets the stop signal (`KillMode=process` in a systemd unit). If the
 providers get it first, their turns end as failed instead of resuming.
 
 An idle provider process ends after 10 minutes and the next message reopens its session.

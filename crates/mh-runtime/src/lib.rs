@@ -72,6 +72,12 @@ pub struct Chat(pub Arc<Runtime>);
 pub struct Agents(pub Arc<Runtime>);
 pub struct Providers(pub Arc<Runtime>);
 
+impl Chat {
+    pub fn begin_detach(&self) {
+        self.0.host.begin_detach();
+    }
+}
+
 impl Agents {
     pub async fn send_journey_comments(
         &self,
@@ -115,6 +121,10 @@ impl Domain for Chat {
         Box::pin(self.0.host.stop())
     }
 
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.host.detach())
+    }
+
     fn routes(&self) -> axum::Router {
         attachments::routes(self.0.host.clone())
     }
@@ -151,6 +161,10 @@ impl Domain for Agents {
         Box::pin(self.0.host.stop())
     }
 
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.host.detach())
+    }
+
     fn routes(&self) -> axum::Router {
         agents::routes(self.0.host.ctx.data_dir.clone())
     }
@@ -178,6 +192,10 @@ impl Domain for Providers {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(self.0.host.stop())
+    }
+
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.host.detach())
     }
 }
 

@@ -16,7 +16,7 @@ use std::convert::Infallible;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -108,6 +108,7 @@ impl Service {
                 routes: Mutex::default(),
                 wanted: watch::Sender::new(false),
                 stopping: watch::Sender::new(false),
+                detaching: AtomicBool::new(false),
                 relaunch: Notify::new(),
                 background: Mutex::default(),
                 phase: watch::Sender::new(Phase::Idle),
@@ -148,6 +149,20 @@ impl Domain for Service {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            self.inner.detaching.store(false, Ordering::Release);
+            self.inner.stopping.send_replace(true);
+            let mut tasks = std::mem::take(&mut *lock(&self.tasks));
+            let closed = async {
+                while tasks.join_next().await.is_some() {}
+                self.inner.door_closed();
+            };
+            tokio::join!(closed, self.inner.background_ended());
+        })
+    }
+
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.inner.detaching.store(true, Ordering::Release);
             self.inner.stopping.send_replace(true);
             let mut tasks = std::mem::take(&mut *lock(&self.tasks));
             let closed = async {
@@ -206,6 +221,7 @@ struct Inner {
     routes: Mutex<HashMap<String, Route>>,
     wanted: watch::Sender<bool>,
     stopping: watch::Sender<bool>,
+    detaching: AtomicBool,
     relaunch: Notify,
     background: Mutex<JoinSet<()>>,
     phase: watch::Sender<Phase>,
@@ -788,9 +804,20 @@ impl Inner {
         published
     }
 
-    async fn reconcile(&self, api: &Jungle) -> Result<Vec<String>, Text> {
-        for client in api.clients().await? {
-            api.delete_client(&client).await?;
+    async fn reconcile(&self, process: &Process) -> Result<Vec<String>, Text> {
+        let api = &process.api;
+        let adopted = process.adopted_grant().cloned();
+        let existing_clients = api.clients().await?;
+        let max_existing = existing_clients
+            .iter()
+            .filter_map(|name| name.strip_prefix("agents-")?.parse::<u64>().ok())
+            .max();
+        if let Some(max_id) = max_existing {
+            self.grants.fetch_max(max_id + 1, Ordering::Relaxed);
+        }
+        if let Some(adopted) = &adopted {
+            self.grants.fetch_max(adopted.grant + 1, Ordering::Relaxed);
+            *lock(&self.agent_token) = Some(adopted.token.clone());
         }
         let registered = api.servers().await?;
         let mut records = self.records.lock().await;
@@ -816,22 +843,43 @@ impl Inner {
                 api.deregister(&server.name).await?;
             }
         }
-        self.grant(api, &next).await?;
+        let (active_client, token, grant) = self.grant_client(api, &next).await?;
+        process.save_grant(&token, &active_client, grant);
+        let keep_previous = adopted.as_ref().map(|a| a.client_name.as_str());
+        for client in existing_clients {
+            if client != active_client
+                && Some(client.as_str()) != keep_previous
+                && let Err(e) = api.delete_client(&client).await
+            {
+                tracing::warn!("{e}");
+            }
+        }
         self.commit(&mut records, next)?;
         Ok(missing)
     }
 
     async fn grant(&self, api: &Jungle, records: &[Record]) -> Result<(), Text> {
+        let (name, token, grant) = self.grant_client(api, records).await?;
+        gateway::update_grant_state(&self.dir, &token, &name, grant);
+        Ok(())
+    }
+
+    async fn grant_client(
+        &self,
+        api: &Jungle,
+        records: &[Record],
+    ) -> Result<(String, String, u64), Text> {
         let grant = self.grants.fetch_add(1, Ordering::Relaxed);
         let client = |grant: u64| format!("agents-{grant}");
-        let token = api.create_client(&client(grant), &granted(records)).await?;
-        *lock(&self.agent_token) = Some(token);
+        let name = client(grant);
+        let token = api.create_client(&name, &granted(records)).await?;
+        *lock(&self.agent_token) = Some(token.clone());
         if let Some(retired) = grant.checked_sub(2)
             && let Err(e) = api.delete_client(&client(retired)).await
         {
             tracing::warn!("{e}");
         }
-        Ok(())
+        Ok((name, token, grant))
     }
 
     fn commit(&self, records: &mut Vec<Record>, next: Vec<Record>) -> Result<(), Text> {
@@ -1056,10 +1104,12 @@ async fn supervise(inner: Arc<Inner>) {
         () = keep_running(&inner, &mut process) => {}
         () = inner.stopped() => {}
     }
-    if let Some(process) = &mut process
-        && let Err(e) = process.stop().await
-    {
-        tracing::warn!("mcpjungle: {e}");
+    if let Some(mut process) = process.take() {
+        if inner.detaching.load(Ordering::Acquire) {
+            process.detach();
+        } else if let Err(e) = process.stop().await {
+            tracing::warn!("mcpjungle: {e}");
+        }
     }
 }
 
@@ -1093,7 +1143,7 @@ async fn keep_running(inner: &Inner, process: &mut Option<Process>) {
 async fn run(inner: &Inner, slot: &mut Option<Process>) -> Result<String, Text> {
     let launched = Process::launch(&inner.options.binary, &inner.dir, &inner.gateway).await;
     let process = slot.insert(launched?);
-    let missing = inner.reconcile(&process.api).await?;
+    let missing = inner.reconcile(process).await?;
     inner.set_phase(Phase::Ready(process.api.clone()));
     let restore = async {
         for id in missing {

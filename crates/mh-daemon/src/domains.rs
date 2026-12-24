@@ -94,6 +94,25 @@ impl Domains {
         );
     }
 
+    pub fn begin_detach(&self) {
+        self.chat.begin_detach();
+    }
+
+    pub async fn detach(&self) {
+        tokio::join!(
+            self.chat.detach(),
+            self.agents.detach(),
+            self.providers.detach(),
+            self.learning.detach(),
+            self.watchers.detach(),
+            self.connectors.detach(),
+            self.browser.detach(),
+            self.settings.detach(),
+            self.journeys.detach(),
+            self.push.detach(),
+        );
+    }
+
     pub async fn handle(&self, sender: Sender, command: Command) -> Result<(), DomainError> {
         match command {
             Command::Chat(c) => self.chat.handle_from(sender, c).await,

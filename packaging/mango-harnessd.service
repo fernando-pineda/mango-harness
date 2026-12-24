@@ -8,7 +8,7 @@ Type=exec
 ExecStart="@EXE@"
 Restart=always
 RestartSec=2
-KillMode=mixed
+KillMode=process
 TimeoutStopSec=30
 
 [Install]

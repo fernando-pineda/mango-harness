@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use mh_i18n::Text;
 use reqwest::Client;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, WaitOptions, kill_process, test_kill_process, waitpid};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::process::{Child, Command};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use url::Url;
@@ -19,6 +21,7 @@ use crate::texts;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const START_POLL: Duration = Duration::from_millis(25);
+const ADOPTED_EXIT_POLL: Duration = Duration::from_millis(250);
 const OTHER_PORTS: u32 = 5;
 const PORT_TAKEN: &str = "address already in use";
 const OWN_ANSWER: &str = r#""/health""#;
@@ -66,10 +69,40 @@ impl From<LaunchError> for Text {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RuntimeState {
+    pid: u32,
+    port: u16,
+    binary_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_client_name: Option<String>,
+    #[serde(default)]
+    grant: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdoptedGrant {
+    pub token: String,
+    pub client_name: String,
+    pub grant: u64,
+}
+
+enum Handle {
+    Spawned(Child),
+    Adopted(Pid),
+}
+
 pub struct Process {
-    child: Child,
+    handle: Handle,
     http: Client,
     base: Url,
+    files: Files,
+    pid: Option<u32>,
+    port: u16,
+    binary_sha256: String,
+    adopted_grant: Option<AdoptedGrant>,
     pub api: Jungle,
 }
 
@@ -78,6 +111,7 @@ struct Files {
     database: PathBuf,
     log: PathBuf,
     pid: PathBuf,
+    state: PathBuf,
     token: PathBuf,
 }
 
@@ -88,6 +122,7 @@ impl Files {
             database: dir.join("mcpjungle.db"),
             log: dir.join("mcpjungle.log"),
             pid: dir.join("mcpjungle.pid"),
+            state: dir.join("mcpjungle.state.json"),
             token: dir.join("gateway-token"),
         }
     }
@@ -103,15 +138,85 @@ impl Files {
         }
         Ok(())
     }
+
+    fn remove_runtime_files(&self) {
+        let _ = fs::remove_file(&self.state);
+        let _ = fs::remove_file(&self.pid);
+    }
+}
+
+struct SpawnGuard(Option<Child>);
+
+impl SpawnGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("child still owned")
+    }
+
+    fn disarm(mut self) -> Child {
+        self.0.take().expect("child still owned")
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if let Some(pid) = child.id().and_then(process_id) {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+            let _ = child.start_kill();
+        }
+    }
+}
+
+pub fn update_grant_state(dir: &Path, token: &str, client_name: &str, grant: u64) {
+    let path = Files::new(dir).state;
+    let Ok(bytes) = fs::read(&path) else {
+        return;
+    };
+    let Ok(mut state) = serde_json::from_slice::<RuntimeState>(&bytes) else {
+        return;
+    };
+    state.agent_token = Some(token.to_owned());
+    state.agent_client_name = Some(client_name.to_owned());
+    state.grant = grant;
+    if let Ok(encoded) = serde_json::to_vec(&state)
+        && let Err(error) = write_private(&path, &encoded)
+    {
+        tracing::warn!(%error, "cannot update mcpjungle runtime state");
+    }
 }
 
 impl Process {
     pub async fn launch(binary: &Path, dir: &Path, http: &Client) -> Result<Self, LaunchError> {
         create_private_dir(dir)?;
         let files = Files::new(dir);
+        let binary_path = binary.to_path_buf();
+        let binary_sha256 = tokio::task::spawn_blocking(move || sha256_file(&binary_path))
+            .await
+            .ok()
+            .and_then(|res| {
+                res.inspect_err(|error| {
+                    tracing::warn!(%error, binary = %binary.display(), "cannot hash mcpjungle binary");
+                })
+                .ok()
+            })
+            .unwrap_or_default();
+
+        if !binary_sha256.is_empty()
+            && let Some(adopted) = try_adopt(&files, &binary_sha256, http).await
+        {
+            tracing::info!(pid = ?adopted.pid, port = adopted.port, "reusing running mcpjungle");
+            return Ok(adopted);
+        }
+
         stop_orphan(&files).await?;
+        files.remove_runtime_files();
         let mut other_ports = 0..OTHER_PORTS;
-        let (mut child, base) = loop {
+        let (mut guard, port, base) = loop {
             match start(binary, http, &files).await {
                 Err(LaunchError::Exited(reason))
                     if reason.contains(PORT_TAKEN) && other_ports.next().is_some() => {}
@@ -120,28 +225,90 @@ impl Process {
         };
         let api = match authenticate(http, &base, &files).await {
             Err(LaunchError::LostCredential) => {
-                child.kill().await?;
+                let _ = guard.as_mut().kill().await;
+                files.remove_runtime_files();
                 files.remove_database()?;
                 return Err(LaunchError::LostCredential);
             }
-            result => result?,
+            Err(error) => {
+                let _ = guard.as_mut().kill().await;
+                files.remove_runtime_files();
+                return Err(error);
+            }
+            Ok(api) => api,
         };
-        Ok(Self {
-            child,
+        let child = guard.disarm();
+        let pid = child.id();
+        let process = Self {
+            handle: Handle::Spawned(child),
             http: http.clone(),
             base,
+            files,
+            pid,
+            port,
+            binary_sha256,
+            adopted_grant: None,
             api,
-        })
+        };
+        process.write_state(None, None, 0);
+        Ok(process)
+    }
+
+    pub fn adopted_grant(&self) -> Option<&AdoptedGrant> {
+        self.adopted_grant.as_ref()
+    }
+
+    pub fn save_grant(&self, token: &str, client_name: &str, grant: u64) {
+        self.write_state(Some(token.to_owned()), Some(client_name.to_owned()), grant);
+    }
+
+    fn write_state(
+        &self,
+        agent_token: Option<String>,
+        agent_client_name: Option<String>,
+        grant: u64,
+    ) {
+        let Some(pid) = self.pid else {
+            return;
+        };
+        if self.binary_sha256.is_empty() {
+            return;
+        }
+        let state = RuntimeState {
+            pid,
+            port: self.port,
+            binary_sha256: self.binary_sha256.clone(),
+            agent_token,
+            agent_client_name,
+            grant,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&state)
+            && let Err(error) = write_private(&self.files.state, &bytes)
+        {
+            tracing::warn!(%error, "cannot write mcpjungle runtime state");
+        }
+    }
+
+    pub fn detach(self) {
+        // Intentionally leave the running mcpjungle process and runtime state file intact
+        // so the restarted daemon can adopt it without interrupting active MCP clients.
     }
 
     pub async fn stop(&mut self) -> io::Result<()> {
-        if let Some(pid) = self.child.id().and_then(process_id) {
-            kill_process(pid, Signal::TERM)?;
-        }
-        match timeout(STOP_TIMEOUT, self.child.wait()).await {
-            Ok(status) => status.map(drop),
-            Err(_) => self.child.kill().await,
-        }
+        let result = match &mut self.handle {
+            Handle::Spawned(child) => {
+                if let Some(pid) = child.id().and_then(process_id) {
+                    let _ = kill_process(pid, Signal::TERM);
+                }
+                match timeout(STOP_TIMEOUT, child.wait()).await {
+                    Ok(status) => status.map(drop),
+                    Err(_) => child.kill().await,
+                }
+            }
+            Handle::Adopted(pid) => terminate_pid(*pid).await,
+        };
+        self.files.remove_runtime_files();
+        result
     }
 
     pub async fn until_unhealthy(&mut self) -> String {
@@ -149,11 +316,26 @@ impl Process {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut misses = 0;
         loop {
-            tokio::select! {
-                status = self.child.wait() => {
-                    return status.map_or_else(|e| e.to_string(), |s| s.to_string());
+            match &mut self.handle {
+                Handle::Spawned(child) => {
+                    tokio::select! {
+                        status = child.wait() => {
+                            self.files.remove_runtime_files();
+                            return status.map_or_else(|e| e.to_string(), |s| s.to_string());
+                        }
+                        _ = ticks.tick() => {}
+                    }
                 }
-                _ = ticks.tick() => {}
+                Handle::Adopted(pid) => {
+                    let pid = *pid;
+                    tokio::select! {
+                        () = wait_adopted_exit(pid) => {
+                            self.files.remove_runtime_files();
+                            return "adopted process exited".to_owned();
+                        }
+                        _ = ticks.tick() => {}
+                    }
+                }
             }
             if Jungle::healthy(&self.http, &self.base).await {
                 misses = 0;
@@ -161,22 +343,154 @@ impl Process {
             }
             misses += 1;
             if misses == HEALTH_MISSES {
-                let killed = self.child.kill().await;
+                let killed = self.stop().await;
                 return format!("no answer to the health check ({killed:?})");
             }
         }
     }
 }
 
-async fn start(binary: &Path, http: &Client, files: &Files) -> Result<(Child, Url), LaunchError> {
+async fn try_adopt(files: &Files, expected_sha256: &str, http: &Client) -> Option<Process> {
+    let bytes = fs::read(&files.state).ok()?;
+    let state: RuntimeState = serde_json::from_slice(&bytes).ok()?;
+    if state.binary_sha256 != expected_sha256 {
+        return None;
+    }
+    let pid = process_id(state.pid)?;
+    if !is_ours(pid, files).await {
+        return None;
+    }
+    let base = Url::parse(&format!("http://127.0.0.1:{}/", state.port)).ok()?;
+    if !Jungle::healthy(http, &base).await {
+        return None;
+    }
+    let token = fs::read_to_string(&files.token).ok()?;
+    let api = Jungle::new(http.clone(), base.clone(), &token);
+    if api.servers().await.is_err() {
+        return None;
+    }
+    let adopted_grant = match (state.agent_token, state.agent_client_name) {
+        (Some(token), Some(client_name)) => Some(AdoptedGrant {
+            token,
+            client_name,
+            grant: state.grant,
+        }),
+        _ => None,
+    };
+    Some(Process {
+        handle: Handle::Adopted(pid),
+        http: http.clone(),
+        base,
+        files: Files::new(&files.dir),
+        pid: Some(state.pid),
+        port: state.port,
+        binary_sha256: expected_sha256.to_owned(),
+        adopted_grant,
+        api,
+    })
+}
+
+async fn wait_adopted_exit(pid: Pid) {
+    loop {
+        if !pid_alive(pid) {
+            return;
+        }
+        sleep(ADOPTED_EXIT_POLL).await;
+    }
+}
+
+async fn terminate_pid(pid: Pid) -> io::Result<()> {
+    if !pid_alive(pid) {
+        return Ok(());
+    }
+    let _ = kill_process(pid, Signal::TERM);
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while Instant::now() < deadline {
+        if !pid_alive(pid) {
+            return Ok(());
+        }
+        sleep(START_POLL).await;
+    }
+    let _ = kill_process(pid, Signal::KILL);
+    Ok(())
+}
+
+fn pid_alive(pid: Pid) -> bool {
+    match waitpid(Some(pid), WaitOptions::NOHANG) {
+        Ok(Some(_)) => return false,
+        Ok(None) => return true,
+        Err(rustix::io::Errno::CHILD) => {}
+        Err(_) => {}
+    }
+    match test_kill_process(pid) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::PERM) => true,
+        Err(_) => false,
+    }
+}
+
+async fn is_ours(pid: Pid, files: &Files) -> bool {
+    if !pid_alive(pid) {
+        return false;
+    }
+    let Ok(output) = Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.as_raw_nonzero().to_string()])
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let line = String::from_utf8_lossy(&output.stdout);
+    let db = files.database.display().to_string();
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let has_bin = tokens
+        .first()
+        .is_some_and(|arg| arg.ends_with("/mcpjungle") || *arg == "mcpjungle");
+    let has_db = tokens
+        .windows(2)
+        .any(|pair| pair[0] == "--sqlite-db-path" && pair[1] == db)
+        || tokens
+            .iter()
+            .any(|arg| arg.strip_prefix("--sqlite-db-path=") == Some(db.as_str()));
+    has_bin && has_db
+}
+
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+async fn start(
+    binary: &Path,
+    http: &Client,
+    files: &Files,
+) -> Result<(SpawnGuard, u16, Url), LaunchError> {
     let port = free_port()?;
-    let mut child = spawn(binary, port, files)?;
-    if let Some(pid) = child.id() {
+    let mut guard = SpawnGuard::new(spawn(binary, port, files)?);
+    if let Some(pid) = guard.as_mut().id() {
         write_private(&files.pid, pid.to_string().as_bytes())?;
     }
     let base = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid loopback URL");
-    wait_until_healthy(&mut child, http, &base, files).await?;
-    Ok((child, base))
+    wait_until_healthy(guard.as_mut(), http, &base, files).await?;
+    Ok((guard, port, base))
 }
 
 fn spawn(binary: &Path, port: u16, files: &Files) -> Result<Child, LaunchError> {
@@ -194,7 +508,8 @@ fn spawn(binary: &Path, port: u16, files: &Files) -> Result<Child, LaunchError> 
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
-        .kill_on_drop(true);
+        .process_group(0)
+        .kill_on_drop(false);
     for name in DATABASE_ENV {
         command.env_remove(name);
     }
@@ -245,21 +560,23 @@ async fn authenticate(http: &Client, base: &Url, files: &Files) -> Result<Jungle
 }
 
 async fn stop_orphan(files: &Files) -> Result<(), LaunchError> {
-    let pid = match fs::read_to_string(&files.pid) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        pid => pid?,
-    };
-    let Some(pid) = pid.parse().ok().and_then(process_id) else {
-        return Ok(());
-    };
-    let command = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.as_raw_nonzero().to_string()])
-        .output()
-        .await?;
-    let ours =
-        String::from_utf8_lossy(&command.stdout).contains(&files.database.display().to_string());
-    if ours {
-        kill_process(pid, Signal::KILL).map_err(io::Error::from)?;
+    let mut candidates = Vec::new();
+    if let Ok(bytes) = fs::read(&files.state)
+        && let Ok(state) = serde_json::from_slice::<RuntimeState>(&bytes)
+        && let Some(pid) = process_id(state.pid)
+    {
+        candidates.push(pid);
+    }
+    if let Ok(raw) = fs::read_to_string(&files.pid)
+        && let Some(pid) = raw.trim().parse().ok().and_then(process_id)
+        && !candidates.contains(&pid)
+    {
+        candidates.push(pid);
+    }
+    for pid in candidates {
+        if is_ours(pid, files).await {
+            let _ = kill_process(pid, Signal::KILL);
+        }
     }
     Ok(())
 }

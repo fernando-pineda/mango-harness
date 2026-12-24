@@ -55,6 +55,7 @@ pub(crate) struct App {
     build: String,
     started: CancellationToken,
     stop: CancellationToken,
+    detach: CancellationToken,
     tasks: TaskTracker,
     settled: Notify,
     settings_turn: Mutex<()>,
@@ -62,7 +63,8 @@ pub(crate) struct App {
 
 impl App {
     fn new(config: Config, store: Arc<Store>, addrs: Vec<SocketAddr>) -> Self {
-        let hub = Arc::new(DaemonHub::new(store.clone()));
+        let grants_file = config.data_dir.join("agent-grants.json");
+        let hub = Arc::new(DaemonHub::with_grants_file(store.clone(), grants_file));
         let data_dir = config.data_dir.clone();
         let ctx = Ctx {
             data_dir: config.data_dir,
@@ -83,6 +85,7 @@ impl App {
             build: config.build,
             started: CancellationToken::new(),
             stop: CancellationToken::new(),
+            detach: CancellationToken::new(),
             tasks: TaskTracker::new(),
             settled: Notify::new(),
             settings_turn: Mutex::default(),
@@ -143,6 +146,7 @@ pub struct Daemon {
     hub: Arc<dyn Hub>,
     started: CancellationToken,
     stop: CancellationToken,
+    detach: CancellationToken,
     done: JoinHandle<anyhow::Result<Exit>>,
 }
 
@@ -175,7 +179,12 @@ impl Daemon {
         let feed = Releases::new(config.data_dir.clone()).feed_dir(&config.build);
 
         let app = Arc::new(App::new(config, store, addrs.clone()));
-        let (hub, started, stop) = (app.hub.clone(), app.started.clone(), app.stop.clone());
+        let (hub, started, stop, detach) = (
+            app.hub.clone(),
+            app.started.clone(),
+            app.stop.clone(),
+            app.detach.clone(),
+        );
         let router = router(&app, &feed);
         let done = tokio::spawn(async move { run(&app, listeners, router, updater).await });
         Ok(Self {
@@ -183,6 +192,7 @@ impl Daemon {
             hub,
             started,
             stop,
+            detach,
             done,
         })
     }
@@ -207,12 +217,21 @@ impl Daemon {
         self.stop.clone()
     }
 
+    pub fn detacher(&self) -> CancellationToken {
+        self.detach.clone()
+    }
+
     pub async fn wait(self) -> anyhow::Result<Exit> {
         self.done.await?
     }
 
     pub async fn stop(self) -> anyhow::Result<()> {
         self.stop.cancel();
+        self.wait().await.map(drop)
+    }
+
+    pub async fn detach(self) -> anyhow::Result<()> {
+        self.detach.cancel();
         self.wait().await.map(drop)
     }
 }
@@ -261,6 +280,15 @@ async fn run(
     let starting = tokio::spawn({
         let app = app.clone();
         async move {
+            let keep = app
+                .store
+                .snapshot()
+                .agents
+                .agents
+                .into_iter()
+                .map(|a| a.id)
+                .collect();
+            app.hub.prune_orphaned_grants(&keep);
             app.domains.start().await;
             app.started.cancel();
         }
@@ -279,14 +307,21 @@ async fn run(
         }
     };
 
-    let result = tokio::select! {
-        () = app.stop.cancelled() => Ok(Exit::Stopped),
-        exe = updated => exe.map(Exit::Restart),
-        reason = app.store.failed() => Err(anyhow!("cannot persist the workspace: {reason}")),
+    let (result, detach_domains) = tokio::select! {
+        () = app.stop.cancelled() => (Ok(Exit::Stopped), false),
+        () = app.detach.cancelled() => (Ok(Exit::Stopped), true),
+        exe = updated => {
+            let ok = exe.is_ok();
+            (exe.map(Exit::Restart), ok)
+        }
+        reason = app.store.failed() => (Err(anyhow!("cannot persist the workspace: {reason}")), false),
         Some(ended) = revocations.join_next() => {
-            Err(anyhow!("cannot watch for revoked devices: {ended:?}"))
+            (Err(anyhow!("cannot watch for revoked devices: {ended:?}")), false)
         }
     };
+    if detach_domains {
+        app.domains.begin_detach();
+    }
     app.stop.cancel();
     starting.abort();
     let _ = starting.await;
@@ -296,7 +331,12 @@ async fn run(
         app.tasks.wait().await;
     })
     .await;
-    within("stopping domains", app.domains.stop()).await;
+    if detach_domains {
+        within("detaching domains", app.domains.detach()).await;
+    } else {
+        within("stopping domains", app.domains.stop()).await;
+        app.hub.clear_grants();
+    }
     revocations.shutdown().await;
     let exit = result?;
     app.store.checkpoint()?;

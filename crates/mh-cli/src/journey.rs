@@ -10,6 +10,8 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use ureq::unversioned::multipart::Form;
 
+use crate::retry::{Budget, is_transient_http_status, is_transient_ureq};
+
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 const REPLY_LIMIT: Duration = Duration::from_secs(120);
 
@@ -19,14 +21,17 @@ pub fn publish(id: &str, file: &Path) -> anyhow::Result<String> {
     let text = std::fs::read_to_string(file).with_context(|| format!("cannot read {shown}"))?;
     let captures = captures(&text).with_context(|| format!("{shown} is not valid JSON"))?;
     let folder = file.parent().unwrap_or(Path::new(""));
-    let mut form = Form::new().text("journey", &text);
-    for capture in &captures {
-        let path = folder.join(capture);
-        form = form
-            .file(capture, &path)
-            .with_context(|| format!("cannot read the capture {}", path.display()))?;
-    }
-    let journey = send(&endpoint, id, form)?;
+    let files: Vec<(String, std::path::PathBuf)> = captures
+        .iter()
+        .map(|capture| {
+            let path = folder.join(capture);
+            if !path.is_file() {
+                bail!("cannot read the capture {}", path.display());
+            }
+            Ok((capture.clone(), path))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let journey = send(&endpoint, id, &text, &files)?;
     Ok(format!(
         "Published \"{}\". Screens: {}. The owner reviews it in Journeys.",
         journey.title,
@@ -115,25 +120,74 @@ fn captures(journey: &str) -> serde_json::Result<BTreeSet<String>> {
         .collect())
 }
 
-fn send(endpoint: &Endpoint, id: &str, form: Form) -> anyhow::Result<Journey> {
+fn send(
+    endpoint: &Endpoint,
+    id: &str,
+    text: &str,
+    files: &[(String, std::path::PathBuf)],
+) -> anyhow::Result<Journey> {
     let id = utf8_percent_encode(id, NON_ALPHANUMERIC);
+    let url = endpoint.url(&format!("/v1/journeys/{id}"));
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(CONNECT_LIMIT))
         .timeout_recv_response(Some(REPLY_LIMIT))
         .build()
         .into();
-    let mut response = agent
-        .put(endpoint.url(&format!("/v1/journeys/{id}")))
-        .header("Authorization", format!("Bearer {}", endpoint.token))
-        .send(form)
-        .with_context(|| format!("no answer from {}", endpoint.url))?;
-    let status = response.status();
-    let body = response.body_mut().read_to_string()?;
-    match (status.is_success(), body.trim()) {
-        (true, journey) => Ok(serde_json::from_str(journey)?),
-        (false, "") => bail!("the daemon answered {status}"),
-        (false, reason) => bail!("{reason}"),
+    let mut budget = Budget::start();
+    loop {
+        let mut form = Form::new().text("journey", text);
+        for (capture, path) in files {
+            form = form
+                .file(capture, path)
+                .with_context(|| format!("cannot read the capture {}", path.display()))?;
+        }
+        let response = agent
+            .put(&url)
+            .header("Authorization", format!("Bearer {}", endpoint.token))
+            .send(form);
+        match response {
+            Ok(mut response) => {
+                let status = response.status();
+                let body = match response.body_mut().read_to_string() {
+                    Ok(body) => body,
+                    Err(error) => {
+                        let transient = is_transient_ureq(&error);
+                        let wrapped = anyhow::Error::from(error)
+                            .context(format!("interrupted answer from {}", endpoint.url));
+                        if transient && let Some(delay) = budget.next_delay() {
+                            std::thread::sleep(delay);
+                            continue;
+                        }
+                        return Err(wrapped);
+                    }
+                };
+                if status.is_success() {
+                    return Ok(serde_json::from_str(body.trim())?);
+                }
+                let err = match body.trim() {
+                    "" => anyhow::anyhow!("the daemon answered {status}"),
+                    reason => anyhow::anyhow!("{reason}"),
+                };
+                if is_transient_http_status(status.as_u16())
+                    && let Some(delay) = budget.next_delay()
+                {
+                    std::thread::sleep(delay);
+                    continue;
+                }
+                return Err(err);
+            }
+            Err(error) => {
+                let transient = is_transient_ureq(&error);
+                let wrapped =
+                    anyhow::Error::from(error).context(format!("no answer from {}", endpoint.url));
+                if transient && let Some(delay) = budget.next_delay() {
+                    std::thread::sleep(delay);
+                    continue;
+                }
+                return Err(wrapped);
+            }
+        }
     }
 }
 

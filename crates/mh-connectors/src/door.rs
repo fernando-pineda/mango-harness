@@ -29,7 +29,12 @@ pub const CALLBACK_PATH: &str = "/oauth/callback";
 pub const RELAY_PATH: &str = "/upstream";
 
 const MAX_REQUEST: usize = 64 * 1024 * 1024;
-const BIND_RETRY: Duration = Duration::from_secs(2);
+const BIND_RETRIES: [Duration; 4] = [
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+    Duration::from_secs(2),
+];
 const CLOSING_LIMIT: Duration = Duration::from_millis(500);
 const CONNECTION_HEADERS: [header::HeaderName; 6] = [
     header::CONNECTION,
@@ -114,14 +119,17 @@ struct Callback {
 }
 
 pub async fn serve(inner: Arc<Inner>) {
+    let mut attempt = 0usize;
     let mut listener = loop {
         match TcpListener::bind(inner.options.listen).await {
             Ok(listener) => break listener,
             Err(e) => {
                 tracing::warn!("gateway endpoint {}: {e}", inner.options.listen);
                 inner.door_blocked();
+                let wait = BIND_RETRIES[attempt.min(BIND_RETRIES.len() - 1)];
+                attempt += 1;
                 tokio::select! {
-                    () = sleep(BIND_RETRY) => {}
+                    () = sleep(wait) => {}
                     () = inner.stopped() => return,
                 }
             }

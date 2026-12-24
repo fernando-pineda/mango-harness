@@ -2,6 +2,7 @@ mod args;
 mod journey;
 mod link;
 mod plan;
+mod retry;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
