@@ -242,6 +242,82 @@ class ChecksTest(unittest.TestCase):
         )
         self.assertEqual(checks.workspace_version(self.dir), "1.2.3")
 
+    def test_dynamic_uicolor_providers_must_be_nonisolated(self):
+        folder = self.dir / "MangoHarness/Design"
+        folder.mkdir(parents=True)
+        path = folder / "Colors.swift"
+
+        # Isolated func fails.
+        path.write_text(
+            "enum Palette {\n"
+            "    static func bad() -> Color {\n"
+            "        Color(UIColor { _ in .black })\n"
+            "    }\n"
+            "}\n"
+        )
+        found = list(checks.dynamic_colors(self.dir))
+        self.assertEqual(len(found), 1)
+        self.assertIn("nonisolated", found[0])
+
+        # Stored property after a nonisolated func must still fail (scope does not leak).
+        path.write_text(
+            "enum Palette {\n"
+            "    nonisolated static func good() -> Color {\n"
+            "        Color(UIColor { _ in .black })\n"
+            "    }\n"
+            "    static let leaked = Color(UIColor { _ in .white })\n"
+            "}\n"
+        )
+        found = list(checks.dynamic_colors(self.dir))
+        self.assertEqual(len(found), 1)
+        self.assertIn(":5:", found[0])
+
+        # @MainActor method inside a nonisolated type must fail.
+        path.write_text(
+            "nonisolated enum Palette {\n"
+            "    @MainActor static func isolatedOverride() -> Color {\n"
+            "        Color(UIColor(dynamicProvider: { _ in .black }))\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(len(list(checks.dynamic_colors(self.dir))), 1)
+
+        # Nonisolated helper passes.
+        path.write_text(
+            "enum Palette {\n"
+            "    nonisolated static func good() -> Color {\n"
+            "        Color(UIColor { _ in .black })\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(list(checks.dynamic_colors(self.dir)), [])
+
+        # Verify the real repository iOS sources pass.
+        self.assertEqual(list(checks.dynamic_colors()), [])
+
+    def test_known_sentry_spotlight_default_url_is_allowed_only_in_main_binary(self):
+        (self.app / "MangoHarness").write_text("SentryOptions http://localhost:8969/stream\0")
+        self.assertEqual(list(checks.contents(self.app)), [])
+        # Extended path must still fail.
+        (self.app / "MangoHarness").write_text("http://localhost:8969/stream/extra")
+        self.assertEqual(list(checks.contents(self.app)), ["MangoHarness: contains http://localhost"])
+        # Non-binary files must still fail.
+        (self.app / "MangoHarness").write_text("clean")
+        (self.app / "Config.txt").write_text("http://localhost:8969/stream")
+        self.assertEqual(list(checks.contents(self.app)), ["Config.txt: contains http://localhost"])
+        (self.app / "Config.txt").unlink()
+        (self.app / "MangoHarness").write_text("http://localhost:4870/v1/ws")
+        self.assertEqual(list(checks.contents(self.app)), ["MangoHarness: contains http://localhost"])
+
+    def test_dsyms_check_requires_app_dwarf(self):
+        archive = self.dir / "MangoHarness.xcarchive"
+        archive.mkdir()
+        self.assertEqual(len(list(checks.dsyms(archive))), 1)
+        dwarf = archive / "dSYMs/MangoHarness.app.dSYM/Contents/Resources/DWARF/MangoHarness"
+        dwarf.parent.mkdir(parents=True)
+        dwarf.write_bytes(b"dwarf-bytes")
+        self.assertEqual(list(checks.dsyms(archive)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,5 +9,5 @@ extension UIColor {
 }
 
 extension Color {
-    init(hex: UInt32) { self.init(UIColor(hex: hex)) }
+    nonisolated init(hex: UInt32) { self.init(UIColor(hex: hex)) }
 }

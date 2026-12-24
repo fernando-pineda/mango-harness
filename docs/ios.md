@@ -18,7 +18,9 @@ daemon: same state, same commands, no data of its own beyond a cache and the mes
 | `apps/ios/contract` | Rust program that writes the contract JSON from the real serde types |
 | `apps/ios/release` | Archives, checks, signs and packages a build. See `docs/testflight.md` |
 
-No third-party dependencies.
+The `HarnessKit` Swift package has no third-party dependencies. The `MangoHarness` app target links
+`getsentry/sentry-cocoa` for opt-in crash reporting (active only when `MHSentryDSN` is injected at
+release time; completely disabled in local builds).
 
 The project uses Xcode's synchronized folders, so a new file in `MangoHarness` needs no change in
 `project.pbxproj`. Controls, tokens, shadows, motion curves, and the Geist type scale are ported
@@ -212,6 +214,32 @@ owner's messages. The agent screen draws `Agent.answer` with it, whole and befor
 - Bold is `**`. `__` stays as written, because code names use it. A backslash before a mark shows the mark.
 - Lists keep the numbers of the text. "Copy" gives the original, quotes show the text without marks.
 - Geist has no italic, so `Font.oblique` slants it.
+
+## Crash reporting
+
+The app integrates `sentry-cocoa` (`MangoHarness/App/CrashReporting.swift`) for crash reporting in
+TestFlight and App Store builds, with privacy-first defaults:
+
+- Disabled by default: if `MHSentryDSN` in `Info.plist` is empty or unset (local dev, simulator,
+  demo scenes, self-builds), the SDK never starts and makes no network requests.
+- Crash-only configuration: native crash handler, app hang tracking, watchdog termination tracking,
+  and Apple MetricKit diagnostics are enabled; swizzling, session analytics, performance tracing,
+  network tracking, screenshots, and view hierarchy capture are all disabled (`sendDefaultPii = false`).
+- Before leaving the device, `CrashReportScrubber` (`HarnessPresentation/CrashReportingConfig.swift`)
+  clears user/request/server metadata and redacts URLs, pairing links, Tailscale hostnames, IPv4
+  addresses, and Bearer tokens.
+- Releases identify themselves as `app.mango.harness.ios@<version>+<build>` (`dist = <build>`) so
+  Sentry matches uploaded `.dSYM` files automatically.
+
+Where to view crash reports:
+
+- **Sentry**: real-time symbolicated crash reports, app hangs, watchdog kills, and MetricKit
+  diagnostics in the configured Sentry iOS project (also queryable via any configured Sentry
+  connector or watcher).
+- **App Store Connect & Xcode Organizer**: Apple-collected TestFlight crash feedback lives under
+  App Store Connect → TestFlight → Feedback (Crashes) and Xcode → Window → Organizer → Crashes.
+  Every release archives `MangoHarness-<version>-<build>.dSYMs.zip` alongside the `.ipa` for
+  symbolication (e.g. `atos` or manual upload).
 
 ## Differences from Journey #7
 

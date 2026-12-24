@@ -11,6 +11,7 @@
 		4D4800000000000000000012 /* HarnessSync in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000022 /* HarnessSync */; };
 		4D4800000000000000000013 /* HarnessPresentation in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000023 /* HarnessPresentation */; };
 		4D4800000000000000000014 /* HarnessLive in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000024 /* HarnessLive */; };
+		4D4800000000000000000017 /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000026 /* Sentry */; };
 		4D4800000000000000000015 /* HarnessProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4800000000000000000025 /* HarnessProtocol */; };
 		4D4800000000000000000016 /* Notifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4D4800000000000000000032 /* Notifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -95,6 +96,7 @@
 				4D4800000000000000000012 /* HarnessSync in Frameworks */,
 				4D4800000000000000000014 /* HarnessLive in Frameworks */,
 				4D4800000000000000000013 /* HarnessPresentation in Frameworks */,
+				4D4800000000000000000017 /* Sentry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -155,6 +157,8 @@
 				4D4800000000000000000021 /* HarnessProtocol */,
 				4D4800000000000000000022 /* HarnessSync */,
 				4D4800000000000000000023 /* HarnessPresentation */,
+				4D4800000000000000000024 /* HarnessLive */,
+				4D4800000000000000000026 /* Sentry */,
 			);
 			productName = MangoHarness;
 			productReference = 4D4800000000000000000031 /* MangoHarness.app */;
@@ -205,6 +209,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				4D48000000000000000000B1 /* XCLocalSwiftPackageReference "HarnessKit" */,
+				4D48000000000000000000B2 /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4D4800000000000000000082 /* Products */;
@@ -295,6 +300,8 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 0.0.1;
+				MH_SENTRY_DSN = "";
+				MH_SENTRY_ENVIRONMENT = "";
 				PRODUCT_BUNDLE_IDENTIFIER = app.mango.harness.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -337,6 +344,8 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 0.0.1;
+				MH_SENTRY_DSN = "";
+				MH_SENTRY_ENVIRONMENT = "";
 				PRODUCT_BUNDLE_IDENTIFIER = app.mango.harness.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -425,6 +434,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		4D48000000000000000000B2 /* XCRemoteSwiftPackageReference "sentry-cocoa" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/getsentry/sentry-cocoa.git";
+			requirement = {
+				kind = exactVersion;
+				version = 9.38.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		4D4800000000000000000021 /* HarnessProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -445,6 +465,11 @@
 		4D4800000000000000000025 /* HarnessProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HarnessProtocol;
+		};
+		4D4800000000000000000026 /* Sentry */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4D48000000000000000000B2 /* XCRemoteSwiftPackageReference "sentry-cocoa" */;
+			productName = Sentry;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import argparse
 import hashlib
+import os
 import plistlib
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,29 +42,74 @@ def read_profile(path):
     return bundle_id, {"path": path, "entitlements": granted, "signers": signers}
 
 
-def archive(version, build, derived_data, out):
+def read_single_line(path, label):
+    value = path.read_text().strip()
+    if not value or "\n" in value:
+        sys.exit(f"{path.name} must hold only a single-line {label}")
+    return value
+
+
+def read_sentry_dsn(path):
+    dsn = read_single_line(path, "Sentry DSN")
+    if not re.match(r"^https://[^@\s]+@[^/\s]+/\S+$", dsn):
+        sys.exit(f"{path.name} does not look like an https Sentry DSN")
+    return dsn
+
+
+def read_sentry_env(path):
+    found = {}
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"^(?:export\s+)?(\w+)=(.*)$", line)
+        if not match:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        found[key] = value
+    required = ("SENTRY_ORG", "SENTRY_PROJECT", "SENTRY_AUTH_TOKEN")
+    for key in required:
+        if not found.get(key):
+            sys.exit(f"{path.name} has no {key}")
+    env = {key: found[key] for key in required}
+    if found.get("SENTRY_URL"):
+        env["SENTRY_URL"] = found["SENTRY_URL"]
+    return env
+
+
+def format_sentry_xcconfig(dsn):
+    # In Xcode .xcconfig files, `//` starts a comment even inside values; escape via a build variable.
+    escaped = dsn.replace("//", "$(MH_SLASH)$(MH_SLASH)")
+    return f"MH_SLASH = /\nMH_SENTRY_DSN = {escaped}\n"
+
+
+def archive(version, build, derived_data, out, sentry_dsn=None):
     path = out / "MangoHarness.xcarchive"
-    with open(out / "archive.log", "wb") as log:
-        code = subprocess.run(
-            [
-                "xcodebuild",
-                "-project", checks.IOS / "MangoHarness.xcodeproj",
-                "-scheme", "MangoHarness",
-                "-configuration", "Release",
-                "-destination", "generic/platform=iOS",
-                "-derivedDataPath", derived_data,
-                "-archivePath", path,
-                f"MARKETING_VERSION={version}",
-                f"CURRENT_PROJECT_VERSION={build}",
-                "CODE_SIGNING_ALLOWED=NO",
-                "archive",
-            ],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        ).returncode
+    command = [
+        "xcodebuild",
+        "-project", checks.IOS / "MangoHarness.xcodeproj",
+        "-scheme", "MangoHarness",
+        "-configuration", "Release",
+        "-destination", "generic/platform=iOS",
+        "-derivedDataPath", derived_data,
+        "-archivePath", path,
+        f"MARKETING_VERSION={version}",
+        f"CURRENT_PROJECT_VERSION={build}",
+        "CODE_SIGNING_ALLOWED=NO",
+    ]
+    with tempfile.TemporaryDirectory() as config_dir:
+        if sentry_dsn:
+            xcconfig = Path(config_dir) / "sentry.xcconfig"
+            xcconfig.write_text(format_sentry_xcconfig(sentry_dsn))
+            command += ["-xcconfig", xcconfig]
+        command.append("archive")
+        with open(out / "archive.log", "wb") as log:
+            code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
     if code:
         sys.exit(f"xcodebuild archive failed, see {log.name}")
-    return next((path / "Products/Applications").glob("*.app"))
+    return path, next((path / "Products/Applications").glob("*.app"))
 
 
 def quoted(value):
@@ -126,6 +173,20 @@ def package(app, ipa):
         run("ditto", "-c", "-k", "--norsrc", "--keepParent", payload, ipa)
 
 
+def package_dsyms(archive_path, destination):
+    dsyms_dir = archive_path / "dSYMs"
+    run("ditto", "-c", "-k", "--norsrc", "--keepParent", dsyms_dir, destination)
+
+
+def upload_dsyms(archive_path, sentry_env):
+    env = {**os.environ, **sentry_env}
+    run(
+        "sentry-cli", "debug-files", "upload",
+        archive_path / "dSYMs",
+        env=env,
+    )
+
+
 def read_account(path):
     found = dict(re.findall(r"^(?:export )?(\w+)=[\"']?(.*?)[\"']?$", path.read_text(), re.M))
     try:
@@ -155,6 +216,8 @@ def arguments():
     parser.add_argument("--names", type=Path, help="file with more names the app must not contain")
     parser.add_argument("--asc-key", type=Path, help="App Store Connect key, .p8, to validate the ipa")
     parser.add_argument("--asc-env", type=Path, help="file with ASC_KEY_ID and ASC_ISSUER_ID")
+    parser.add_argument("--sentry-dsn", type=Path, help="file with https Sentry DSN for crash reporting")
+    parser.add_argument("--sentry-env", type=Path, help="file with SENTRY_ORG, SENTRY_PROJECT, SENTRY_AUTH_TOKEN to upload dSYMs")
     options = parser.parse_args()
     if options.out.exists():
         parser.error(f"{options.out} already exists")
@@ -171,6 +234,10 @@ def main():
         signal.signal(name, lambda *_: sys.exit("interrupted"))
     names = [line.strip().lower() for line in options.names.open() if line.strip()] if options.names else ()
     account = read_account(options.asc_env) if options.asc_env else None
+    sentry_dsn = read_sentry_dsn(options.sentry_dsn) if options.sentry_dsn else None
+    sentry_env = read_sentry_env(options.sentry_env) if options.sentry_env else None
+    if sentry_env and not shutil.which("sentry-cli"):
+        sys.exit("sentry-cli is required on PATH when --sentry-env is given")
     profiles = dict(read_profile(path) for path in options.profile)
     problems = list(checks.icon())
     for bundle_id, profile in profiles.items():
@@ -180,8 +247,19 @@ def main():
     options.out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as folder:
         derived_data = Path(folder)
-        app = archive(options.version, options.build, derived_data, options.out)
-        stop_on(checks.archived(app, derived_data, options.version, options.build, names))
+        archive_path, app = archive(
+            options.version, options.build, derived_data, options.out, sentry_dsn=sentry_dsn
+        )
+        dsn_problems = []
+        if sentry_dsn and checks.read_info(app).get("MHSentryDSN") != sentry_dsn:
+            dsn_problems.append("Info.plist: MHSentryDSN did not expand to the configured Sentry DSN")
+        stop_on(
+            [
+                *checks.dsyms(archive_path),
+                *dsn_problems,
+                *checks.archived(app, derived_data, options.version, options.build, names),
+            ]
+        )
     print(f"archived and checked {options.version} ({options.build})")
 
     bundles = {}
@@ -195,11 +273,17 @@ def main():
     print("signed", *bundles.values())
 
     ipa = options.out / f"MangoHarness-{options.version}-{options.build}.ipa"
+    dsyms_zip = options.out / f"MangoHarness-{options.version}-{options.build}.dSYMs.zip"
     package(app, ipa)
+    package_dsyms(archive_path, dsyms_zip)
     if account:
         validate(ipa, options.asc_key, account)
         print("validated by App Store Connect")
+    if sentry_env:
+        upload_dsyms(archive_path, sentry_env)
+        print("uploaded dSYMs to Sentry")
     print(ipa)
+    print(dsyms_zip)
 
 
 if __name__ == "__main__":
