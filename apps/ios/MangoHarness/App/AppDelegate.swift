@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        CrashReporting.start(skipDemo: frozenNow != nil)
         UNUserNotificationCenter.current().delegate = self
         return true
     }
@@ -42,20 +43,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 extension AppDelegate: UNUserNotificationCenterDelegate {
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-        withCompletionHandler present: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
         let target = Push.Target(notification: notification.request.content.userInfo)
-        present(target == .chat ? [] : [.banner, .sound])
+        return target == .chat ? [] : [.banner, .sound]
     }
 
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-        withCompletionHandler done: @escaping () -> Void
-    ) {
-        let content = response.notification.request.content
-        if let target = Push.Target(notification: content.userInfo) { app.show(target) }
-        done()
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        let target = Push.Target(notification: response.notification.request.content.userInfo)
+        if let target {
+            await MainActor.run { self.app.show(target) }
+        }
     }
 }

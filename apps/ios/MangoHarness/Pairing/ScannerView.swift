@@ -23,11 +23,10 @@ struct ScannerView: View {
                         .type(16)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                    Link(
-                        "Open Settings",
-                        destination: URL(string: UIApplication.openSettingsURLString)!
-                    )
-                    .type(16, .semibold)
+                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Link("Open Settings", destination: settingsURL)
+                            .type(16, .semibold)
+                    }
                 }
                 .padding(32)
             }

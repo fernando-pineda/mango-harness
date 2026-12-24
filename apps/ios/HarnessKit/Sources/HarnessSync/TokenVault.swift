@@ -20,7 +20,9 @@ public struct TokenVault: Sendable {
         var item: CFTypeRef?
         let search = query.merging([kSecReturnData: true]) { $1 }
         switch SecItemCopyMatching(search as CFDictionary, &item) {
-        case errSecSuccess: return try JSONDecoder().decode(Endpoint.self, from: item as! Data)
+        case errSecSuccess:
+            guard let data = item as? Data else { throw KeychainError(status: errSecDecode) }
+            return try JSONDecoder().decode(Endpoint.self, from: data)
         case errSecItemNotFound: return nil
         case let status: throw KeychainError(status: status)
         }

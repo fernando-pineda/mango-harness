@@ -29,6 +29,8 @@ Options:
   --ios-profile <file>        Provisioning profile (repeat per bundle id)
   --ios-asc-key <file>        App Store Connect .p8 key for IPA validation
   --ios-asc-env <file>        File with ASC_KEY_ID and ASC_ISSUER_ID
+  --ios-sentry-dsn <file>     Optional file with https Sentry DSN for iOS crash reporting
+  --ios-sentry-env <file>     Optional file with SENTRY_ORG, SENTRY_PROJECT, SENTRY_AUTH_TOKEN
 
 macOS signing/notarization env vars (forwarded to packaging/macos/remote.sh):
   MH_SIGN_P12, MH_SIGN_P12_PASSWORD, MH_NOTARY_KEY, MH_NOTARY_KEY_ID, MH_NOTARY_ISSUER_ID
@@ -39,6 +41,7 @@ USAGE
 build="" mac="nomac" update_key="" update_pub="" feed="" out=""
 publish=0 skip_feed=0
 ios_build="" ios_cert="" ios_cert_pass="" ios_asc_key="" ios_asc_env=""
+ios_sentry_dsn="" ios_sentry_env=""
 ios_profiles=()
 
 while [ $# -gt 0 ]; do
@@ -57,6 +60,8 @@ while [ $# -gt 0 ]; do
     --ios-profile) ios_profiles+=("${2:?}"); shift 2 ;;
     --ios-asc-key) ios_asc_key=${2:?}; shift 2 ;;
     --ios-asc-env) ios_asc_env=${2:?}; shift 2 ;;
+    --ios-sentry-dsn) ios_sentry_dsn=${2:?}; shift 2 ;;
+    --ios-sentry-env) ios_sentry_env=${2:?}; shift 2 ;;
     -h | --help) usage ;;
     *) echo "unknown option: $1" >&2; usage ;;
   esac
@@ -210,6 +215,14 @@ if [ -n "$ios_build" ]; then
     asc_env_name=$(stage_secret "$ios_asc_env")
     ios_args+=(--asc-key "@SECRETS@/$asc_key_name" --asc-env "@SECRETS@/$asc_env_name")
   fi
+  if [ -n "$ios_sentry_dsn" ]; then
+    sentry_dsn_name=$(stage_secret "$ios_sentry_dsn")
+    ios_args+=(--sentry-dsn "@SECRETS@/$sentry_dsn_name")
+  fi
+  if [ -n "$ios_sentry_env" ]; then
+    sentry_env_name=$(stage_secret "$ios_sentry_env")
+    ios_args+=(--sentry-env "@SECRETS@/$sentry_env_name")
+  fi
 
   on_mac "cat >$ios_work_q/run-ios.sh" <<'IOSRUN'
 set -euo pipefail
@@ -226,13 +239,19 @@ IOSRUN
   tar -c -f - -C "$ios_secrets" . |
     on_mac "bash $ios_work_q/run-ios.sh $(printf '%q ' "${ios_args[@]}")"
   ipa_name="MangoHarness-$build-$ios_build.ipa"
+  dsyms_name="MangoHarness-$build-$ios_build.dSYMs.zip"
   on_mac "cat $(printf '%q' "$ios_work/ios-out/$ipa_name")" >"$out_partial/$ipa_name"
+  on_mac "cat $(printf '%q' "$ios_work/ios-out/$dsyms_name")" >"$out_partial/$dsyms_name"
 fi
 
 (
   cd "$out_partial"
   shopt -s nullglob
-  checksum_targets=(mango-harness-"$build"-* MangoHarness-"$build"-*.ipa)
+  checksum_targets=(
+    mango-harness-"$build"-*
+    MangoHarness-"$build"-*.ipa
+    MangoHarness-"$build"-*.dSYMs.zip
+  )
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "${checksum_targets[@]}" >SHA256SUMS
   else

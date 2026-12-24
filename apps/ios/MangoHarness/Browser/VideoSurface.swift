@@ -21,11 +21,12 @@ struct VideoSurface: UIViewRepresentable {
             self.stream = stream
             super.init(frame: .zero)
             isUserInteractionEnabled = false
-            let video = layer as! AVSampleBufferDisplayLayer
-            video.videoGravity = .resize
-            subscription = stream.attach { [renderer = video.sampleBufferRenderer] picture in
-                if renderer.status == .failed { renderer.flush() }
-                renderer.enqueue(picture.sample)
+            if let video = layer as? AVSampleBufferDisplayLayer {
+                video.videoGravity = .resize
+                subscription = stream.attach { [renderer = video.sampleBufferRenderer] picture in
+                    if renderer.status == .failed { renderer.flush() }
+                    renderer.enqueue(picture.sample)
+                }
             }
         }
 

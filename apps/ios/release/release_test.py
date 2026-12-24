@@ -35,10 +35,42 @@ def after(flag):
     return pathlib.Path(args[args.index(flag) + 1])
 
 if tool == "xcodebuild":
-    app = after("-archivePath") / "Products/Applications/MangoHarness.app"
+    archive = after("-archivePath")
+    app = archive / "Products/Applications/MangoHarness.app"
+    expanded_dsn = None
+    if "-xcconfig" in args:
+        raw_cfg = after("-xcconfig").read_text()
+        (root / "xcconfig-captured").write_text(raw_cfg)
+        # Simulate Xcode's xcconfig comment stripping (`//` starts a comment) and $(MH_SLASH) expansion.
+        cfg_vars = {}
+        for line in raw_cfg.splitlines():
+            line = line.split("//", 1)[0].strip()
+            if "=" in line:
+                k, v = [part.strip() for part in line.split("=", 1)]
+                for existing_k, existing_v in cfg_vars.items():
+                    v = v.replace(f"$({existing_k})", existing_v)
+                cfg_vars[k] = v
+        expanded_dsn = cfg_vars.get("MH_SENTRY_DSN")
     for bundle, name in (app, {app!r}), (app / "PlugIns/Notifications.appex", {extension!r}):
         bundle.mkdir(parents=True)
-        (bundle / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleIdentifier=name)))
+        info = dict(CFBundleIdentifier=name)
+        if bundle == app and expanded_dsn is not None and not os.environ.get("BREAK_DSN"):
+            info["MHSentryDSN"] = expanded_dsn
+        (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+    if not os.environ.get("NO_DSYM"):
+        dwarf = archive / "dSYMs/MangoHarness.app.dSYM/Contents/Resources/DWARF/MangoHarness"
+        dwarf.parent.mkdir(parents=True)
+        dwarf.write_bytes(b"dwarf")
+elif tool == "sentry-cli":
+    (root / "sentry-env-captured").write_text(
+        json.dumps(
+            {
+                key: os.environ.get(key)
+                for key in ("SENTRY_ORG", "SENTRY_PROJECT", "SENTRY_AUTH_TOKEN", "SENTRY_URL")
+                if key in os.environ
+            }
+        )
+    )
 elif args[0] == "cms":
     sys.stdout.write(after("-i").read_text())
 elif args == ["-i"]:
@@ -79,7 +111,7 @@ class ReleaseTest(unittest.TestCase):
         script = STAND_IN
         for key, value in values.items():
             script = script.replace("{%s!r}" % key, repr(value)).replace("{%s}" % key, value)
-        for tool in ("xcodebuild", "security", "codesign", "ditto", "xcrun"):
+        for tool in ("xcodebuild", "security", "codesign", "ditto", "xcrun", "sentry-cli"):
             (tools / tool).write_text(script)
             (tools / tool).chmod(0o755)
         self.path = f"{tools}{os.pathsep}{os.environ['PATH']}"
@@ -213,6 +245,62 @@ class ReleaseTest(unittest.TestCase):
     def test_the_version_is_the_one_of_the_workspace(self):
         self.assertIn("the workspace is at version", self.release("--version", "9.9.9"))
         self.assertEqual(self.calls(), [])
+
+    def test_dsyms_are_packaged_and_required(self):
+        output = self.release()
+        dsyms_zip = self.dir / f"out/MangoHarness-{checks.workspace_version()}-7.dSYMs.zip"
+        self.assertTrue(dsyms_zip.exists(), output)
+
+        self.setUp()
+        failed = self.release(NO_DSYM="1")
+        self.assertIn("MangoHarness.app.dSYM is missing", failed)
+        self.assertEqual(self.calls("codesign"), [])
+
+    def test_sentry_dsn_and_dsym_upload_keep_secrets_out_of_args_and_output(self):
+        dsn = "https://supersecretdsnkey@o12345.ingest.us.sentry.io/999"
+        token = "sntrys_secret_upload_token_value"
+        (self.dir / "sentry.dsn").write_text(dsn + "\n")
+        (self.dir / "sentry.env").write_text(
+            f"SENTRY_ORG=mango\r\nSENTRY_PROJECT='ios'\r\nSENTRY_AUTH_TOKEN=\"{token}\"\r\n"
+        )
+        output = self.release(
+            "--sentry-dsn", str(self.dir / "sentry.dsn"),
+            "--sentry-env", str(self.dir / "sentry.env"),
+        )
+        self.assertIn("uploaded dSYMs to Sentry", output)
+        captured_cfg = (self.dir / "xcconfig-captured").read_text()
+        self.assertNotIn("//", captured_cfg)
+        self.assertIn("$(MH_SLASH)$(MH_SLASH)", captured_cfg)
+        self.assertEqual(
+            json.loads((self.dir / "sentry-env-captured").read_text()),
+            {"SENTRY_ORG": "mango", "SENTRY_PROJECT": "ios", "SENTRY_AUTH_TOKEN": token},
+        )
+        leaked = output + json.dumps([call[1] for call in self.calls()])
+        self.assertNotIn("supersecretdsnkey", leaked)
+        self.assertNotIn(token, leaked)
+
+    def test_broken_dsn_expansion_and_missing_sentry_cli_fail_cleanly(self):
+        dsn = "https://key@o12345.ingest.us.sentry.io/999"
+        (self.dir / "sentry.dsn").write_text(dsn + "\n")
+        failed = self.release("--sentry-dsn", str(self.dir / "sentry.dsn"), BREAK_DSN="1")
+        self.assertIn("MHSentryDSN did not expand", failed)
+        self.assertEqual(self.calls("codesign"), [])
+
+        self.setUp()
+        (self.dir / "tools/sentry-cli").unlink()
+        (self.dir / "sentry.env").write_text("SENTRY_ORG=mango\nSENTRY_PROJECT=ios\nSENTRY_AUTH_TOKEN=tok\n")
+        missing_cli = self.release("--sentry-env", str(self.dir / "sentry.env"))
+        self.assertIn("sentry-cli is required", missing_cli)
+        self.assertEqual(self.calls("xcodebuild"), [])
+
+    def test_invalid_sentry_inputs_fail_before_archive(self):
+        (self.dir / "sentry.dsn").write_text("http://not-https@sentry.io/1\n")
+        self.assertIn("https Sentry DSN", self.release("--sentry-dsn", str(self.dir / "sentry.dsn")))
+        self.assertEqual(self.calls("xcodebuild"), [])
+
+        (self.dir / "sentry.env").write_text("SENTRY_ORG=mango\n")
+        self.assertIn("SENTRY_PROJECT", self.release("--sentry-env", str(self.dir / "sentry.env")))
+        self.assertEqual(self.calls("xcodebuild"), [])
 
 
 if __name__ == "__main__":

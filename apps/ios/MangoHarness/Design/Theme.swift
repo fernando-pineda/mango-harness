@@ -54,7 +54,7 @@ enum Theme {
     static let scrim = color(0x080808, 0x171717, 0.58, 0.26)
     static let shadow = color(0x000000, 0x141419, 0.5, 0.14)
 
-    static func provider(_ id: String) -> Color {
+    nonisolated static func provider(_ id: String) -> Color {
         let logo = ProviderLogo(providerId: id)
         return color(logo.darkHex, logo.lightHex)
     }

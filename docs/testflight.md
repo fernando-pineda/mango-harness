@@ -12,11 +12,20 @@ apps/ios/release/release.py \
   --version 0.0.1 --build 1 --out <new folder> \
   --certificate <distribution.p12> --certificate-password <file> \
   --profile <app.mobileprovision> \
-  --asc-key <AuthKey.p8> --asc-env <file with ASC_KEY_ID and ASC_ISSUER_ID>
+  --asc-key <AuthKey.p8> --asc-env <file with ASC_KEY_ID and ASC_ISSUER_ID> \
+  --sentry-dsn <file with https DSN> \
+  --sentry-env <file with SENTRY_ORG, SENTRY_PROJECT, SENTRY_AUTH_TOKEN>
 ```
 
-- It archives without signing, checks the archived app, signs the extensions first and the app last,
-  makes the ipa and has App Store Connect validate it. It never uploads.
+- It archives without signing, verifies `dSYMs` are present, checks the archived app, signs the
+  extensions first and the app last, makes the ipa and `MangoHarness-<version>-<build>.dSYMs.zip`,
+  has App Store Connect validate the ipa, and (when `--sentry-env` is provided) uploads the dSYMs
+  to Sentry with `sentry-cli debug-files upload`. It never uploads the ipa to TestFlight.
+- `--sentry-dsn` is optional; its single-line `https://` DSN is passed to `xcodebuild` through a
+  temporary `.xcconfig` (`MH_SENTRY_DSN`, escaping `//`) so it never enters the repository or
+  `xcodebuild` command-line arguments. Without it, crash reporting stays off in the built app.
+- `--sentry-env` is optional; its credentials travel only in the `sentry-cli` subprocess environment
+  and are never printed. `sentry-cli` must be on `PATH` when `--sentry-env` is passed.
 - Every key, password and profile is a path. The script never prints them, and signs with a keychain of
   its own. It adds that keychain to the search list, because `codesign` looks nowhere else, and at the
   end, also after an error, it restores the list and deletes the keychain.
@@ -39,6 +48,8 @@ The build stops if any of these fails. The first two are checked before the arch
 | Export compliance key set, iPhone only, privacy manifest present | archived app |
 | Plain http allowed only for the tailnet | `Info.plist` |
 | Every text of the code is in the String Catalog, in English and Spanish | compiler output, catalogs |
+| Every dynamic `UIColor` provider in `MangoHarness` and `Shared` is `nonisolated` | Swift sources |
+| `MangoHarness.app.dSYM` DWARF binary is present for symbolication | archive `dSYMs/` |
 | No demo data, private names or local addresses | every file of the archived app, and the sources |
 | The certificate belongs to the profile, and the signature carries its entitlements | signed app |
 
@@ -128,7 +139,9 @@ For 0.0.1.
 > - Plain http is allowed only for 100.64.0.0/10 and ts.net, the addresses of the user's private
 >   Tailscale network, which already encrypts the traffic.
 > - Encryption: only what iOS provides.
-> - The app sells nothing and has no ads, analytics or tracking.
+> - The app sells nothing and has no ads, analytics or tracking. When built with crash reporting
+>   enabled, it sends anonymous crash diagnostics only (not linked to the user, no PII, no
+>   conversation content).
 
 ### Español
 
@@ -147,4 +160,6 @@ For 0.0.1.
 > - Solo se permite http sin cifrar para 100.64.0.0/10 y ts.net, las direcciones de la red privada de
 >   Tailscale del usuario, que ya cifra el tráfico.
 > - Cifrado: solo el que ofrece iOS.
-> - La app no vende nada y no tiene anuncios, analíticas ni rastreo.
+> - La app no vende nada y no tiene anuncios, analíticas ni rastreo. Cuando se compila con reporte de
+>   crashes habilitado, solo envía diagnósticos anónimos de fallos (sin vínculo al usuario, sin PII y
+>   sin contenido de conversaciones).

@@ -118,41 +118,33 @@ enum Board {
     static let chartCursor = color(\.chartCursor)
     static let chart6 = color(\.chart6)
 
-    static func color(_ keyPath: KeyPath<BoardTokens, BoardRGBA> & Sendable) -> Color {
+    nonisolated static func color(_ keyPath: KeyPath<BoardTokens, BoardRGBA> & Sendable) -> Color {
         let light = BoardTokens.light[keyPath: keyPath]
         let dark = BoardTokens.dark[keyPath: keyPath]
-        return Color(
+        return dynamicColor(light: light, dark: dark)
+    }
+
+    nonisolated static func gradient(
+        _ keyPath: KeyPath<BoardTokens, BoardGradientSpec> & Sendable
+    ) -> LinearGradient {
+        let light = BoardTokens.light[keyPath: keyPath]
+        let dark = BoardTokens.dark[keyPath: keyPath]
+        let top = dynamicColor(light: light.top, dark: dark.top)
+        let bottom = dynamicColor(light: light.bottom, dark: dark.bottom)
+        return LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+    }
+
+    nonisolated static func rgba(_ value: BoardRGBA) -> Color {
+        Color(red: value.red, green: value.green, blue: value.blue, opacity: value.alpha)
+    }
+
+    nonisolated private static func dynamicColor(light: BoardRGBA, dark: BoardRGBA) -> Color {
+        Color(
             UIColor { traits in
                 let rgba = traits.userInterfaceStyle == .dark ? dark : light
                 return UIColor(
                     red: rgba.red, green: rgba.green, blue: rgba.blue, alpha: rgba.alpha)
             })
-    }
-
-    static func gradient(
-        _ keyPath: KeyPath<BoardTokens, BoardGradientSpec> & Sendable
-    ) -> LinearGradient {
-        let top = Color(
-            UIColor { traits in
-                let rgba = BoardTokens.resolved(dark: traits.userInterfaceStyle == .dark)[
-                    keyPath: keyPath
-                ].top
-                return UIColor(
-                    red: rgba.red, green: rgba.green, blue: rgba.blue, alpha: rgba.alpha)
-            })
-        let bottom = Color(
-            UIColor { traits in
-                let rgba = BoardTokens.resolved(dark: traits.userInterfaceStyle == .dark)[
-                    keyPath: keyPath
-                ].bottom
-                return UIColor(
-                    red: rgba.red, green: rgba.green, blue: rgba.blue, alpha: rgba.alpha)
-            })
-        return LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
-    }
-
-    static func rgba(_ value: BoardRGBA) -> Color {
-        Color(red: value.red, green: value.green, blue: value.blue, opacity: value.alpha)
     }
 
     /// Standard BoardUI motion curves ported from `apps/desktop/src/ui/button.rs` and `popover.rs`.
@@ -187,22 +179,30 @@ private struct BoardShadowModifier: ViewModifier {
         let tokens = BoardTokens.resolved(dark: scheme == .dark)
         switch level {
         case .twoXs:
-            let layer = tokens.shadow2xs[0]
-            content.shadow(
-                color: Board.rgba(layer.color), radius: layer.blur, x: layer.x, y: layer.y)
+            if let layer = tokens.shadow2xs.first {
+                content.shadow(
+                    color: Board.rgba(layer.color), radius: layer.blur, x: layer.x, y: layer.y)
+            } else {
+                content
+            }
         case .xs:
-            let layer = tokens.shadowXs[0]
-            content.shadow(
-                color: Board.rgba(layer.color), radius: layer.blur, x: layer.x, y: layer.y)
+            if let layer = tokens.shadowXs.first {
+                content.shadow(
+                    color: Board.rgba(layer.color), radius: layer.blur, x: layer.x, y: layer.y)
+            } else {
+                content
+            }
         case .dropdown:
-            let first = tokens.shadowDropdown[0]
-            let second = tokens.shadowDropdown[1]
+            let first = tokens.shadowDropdown.first
+            let second = tokens.shadowDropdown.dropFirst().first
             content
                 .shadow(
-                    color: Board.rgba(first.color), radius: first.blur, x: first.x, y: first.y
+                    color: first.map { Board.rgba($0.color) } ?? .clear,
+                    radius: first?.blur ?? 0, x: first?.x ?? 0, y: first?.y ?? 0
                 )
                 .shadow(
-                    color: Board.rgba(second.color), radius: second.blur, x: second.x, y: second.y
+                    color: second.map { Board.rgba($0.color) } ?? .clear,
+                    radius: second?.blur ?? 0, x: second?.x ?? 0, y: second?.y ?? 0
                 )
         case .composer:
             let opacity = scheme == .dark ? 0.14 : 0.04

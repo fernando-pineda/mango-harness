@@ -11,6 +11,9 @@ HTTP_DOMAINS = {"100.64.0.0/10", "ts.net"}
 DEMO = ("demoscene", "demo.json")
 NAMES = ("kinal", "medstone", "aspire", "shield", "fernando", "pineda")
 AVATAR_SHAPES = {"Shield"}
+KNOWN_SDK_LOCAL_URL = re.compile(
+    r"http://localhost:8969/stream(?![A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-])"
+)
 PROVISIONAL_ICON = "ebd8580da87b7046c2feb0c28f0b7f8a944428b5fafb476bee53eb0bd65376f2"
 LOCAL_ADDRESS = re.compile(
     r"(?:https?|wss?)://(?:localhost|0\.0\.0\.0|127\.|10\.|100\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\."
@@ -59,26 +62,141 @@ def texts(path):
         yield data[start:].decode(encoding, errors="replace")
 
 
-def exposed(text, names):
+def exposed(text, names, *, allow_sdk_urls=False):
     lowered = text.lower()
     found = [name for name in names if name in lowered and text not in AVATAR_SHAPES]
-    address = LOCAL_ADDRESS.search(text)
+    checked = KNOWN_SDK_LOCAL_URL.sub("", text) if allow_sdk_urls else text
+    address = LOCAL_ADDRESS.search(checked)
     return found + ([address[0]] if address else [])
 
 
 def contents(app, names=()):
     names = (*DEMO, *NAMES, *names)
+    main_binary = Path(app.stem)
     for path in sorted(app.rglob("*")):
         where = path.relative_to(app)
         if found := exposed(path.name, names):
             yield f"{where}: the file name has {', '.join(found)}"
         if path.is_file():
-            for found in sorted({item for text in texts(path) for item in exposed(text, names)}):
+            allow_sdk = where == main_binary
+            for found in sorted(
+                {item for text in texts(path) for item in exposed(text, names, allow_sdk_urls=allow_sdk)}
+            ):
                 yield f"{where}: contains {found}"
+
+
+SWIFT_STRINGS_AND_COMMENTS = re.compile(
+    r"//[^\n]*|/\*.*?\*/|\"\"\"[\s\S]*?\"\"\"|\"(?:\\.|[^\"\\\n])*\"",
+    re.S,
+)
+DYNAMIC_UICOLOR = re.compile(r"(?<!\bextension\s)\bUIColor(?:\.init)?\s*(?:\(\s*dynamicProvider\s*:|\{)")
+TYPE_KEYWORD = re.compile(r"\b(?:enum|struct|class|actor|extension)\b")
+MEMBER_KEYWORD = re.compile(r"\b(?:func|init|var|let|subscript)\b")
+NONISOLATED_DECL = re.compile(r"\bnonisolated\b(?!\s*\()")
+MAINACTOR_DECL = re.compile(r"@MainActor\b")
+
+
+def _strip_swift_trivia(source):
+    def blank(match):
+        return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
+
+    return SWIFT_STRINGS_AND_COMMENTS.sub(blank, source)
+
+
+def dynamic_colors(ios=IOS):
+    """Ensure every dynamic UIColor provider in MainActor-by-default iOS targets is nonisolated.
+
+    Under Swift 6 with SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor, a UIColor(dynamicProvider:)
+    closure defined inside an isolated function or property traps with _dispatch_assert_queue_fail
+    when SwiftUI resolves it on ViewGraphDisplayLink.asyncThread.
+    """
+    for folder in ("MangoHarness", "Shared", "Notifications"):
+        root = ios / folder
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*.swift")):
+            where = path.relative_to(ios)
+            cleaned = _strip_swift_trivia(path.read_text())
+            # Track brace scopes as (is_nonisolated, is_type_scope)
+            stack = [(False, False)]
+            header = []
+            paren_depth = 0
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
+                for match in DYNAMIC_UICOLOR.finditer(line):
+                    # Check if current scope or pending declaration header is nonisolated.
+                    before = " ".join(header) + " " + line[: match.start()]
+                    decl_nonisolated = bool(NONISOLATED_DECL.search(before)) and not bool(
+                        MAINACTOR_DECL.search(before)
+                    )
+                    in_nonisolated = stack[-1][0] or decl_nonisolated
+                    if not in_nonisolated:
+                        yield (
+                            f"{where}:{lineno}: dynamic UIColor provider must be inside a"
+                            " nonisolated function or type"
+                        )
+                # Also handle multiline `UIColor(\n dynamicProvider:` / `UIColor\n {`
+                if re.search(r"^\s*(?:dynamicProvider\s*:|\{)", line):
+                    prev = " ".join(header[-2:]).rstrip()
+                    if re.search(r"(?<!\bextension\s)\bUIColor(?:\.init)?\s*\(?$", prev):
+                        if not stack[-1][0]:
+                            yield (
+                                f"{where}:{lineno}: dynamic UIColor provider must be inside a"
+                                " nonisolated function or type"
+                            )
+
+                stripped = line.strip()
+                if stripped and "{" not in stripped and "}" not in stripped:
+                    if (
+                        paren_depth > 0
+                        or TYPE_KEYWORD.search(stripped)
+                        or MEMBER_KEYWORD.search(stripped)
+                        or NONISOLATED_DECL.search(stripped)
+                        or MAINACTOR_DECL.search(stripped)
+                        or stripped.endswith("(")
+                    ):
+                        header.append(stripped)
+                    else:
+                        header = []
+                    paren_depth = max(0, paren_depth + stripped.count("(") - stripped.count(")"))
+                    continue
+
+                pos = 0
+                for idx, ch in enumerate(line):
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth = max(0, paren_depth - 1)
+                    elif ch == "{":
+                        prefix = " ".join(header) + " " + line[pos:idx]
+                        is_member = bool(MEMBER_KEYWORD.search(prefix))
+                        is_type = bool(TYPE_KEYWORD.search(prefix)) and not is_member
+                        parent_iso = stack[-1][0]
+                        if MAINACTOR_DECL.search(prefix):
+                            next_iso = False
+                        elif NONISOLATED_DECL.search(prefix):
+                            next_iso = True
+                        else:
+                            next_iso = parent_iso
+                        stack.append((next_iso, is_type))
+                        header = []
+                        pos = idx + 1
+                    elif ch == "}":
+                        if len(stack) > 1:
+                            stack.pop()
+                        header = []
+                        pos = idx + 1
+
+
+def dsyms(archive_path):
+    """Verify the xcarchive includes dSYM bundles for crash symbolication."""
+    dwarf = archive_path / "dSYMs/MangoHarness.app.dSYM/Contents/Resources/DWARF/MangoHarness"
+    if not dwarf.is_file() or dwarf.stat().st_size == 0:
+        yield "MangoHarness.app.dSYM is missing from the archive"
 
 
 def sources(names=(), ios=IOS):
     names = (*NAMES, *names)
+    yield from dynamic_colors(ios)
     for path in sorted(ios.rglob("*.swift")):
         where = path.relative_to(ios)
         if NOT_BUILT & set(where.parts):
