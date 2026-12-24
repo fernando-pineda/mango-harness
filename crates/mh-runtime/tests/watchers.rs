@@ -747,7 +747,7 @@ Text:
     assert_eq!(
         first,
         PollOutcome::Initialized {
-            owner_user_id: "U0OWNER001".into(),
+            owner_user_id: Some("U0OWNER001".into()),
             cursor_ts: "1798100000.000000".into(),
         }
     );
@@ -1461,7 +1461,7 @@ async fn slack_mcp_poll_preserves_poll_secs_handles_batch_cap_connector_change_a
     assert_eq!(
         watchers.poll_once("cap-slack").await,
         PollOutcome::Initialized {
-            owner_user_id: "U0MED9999".into(),
+            owner_user_id: Some("U0MED9999".into()),
             cursor_ts: "1798600120.000000".into(),
         }
     );
@@ -1477,6 +1477,409 @@ async fn slack_mcp_poll_preserves_poll_secs_handles_batch_cap_connector_change_a
         std::fs::read_to_string(dir.path().join("connectors").join("watcher-cursors.json"))
             .unwrap();
     assert!(!cursor_raw.contains("cap-slack"), "{cursor_raw}");
+
+    server_handle.abort();
+}
+
+#[derive(Default)]
+struct MockGenericMcpState {
+    tools: Mutex<Vec<Value>>,
+    responses: Mutex<std::collections::HashMap<String, Value>>,
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+async fn mock_generic_mcp_handler(
+    AxumState(state): AxumState<Arc<MockGenericMcpState>>,
+    _headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = body.get("id").cloned().unwrap_or(json!(0));
+
+    if method == "notifications/initialized" {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if method == "initialize" {
+        return (
+            StatusCode::OK,
+            [("mcp-session-id", "generic-session-1")],
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "generic-mcp", "version": "1" }
+                }
+            })),
+        )
+            .into_response();
+    }
+    if method == "tools/list" {
+        let tools = state.tools.lock().unwrap().clone();
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": tools }
+            })),
+        )
+            .into_response();
+    }
+    if method == "tools/call" {
+        let name = body["params"]["name"].as_str().unwrap_or("").to_owned();
+        let args = body["params"]["arguments"].clone();
+        state.calls.lock().unwrap().push((name.clone(), args));
+        let payload = state
+            .responses
+            .lock()
+            .unwrap()
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| json!({ "data": [] }));
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{
+                        "type": "text",
+                        "text": payload.to_string(),
+                    }]
+                }
+            })),
+        )
+            .into_response();
+    }
+    StatusCode::BAD_REQUEST.into_response()
+}
+
+async fn start_mock_generic_mcp(
+    state: Arc<MockGenericMcpState>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/mcp", post(mock_generic_mcp_handler))
+        .with_state(state);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/mcp"), handle)
+}
+
+#[tokio::test]
+async fn generic_mcp_poll_works_for_any_gateway_connector_with_dedupe_and_restart() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_700_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_700_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockGenericMcpState::default());
+    *mock.tools.lock().unwrap() = vec![
+        json!({
+            "name": "lyddia-resend__list-received-emails",
+            "description": "List received emails",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "maximum": 50 } },
+                "required": []
+            }
+        }),
+        json!({
+            "name": "lyddia-resend__list-domains",
+            "description": "List domains",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        }),
+        json!({
+            "name": "lyddia-resend__send-email",
+            "description": "Send an email",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        }),
+    ];
+    mock.responses.lock().unwrap().insert(
+        "lyddia-resend__list-received-emails".into(),
+        json!({
+            "data": [
+                { "id": "em_old", "subject": "Old invoice", "from": "old@example.com" }
+            ]
+        }),
+    );
+
+    let (gateway_url, server_handle) = start_mock_generic_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    let resend_server = Server {
+        id: "lyddia-resend".into(),
+        name: "Lyddia Resend".into(),
+        endpoint: "mcp.resend.com/mcp".into(),
+        added: true,
+        transport: Transport::Remote,
+        connected: true,
+        exposed: true,
+        summary: String::new(),
+        tools: vec![
+            Tool {
+                name: "list-received-emails".into(),
+                description: String::new(),
+                enabled: true,
+                blocked: false,
+            },
+            Tool {
+                name: "list-domains".into(),
+                description: String::new(),
+                enabled: true,
+                blocked: false,
+            },
+            Tool {
+                name: "send-email".into(),
+                description: String::new(),
+                enabled: false,
+                blocked: true,
+            },
+        ],
+        authorization_url: None,
+        credentials: Vec::new(),
+        missing: Vec::new(),
+    };
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        resend_server.clone(),
+    );
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "resend-inbox".into(),
+            name: "Resend Inbox".into(),
+            enabled: true,
+            source: WatcherSource::Webhook,
+            connector: "lyddia-resend".into(),
+            filter: "event.type:mcp_item".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // First poll seeds seen keys with em_old and emits zero historical items.
+    assert_eq!(
+        watchers.poll_once("resend-inbox").await,
+        PollOutcome::Initialized {
+            owner_user_id: None,
+            cursor_ts: "1798700000.000000".into(),
+        }
+    );
+    let called_names: Vec<String> = mock
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    assert_eq!(called_names, vec!["lyddia-resend__list-received-emails"]);
+    assert_eq!(mock.calls.lock().unwrap()[0].1, json!({ "limit": 20 }));
+
+    // New email arrives -> emitted into debounce + triage; em_old is skipped.
+    CLOCK.store(1_798_700_030_000, Ordering::SeqCst);
+    mock.responses.lock().unwrap().insert(
+        "lyddia-resend__list-received-emails".into(),
+        json!({
+            "data": [
+                { "id": "em_old", "subject": "Old invoice", "from": "old@example.com" },
+                { "id": "em_new", "subject": "Urgent billing question", "from": "vip@example.com" }
+            ]
+        }),
+    );
+    assert_eq!(
+        watchers.poll_once("resend-inbox").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 1,
+            cursor_ts: "1798700030.000000".into(),
+        }
+    );
+
+    let (triaged, alert) = watchers
+        .flush_with("resend-inbox", |_w, batch| {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0]["connector"], "lyddia-resend");
+            assert_eq!(batch[0]["tool"], "list-received-emails");
+            assert_eq!(batch[0]["event"]["type"], "mcp_item");
+            assert_eq!(batch[0]["event"]["id"], "em_new");
+            assert_eq!(
+                batch[0]["event"]["item"]["subject"],
+                "Urgent billing question"
+            );
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "VIP billing email arrived".into(),
+                project: Some("lyddia".into()),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(triaged.status, WatcherStatus::Escalated);
+    assert!(alert.is_some());
+
+    // Simulate daemon restart: em_old and em_new remain deduped.
+    drop(watchers);
+    drop(hub);
+    let (hub2, watchers2) = setup_with_clock(dir.path(), clock);
+    watchers2.load().unwrap();
+    publish_connector(&hub2, &gateway_url, GatewayStatus::Ready, resend_server);
+    assert_eq!(
+        watchers2.poll_once("resend-inbox").await,
+        PollOutcome::Polled {
+            emitted: 0,
+            skipped_duplicates: 2,
+            cursor_ts: "1798700030.000000".into(),
+        }
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn generic_mcp_poll_supports_direct_mcp_endpoint_url_and_blocks_mutating_pin() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_800_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_800_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockGenericMcpState::default());
+    *mock.tools.lock().unwrap() = vec![
+        json!({
+            "name": "list_issues",
+            "description": "List recent issues",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "maximum": 100 } },
+                "required": []
+            }
+        }),
+        json!({
+            "name": "create_issue",
+            "description": "Create an issue",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        }),
+    ];
+    mock.responses.lock().unwrap().insert(
+        "list_issues".into(),
+        json!({
+            "issues": [
+                { "id": "ISS-1", "level": "warning", "title": "Existing issue" }
+            ]
+        }),
+    );
+
+    let (direct_url, server_handle) = start_mock_generic_mcp(mock.clone()).await;
+    let (_hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    // Configure watcher directly with the MCP endpoint URL (no gateway server registration).
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "direct-sentry".into(),
+            name: "Direct Sentry MCP".into(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            connector: direct_url.clone(),
+            filter: "level:fatal".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        watchers.poll_once("direct-sentry").await,
+        PollOutcome::Initialized {
+            owner_user_id: None,
+            ..
+        }
+    ));
+
+    CLOCK.store(1_798_800_030_000, Ordering::SeqCst);
+    mock.responses.lock().unwrap().insert(
+        "list_issues".into(),
+        json!({
+            "issues": [
+                { "id": "ISS-1", "level": "warning", "title": "Existing issue" },
+                { "id": "ISS-2", "level": "fatal", "title": "Payment crash" },
+                { "id": "ISS-3", "level": "info", "title": "Minor log" }
+            ]
+        }),
+    );
+    assert_eq!(
+        watchers.poll_once("direct-sentry").await,
+        PollOutcome::Polled {
+            emitted: 2,
+            skipped_duplicates: 1,
+            cursor_ts: "1798800030.000000".into(),
+        }
+    );
+
+    // Filter "level:fatal" only lets ISS-2 through into the debounce batch!
+    let (_updated, _) = watchers
+        .flush_with("direct-sentry", |_w, batch| {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0]["event"]["id"], "ISS-2");
+            assert_eq!(batch[0]["event"]["item"]["level"], "fatal");
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Fatal payment crash detected".into(),
+                project: None,
+            })
+        })
+        .await
+        .unwrap();
+
+    // Pinning a mutating tool via URL fragment (#create_issue) is strictly refused.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "bad-pin".into(),
+            name: "Bad Pin".into(),
+            enabled: true,
+            source: WatcherSource::Webhook,
+            connector: format!("{direct_url}#create_issue"),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    let refused = watchers.poll_once("bad-pin").await;
+    assert!(
+        matches!(refused, PollOutcome::Failed(ref msg) if msg.contains("not a safe read-only tool")),
+        "{refused:?}"
+    );
+
+    // Pinning a read-only tool via URL fragment (#list_issues) works cleanly.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "good-pin".into(),
+            name: "Good Pin".into(),
+            enabled: true,
+            source: WatcherSource::Webhook,
+            connector: format!("{direct_url}#list_issues"),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert!(matches!(
+        watchers.poll_once("good-pin").await,
+        PollOutcome::Initialized {
+            owner_user_id: None,
+            ..
+        }
+    ));
 
     server_handle.abort();
 }

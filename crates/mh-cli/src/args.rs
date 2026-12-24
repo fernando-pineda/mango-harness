@@ -315,7 +315,7 @@ pub struct SaveWatcherArgs {
     /// Event source: webhook, github, sentry, or slack
     #[arg(long, value_name = "SOURCE")]
     pub source: Option<String>,
-    /// Optional connector label shown in Settings
+    /// MCP connector id/name, '<connector>:<tool>', direct MCP URL ('<url>' or '<url>#<tool>'), or webhook label
     #[arg(long, value_name = "CONNECTOR")]
     pub connector: Option<String>,
     /// Event filter expression (e.g. "level:fatal OR error.unhandled")

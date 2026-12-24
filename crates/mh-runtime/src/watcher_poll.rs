@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::DateTime;
+use mh_connectors::policy::{self, Rule};
 use mh_protocol::Event as AnyEvent;
 use mh_protocol::connectors::{GatewayStatus, Server, Watcher, WatcherSource};
 use reqwest::header;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -24,17 +26,22 @@ pub(crate) const MAX_BACKOFF_SECS: u64 = 600;
 
 const SEARCH_OVERLAP_SECS: u64 = 15;
 const MAX_MESSAGES_PER_POLL: usize = 50;
-const MAX_SEEN_KEYS: usize = 500;
+const MAX_SEEN_KEYS: usize = 2000;
 const MAX_SEARCH_PAGES: usize = 5;
+const MAX_TOOL_LIST_PAGES: usize = 10;
 const MAX_FALLBACK_CHANNELS: usize = 20;
+const MAX_GENERIC_TOOLS_PER_POLL: usize = 3;
+const GENERIC_LIMIT_VALUE: u64 = 20;
+const TOOL_CACHE_TTL: Duration = Duration::from_secs(300);
 const IDLE_WATERMARK_ADVANCE_SECS: u64 = 300;
 const IDLE_WATERMARK_LAG_SECS: u64 = 60;
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_MCP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Hard defense-in-depth allowlist: watcher polling may ONLY call read-only Slack tools.
-/// Sending, scheduling, or mutating Slack tools can never be invoked from the poller.
+/// Hard allowlist for Slack-specific specialized polling calls.
 const READ_ONLY_SLACK_TOOLS: &[&str] = &[
     "slack_read_user_profile",
     "slack_search_public_and_private",
@@ -44,10 +51,330 @@ const READ_ONLY_SLACK_TOOLS: &[&str] = &[
     "slack_search_users",
 ];
 
+/// Explicit read/query verbs required on every generic MCP poll tool.
+const EXPLICIT_READ_VERBS: &[&str] = &[
+    "browse", "check", "fetch", "find", "get", "inspect", "list", "lookup", "poll", "query",
+    "read", "search", "show", "view",
+];
+
+/// Mutating, sending, drafting, or side-effect verbs forbidden anywhere in a poll tool name.
+const FORBIDDEN_POLL_WORDS: &[&str] = &[
+    "ack",
+    "acknowledge",
+    "activate",
+    "add",
+    "alter",
+    "answer",
+    "append",
+    "approve",
+    "archive",
+    "assign",
+    "authorize",
+    "batch",
+    "block",
+    "boost",
+    "broadcast",
+    "cancel",
+    "change",
+    "claim",
+    "clean",
+    "cleanup",
+    "clear",
+    "clone",
+    "close",
+    "complete",
+    "compose",
+    "connect",
+    "consume",
+    "copy",
+    "create",
+    "deactivate",
+    "decide",
+    "del",
+    "delete",
+    "deliver",
+    "deploy",
+    "dequeue",
+    "destroy",
+    "disable",
+    "disconnect",
+    "dismiss",
+    "dispatch",
+    "download",
+    "draft",
+    "drain",
+    "drop",
+    "duplicate",
+    "edit",
+    "emit",
+    "enable",
+    "end",
+    "escalate",
+    "eval",
+    "exec",
+    "execute",
+    "export",
+    "finish",
+    "forward",
+    "grant",
+    "hand",
+    "hide",
+    "import",
+    "init",
+    "insert",
+    "install",
+    "invite",
+    "invoke",
+    "join",
+    "leave",
+    "like",
+    "lock",
+    "mark",
+    "merge",
+    "modify",
+    "move",
+    "mute",
+    "new",
+    "open",
+    "patch",
+    "pause",
+    "pin",
+    "play",
+    "pop",
+    "process",
+    "prune",
+    "publish",
+    "purge",
+    "push",
+    "put",
+    "react",
+    "register",
+    "reject",
+    "remember",
+    "remove",
+    "rename",
+    "reopen",
+    "replay",
+    "repost",
+    "request",
+    "requeue",
+    "resend",
+    "reset",
+    "resolve",
+    "respond",
+    "restart",
+    "restore",
+    "resume",
+    "retry",
+    "revert",
+    "revoke",
+    "rm",
+    "rollback",
+    "rotate",
+    "run",
+    "save",
+    "schedule",
+    "send",
+    "set",
+    "setup",
+    "share",
+    "silence",
+    "snooze",
+    "spam",
+    "start",
+    "stop",
+    "submit",
+    "subscribe",
+    "suppress",
+    "sync",
+    "take",
+    "test",
+    "toggle",
+    "transition",
+    "trash",
+    "trigger",
+    "unarchive",
+    "unblock",
+    "uninstall",
+    "unlock",
+    "unpin",
+    "unregister",
+    "unsubscribe",
+    "update",
+    "upload",
+    "upsert",
+    "verify",
+    "write",
+];
+
+/// Words that are mutating when used as a leading action verb (e.g. `post_message`, `reply_thread`,
+/// `comment_issue`, `log_time`, `label_issue`, `flag_message`) even though their plural/noun forms
+/// may appear as the object of a read verb (e.g. `list_comments`, `get_posts`, `read_replies`).
+const FORBIDDEN_LEADING_VERBS: &[&str] = &[
+    "comment", "flag", "label", "log", "post", "reply", "report", "watch",
+];
+
+/// Static configuration/metadata target nouns excluded from automatic generic MCP polling
+/// when they are the primary (last) noun of the tool name.
+const STATIC_TARGET_NOUNS: &[&str] = &[
+    "account",
+    "accounts",
+    "album",
+    "albums",
+    "audience",
+    "audiences",
+    "badge",
+    "badges",
+    "billing",
+    "catalog",
+    "client",
+    "clients",
+    "component",
+    "components",
+    "config",
+    "definition",
+    "definitions",
+    "docs",
+    "domain",
+    "domains",
+    "emoji",
+    "emojis",
+    "grant",
+    "grants",
+    "health",
+    "import",
+    "imports",
+    "ip",
+    "ips",
+    "key",
+    "keys",
+    "label",
+    "labels",
+    "license",
+    "limit",
+    "limits",
+    "location",
+    "locations",
+    "member",
+    "members",
+    "model",
+    "models",
+    "oauth",
+    "onboarding",
+    "permission",
+    "permissions",
+    "pixel",
+    "pixels",
+    "pool",
+    "pools",
+    "preference",
+    "preferences",
+    "profile",
+    "project",
+    "projects",
+    "property",
+    "properties",
+    "rate",
+    "registries",
+    "registry",
+    "route",
+    "routes",
+    "rules",
+    "schema",
+    "secret",
+    "secrets",
+    "segment",
+    "segments",
+    "settings",
+    "skill",
+    "space",
+    "spaces",
+    "status",
+    "suppression",
+    "suppressions",
+    "tag",
+    "tags",
+    "template",
+    "templates",
+    "theme",
+    "topic",
+    "topics",
+    "usage",
+    "user",
+    "users",
+    "variable",
+    "variables",
+    "webhook",
+    "webhooks",
+    "workspace",
+    "workspaces",
+];
+
+const ARRAY_CONTAINER_KEYS: &[&str] = &[
+    "items",
+    "data",
+    "results",
+    "messages",
+    "threads",
+    "emails",
+    "conversations",
+    "issues",
+    "events",
+    "notifications",
+    "findings",
+    "tasks",
+    "alerts",
+    "comments",
+    "pull_requests",
+    "pullRequests",
+    "records",
+    "entries",
+    "rows",
+    "logs",
+    "leads",
+    "tickets",
+    "incidents",
+    "deliveries",
+];
+
+const ITEM_ID_KEYS: &[&str] = &[
+    "id",
+    "uuid",
+    "key",
+    "message_id",
+    "messageId",
+    "thread_id",
+    "threadId",
+    "event_id",
+    "eventId",
+    "ts",
+    "message_ts",
+    "messageTs",
+    "number",
+    "sha",
+    "guid",
+    "url",
+    "permalink",
+];
+
+const ITEM_REVISION_KEYS: &[&str] = &[
+    "updated_at",
+    "updatedAt",
+    "last_message_at",
+    "lastMessageAt",
+    "last_activity_at",
+    "lastActivityAt",
+    "modified_at",
+    "modifiedAt",
+    "ts",
+    "created_at",
+    "createdAt",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PollOutcome {
     Initialized {
-        owner_user_id: String,
+        owner_user_id: Option<String>,
         cursor_ts: String,
     },
     Polled {
@@ -83,18 +410,31 @@ struct WatcherCursor {
 }
 
 impl WatcherCursor {
-    fn key(channel: &str, ts: &str) -> String {
-        format!("{channel}:{ts}")
+    fn key(scope: &str, id: &str) -> String {
+        format!("{scope}:{id}")
     }
 
-    fn has_seen(&self, channel: &str, ts: &str) -> bool {
-        let key = Self::key(channel, ts);
+    /// Checks whether `key` is already in the LRU `seen` window; on a hit, refreshes its position
+    /// to the tail so long-lived items stay protected from eviction.
+    fn check_and_touch_raw(&mut self, key: &str) -> bool {
+        if let Some(pos) = self.seen.iter().position(|existing| existing == key) {
+            let item = self.seen.remove(pos);
+            self.seen.push(item);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn has_seen(&self, scope: &str, id: &str) -> bool {
+        let key = Self::key(scope, id);
         self.seen.iter().any(|existing| existing == &key)
     }
 
-    fn remember(&mut self, channel: &str, ts: &str) {
-        let key = Self::key(channel, ts);
-        if self.seen.iter().any(|existing| existing == &key) {
+    fn remember_raw(&mut self, key: String) {
+        if let Some(pos) = self.seen.iter().position(|existing| existing == &key) {
+            let item = self.seen.remove(pos);
+            self.seen.push(item);
             return;
         }
         self.seen.push(key);
@@ -102,6 +442,10 @@ impl WatcherCursor {
             let excess = self.seen.len() - MAX_SEEN_KEYS;
             self.seen.drain(0..excess);
         }
+    }
+
+    fn remember(&mut self, scope: &str, id: &str) {
+        self.remember_raw(Self::key(scope, id));
     }
 }
 
@@ -125,84 +469,419 @@ struct SlackChannel {
     channel_type: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct McpToolSpec {
+    pub wire_name: String,
+    pub local_name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub read_only_hint: Option<bool>,
+    pub destructive_hint: Option<bool>,
+}
+
+impl McpToolSpec {
+    fn required_fields(&self) -> Vec<&str> {
+        self.input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    }
+}
+
+struct ToolCacheEntry {
+    fetched_at: Instant,
+    tools: Vec<McpToolSpec>,
+}
+
+enum TargetResolution {
+    Ready(Box<PollTarget>),
+    Disconnected,
+    NotPollable,
+}
+
+#[derive(Clone, Debug)]
+enum PollTarget {
+    Gateway {
+        gateway_url: String,
+        server: Server,
+        pinned_tool: Option<String>,
+    },
+    Direct {
+        endpoint_url: String,
+        /// Safe display label (host[:port] only, never query params or secret path segments).
+        label: String,
+        /// Stable hashed identity of the full endpoint URL (scheme://host:port/path?query)
+        /// used for `connector_changed` detection without leaking query/path tokens.
+        identity_key: String,
+        pinned_tool: Option<String>,
+    },
+}
+
+impl PollTarget {
+    fn endpoint_url(&self) -> &str {
+        match self {
+            Self::Gateway { gateway_url, .. } => gateway_url,
+            Self::Direct { endpoint_url, .. } => endpoint_url,
+        }
+    }
+
+    fn is_loopback_gateway(&self) -> bool {
+        matches!(self, Self::Gateway { .. })
+    }
+
+    fn server_prefix(&self) -> Option<&str> {
+        match self {
+            Self::Gateway { server, .. } => Some(server.id.as_str()),
+            Self::Direct { .. } => None,
+        }
+    }
+
+    fn connector_label(&self) -> &str {
+        match self {
+            Self::Gateway { server, .. } => server.id.as_str(),
+            Self::Direct { label, .. } => label.as_str(),
+        }
+    }
+
+    fn cursor_key(&self) -> String {
+        let base = match self {
+            Self::Gateway { server, .. } => server.id.as_str(),
+            Self::Direct { identity_key, .. } => identity_key.as_str(),
+        };
+        match self.pinned_tool() {
+            Some(tool) => format!("{base}:{tool}"),
+            None => base.to_owned(),
+        }
+    }
+
+    fn pinned_tool(&self) -> Option<&str> {
+        match self {
+            Self::Gateway { pinned_tool, .. } | Self::Direct { pinned_tool, .. } => {
+                pinned_tool.as_deref()
+            }
+        }
+    }
+
+    fn wire_tool_name(&self, local_tool: &str) -> String {
+        match self.server_prefix() {
+            Some(prefix) => format!("{prefix}__{local_tool}"),
+            None => local_tool.to_owned(),
+        }
+    }
+
+    fn cache_key(&self) -> String {
+        match self {
+            Self::Gateway {
+                gateway_url,
+                server,
+                ..
+            } => format!("gw:{gateway_url}:{}", server.id),
+            Self::Direct { identity_key, .. } => format!("direct:{identity_key}"),
+        }
+    }
+
+    fn gateway_server(&self) -> Option<&Server> {
+        match self {
+            Self::Gateway { server, .. } => Some(server),
+            Self::Direct { .. } => None,
+        }
+    }
+}
+
 struct McpSession {
-    url: String,
     session_id: Option<String>,
     next_id: u64,
 }
 
+type EndpointSessionLock = Arc<tokio::sync::Mutex<Option<McpSession>>>;
+
 struct McpClient {
-    http: reqwest::Client,
-    session: tokio::sync::Mutex<Option<McpSession>>,
+    gateway_http: reqwest::Client,
+    direct_http: reqwest::Client,
+    /// Per-endpoint session locks so a slow direct URL never stalls other watchers.
+    sessions: Mutex<HashMap<String, EndpointSessionLock>>,
+    tool_cache: Mutex<HashMap<String, ToolCacheEntry>>,
 }
 
 impl McpClient {
     fn new() -> Self {
-        let http = reqwest::Client::builder()
+        let gateway_http = reqwest::Client::builder()
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
             .timeout(HTTP_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .expect("gateway HTTP client builds cleanly");
+        let direct_http = reqwest::Client::builder()
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
+            .timeout(HTTP_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("direct MCP HTTP client builds cleanly");
         Self {
-            http,
-            session: tokio::sync::Mutex::new(None),
+            gateway_http,
+            direct_http,
+            sessions: Mutex::default(),
+            tool_cache: Mutex::default(),
         }
     }
 
-    async fn call_tool(
+    fn http_for(&self, loopback_gateway: bool) -> &reqwest::Client {
+        if loopback_gateway {
+            &self.gateway_http
+        } else {
+            &self.direct_http
+        }
+    }
+
+    fn session_lock(&self, endpoint_url: &str) -> EndpointSessionLock {
+        let mut map = lock(&self.sessions);
+        map.entry(endpoint_url.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None)))
+            .clone()
+    }
+
+    fn clear_tool_cache(&self) {
+        lock(&self.tool_cache).clear();
+    }
+
+    fn invalidate_tool_cache(&self, cache_key: &str) {
+        lock(&self.tool_cache).remove(cache_key);
+    }
+
+    async fn list_tools(&self, target: &PollTarget) -> Result<Vec<McpToolSpec>, String> {
+        let cache_key = target.cache_key();
+        {
+            let cache = lock(&self.tool_cache);
+            if let Some(entry) = cache.get(&cache_key)
+                && entry.fetched_at.elapsed() < TOOL_CACHE_TTL
+            {
+                return Ok(entry.tools.clone());
+            }
+        }
+
+        let endpoint = target.endpoint_url();
+        let loopback = target.is_loopback_gateway();
+        let prefix = target.server_prefix().map(|s| format!("{s}__"));
+        let mut specs = Vec::new();
+        let mut page_cursor: Option<String> = None;
+
+        for _ in 0..MAX_TOOL_LIST_PAGES {
+            let params = match &page_cursor {
+                Some(cur) => json!({ "cursor": cur }),
+                None => json!({}),
+            };
+            let reply = self
+                .send_jsonrpc(endpoint, loopback, "tools/list", params)
+                .await?;
+            let raw_tools = reply
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            for item in raw_tools {
+                let Some(wire_name) = item.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let local_name = match &prefix {
+                    Some(pref) => match wire_name.strip_prefix(pref) {
+                        Some(local) => local.to_owned(),
+                        None => continue,
+                    },
+                    None => wire_name.to_owned(),
+                };
+                if let Some(server) = target.gateway_server()
+                    && !server_has_tool(server, &local_name)
+                {
+                    continue;
+                }
+                let description = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let input_schema = item
+                    .get("inputSchema")
+                    .or_else(|| item.get("input_schema"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let annotations = item.get("annotations");
+                let read_only_hint = annotations
+                    .and_then(|a| a.get("readOnlyHint"))
+                    .and_then(Value::as_bool);
+                let destructive_hint = annotations
+                    .and_then(|a| a.get("destructiveHint"))
+                    .and_then(Value::as_bool);
+                specs.push(McpToolSpec {
+                    wire_name: wire_name.to_owned(),
+                    local_name,
+                    description,
+                    input_schema,
+                    read_only_hint,
+                    destructive_hint,
+                });
+            }
+
+            let next = reply
+                .get("nextCursor")
+                .or_else(|| reply.get("next_cursor"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            match next {
+                Some(cur) if page_cursor.as_deref() != Some(cur.as_str()) => {
+                    page_cursor = Some(cur);
+                }
+                _ => break,
+            }
+        }
+
+        lock(&self.tool_cache).insert(
+            cache_key,
+            ToolCacheEntry {
+                fetched_at: Instant::now(),
+                tools: specs.clone(),
+            },
+        );
+        Ok(specs)
+    }
+
+    async fn call_slack_tool(
         &self,
-        gateway_url: &str,
-        server_id: &str,
+        target: &PollTarget,
         tool_name: &str,
         arguments: Value,
     ) -> Result<Value, String> {
         if !READ_ONLY_SLACK_TOOLS.contains(&tool_name) {
             return Err(format!("refused non-read-only tool {tool_name}"));
         }
-        let full_name = format!("{server_id}__{tool_name}");
+        let wire_name = target.wire_tool_name(tool_name);
+        self.call_raw_tool(
+            target.endpoint_url(),
+            target.is_loopback_gateway(),
+            &wire_name,
+            arguments,
+        )
+        .await
+    }
+
+    async fn call_read_only_tool(
+        &self,
+        target: &PollTarget,
+        tool: &McpToolSpec,
+        is_slack: bool,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        if !is_safe_poll_tool(tool, is_slack) {
+            return Err(format!("refused non-read-only tool {}", tool.local_name));
+        }
+        self.call_raw_tool(
+            target.endpoint_url(),
+            target.is_loopback_gateway(),
+            &tool.wire_name,
+            arguments,
+        )
+        .await
+    }
+
+    async fn call_raw_tool(
+        &self,
+        endpoint_url: &str,
+        loopback_gateway: bool,
+        wire_name: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        let result = self
+            .send_jsonrpc(
+                endpoint_url,
+                loopback_gateway,
+                "tools/call",
+                json!({
+                    "name": wire_name,
+                    "arguments": arguments,
+                }),
+            )
+            .await?;
+        if result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let msg =
+                extract_tool_text(&result).unwrap_or_else(|| "tool returned isError".to_owned());
+            return Err(format!("{wire_name}: {msg}"));
+        }
+        if let Some(structured) = result.get("structuredContent")
+            && !structured.is_null()
+        {
+            return Ok(structured.clone());
+        }
+        if let Some(text) = extract_tool_text(&result) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                return Ok(parsed);
+            }
+            return Ok(Value::String(text));
+        }
+        Ok(result)
+    }
+
+    async fn send_jsonrpc(
+        &self,
+        endpoint_url: &str,
+        loopback_gateway: bool,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let session_lock = self.session_lock(endpoint_url);
         for attempt in 0..2 {
-            let (session_id, id) = self.ensure_session(gateway_url).await?;
+            let (session_id, id) = self
+                .ensure_session(&session_lock, endpoint_url, loopback_gateway)
+                .await?;
             match self
-                .post_tool_call(
-                    gateway_url,
+                .post_jsonrpc(
+                    endpoint_url,
+                    loopback_gateway,
                     session_id.as_deref(),
                     id,
-                    &full_name,
-                    &arguments,
+                    method,
+                    &params,
                 )
                 .await
             {
                 Ok(value) => return Ok(value),
                 Err(CallError::StaleSession(reason)) if attempt == 0 => {
                     tracing::debug!(
-                        server = %server_id,
-                        tool = %tool_name,
+                        method,
                         reason = %reason,
                         "resetting watcher MCP session after stale session response"
                     );
-                    *self.session.lock().await = None;
+                    *session_lock.lock().await = None;
                 }
                 Err(CallError::StaleSession(reason) | CallError::Fatal(reason)) => {
                     return Err(reason);
                 }
             }
         }
-        Err("MCP tool call retry exhausted".to_owned())
+        Err(format!("MCP {method} retry exhausted"))
     }
 
-    async fn ensure_session(&self, gateway_url: &str) -> Result<(Option<String>, u64), String> {
-        let mut guard = self.session.lock().await;
-        if let Some(session) = guard.as_mut()
-            && session.url == gateway_url
-        {
+    async fn ensure_session(
+        &self,
+        session_lock: &EndpointSessionLock,
+        endpoint_url: &str,
+        loopback_gateway: bool,
+    ) -> Result<(Option<String>, u64), String> {
+        let mut slot = session_lock.lock().await;
+        if let Some(session) = slot.as_mut() {
             session.next_id = session.next_id.saturating_add(1);
             return Ok((session.session_id.clone(), session.next_id));
         }
 
-        let response = self
-            .http
-            .post(gateway_url)
+        let http = self.http_for(loopback_gateway);
+        let response = http
+            .post(endpoint_url)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .json(&json!({
                 "jsonrpc": "2.0",
@@ -224,10 +903,9 @@ impl McpClient {
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let body = response
-            .text()
+        let body = read_bounded_text(response)
             .await
-            .map_err(|err| format!("MCP initialize read failed: {}", err.without_url()))?;
+            .map_err(|err| format!("MCP initialize read failed: {err}"))?;
         if !status.is_success() {
             return Err(format!("MCP initialize returned HTTP {}", status.as_u16()));
         }
@@ -240,10 +918,10 @@ impl McpClient {
             return Err(format!("MCP initialize error: {msg}"));
         }
 
-        // Best-effort initialized notification required by strict MCP servers.
-        let mut notify = self
-            .http
-            .post(gateway_url)
+        // Best-effort initialized notification required by strict MCP servers (short timeout).
+        let mut notify = http
+            .post(endpoint_url)
+            .timeout(NOTIFY_TIMEOUT)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .json(&json!({
                 "jsonrpc": "2.0",
@@ -255,34 +933,31 @@ impl McpClient {
         let _ = notify.send().await;
 
         let next_id = 2;
-        *guard = Some(McpSession {
-            url: gateway_url.to_owned(),
+        *slot = Some(McpSession {
             session_id: session_id.clone(),
             next_id,
         });
         Ok((session_id, next_id))
     }
 
-    async fn post_tool_call(
+    async fn post_jsonrpc(
         &self,
-        gateway_url: &str,
+        endpoint_url: &str,
+        loopback_gateway: bool,
         session_id: Option<&str>,
         id: u64,
-        full_name: &str,
-        arguments: &Value,
+        method: &str,
+        params: &Value,
     ) -> Result<Value, CallError> {
-        let mut req = self
-            .http
-            .post(gateway_url)
+        let http = self.http_for(loopback_gateway);
+        let mut req = http
+            .post(endpoint_url)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "method": "tools/call",
-                "params": {
-                    "name": full_name,
-                    "arguments": arguments,
-                }
+                "method": method,
+                "params": params,
             }));
         if let Some(sid) = session_id {
             req = req.header("mcp-session-id", sid);
@@ -291,15 +966,15 @@ impl McpClient {
             CallError::Fatal(format!("MCP request failed: {}", err.without_url()))
         })?;
         let status = response.status();
-        let body = response.text().await.map_err(|err| {
-            CallError::Fatal(format!("MCP response read failed: {}", err.without_url()))
-        })?;
+        let body = read_bounded_text(response)
+            .await
+            .map_err(|err| CallError::Fatal(format!("MCP response read failed: {err}")))?;
         if matches!(status.as_u16(), 400 | 404) && session_id.is_some() {
             return Err(CallError::StaleSession(format!("HTTP {}", status.as_u16())));
         }
         if !status.is_success() {
             return Err(CallError::Fatal(format!(
-                "MCP tool {full_name} returned HTTP {}",
+                "MCP {method} returned HTTP {}",
                 status.as_u16()
             )));
         }
@@ -308,35 +983,38 @@ impl McpClient {
             let msg = error
                 .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("MCP tool error");
+                .unwrap_or("MCP error");
             if session_id.is_some() && msg.to_ascii_lowercase().contains("session") {
                 return Err(CallError::StaleSession(msg.to_owned()));
             }
-            return Err(CallError::Fatal(format!("{full_name}: {msg}")));
+            return Err(CallError::Fatal(format!("{method}: {msg}")));
         }
-        let result = reply.get("result").unwrap_or(&Value::Null);
-        if result
-            .get("isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            let msg =
-                extract_tool_text(result).unwrap_or_else(|| "tool returned isError".to_owned());
-            return Err(CallError::Fatal(format!("{full_name}: {msg}")));
-        }
-        if let Some(structured) = result.get("structuredContent")
-            && !structured.is_null()
-        {
-            return Ok(structured.clone());
-        }
-        if let Some(text) = extract_tool_text(result) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
-                return Ok(parsed);
-            }
-            return Ok(Value::String(text));
-        }
-        Ok(result.clone())
+        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
     }
+}
+
+async fn read_bounded_text(mut response: reqwest::Response) -> Result<String, String> {
+    if let Some(len) = response.content_length()
+        && len as usize > MAX_MCP_RESPONSE_BYTES
+    {
+        return Err(format!(
+            "MCP response exceeded {MAX_MCP_RESPONSE_BYTES} byte limit"
+        ));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| err.without_url().to_string())?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
+            return Err(format!(
+                "MCP response exceeded {MAX_MCP_RESPONSE_BYTES} byte limit"
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| "MCP response was not valid UTF-8".to_owned())
 }
 
 enum CallError {
@@ -370,7 +1048,7 @@ fn parse_jsonrpc_body(body: &str, expected_id: u64) -> Result<Value, String> {
             }
         }
     }
-    fallback.ok_or_else(|| "invalid JSON-RPC response from MCP gateway".to_owned())
+    fallback.ok_or_else(|| "invalid JSON-RPC response from MCP endpoint".to_owned())
 }
 
 fn extract_tool_text(result: &Value) -> Option<String> {
@@ -524,6 +1202,460 @@ fn format_after_date(after_unix_secs: u64) -> String {
     DateTime::from_timestamp(date_secs, 0)
         .map(|dt| dt.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "1970-01-01".to_owned())
+}
+
+/// Tokenizes a tool name into lowercase words, splitting on punctuation, camelCase,
+/// acronym boundaries (`READDelete` -> `["read", "delete"]`), and stripping trailing digits
+/// (`delete2` -> `"delete"`).
+fn tokenize_tool_name(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let flush = |words: &mut Vec<String>, current: &mut String| {
+        let trimmed = current.trim_end_matches(|c: char| c.is_ascii_digit());
+        if !trimmed.is_empty() {
+            words.push(trimmed.to_owned());
+        }
+        current.clear();
+    };
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_alphanumeric() {
+            let prev_lower = i > 0 && chars[i - 1].is_ascii_lowercase();
+            let prev_upper = i > 0 && chars[i - 1].is_ascii_uppercase();
+            let next_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+            if ch.is_ascii_uppercase() && (prev_lower || (prev_upper && next_lower)) {
+                flush(&mut words, &mut current);
+            }
+            current.push(ch.to_ascii_lowercase());
+        } else {
+            flush(&mut words, &mut current);
+        }
+    }
+    flush(&mut words, &mut current);
+    words
+}
+
+fn matches_forbidden_word(word: &str) -> bool {
+    if FORBIDDEN_POLL_WORDS.contains(&word) {
+        return true;
+    }
+    // Catch common inflections (e.g. `deletes`, `archives`, `closes`, `sends`, `updating`).
+    if let Some(stem) = word.strip_suffix('s')
+        && stem.len() >= 3
+        && FORBIDDEN_POLL_WORDS.contains(&stem)
+    {
+        return true;
+    }
+    if let Some(stem) = word.strip_suffix("es")
+        && stem.len() >= 3
+        && FORBIDDEN_POLL_WORDS.contains(&stem)
+    {
+        return true;
+    }
+    if let Some(stem) = word.strip_suffix("ed")
+        && stem.len() >= 3
+        && (FORBIDDEN_POLL_WORDS.contains(&stem)
+            || FORBIDDEN_POLL_WORDS.contains(&format!("{stem}e").as_str()))
+    {
+        return true;
+    }
+    if let Some(stem) = word.strip_suffix("ing")
+        && stem.len() >= 3
+        && (FORBIDDEN_POLL_WORDS.contains(&stem)
+            || FORBIDDEN_POLL_WORDS.contains(&format!("{stem}e").as_str()))
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn is_safe_poll_tool(tool: &McpToolSpec, is_slack: bool) -> bool {
+    if tool.local_name.is_empty() || tool.local_name == "slack_send_message_draft" {
+        return false;
+    }
+    if tool.destructive_hint == Some(true) || tool.read_only_hint == Some(false) {
+        return false;
+    }
+    let effective_slack = is_slack || policy::named_for_slack(&tool.local_name);
+    if policy::rule(&tool.local_name, effective_slack) != Rule::On {
+        return false;
+    }
+    let words = tokenize_tool_name(&tool.local_name);
+    if words.is_empty() {
+        return false;
+    }
+    if words.iter().any(|w| matches_forbidden_word(w)) {
+        return false;
+    }
+    if FORBIDDEN_LEADING_VERBS.contains(&words[0].as_str()) {
+        return false;
+    }
+    // Require an explicit read/query verb (not just a bare noun like `email` or `issue`).
+    // Allow prefixing with 1-2 namespace tokens (e.g. `slack_read_channel`, `inbox_list_threads`,
+    // `meta_get_instagram_comments`).
+    words
+        .iter()
+        .take(3)
+        .any(|w| EXPLICIT_READ_VERBS.contains(&w.as_str()))
+}
+
+fn score_generic_poll_tool(tool: &McpToolSpec, is_slack: bool) -> Option<i32> {
+    if !is_safe_poll_tool(tool, is_slack) {
+        return None;
+    }
+    if !tool.required_fields().is_empty() {
+        return None;
+    }
+    let words = tokenize_tool_name(&tool.local_name);
+    // Only exclude static metadata tools when the primary (last) noun is static config/metadata
+    // so feeds like `get_user_notifications`, `list_project_issues`, `list_webhook_deliveries`
+    // remain discoverable.
+    if words
+        .last()
+        .is_some_and(|last| STATIC_TARGET_NOUNS.contains(&last.as_str()))
+    {
+        return None;
+    }
+
+    let mut score = 0i32;
+    let has_any = |candidates: &[&str]| words.iter().any(|w| candidates.contains(&w.as_str()));
+    if has_any(&[
+        "received",
+        "inbox",
+        "notification",
+        "notifications",
+        "alert",
+        "alerts",
+        "finding",
+        "findings",
+    ]) {
+        score += 100;
+    }
+    if has_any(&[
+        "message",
+        "messages",
+        "thread",
+        "threads",
+        "conversation",
+        "conversations",
+        "email",
+        "emails",
+        "mention",
+        "mentions",
+        "comment",
+        "comments",
+    ]) {
+        score += 80;
+    }
+    if has_any(&[
+        "issue",
+        "issues",
+        "pull",
+        "pulls",
+        "pr",
+        "prs",
+        "ticket",
+        "tickets",
+        "task",
+        "tasks",
+        "event",
+        "events",
+        "lead",
+        "leads",
+        "incident",
+        "incidents",
+        "error",
+        "errors",
+    ]) {
+        score += 60;
+    }
+    if has_any(&[
+        "activity",
+        "execution",
+        "executions",
+        "delivery",
+        "deliveries",
+        "bounce",
+        "bounces",
+        "complaint",
+        "complaints",
+        "post",
+        "posts",
+        "reply",
+        "replies",
+        "log",
+        "logs",
+        "item",
+        "items",
+        "record",
+        "records",
+    ]) {
+        score += 40;
+    }
+    if matches!(
+        words.first().map(String::as_str),
+        Some("list" | "get" | "fetch" | "read")
+    ) {
+        score += 20;
+    }
+    if let Some(props) = tool
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+        && [
+            "limit",
+            "page_size",
+            "per_page",
+            "max_results",
+            "count",
+            "pageSize",
+            "maxResults",
+        ]
+        .iter()
+        .any(|k| props.contains_key(*k))
+    {
+        score += 10;
+    }
+    Some(score)
+}
+
+pub(crate) fn select_generic_poll_tools<'a>(
+    tools: &'a [McpToolSpec],
+    pinned_tool: Option<&str>,
+    is_slack: bool,
+) -> Result<Vec<&'a McpToolSpec>, String> {
+    if let Some(pinned) = pinned_tool {
+        let wanted = pinned.trim();
+        let found = tools
+            .iter()
+            .find(|t| t.local_name.eq_ignore_ascii_case(wanted) || t.wire_name == wanted)
+            .ok_or_else(|| format!("configured poll tool {wanted:?} not found on MCP endpoint"))?;
+        if !is_safe_poll_tool(found, is_slack) {
+            return Err(format!(
+                "configured poll tool {:?} is not a safe read-only tool",
+                found.local_name
+            ));
+        }
+        return Ok(vec![found]);
+    }
+
+    let mut ranked: Vec<(i32, &McpToolSpec)> = tools
+        .iter()
+        .filter_map(|t| Some((score_generic_poll_tool(t, is_slack)?, t)))
+        .collect();
+    ranked.sort_by(|(sa, ta), (sb, tb)| sb.cmp(sa).then_with(|| ta.local_name.cmp(&tb.local_name)));
+
+    let high: Vec<&McpToolSpec> = ranked
+        .iter()
+        .filter(|(score, _)| *score >= 40)
+        .take(MAX_GENERIC_TOOLS_PER_POLL)
+        .map(|(_, t)| *t)
+        .collect();
+    if !high.is_empty() {
+        return Ok(high);
+    }
+    if let Some((_, top)) = ranked.first() {
+        return Ok(vec![*top]);
+    }
+    Err("no safe read-only pollable tools discovered on MCP endpoint".to_owned())
+}
+
+fn synthesize_generic_tool_args(tool: &McpToolSpec) -> Value {
+    let mut args = Map::new();
+    let Some(props) = tool
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+    else {
+        return Value::Object(args);
+    };
+    for key in [
+        "limit",
+        "page_size",
+        "per_page",
+        "max_results",
+        "pageSize",
+        "maxResults",
+        "count",
+    ] {
+        let Some(prop) = props.get(key).and_then(Value::as_object) else {
+            continue;
+        };
+        let is_numeric = prop
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "integer" || t == "number");
+        if !is_numeric {
+            continue;
+        }
+        let max_allowed = prop
+            .get("maximum")
+            .and_then(Value::as_u64)
+            .unwrap_or(GENERIC_LIMIT_VALUE);
+        if max_allowed == 0 {
+            continue;
+        }
+        let min_allowed = prop
+            .get("minimum")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .min(max_allowed);
+        let value = GENERIC_LIMIT_VALUE.clamp(min_allowed, max_allowed);
+        args.insert(key.to_owned(), json!(value));
+        break;
+    }
+    Value::Object(args)
+}
+
+pub(crate) fn extract_generic_items(value: &Value) -> Vec<Value> {
+    extract_generic_items_depth(value, 0)
+}
+
+fn is_empty_result_string(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "[]"
+        || lower == "{}"
+        || lower.contains("no results found")
+        || lower.contains("no items found")
+        || lower.contains("no messages found")
+        || lower.contains("no records found")
+}
+
+fn is_empty_status_wrapper(map: &Map<String, Value>) -> bool {
+    let has_empty_count = map
+        .get("count")
+        .or_else(|| map.get("total"))
+        .and_then(Value::as_u64)
+        == Some(0);
+    let only_metadata = map.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "status"
+                | "ok"
+                | "count"
+                | "total"
+                | "has_more"
+                | "hasMore"
+                | "next_cursor"
+                | "nextCursor"
+                | "pagination_info"
+        )
+    });
+    has_empty_count && only_metadata
+}
+
+fn extract_generic_items_depth(value: &Value, depth: u8) -> Vec<Value> {
+    if depth > 4 {
+        return Vec::new();
+    }
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => Vec::new(),
+        Value::String(s) => {
+            if is_empty_result_string(s) {
+                return Vec::new();
+            }
+            let trimmed = s.trim();
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                return extract_generic_items_depth(&parsed, depth + 1);
+            }
+            vec![json!({ "text": trimmed })]
+        }
+        Value::Array(arr) => arr.iter().filter(|v| !v.is_null()).cloned().collect(),
+        Value::Object(map) => {
+            if map.is_empty() || is_empty_status_wrapper(map) {
+                return Vec::new();
+            }
+            for key in ARRAY_CONTAINER_KEYS {
+                if let Some(found) = map.get(*key) {
+                    if let Some(arr) = found.as_array() {
+                        return arr.iter().filter(|v| !v.is_null()).cloned().collect();
+                    }
+                    if found.is_string() || found.is_object() {
+                        return extract_generic_items_depth(found, depth + 1);
+                    }
+                }
+            }
+            if let Some(result) = map.get("result") {
+                return extract_generic_items_depth(result, depth + 1);
+            }
+            if let Some(arr) = map.values().find_map(|v| {
+                let arr = v.as_array()?;
+                arr.iter().any(Value::is_object).then_some(arr)
+            }) {
+                return arr.iter().filter(|v| !v.is_null()).cloned().collect();
+            }
+            vec![value.clone()]
+        }
+    }
+}
+
+fn scalar_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn short_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+pub(crate) fn generic_item_key(tool_name: &str, item: &Value) -> (String, Option<String>) {
+    if let Some(obj) = item.as_object() {
+        let mut id = None;
+        for key in ITEM_ID_KEYS {
+            if let Some(val) = obj.get(*key).and_then(scalar_string) {
+                id = Some(val);
+                break;
+            }
+        }
+        if let Some(id_val) = id {
+            let revision = ITEM_REVISION_KEYS
+                .iter()
+                .find_map(|k| obj.get(*k).and_then(scalar_string))
+                .filter(|rev| rev != &id_val);
+            let dedupe = match revision {
+                Some(rev) => format!("{tool_name}:{id_val}@{rev}"),
+                None => format!("{tool_name}:{id_val}"),
+            };
+            return (dedupe, Some(id_val));
+        }
+    }
+    let hex = short_sha256(item.to_string().as_bytes());
+    (format!("{tool_name}:sha:{hex}"), None)
+}
+
+pub(crate) fn build_generic_event_payload(
+    connector: &str,
+    tool_name: &str,
+    item_id: Option<&str>,
+    item: Value,
+) -> Value {
+    let mut event = Map::new();
+    event.insert("type".to_owned(), Value::String("mcp_item".to_owned()));
+    if let Some(id) = item_id {
+        event.insert("id".to_owned(), Value::String(id.to_owned()));
+    }
+    event.insert("connector".to_owned(), Value::String(connector.to_owned()));
+    event.insert("tool".to_owned(), Value::String(tool_name.to_owned()));
+    event.insert("item".to_owned(), item);
+    json!({
+        "source": "mcp_poll",
+        "connector": connector,
+        "tool": tool_name,
+        "event": Value::Object(event),
+    })
 }
 
 fn is_valid_slack_user_id(raw: &str) -> bool {
@@ -708,7 +1840,6 @@ pub(crate) fn parse_search_response(
 fn parse_search_markdown(markdown: &str, default_channel_type: &str) -> Vec<SlackMessage> {
     let mut out = Vec::new();
     let mut blocks = markdown.split("### Result ");
-    // Skip preamble before the first `### Result `.
     let _ = blocks.next();
     for block in blocks {
         let mut channel = String::new();
@@ -1094,15 +2225,105 @@ pub(crate) fn build_slack_event_payload(
     })
 }
 
-fn resolve_server<'a>(watcher: &Watcher, servers: &'a [Server]) -> Option<&'a Server> {
-    let wanted = watcher.connector.trim();
-    if wanted.is_empty() || wanted.starts_with('/') {
-        return None;
-    }
+fn normalize_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    without_scheme.trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn find_server<'a>(wanted: &str, servers: &'a [Server]) -> Option<&'a Server> {
+    let norm = normalize_endpoint(wanted);
     servers
         .iter()
         .find(|s| s.id.eq_ignore_ascii_case(wanted))
         .or_else(|| servers.iter().find(|s| s.name.eq_ignore_ascii_case(wanted)))
+        .or_else(|| {
+            (!norm.is_empty()).then(|| {
+                servers
+                    .iter()
+                    .find(|s| !s.endpoint.is_empty() && normalize_endpoint(&s.endpoint) == norm)
+            })?
+        })
+}
+
+fn resolve_poll_target(
+    watcher: &Watcher,
+    connectors: &mh_protocol::connectors::State,
+) -> TargetResolution {
+    let raw = watcher.connector.trim();
+    if raw.is_empty() || raw.starts_with('/') {
+        return TargetResolution::NotPollable;
+    }
+
+    let is_url = raw.starts_with("http://") || raw.starts_with("https://");
+    let (candidate, pinned_tool) = if is_url {
+        match raw.split_once('#') {
+            Some((base, frag)) if !frag.trim().is_empty() => {
+                (base.trim(), Some(frag.trim().to_owned()))
+            }
+            _ => (raw, None),
+        }
+    } else if let Some(server) = find_server(raw, &connectors.servers) {
+        return gateway_resolution(connectors, server.clone(), None);
+    } else if let Some((prefix, tool)) = raw.split_once(':')
+        && !tool.trim().is_empty()
+        && !tool.starts_with('#')
+        && !tool.starts_with('/')
+    {
+        if let Some(server) = find_server(prefix.trim(), &connectors.servers) {
+            return gateway_resolution(connectors, server.clone(), Some(tool.trim().to_owned()));
+        }
+        return TargetResolution::NotPollable;
+    } else {
+        return TargetResolution::NotPollable;
+    };
+
+    // URL configured on watcher: prefer matching a registered gateway server first so OAuth,
+    // token refresh, redaction and tool toggles are honored transparently.
+    if let Some(server) = find_server(candidate, &connectors.servers) {
+        return gateway_resolution(connectors, server.clone(), pinned_tool);
+    }
+
+    // Otherwise allow polling any valid direct HTTP(S) MCP endpoint configured in the watcher.
+    let Ok(parsed) = reqwest::Url::parse(candidate) else {
+        return TargetResolution::NotPollable;
+    };
+    let Some(host) = parsed.host_str() else {
+        return TargetResolution::NotPollable;
+    };
+    let label = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let identity_key = format!("url:{}", short_sha256(parsed.as_str().as_bytes()));
+    TargetResolution::Ready(Box::new(PollTarget::Direct {
+        endpoint_url: candidate.to_owned(),
+        label,
+        identity_key,
+        pinned_tool,
+    }))
+}
+
+fn gateway_resolution(
+    connectors: &mh_protocol::connectors::State,
+    server: Server,
+    pinned_tool: Option<String>,
+) -> TargetResolution {
+    if connectors.status != GatewayStatus::Ready
+        || connectors.gateway_url.is_empty()
+        || !server.connected
+        || !server.exposed
+    {
+        return TargetResolution::Disconnected;
+    }
+    TargetResolution::Ready(Box::new(PollTarget::Gateway {
+        gateway_url: connectors.gateway_url.clone(),
+        server,
+        pinned_tool,
+    }))
 }
 
 fn server_has_tool(server: &Server, tool_name: &str) -> bool {
@@ -1115,12 +2336,38 @@ fn server_has_tool(server: &Server, tool_name: &str) -> bool {
             .any(|t| t.name == tool_name && t.enabled && !t.blocked)
 }
 
-fn is_slack_pollable(watcher: &Watcher, server: &Server) -> bool {
-    watcher.source == WatcherSource::Slack
-        || server
-            .tools
-            .iter()
-            .any(|t| t.enabled && !t.blocked && t.name.starts_with("slack_"))
+fn target_has_slack_tool(
+    target: &PollTarget,
+    discovered: Option<&[McpToolSpec]>,
+    tool_name: &str,
+) -> bool {
+    if let Some(tools) = discovered
+        && !tools.is_empty()
+    {
+        return tools.iter().any(|t| t.local_name == tool_name);
+    }
+    match target {
+        PollTarget::Gateway { server, .. } => server_has_tool(server, tool_name),
+        PollTarget::Direct { .. } => true,
+    }
+}
+
+fn is_slack_target(watcher: &Watcher, target: &PollTarget) -> bool {
+    if watcher.source == WatcherSource::Slack {
+        return true;
+    }
+    match target {
+        PollTarget::Gateway { server, .. } => {
+            server.endpoint.to_ascii_lowercase().contains("slack.com")
+                || server
+                    .tools
+                    .iter()
+                    .any(|t| t.enabled && !t.blocked && policy::named_for_slack(&t.name))
+        }
+        PollTarget::Direct { endpoint_url, .. } => {
+            endpoint_url.to_ascii_lowercase().contains("slack.com")
+        }
+    }
 }
 
 struct ScheduleEntry {
@@ -1219,7 +2466,6 @@ impl Runtime {
                 if entry.waiting_for_change {
                     continue;
                 }
-                // If poll_secs was shortened while healthy, clamp the pending deadline immediately.
                 if entry.consecutive_errors == 0 {
                     let max_due = now + Duration::from_secs(poll_secs);
                     if entry.next_due > max_due {
@@ -1231,7 +2477,6 @@ impl Runtime {
                     continue;
                 }
                 if entry.next_due <= now {
-                    // Mark a provisional next_due so the loop doesn't hot-spin while the task runs.
                     entry.next_due = now + Duration::from_secs(poll_secs);
                     let rt = self.clone();
                     let tx = done_tx.clone();
@@ -1258,6 +2503,7 @@ impl Runtime {
                     apply_poll_outcome(&mut schedules, &id, poll_secs, outcome);
                 }
                 () = self.watchers.poll.wake.notified() => {
+                    self.watchers.poll.mcp.clear_tool_cache();
                     let now = Instant::now();
                     for entry in schedules.values_mut() {
                         if entry.waiting_for_change {
@@ -1269,6 +2515,17 @@ impl Runtime {
                 recv = events.recv() => {
                     match recv {
                         Ok(ev) => {
+                            let server_changed = matches!(
+                                &ev.1,
+                                AnyEvent::Connectors(
+                                    mh_protocol::connectors::Event::ServerUpserted(_)
+                                        | mh_protocol::connectors::Event::ServerRemoved { .. }
+                                        | mh_protocol::connectors::Event::Gateway { .. }
+                                )
+                            );
+                            if server_changed {
+                                self.watchers.poll.mcp.clear_tool_cache();
+                            }
                             let wake_disconnected = matches!(
                                 &ev.1,
                                 AnyEvent::Connectors(
@@ -1304,7 +2561,9 @@ impl Runtime {
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            self.watchers.poll.mcp.clear_tool_cache();
+                        }
                     }
                 }
                 () = wait => {}
@@ -1355,45 +2614,190 @@ impl Runtime {
         }
 
         let connectors = self.host.ctx.hub.snapshot().connectors;
-        let Some(server) = resolve_server(&watcher, &connectors.servers).cloned() else {
-            return PollOutcome::SkippedNotPollable;
+        let target = match resolve_poll_target(&watcher, &connectors) {
+            TargetResolution::Ready(target) => target,
+            TargetResolution::Disconnected => return PollOutcome::SkippedDisconnected,
+            TargetResolution::NotPollable => return PollOutcome::SkippedNotPollable,
         };
-        if !is_slack_pollable(&watcher, &server) {
-            return PollOutcome::SkippedNotPollable;
+
+        let is_slack = is_slack_target(&watcher, &target);
+        let result = if is_slack && target.pinned_tool().is_none() {
+            self.poll_slack_watcher(&watcher, &target).await
+        } else {
+            self.poll_generic_mcp_watcher(&watcher, &target, is_slack)
+                .await
+        };
+
+        match result {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.watchers
+                    .poll
+                    .mcp
+                    .invalidate_tool_cache(&target.cache_key());
+                PollOutcome::Failed(err)
+            }
         }
-        if connectors.status != GatewayStatus::Ready
-            || connectors.gateway_url.is_empty()
-            || !server.connected
-            || !server.exposed
-        {
-            return PollOutcome::SkippedDisconnected;
+    }
+
+    async fn poll_generic_mcp_watcher(
+        self: &Arc<Self>,
+        watcher: &Watcher,
+        target: &PollTarget,
+        is_slack: bool,
+    ) -> Result<PollOutcome, String> {
+        let tools = self.watchers.poll.mcp.list_tools(target).await?;
+        let discovered_slack =
+            is_slack || tools.iter().any(|t| policy::named_for_slack(&t.local_name));
+        let selected = select_generic_poll_tools(&tools, target.pinned_tool(), discovered_slack)?;
+
+        let mut cursor = self.load_cursor(&watcher.id);
+        let cursor_key = target.cursor_key();
+        let connector_changed = cursor.as_ref().is_some_and(|c| c.connector != cursor_key);
+        let is_initial = cursor.is_none() || connector_changed;
+        let now_ts = now_slack_ts(self.host.options.clock);
+
+        let mut raw_items: Vec<(String, Option<String>, String, Value)> = Vec::new();
+        let mut successes = 0usize;
+        let mut failures = 0usize;
+        let mut last_err = None;
+
+        for tool in &selected {
+            let args = synthesize_generic_tool_args(tool);
+            match self
+                .watchers
+                .poll
+                .mcp
+                .call_read_only_tool(target, tool, discovered_slack, args)
+                .await
+            {
+                Ok(reply) => {
+                    successes += 1;
+                    for item in extract_generic_items(&reply) {
+                        let (dedupe_key, display_id) = generic_item_key(&tool.local_name, &item);
+                        raw_items.push((dedupe_key, display_id, tool.local_name.clone(), item));
+                    }
+                }
+                Err(err) => {
+                    failures += 1;
+                    tracing::debug!(
+                        watcher = %watcher.id,
+                        connector = %target.connector_label(),
+                        tool = %tool.local_name,
+                        reason = %err,
+                        "generic MCP poll tool failed"
+                    );
+                    last_err = Some(err);
+                }
+            }
         }
 
-        match self
-            .poll_slack_watcher(&watcher, &server, &connectors.gateway_url)
-            .await
-        {
-            Ok(outcome) => outcome,
-            Err(err) => PollOutcome::Failed(err),
+        if successes == 0 || (is_initial && failures > 0) {
+            return Err(last_err.unwrap_or_else(|| {
+                format!(
+                    "poll tools failed for connector {}",
+                    target.connector_label()
+                )
+            }));
         }
+
+        // First startup (or connector changed): seed seen set with current items without flooding
+        // the triage pipeline with existing history.
+        if is_initial {
+            let mut initial = WatcherCursor {
+                connector: cursor_key,
+                owner_user_id: None,
+                started_at_ts: now_ts.clone(),
+                last_ts: now_ts.clone(),
+                seen: Vec::new(),
+            };
+            for (dedupe_key, _, _, _) in raw_items {
+                initial.remember_raw(dedupe_key);
+            }
+            self.save_cursor(&watcher.id, initial)?;
+            return Ok(PollOutcome::Initialized {
+                owner_user_id: None,
+                cursor_ts: now_ts,
+            });
+        }
+
+        let mut cursor = cursor.take().expect("cursor checked above");
+        let mut cursor_dirty = false;
+        if cursor.connector != cursor_key {
+            cursor.connector = cursor_key;
+            cursor_dirty = true;
+        }
+
+        let mut batch_keys: HashSet<String> = HashSet::new();
+        let mut to_emit: Vec<(String, Option<String>, String, Value)> = Vec::new();
+        let mut skipped_duplicates = 0usize;
+
+        for (dedupe_key, display_id, tool_name, item) in raw_items {
+            if cursor.check_and_touch_raw(&dedupe_key) || !batch_keys.insert(dedupe_key.clone()) {
+                skipped_duplicates += 1;
+                continue;
+            }
+            to_emit.push((dedupe_key, display_id, tool_name, item));
+            if to_emit.len() >= MAX_MESSAGES_PER_POLL {
+                break;
+            }
+        }
+
+        let emitted = to_emit.len();
+        if emitted > 0 {
+            for (dedupe_key, _, _, _) in &to_emit {
+                cursor.remember_raw(dedupe_key.clone());
+            }
+            cursor.last_ts = now_ts.clone();
+            cursor_dirty = true;
+        }
+
+        let final_cursor_ts = cursor.last_ts.clone();
+        if cursor_dirty {
+            self.save_cursor(&watcher.id, cursor)?;
+        }
+
+        for (_, display_id, tool_name, item) in to_emit {
+            let payload = build_generic_event_payload(
+                target.connector_label(),
+                &tool_name,
+                display_id.as_deref(),
+                item,
+            );
+            let _ = self.ingest_watcher_event(&watcher.id, payload, None);
+        }
+
+        Ok(PollOutcome::Polled {
+            emitted,
+            skipped_duplicates,
+            cursor_ts: final_cursor_ts,
+        })
     }
 
     async fn poll_slack_watcher(
         self: &Arc<Self>,
         watcher: &Watcher,
-        server: &Server,
-        gateway_url: &str,
+        target: &PollTarget,
     ) -> Result<PollOutcome, String> {
+        // For direct Slack URLs, best-effort discover available tools so search-disabled fallback
+        // and tool-description owner_id extraction work identically to gateway connectors.
+        let discovered_direct = match target {
+            PollTarget::Direct { .. } => self.watchers.poll.mcp.list_tools(target).await.ok(),
+            PollTarget::Gateway { .. } => None,
+        };
+        let discovered = discovered_direct.as_deref();
+
         let mut cursor = self.load_cursor(&watcher.id);
+        let cursor_key = target.cursor_key();
         let connector_changed = cursor
             .as_ref()
-            .is_some_and(|c| !c.connector.is_empty() && c.connector != server.id);
+            .is_some_and(|c| !c.connector.is_empty() && c.connector != cursor_key);
 
         if cursor.is_none() || connector_changed {
-            let owner_user_id = self.discover_slack_owner_id(gateway_url, server).await?;
+            let owner_user_id = self.discover_slack_owner_id(target, discovered).await?;
             let now_ts = now_slack_ts(self.host.options.clock);
             let initial = WatcherCursor {
-                connector: server.id.clone(),
+                connector: cursor_key,
                 owner_user_id: Some(owner_user_id.clone()),
                 started_at_ts: now_ts.clone(),
                 last_ts: now_ts.clone(),
@@ -1401,21 +2805,21 @@ impl Runtime {
             };
             self.save_cursor(&watcher.id, initial)?;
             return Ok(PollOutcome::Initialized {
-                owner_user_id,
+                owner_user_id: Some(owner_user_id),
                 cursor_ts: now_ts,
             });
         }
 
         let mut cursor = cursor.take().expect("cursor checked above");
         let mut cursor_dirty = false;
-        if cursor.connector != server.id {
-            cursor.connector = server.id.clone();
+        if cursor.connector != cursor_key {
+            cursor.connector = cursor_key;
             cursor_dirty = true;
         }
         let owner_user_id = match cursor.owner_user_id.clone() {
             Some(id) if is_valid_slack_user_id(&id) => id,
             _ => {
-                let id = self.discover_slack_owner_id(gateway_url, server).await?;
+                let id = self.discover_slack_owner_id(target, discovered).await?;
                 cursor.owner_user_id = Some(id.clone());
                 cursor_dirty = true;
                 id
@@ -1442,11 +2846,10 @@ impl Runtime {
         let mut candidates: Vec<(SlackMessage, &'static str)> = Vec::new();
         let mut search_truncated = false;
         let date_filter = Some(format!("after:{}", format_after_date(after_secs)));
-        if server_has_tool(server, "slack_search_public_and_private") {
+        if target_has_slack_tool(target, discovered, "slack_search_public_and_private") {
             let (dms, dm_truncated) = self
                 .search_slack_messages(
-                    gateway_url,
-                    &server.id,
+                    target,
                     "im,mpim",
                     Vec::new(),
                     date_filter.clone(),
@@ -1461,8 +2864,7 @@ impl Runtime {
 
             let (mentions, mention_truncated) = self
                 .search_slack_messages(
-                    gateway_url,
-                    &server.id,
+                    target,
                     "public_channel,private_channel",
                     vec![format!("<@{owner_user_id}>")],
                     date_filter,
@@ -1474,11 +2876,11 @@ impl Runtime {
             for msg in mentions {
                 candidates.push((msg, "app_mention"));
             }
-        } else if server_has_tool(server, "slack_list_user_channels")
-            && server_has_tool(server, "slack_read_channel")
+        } else if target_has_slack_tool(target, discovered, "slack_list_user_channels")
+            && target_has_slack_tool(target, discovered, "slack_read_channel")
         {
             let dms = self
-                .fallback_poll_slack_dms(gateway_url, &server.id, &after_secs.to_string())
+                .fallback_poll_slack_dms(target, &after_secs.to_string())
                 .await?;
             for msg in dms {
                 candidates.push((msg, "message"));
@@ -1486,11 +2888,10 @@ impl Runtime {
         } else {
             return Err(format!(
                 "Slack connector {} has no enabled search or channel-read tools",
-                server.id
+                target.connector_label()
             ));
         }
 
-        // Order oldest-first so batch caps advance the cursor chronologically without skipping gaps.
         candidates.sort_by(|(a, _), (b, _)| {
             compare_slack_ts(&a.ts, &b.ts).then_with(|| a.channel.cmp(&b.channel))
         });
@@ -1500,15 +2901,12 @@ impl Runtime {
         let mut skipped_duplicates = 0usize;
 
         for (msg, event_type) in candidates {
-            // Only accept messages strictly newer than initial startup timestamp.
             if compare_slack_ts(&msg.ts, &cursor.started_at_ts) != Ordering::Greater {
                 continue;
             }
-            // Ignore owner's own messages and bots.
             if msg.user == owner_user_id || is_bot_message(&msg) {
                 continue;
             }
-            // For channels, enforce an explicit @mention of the owner (no channel noise).
             if event_type == "app_mention" && !mentions_user(&msg.text, &owner_user_id) {
                 continue;
             }
@@ -1533,8 +2931,6 @@ impl Runtime {
             }
             cursor_dirty = true;
         } else if !search_truncated {
-            // Only advance the idle watermark when all search pages were exhausted with no
-            // unread candidates, so filtered noise behind a page cap never skips real messages.
             let (now_secs, _) = parse_slack_ts(&now_ts).unwrap_or((0, 0));
             if now_secs.saturating_sub(last_secs) >= IDLE_WATERMARK_ADVANCE_SECS {
                 let advanced_secs = now_secs
@@ -1554,7 +2950,7 @@ impl Runtime {
         }
 
         for (msg, event_type) in to_emit {
-            let payload = build_slack_event_payload(&server.id, event_type, &msg);
+            let payload = build_slack_event_payload(target.connector_label(), event_type, &msg);
             let _ = self.ingest_watcher_event(&watcher.id, payload, None);
         }
 
@@ -1567,42 +2963,43 @@ impl Runtime {
 
     async fn discover_slack_owner_id(
         &self,
-        gateway_url: &str,
-        server: &Server,
+        target: &PollTarget,
+        discovered: Option<&[McpToolSpec]>,
     ) -> Result<String, String> {
-        if server_has_tool(server, "slack_read_user_profile") {
+        if target_has_slack_tool(target, discovered, "slack_read_user_profile") {
             let reply = self
                 .watchers
                 .poll
                 .mcp
-                .call_tool(
-                    gateway_url,
-                    &server.id,
-                    "slack_read_user_profile",
-                    json!({}),
-                )
+                .call_slack_tool(target, "slack_read_user_profile", json!({}))
                 .await?;
             if let Some(id) = parse_owner_user_id(&reply) {
                 return Ok(id);
             }
         }
-        // Fallback: some Slack MCP tool descriptions embed "user_id is U...".
-        for tool in &server.tools {
-            if let Some(id) = extract_owner_id_from_description(&tool.description) {
-                return Ok(id);
+        if let Some(tools) = discovered {
+            for tool in tools {
+                if let Some(id) = extract_owner_id_from_description(&tool.description) {
+                    return Ok(id);
+                }
+            }
+        }
+        if let Some(server) = target.gateway_server() {
+            for tool in &server.tools {
+                if let Some(id) = extract_owner_id_from_description(&tool.description) {
+                    return Ok(id);
+                }
             }
         }
         Err(format!(
             "could not determine logged-in Slack user_id for connector {}",
-            server.id
+            target.connector_label()
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn search_slack_messages(
         &self,
-        gateway_url: &str,
-        server_id: &str,
+        target: &PollTarget,
         channel_types: &str,
         keywords: Vec<String>,
         filters: Option<String>,
@@ -1644,9 +3041,8 @@ impl Runtime {
                 .watchers
                 .poll
                 .mcp
-                .call_tool(
-                    gateway_url,
-                    server_id,
+                .call_slack_tool(
+                    target,
                     "slack_search_public_and_private",
                     Value::Object(args),
                 )
@@ -1669,17 +3065,15 @@ impl Runtime {
 
     async fn fallback_poll_slack_dms(
         &self,
-        gateway_url: &str,
-        server_id: &str,
+        target: &PollTarget,
         oldest_ts: &str,
     ) -> Result<Vec<SlackMessage>, String> {
         let list_reply = self
             .watchers
             .poll
             .mcp
-            .call_tool(
-                gateway_url,
-                server_id,
+            .call_slack_tool(
+                target,
                 "slack_list_user_channels",
                 json!({
                     "types": "im,mpim",
@@ -1695,9 +3089,8 @@ impl Runtime {
                 .watchers
                 .poll
                 .mcp
-                .call_tool(
-                    gateway_url,
-                    server_id,
+                .call_slack_tool(
+                    target,
                     "slack_read_channel",
                     json!({
                         "channel_id": ch.id,
@@ -1743,14 +3136,12 @@ fn apply_poll_outcome(
             entry.next_due = now + Duration::from_secs(base);
         }
         PollOutcome::SkippedDisabled | PollOutcome::SkippedNotPollable => {
-            // Stop scheduling timers for non-MCP/disabled watchers until config or servers change.
             entry.consecutive_errors = 0;
             entry.disconnected = false;
             entry.waiting_for_change = true;
             entry.last_error = None;
         }
         PollOutcome::SkippedDisconnected => {
-            // Do not treat disconnected connectors as errors or spam logs.
             entry.consecutive_errors = 0;
             entry.disconnected = true;
             entry.waiting_for_change = false;
@@ -1790,6 +3181,23 @@ fn apply_poll_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec(local_name: &str, required: &[&str]) -> McpToolSpec {
+        McpToolSpec {
+            wire_name: format!("srv__{local_name}"),
+            local_name: local_name.to_owned(),
+            description: String::new(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "maximum": 50 }
+                },
+                "required": required
+            }),
+            read_only_hint: None,
+            destructive_hint: None,
+        }
+    }
 
     #[test]
     fn slack_ts_comparison_handles_microseconds_and_lengths() {
@@ -1905,6 +3313,116 @@ mod tests {
     }
 
     #[test]
+    fn generic_tool_selector_picks_read_only_feeds_and_blocks_mutations_and_bypasses() {
+        let tools = vec![
+            spec("list-received-emails", &[]),
+            spec("list-inbox-threads", &[]),
+            spec("get_user_notifications", &[]),
+            spec("list-domains", &[]),
+            spec("list-api-keys", &[]),
+            spec("send-event", &[]),
+            spec("create-broadcast", &[]),
+            spec("delete-contact", &[]),
+            spec("get-email", &["id"]),
+            spec("slack_send_message_draft", &[]),
+            spec("clear_notifications", &[]),
+            spec("purge_messages", &[]),
+            spec("trash_email", &[]),
+            spec("acknowledge_alerts", &[]),
+            spec("modify_issue", &[]),
+            spec("consume_events", &[]),
+            spec("READDeleteIssues", &[]),
+            spec("APIUpdateIssues", &[]),
+            spec("delete2_issues", &[]),
+            spec("deletes_issues", &[]),
+            spec("post_comment", &[]),
+        ];
+        let picked = select_generic_poll_tools(&tools, None, false).unwrap();
+        let names: Vec<&str> = picked.iter().map(|t| t.local_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "list-inbox-threads",
+                "list-received-emails",
+                "get_user_notifications"
+            ]
+        );
+
+        // Pinning ANY mutating, inflected, acronym-bypassed, or hinted-destructive tool is refused.
+        for bad in [
+            "send-event",
+            "delete-contact",
+            "slack_send_message_draft",
+            "clear_notifications",
+            "purge_messages",
+            "trash_email",
+            "acknowledge_alerts",
+            "modify_issue",
+            "consume_events",
+            "READDeleteIssues",
+            "APIUpdateIssues",
+            "delete2_issues",
+            "deletes_issues",
+            "post_comment",
+        ] {
+            assert!(
+                select_generic_poll_tools(&tools, Some(bad), false).is_err(),
+                "expected {bad} to be refused"
+            );
+        }
+        let mut hinted = spec("list_events", &[]);
+        hinted.read_only_hint = Some(false);
+        assert!(!is_safe_poll_tool(&hinted, false));
+        let mut destructive = spec("list_events", &[]);
+        destructive.destructive_hint = Some(true);
+        assert!(!is_safe_poll_tool(&destructive, false));
+
+        // Pinning a safe read-only tool succeeds.
+        let pinned = select_generic_poll_tools(&tools, Some("list-domains"), false).unwrap();
+        assert_eq!(pinned[0].local_name, "list-domains");
+    }
+
+    #[test]
+    fn generic_item_extraction_and_keys_detect_updates_and_handle_wrappers() {
+        let reply = json!({
+            "data": [
+                { "id": "em_1", "subject": "Hello", "updated_at": "2026-12-24T01:00:00Z" },
+                { "id": "em_1", "subject": "Hello", "updatedAt": "2026-12-24T02:00:00Z" },
+                { "text": "no id item" }
+            ]
+        });
+        let items = extract_generic_items(&reply);
+        assert_eq!(items.len(), 3);
+        let (k1, id1) = generic_item_key("list-received-emails", &items[0]);
+        let (k2, id2) = generic_item_key("list-received-emails", &items[1]);
+        let (k3, id3) = generic_item_key("list-received-emails", &items[2]);
+        assert_eq!(id1.as_deref(), Some("em_1"));
+        assert_eq!(id2.as_deref(), Some("em_1"));
+        assert_ne!(k1, k2, "updatedAt change produces a new dedupe key");
+        assert!(id3.is_none());
+        assert!(k3.starts_with("list-received-emails:sha:"));
+
+        // Empty wrappers and "No results found" strings produce zero fake items.
+        assert!(extract_generic_items(&json!({ "data": "No results found" })).is_empty());
+        assert!(extract_generic_items(&json!({ "status": "ok", "count": 0 })).is_empty());
+
+        // Deeply nested JSON string unwraps cleanly.
+        let nested = json!({
+            "result": serde_json::to_string(&json!({
+                "data": { "items": [{ "messageId": "m-9", "text": "hi" }] }
+            })).unwrap()
+        });
+        let nested_items = extract_generic_items(&nested);
+        assert_eq!(nested_items.len(), 1);
+        assert_eq!(
+            generic_item_key("list_messages", &nested_items[0])
+                .1
+                .as_deref(),
+            Some("m-9")
+        );
+    }
+
+    #[test]
     fn default_poll_secs_is_thirty() {
         assert_eq!(mh_protocol::connectors::DEFAULT_WATCHER_POLL_SECS, 30);
     }
@@ -1952,8 +3470,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_client_refuses_non_read_only_slack_tools() {
+    async fn mcp_client_refuses_non_read_only_tools_globally() {
         let client = McpClient::new();
+        let target = PollTarget::Direct {
+            endpoint_url: "http://127.0.0.1:1/mcp".into(),
+            label: "127.0.0.1:1".into(),
+            identity_key: "url:test".into(),
+            pinned_tool: None,
+        };
         for forbidden in [
             "slack_send_message",
             "slack_schedule_message",
@@ -1961,17 +3485,31 @@ mod tests {
             "slack_add_reaction",
         ] {
             let err = client
-                .call_tool(
-                    "http://127.0.0.1:1/mcp",
-                    "winlabs-slack",
-                    forbidden,
-                    json!({}),
-                )
+                .call_slack_tool(&target, forbidden, json!({}))
                 .await
                 .unwrap_err();
             assert!(
                 err.contains("refused non-read-only tool"),
                 "{forbidden}: {err}"
+            );
+        }
+        for forbidden_generic in [
+            "send_email",
+            "create_issue",
+            "delete_contact",
+            "github_merge_pull_request",
+            "post_comment",
+            "clear_notifications",
+            "READDeleteIssues",
+        ] {
+            let tool = spec(forbidden_generic, &[]);
+            let err = client
+                .call_read_only_tool(&target, &tool, false, json!({}))
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("refused non-read-only tool"),
+                "{forbidden_generic}: {err}"
             );
         }
     }
