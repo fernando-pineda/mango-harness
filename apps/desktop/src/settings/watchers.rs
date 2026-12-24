@@ -15,7 +15,8 @@ use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, Select, body_2_medium, body_2_regular, body_medium,
-    caption_1_medium, effort_label, icons, mono, provider_icon, switch, text_field,
+    body_regular, caption_1_medium, effort_label, icons, mono, provider_icon, switch, text_area,
+    text_field,
 };
 
 const DEBOUNCE_OPTIONS: [u64; 6] = [5, 15, 30, 45, 60, 120];
@@ -28,6 +29,7 @@ pub struct WatchersUiState {
     pub draft_connector: TextEdit,
     pub draft_filter: TextEdit,
     pub draft_target: TextEdit,
+    pub draft_instructions: TextEdit,
     pub draft_secret: TextEdit,
     pub draft_source: WatcherSource,
     pub draft_debounce: u64,
@@ -50,6 +52,7 @@ impl WatchersUiState {
         self.draft_connector = TextEdit::new(w.connector.clone());
         self.draft_filter = TextEdit::new(w.filter.clone());
         self.draft_target = TextEdit::new(w.target_project.clone().unwrap_or_default());
+        self.draft_instructions = TextEdit::new(w.instructions.clone());
         self.draft_secret = TextEdit::default();
         self.draft_source = w.source;
         self.draft_debounce = if w.debounce_secs == 0 {
@@ -71,6 +74,7 @@ impl WatchersUiState {
         self.draft_connector = TextEdit::default();
         self.draft_filter = TextEdit::default();
         self.draft_target = TextEdit::default();
+        self.draft_instructions = TextEdit::default();
         self.draft_secret = TextEdit::default();
         self.draft_source = WatcherSource::Webhook;
         self.draft_debounce = 30;
@@ -590,6 +594,25 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         ))
         .child(field(t, texts::WATCHER_SECRET.get(t.lang), secret_field));
 
+    let instructions_area = text_area(
+        t,
+        &format!("watcher-instructions-{id}"),
+        &ui_state.draft_instructions,
+        texts::WATCHER_INSTRUCTIONS.get(t.lang),
+        body_regular(),
+        96.0,
+        |s: &mut AppState| &mut s.settings.watchers.draft_instructions,
+    );
+    let instructions_block = col()
+        .w_full()
+        .gap(6.0)
+        .child(field(
+            t,
+            texts::WATCHER_INSTRUCTIONS.get(t.lang),
+            instructions_area,
+        ))
+        .child(help(texts::WATCHER_INSTRUCTIONS_ABOUT.get(t.lang), t));
+
     let was_enabled = w.enabled;
     let footer = row()
         .w_full()
@@ -644,6 +667,7 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         .gap(12.0)
         .child(grid_2x2)
         .child(extra_row)
+        .child(instructions_block)
         .children(w.has_secret.then(|| {
             text(texts::WATCHER_SECRET_SET.get(t.lang))
                 .font(body_2_medium())
@@ -740,6 +764,25 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         ))
         .child(field(t, texts::WATCHER_SECRET.get(t.lang), secret_field));
 
+    let instructions_area = text_area(
+        t,
+        "watcher-new-instructions",
+        &ui_state.draft_instructions,
+        texts::WATCHER_INSTRUCTIONS.get(t.lang),
+        body_regular(),
+        84.0,
+        |s: &mut AppState| &mut s.settings.watchers.draft_instructions,
+    );
+    let instructions_block = col()
+        .w_full()
+        .gap(6.0)
+        .child(field(
+            t,
+            texts::WATCHER_INSTRUCTIONS.get(t.lang),
+            instructions_area,
+        ))
+        .child(help(texts::WATCHER_INSTRUCTIONS_ABOUT.get(t.lang), t));
+
     let actions = row()
         .w_full()
         .justify_end()
@@ -768,6 +811,7 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
         .border_layout()
         .child(grid)
+        .child(instructions_block)
         .child(actions)
 }
 
@@ -799,6 +843,7 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
         effort: ui_state.draft_effort.clone(),
         routing: ui_state.draft_routing,
         target_project,
+        instructions: Some(ui_state.draft_instructions.text.trim().to_owned()),
         secret,
     };
     s.settings.watchers.adding = false;

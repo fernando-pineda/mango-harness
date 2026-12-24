@@ -124,6 +124,7 @@ public enum Connectors {
         public var effort: String
         public var routing: WatcherRouting
         public var targetProject: String?
+        public var instructions: String?
         public var secret: String?
 
         public init(
@@ -131,7 +132,7 @@ public enum Connectors {
             connector: String = "", filter: String = "", debounceSecs: UInt64 = 30,
             provider: String = "", model: String = "", effort: String = "",
             routing: WatcherRouting = .notifyChiefIfActionable,
-            targetProject: String? = nil, secret: String? = nil
+            targetProject: String? = nil, instructions: String? = nil, secret: String? = nil
         ) {
             self.id = id
             self.name = name
@@ -145,6 +146,7 @@ public enum Connectors {
             self.effort = effort
             self.routing = routing
             self.targetProject = targetProject
+            self.instructions = instructions
             self.secret = secret
         }
     }
@@ -162,6 +164,7 @@ public enum Connectors {
         @Default public var effort: String
         @Default public var routing: WatcherRouting
         public var targetProject: String?
+        @Default public var instructions: String
         @Default public var hasSecret: Bool
         @Default public var status: WatcherStatus
         @Default public var groupedEvents: UInt64

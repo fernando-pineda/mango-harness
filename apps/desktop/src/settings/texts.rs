@@ -648,6 +648,11 @@ pub const WATCHER_ESCALATED: Text = Text::new("Escalated", "Escalado");
 pub const WATCHER_ERROR: Text = Text::new("Error", "Error");
 pub const WATCHER_TARGET_PROJECT: Text = Text::new("Target #folder", "#folder destino");
 pub const WATCHER_TARGET_HINT: Text = Text::new("Optional (e.g. shield)", "Opcional (ej. shield)");
+pub const WATCHER_INSTRUCTIONS: Text = Text::new("Instructions", "Instrucciones");
+pub const WATCHER_INSTRUCTIONS_ABOUT: Text = Text::new(
+    "Watchers also follow your global rules and can use Mango's global MCP tools (e.g. save drafts when nothing needs delegation).",
+    "Los watchers también siguen tus reglas globales y pueden usar las herramientas MCP globales de Mango (ej. dejar borradores si no hay nada que delegar).",
+);
 pub const WATCHER_SOURCE_WEBHOOK: Text = Text::new("Webhook", "Webhook");
 pub const WATCHER_SOURCE_GITHUB: Text = Text::new("GitHub", "GitHub");
 pub const WATCHER_SOURCE_SENTRY: Text = Text::new("Sentry", "Sentry");

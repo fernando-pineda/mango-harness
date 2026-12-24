@@ -456,6 +456,7 @@ fn connector_events() -> Vec<Event> {
             effort: s("low"),
             routing: connectors::WatcherRouting::NotifyChiefIfActionable,
             target_project: None,
+            instructions: s("Leave a Slack draft if no fix needs delegation."),
             has_secret: true,
             status: connectors::WatcherStatus::Evaluating,
             grouped_events: 4,
@@ -825,6 +826,7 @@ fn commands() -> Vec<Command> {
                 effort: s("low"),
                 routing: connectors::WatcherRouting::NotifyChiefIfActionable,
                 target_project: None,
+                instructions: Some(s("Leave a Slack draft if no fix needs delegation.")),
                 secret: Some("whsec-1".into()),
             })),
             connectors::Command::SetWatcherEnabled {

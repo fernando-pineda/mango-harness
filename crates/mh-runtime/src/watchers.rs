@@ -91,6 +91,10 @@ impl Watchers {
         self.0.ingest_watcher_event(id, payload, Some(debounce))
     }
 
+    pub async fn flush(&self, id: &str) -> Option<(Watcher, Option<String>)> {
+        self.0.flush_watcher(id).await
+    }
+
     pub async fn flush_with<F>(&self, id: &str, evaluator: F) -> Option<(Watcher, Option<String>)>
     where
         F: FnOnce(Watcher, Vec<Value>) -> Result<TriageDecision, String>,
@@ -401,13 +405,58 @@ fn parse_triage_json(raw: &str) -> Result<TriageDecision, String> {
     })
 }
 
+fn watcher_system(settings: &mh_protocol::settings::State, watcher: &Watcher) -> String {
+    let mut sections = vec![
+        "You are an event watcher for Mango Harness.\n\
+         You have access to Mango's global MCP tools (`connectors`) to inspect context or take safe follow-up actions according to the owner's rules and watcher instructions (for example, saving a draft reply with `slack_send_message_draft` when nothing needs to be delegated as a task or fix).\n\
+         Hard rule: NEVER send or schedule Slack messages directly by any means — drafts only (`slack_send_message_draft`). Never print secrets.\n\
+         If you already handled the event yourself (e.g. saved a draft) and no task or fix needs Chief delegation, return `\"actionable\": false` with a concise summary of what you did."
+            .to_owned(),
+    ];
+    let rules = settings.rules.text.trim();
+    if !rules.is_empty() {
+        sections.push(format!("Owner rules:\n{rules}"));
+    }
+    if let Some(target) = watcher.target_project.as_deref()
+        && let Some(project) = settings.projects.iter().find(|p| p.id == target)
+    {
+        let instructions = project.instructions.trim();
+        if !instructions.is_empty() {
+            sections.push(format!(
+                "Target project (#{target}) instructions:\n{instructions}"
+            ));
+        }
+    }
+    let watcher_instructions = watcher.instructions.trim();
+    if !watcher_instructions.is_empty() {
+        sections.push(format!("Watcher instructions:\n{watcher_instructions}"));
+    }
+    sections.join("\n\n")
+}
+
+fn watcher_cwd(
+    data_dir: &Path,
+    settings: &mh_protocol::settings::State,
+    watcher: &Watcher,
+) -> Result<PathBuf, String> {
+    if let Some(target) = watcher.target_project.as_deref()
+        && let Some(project) = settings.projects.iter().find(|p| p.id == target)
+    {
+        let path = PathBuf::from(project.path.trim());
+        if path.is_dir() {
+            return Ok(path);
+        }
+    }
+    crate::session::scratch(data_dir, "scratch")
+        .map_err(|err| format!("watcher scratch directory unavailable: {err}"))
+}
+
 fn triage_prompt(watcher: &Watcher, events: &[Value]) -> String {
     let mut lines = String::new();
     lines.push_str(
-        "You are a lightweight event triage assistant for Mango Harness.\n\
-         Evaluate the grouped incoming events and decide whether the Chief should be notified.\n\
-         Reply with JSON ONLY (no prose, no markdown): \
-         {\"actionable\": true|false, \"summary\": \"short reason under 120 chars\", \"project\": \"optional folder id or null\"}.\n\n",
+        "Evaluate the grouped incoming events, run any appropriate global MCP tools per your rules/instructions, and decide whether the Chief should be notified.\n\
+         Your final message MUST be JSON ONLY (no prose, no markdown): \
+         {\"actionable\": true|false, \"summary\": \"short reason or action taken under 120 chars\", \"project\": \"optional folder id or null\"}.\n\n",
     );
     lines.push_str(&format!("Watcher: {}\n", watcher.name));
     lines.push_str(&format!("Source: {:?}\n", watcher.source));
@@ -509,6 +558,12 @@ impl Runtime {
             Some(s) if s.is_empty() => None,
             Some(s) => Some(s.expose().to_owned()),
         };
+        let instructions = match config.instructions {
+            Some(raw) => raw.trim().to_owned(),
+            None => existing
+                .map(|r| r.watcher.instructions.clone())
+                .unwrap_or_default(),
+        };
         let watcher = Watcher {
             id: id.clone(),
             name,
@@ -522,6 +577,7 @@ impl Runtime {
             effort: config.effort.trim().to_owned(),
             routing: config.routing,
             target_project,
+            instructions,
             has_secret: secret.as_ref().is_some_and(|s| !s.is_empty()),
             status: existing.map_or(WatcherStatus::Idle, |r| r.watcher.status),
             grouped_events: existing.map_or(0, |r| r.watcher.grouped_events),
@@ -667,6 +723,19 @@ impl Runtime {
         self.finish_watcher_triage(id, batch.len() as u64, result);
     }
 
+    pub(crate) async fn flush_watcher(&self, id: &str) -> Option<(Watcher, Option<String>)> {
+        let batch = {
+            let mut pending = lock(&self.watchers.pending);
+            pending.remove(id).map(|b| b.events).unwrap_or_default()
+        };
+        if batch.is_empty() {
+            return None;
+        }
+        let watcher = self.mark_evaluating(id, batch.len() as u64)?;
+        let result = self.evaluate_watcher_with_provider(&watcher, &batch).await;
+        self.finish_watcher_triage(id, batch.len() as u64, result)
+    }
+
     pub(crate) async fn flush_watcher_with<F>(
         &self,
         id: &str,
@@ -712,8 +781,11 @@ impl Runtime {
         } else {
             watcher.provider.clone()
         };
+        let settings = self.host.ctx.hub.snapshot().settings;
+        let system = watcher_system(&settings, watcher);
+        let cwd = watcher_cwd(&self.host.ctx.data_dir, &settings, watcher)?;
         let mut shot = OneShots::on(self.host.clone())
-            .open_light(&provider, &watcher.model)
+            .open_watcher(&provider, &watcher.model, &watcher.effort, &system, cwd)
             .await
             .map_err(|err| format!("triage unavailable: {err}"))?;
         let prompt = triage_prompt(watcher, events);

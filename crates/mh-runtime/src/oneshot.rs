@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mh_core::Ctx;
@@ -16,6 +17,7 @@ pub struct OneShot {
     _pass: Pass,
     session: Session,
     host: Arc<Host>,
+    pending_system: Option<String>,
 }
 
 impl OneShots {
@@ -37,6 +39,41 @@ impl OneShots {
 
     pub async fn open_light(&self, provider: &str, model: &str) -> Result<OneShot, ProviderError> {
         self.open(provider, Wish::Light(model)).await
+    }
+
+    pub(crate) async fn open_watcher(
+        &self,
+        provider: &str,
+        model: &str,
+        effort: &str,
+        system: &str,
+        cwd: PathBuf,
+    ) -> Result<OneShot, ProviderError> {
+        let host = &self.0;
+        let pass = host.pass(&unique("watcher"))?;
+        let own = host.default_model(provider);
+        let launch = host
+            .launch(provider, &own, &pass, cwd, Permissions::Allow)
+            .await?;
+        let servers = host.connectors_server().await.into_iter().collect();
+        let session = Session::open(Setup {
+            launch,
+            system,
+            model: Wish::Light(model),
+            effort,
+            servers,
+            resume: None,
+            limit: host.options.open_timeout,
+        })
+        .await?;
+        let pending_system = (!system.trim().is_empty() && !session.system_delivered)
+            .then(|| system.trim().to_owned());
+        Ok(OneShot {
+            _pass: pass,
+            session,
+            host: host.clone(),
+            pending_system,
+        })
     }
 
     pub(crate) async fn open(
@@ -64,6 +101,7 @@ impl OneShots {
             _pass: pass,
             session,
             host: host.clone(),
+            pending_system: None,
         })
     }
 }
@@ -85,7 +123,13 @@ impl OneShot {
         self.ask_blocks(vec![text_block(text)]).await
     }
 
-    pub(crate) async fn ask_blocks(&mut self, blocks: Vec<Value>) -> Result<String, ProviderError> {
+    pub(crate) async fn ask_blocks(
+        &mut self,
+        mut blocks: Vec<Value>,
+    ) -> Result<String, ProviderError> {
+        if let Some(system) = self.pending_system.take() {
+            blocks.insert(0, text_block(&system));
+        }
         let (_keep, mut stop) = watch::channel(0);
         let mut reply = String::new();
         let mut collect = |step: Step<'_>| {
