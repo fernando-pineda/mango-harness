@@ -327,7 +327,7 @@ pub struct SaveWatcherArgs {
     /// Comma-separated events to listen to (Slack: dm,mention,channel_messages; GitHub: pull_request,issues,check_run,push,release; Sentry: error,issue,metric_alert; empty resets to defaults)
     #[arg(long, alias = "event", value_name = "EVENTS")]
     pub events: Option<String>,
-    /// Comma-separated Slack channel names or IDs to monitor when `channel_messages` is enabled (e.g. "#comsec-shield,C0C9XKG44CX"; empty clears)
+    /// Comma-separated Slack channel names or IDs to monitor when `channel_messages` is enabled (e.g. "#general,C0123ABC"; empty clears)
     #[arg(long, alias = "channel", value_name = "CHANNELS")]
     pub channels: Option<String>,
     /// Debounce window in seconds (1..=3600)

@@ -609,7 +609,7 @@ private struct WatcherEditorSheet: View {
             if events.contains("channel_messages") && parsedChannels.isEmpty
                 && !filterHasChannelSelector(trimmedFilter)
             {
-                app.notify("Enter at least one channel (e.g. #comsec-shield).")
+                app.notify("Enter at least one channel (e.g. #general).")
                 return
             }
             finalEvents = events

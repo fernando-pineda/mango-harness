@@ -910,7 +910,7 @@ impl Runtime {
             && crate::watcher_poll::extract_monitored_slack_channels(&filter).is_empty()
         {
             return Err(DomainError::Invalid(
-                "channel_messages requires at least one channel (e.g. #comsec-shield)".to_owned(),
+                "channel_messages requires at least one channel (e.g. #general)".to_owned(),
             ));
         }
         let poll_secs = match config.poll_secs {

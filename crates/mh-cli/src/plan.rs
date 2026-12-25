@@ -1079,7 +1079,7 @@ fn save_watcher_plan(
         && effective_channels.is_empty()
         && !filter_has_channel_selector(&filter)
     {
-        bail!("--events channel_messages requires --channels (e.g. --channels \"#comsec-shield\")");
+        bail!("--events channel_messages requires --channels (e.g. --channels \"#general\")");
     }
     let debounce_secs = match args.debounce {
         Some(0) => bail!("--debounce must be between 1 and {MAX_WATCHER_DEBOUNCE_SECS} seconds"),
@@ -1280,7 +1280,7 @@ fn parse_watcher_channels(raw: &str) -> anyhow::Result<Vec<String>> {
                 id.to_owned()
             } else {
                 bail!(
-                    "invalid Slack channel {trimmed:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+                    "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
                 );
             }
         } else if let Some(rest) = trimmed.strip_prefix('#') {
@@ -1292,7 +1292,7 @@ fn parse_watcher_channels(raw: &str) -> anyhow::Result<Vec<String>> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             {
                 bail!(
-                    "invalid Slack channel {trimmed:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+                    "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
                 );
             }
             format!("#{}", name.to_ascii_lowercase())
@@ -1322,7 +1322,7 @@ fn parse_watcher_channels(raw: &str) -> anyhow::Result<Vec<String>> {
             format!("#{}", trimmed.to_ascii_lowercase())
         } else {
             bail!(
-                "invalid Slack channel {trimmed:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+                "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
             );
         };
         if !out

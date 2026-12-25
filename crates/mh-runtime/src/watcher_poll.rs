@@ -583,7 +583,7 @@ pub(crate) fn normalize_slack_channel_config(raw: &str) -> Result<String, String
         Some(SlackChannelSelector::Id(id)) => Ok(id),
         Some(SlackChannelSelector::Name(name)) => Ok(format!("#{name}")),
         None => Err(format!(
-            "invalid Slack channel {raw:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+            "invalid Slack channel {raw:?}; use a channel name like #general or channel ID like C0123ABC"
         )),
     }
 }

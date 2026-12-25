@@ -628,8 +628,7 @@ pub const WATCHER_WEBHOOK_EVENTS_HINT: Text = Text::new(
     "Opcional · ej. deploy.failed, payment.error",
 );
 pub const WATCHER_CHANNELS: Text = Text::new("Channels", "Canales");
-pub const WATCHER_CHANNELS_HINT: Text =
-    Text::new("#comsec-shield, #alerts", "#comsec-shield, #alerts");
+pub const WATCHER_CHANNELS_HINT: Text = Text::new("#general, #alerts", "#general, #alerts");
 pub const WATCHER_CHANNELS_ABOUT: Text = Text::new(
     "Channel names or IDs separated by commas. Includes your own messages; ignores bots.",
     "Nombres o IDs de canal separados por comas. Incluye tus mensajes; ignora bots.",
@@ -639,8 +638,8 @@ pub const WATCHER_NEEDS_EVENT: Text = Text::new(
     "Selecciona al menos un evento a escuchar.",
 );
 pub const WATCHER_NEEDS_CHANNEL: Text = Text::new(
-    "Enter at least one channel (e.g. #comsec-shield).",
-    "Escribe al menos un canal (ej. #comsec-shield).",
+    "Enter at least one channel (e.g. #general).",
+    "Escribe al menos un canal (ej. #general).",
 );
 pub const WATCHER_EVENT_SLACK_DM: Text = Text::new("DMs", "Mensajes directos");
 pub const WATCHER_EVENT_SLACK_MENTION: Text = Text::new("@mentions", "@menciones");

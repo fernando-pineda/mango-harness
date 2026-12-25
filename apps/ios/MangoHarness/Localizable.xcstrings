@@ -2865,12 +2865,12 @@
         }
       }
     },
-    "Enter at least one channel (e.g. #comsec-shield)." : {
+    "Enter at least one channel (e.g. #general)." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escribe al menos un canal (ej. #comsec-shield)."
+            "value" : "Escribe al menos un canal (ej. #general)."
           }
         }
       }
