@@ -291,7 +291,7 @@ struct LeniencyTests {
         let configured = try Wire.decoder().decode(
             Connectors.Watcher.self,
             from: Data(
-                #"{"id":"w3","source":"slack","events":["dm","channel_messages"],"channels":["#comsec-shield"]}"#
+                ##"{"id":"w3","source":"slack","events":["dm","channel_messages"],"channels":["#comsec-shield"]}"##
                     .utf8))
         #expect(configured.events == ["dm", "channel_messages"])
         #expect(configured.channels == ["#comsec-shield"])
