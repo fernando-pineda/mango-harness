@@ -318,6 +318,55 @@ class ChecksTest(unittest.TestCase):
         dwarf.write_bytes(b"dwarf-bytes")
         self.assertEqual(list(checks.dsyms(archive)), [])
 
+    def test_async_swiftui_closures_and_uiimage_force_unwraps_are_caught(self):
+        folder = self.dir / "MangoHarness/Design"
+        folder.mkdir(parents=True)
+        path = folder / "Glyph.swift"
+
+        # Inline Canvas / Canvas(...) / containerRelativeFrame / alignmentGuide inside isolated View fail.
+        path.write_text(
+            "struct Bad: View {\n"
+            "    var body: some View {\n"
+            "        Canvas { ctx, size in _ = (ctx, size) }\n"
+            "        Canvas(opaque: true) { ctx, size in _ = (ctx, size) }\n"
+            "            .containerRelativeFrame(.horizontal) { w, _ in w * 0.8 }\n"
+            "            .alignmentGuide(.top) { $0[.bottom] + 4 }\n"
+            "    }\n"
+            "}\n"
+        )
+        found = list(checks.async_swiftui_closures(self.dir))
+        self.assertEqual(len(found), 4)
+
+        # Force-unwrapped UIImage(named:) fails.
+        path.write_text(
+            "struct BadAvatar: View {\n"
+            '    var body: some View { Image(UIImage(named: "agent-tito")!) }\n'
+            "}\n"
+        )
+        found = list(checks.async_swiftui_closures(self.dir))
+        self.assertEqual(len(found), 1)
+        self.assertIn("UIImage", found[0])
+
+        # Nonisolated renderer factories and functions pass.
+        path.write_text(
+            "struct Good: View {\n"
+            "    var body: some View {\n"
+            "        Canvas(renderer: Self.makeRenderer())\n"
+            "            .containerRelativeFrame(.horizontal, Self.width)\n"
+            "            .alignmentGuide(.top, computeValue: Self.guide)\n"
+            "    }\n"
+            "    nonisolated private static func makeRenderer() -> (inout GraphicsContext, CGSize) -> Void {\n"
+            "        { _, _ in }\n"
+            "    }\n"
+            "    nonisolated private static func width(_ w: CGFloat, _: Axis) -> CGFloat { max(w, 0) }\n"
+            "    nonisolated private static func guide(_ d: ViewDimensions) -> CGFloat { d[.bottom] + 4 }\n"
+            "}\n"
+        )
+        self.assertEqual(list(checks.async_swiftui_closures(self.dir)), [])
+
+        # Verify the real repository iOS sources pass.
+        self.assertEqual(list(checks.async_swiftui_closures()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

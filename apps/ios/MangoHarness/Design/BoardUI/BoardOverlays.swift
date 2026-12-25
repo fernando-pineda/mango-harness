@@ -336,7 +336,7 @@ struct BoardToastCard: View {
                 GeometryReader { geo in
                     Rectangle()
                         .fill(Board.accent600)
-                        .frame(width: geo.size.width * countdownProgress, height: 3)
+                        .frame(width: max(0, geo.size.width * countdownProgress), height: 3)
                 }
                 .frame(height: 3)
                 .accessibilityHidden(true)

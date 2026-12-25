@@ -127,13 +127,23 @@ private struct NoAgents: View {
 
 private struct SleepingAgent: View {
     var body: some View {
-        Canvas { context, size in
+        Canvas(
+            renderer: Self.makeRenderer(
+                edge: Theme.emptyEdge, paper: Theme.emptyPaper, ink: Theme.emptyInk)
+        )
+        .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer(
+        edge: Color, paper: Color, ink: Color
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, size in
+            guard size.width > 0, size.height > 0 else { return }
             context.scaleBy(x: size.width / 44, y: size.height / 44)
-            let paper = Path(
+            let rect = Path(
                 roundedRect: CGRect(x: 7, y: 7, width: 30, height: 30), cornerRadius: 7)
-            context.fill(
-                paper.offsetBy(dx: 1.7, dy: 1.7), with: .color(Theme.emptyEdge))
-            context.fill(paper, with: .color(Theme.emptyPaper))
+            context.fill(rect.offsetBy(dx: 1.7, dy: 1.7), with: .color(edge))
+            context.fill(rect, with: .color(paper))
             var eyes = Path()
             for x in [15.8, 23.6] {
                 eyes.move(to: CGPoint(x: x, y: 23.2))
@@ -141,9 +151,8 @@ private struct SleepingAgent: View {
                     to: CGPoint(x: x + 4.6, y: 23.2), control: CGPoint(x: x + 2.3, y: 25.6))
             }
             context.stroke(
-                eyes, with: .color(Theme.emptyInk),
+                eyes, with: .color(ink),
                 style: StrokeStyle(lineWidth: 1.9, lineCap: .round))
         }
-        .accessibilityHidden(true)
     }
 }

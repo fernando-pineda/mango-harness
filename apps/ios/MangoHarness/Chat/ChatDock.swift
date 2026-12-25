@@ -3,6 +3,12 @@ import HarnessProtocol
 import HarnessSync
 import SwiftUI
 
+nonisolated enum DockLayout {
+    static func aboveTop(_ dimensions: ViewDimensions) -> CGFloat {
+        dimensions[.bottom] + 4
+    }
+}
+
 struct ChatDock: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
@@ -62,7 +68,7 @@ struct ChatDock: View {
                     WatchersPopover()
                 }
             }
-            .alignmentGuide(.top) { $0[.bottom] + 4 }
+            .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 10)

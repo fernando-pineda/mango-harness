@@ -203,7 +203,15 @@ private struct BoardCloseGlyph: View {
         let glyph = CGFloat(size.glyphSize)
         let stroke = CGFloat(size.strokeWidth)
         let inset: CGFloat = size == .xxs ? 0.6 : 2.0
-        Canvas { context, canvasSize in
+        Canvas(renderer: Self.makeRenderer(inset: inset, stroke: stroke))
+            .frame(width: glyph, height: glyph)
+            .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer(
+        inset: CGFloat, stroke: CGFloat
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, canvasSize in
             let w = canvasSize.width
             let h = canvasSize.height
             let pad = min(inset, w * 0.25)
@@ -218,8 +226,6 @@ private struct BoardCloseGlyph: View {
                 style: StrokeStyle(lineWidth: stroke, lineCap: .round)
             )
         }
-        .frame(width: glyph, height: glyph)
-        .accessibilityHidden(true)
     }
 }
 

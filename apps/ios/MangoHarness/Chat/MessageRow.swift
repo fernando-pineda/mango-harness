@@ -165,9 +165,11 @@ struct Bubble: View {
                 topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6,
                 topTrailingRadius: 20)
         )
-        .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in
-            (width - 32) * 0.85
-        }
+        .containerRelativeFrame(.horizontal, alignment: .trailing, Self.maxBubbleWidth)
+    }
+
+    nonisolated private static func maxBubbleWidth(_ width: CGFloat, _: Axis) -> CGFloat {
+        max((width - 32) * 0.85, 0)
     }
 }
 
