@@ -1434,7 +1434,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "mango-harness-desktop"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "base64 0.22.1",
  "mh-client",
@@ -1477,7 +1477,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mh-browser"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "mh-checks"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "mh-client",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "mh-cli"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "mh-client"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "mh-connectors"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1594,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "mh-i18n",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "mh-curator"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "mh-core",
  "mh-i18n",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "mh-daemon"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "anyhow",
  "axum",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "mh-fixtures"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "mh-i18n",
  "mh-protocol",
@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "mh-h264"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "futures-util",
  "objc2-core-foundation",
@@ -1682,11 +1682,11 @@ dependencies = [
 
 [[package]]
 name = "mh-i18n"
-version = "0.0.18"
+version = "0.0.19"
 
 [[package]]
 name = "mh-journeys"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "crc32fast",
@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "mh-protocol"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "serde",
  "serde_json",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "mh-push"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "mh-core",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "mh-push-relay"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "mh-runtime"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "anyhow",
  "axum",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "mh-core",
  "mh-i18n",
@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "mh-update"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
