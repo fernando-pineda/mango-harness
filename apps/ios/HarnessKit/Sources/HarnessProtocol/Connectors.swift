@@ -118,6 +118,8 @@ public enum Connectors {
         public var source: WatcherSource
         public var connector: String
         public var filter: String
+        public var events: [String]?
+        public var channels: [String]?
         public var debounceSecs: UInt64
         public var pollSecs: UInt64?
         public var provider: String
@@ -130,7 +132,8 @@ public enum Connectors {
 
         public init(
             id: String, name: String, enabled: Bool, source: WatcherSource = .webhook,
-            connector: String = "", filter: String = "", debounceSecs: UInt64 = 30,
+            connector: String = "", filter: String = "", events: [String]? = nil,
+            channels: [String]? = nil, debounceSecs: UInt64 = 30,
             pollSecs: UInt64? = nil, provider: String = "", model: String = "",
             effort: String = "", routing: WatcherRouting = .notifyChiefIfActionable,
             targetProject: String? = nil, instructions: String? = nil, secret: String? = nil
@@ -141,6 +144,8 @@ public enum Connectors {
             self.source = source
             self.connector = connector
             self.filter = filter
+            self.events = events
+            self.channels = channels
             self.debounceSecs = debounceSecs
             self.pollSecs = pollSecs
             self.provider = provider
@@ -177,6 +182,8 @@ public enum Connectors {
         @Default public var source: WatcherSource
         @Default public var connector: String
         @Default public var filter: String
+        @Default public var events: [String]
+        @Default public var channels: [String]
         @Default public var debounceSecs: UInt64
         @DefaultPollSecs public var pollSecs: UInt64
         @Default public var provider: String

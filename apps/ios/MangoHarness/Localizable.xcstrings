@@ -1133,6 +1133,16 @@
         }
       }
     },
+    "@mentions" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "@menciones"
+          }
+        }
+      }
+    },
     "A command runs on the computer where the daemon lives." : {
       "localizations" : {
         "es" : {
@@ -1595,6 +1605,16 @@
         }
       }
     },
+    "CI checks" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checks de CI"
+          }
+        }
+      }
+    },
     "CI green · %lld/%lld checks" : {
       "localizations" : {
         "es" : {
@@ -1671,6 +1691,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cambios enviados a %@"
+          }
+        }
+      }
+    },
+    "Channel messages" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensajes en canales"
+          }
+        }
+      }
+    },
+    "Channel names or IDs separated by commas. Includes your own messages; ignores bots." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombres o IDs de canal separados por comas. Incluye tus mensajes; ignora bots."
+          }
+        }
+      }
+    },
+    "Channels" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Canales"
           }
         }
       }
@@ -2365,6 +2415,16 @@
         }
       }
     },
+    "DMs" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensajes directos"
+          }
+        }
+      }
+    },
     "Daemon host" : {
       "localizations" : {
         "es" : {
@@ -2805,6 +2865,16 @@
         }
       }
     },
+    "Enter at least one channel (e.g. #comsec-shield)." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe al menos un canal (ej. #comsec-shield)."
+          }
+        }
+      }
+    },
     "Enter the folder path." : {
       "localizations" : {
         "es" : {
@@ -2831,6 +2901,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Error"
+          }
+        }
+      }
+    },
+    "Errors" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Errores"
           }
         }
       }
@@ -2871,6 +2951,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Filtro de evento"
+          }
+        }
+      }
+    },
+    "Events to listen" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eventos a escuchar"
           }
         }
       }
@@ -3325,6 +3415,16 @@
         }
       }
     },
+    "Issues" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Issues"
+          }
+        }
+      }
+    },
     "It is working again. Send this when it finishes." : {
       "localizations" : {
         "es" : {
@@ -3461,6 +3561,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Leave empty to listen to all events." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déjalo vacío para escuchar todos los eventos."
           }
         }
       }
@@ -3751,6 +3861,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mensajes"
+          }
+        }
+      }
+    },
+    "Metric alerts" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alertas de métricas"
           }
         }
       }
@@ -4675,6 +4795,26 @@
         }
       }
     },
+    "Pull requests" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests"
+          }
+        }
+      }
+    },
+    "Pushes" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pushes"
+          }
+        }
+      }
+    },
     "Record audio" : {
       "localizations" : {
         "es" : {
@@ -4761,6 +4901,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Carpetas registradas e instrucciones en texto plano."
+          }
+        }
+      }
+    },
+    "Releases" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Releases"
           }
         }
       }
@@ -5171,6 +5321,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ver la página completa"
+          }
+        }
+      }
+    },
+    "Select at least one event to listen to." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selecciona al menos un evento a escuchar."
           }
         }
       }

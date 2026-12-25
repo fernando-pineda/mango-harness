@@ -292,6 +292,12 @@ pub mod scenes {
         super::watchers::expand(s, "sentry-prod");
     }
 
+    pub fn settings_watchers_slack(s: &mut AppState) {
+        open(s, SettingsSection::Connectors);
+        s.settings.connectors_tab = 1;
+        super::watchers::expand(s, "slack-alerts");
+    }
+
     pub fn settings_agents(s: &mut AppState) {
         let lang = s.lang();
         open(s, SettingsSection::Agents);

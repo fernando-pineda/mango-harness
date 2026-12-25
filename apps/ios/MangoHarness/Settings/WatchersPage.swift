@@ -144,6 +144,9 @@ private struct WatcherEditorSheet: View {
     @State private var source: Connectors.WatcherSource = .webhook
     @State private var connector = ""
     @State private var filter = ""
+    @State private var events: [String] = []
+    @State private var webhookEvents = ""
+    @State private var channels = ""
     @State private var debounceSecs: UInt64 = 30
     @State private var pollSecs: UInt64 = 30
     @State private var provider = "anthropic"
@@ -201,7 +204,12 @@ private struct WatcherEditorSheet: View {
                             ) { item in
                                 let isOn = source == item
                                 Button {
-                                    source = item
+                                    if source != item {
+                                        source = item
+                                        events = item == .slack ? ["dm", "mention"] : []
+                                        webhookEvents = ""
+                                        channels = ""
+                                    }
                                 } label: {
                                     Text(item.label)
                                         .type(13.5, isOn ? .semibold : .medium)
@@ -223,6 +231,7 @@ private struct WatcherEditorSheet: View {
                     }
 
                     LineField(label: "Connector", text: $connector)
+                    eventsEditorSection
                     LineField(label: "Filter", text: $filter, isCode: true)
 
                     VStack(alignment: .leading, spacing: 7) {
@@ -423,6 +432,88 @@ private struct WatcherEditorSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var eventsEditorSection: some View {
+        switch source {
+        case .slack:
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 7) {
+                    FieldLabel(text: "Events to listen")
+                    VStack(spacing: 6) {
+                        eventToggleRow(id: "dm", label: "DMs")
+                        eventToggleRow(id: "mention", label: "@mentions")
+                        eventToggleRow(id: "channel_messages", label: "Channel messages")
+                    }
+                }
+                if events.contains("channel_messages")
+                    || !channels.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    VStack(alignment: .leading, spacing: 7) {
+                        LineField(label: "Channels", text: $channels, isCode: true)
+                        Help(
+                            text:
+                                "Channel names or IDs separated by commas. Includes your own messages; ignores bots."
+                        )
+                    }
+                }
+            }
+        case .github:
+            VStack(alignment: .leading, spacing: 7) {
+                FieldLabel(text: "Events to listen")
+                VStack(spacing: 6) {
+                    eventToggleRow(id: "pull_request", label: "Pull requests")
+                    eventToggleRow(id: "issues", label: "Issues")
+                    eventToggleRow(id: "check_run", label: "CI checks")
+                    eventToggleRow(id: "push", label: "Pushes")
+                    eventToggleRow(id: "release", label: "Releases")
+                }
+                Help(text: "Leave empty to listen to all events.")
+            }
+        case .sentry:
+            VStack(alignment: .leading, spacing: 7) {
+                FieldLabel(text: "Events to listen")
+                VStack(spacing: 6) {
+                    eventToggleRow(id: "error", label: "Errors")
+                    eventToggleRow(id: "issue", label: "Issues")
+                    eventToggleRow(id: "metric_alert", label: "Metric alerts")
+                }
+                Help(text: "Leave empty to listen to all events.")
+            }
+        case .webhook:
+            VStack(alignment: .leading, spacing: 7) {
+                LineField(label: "Events to listen", text: $webhookEvents, isCode: true)
+                Help(text: "Leave empty to listen to all events.")
+            }
+        }
+    }
+
+    private func eventToggleRow(id: String, label: LocalizedStringKey) -> some View {
+        let isOn = events.contains(id)
+        return Button {
+            if let idx = events.firstIndex(of: id) {
+                events.remove(at: idx)
+            } else {
+                events.append(id)
+            }
+        } label: {
+            HStack {
+                Text(label)
+                    .type(14.5, isOn ? .semibold : .regular)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                if isOn { Icon("check", 14).foregroundStyle(Theme.blue) }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background(isOn ? Theme.selected : .clear, in: .rect(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(isOn ? Theme.lineStrong : Theme.line)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
     private func loadInitial() {
         if let existing {
             name = existing.name
@@ -430,6 +521,28 @@ private struct WatcherEditorSheet: View {
             source = existing.source
             connector = existing.connector
             filter = existing.filter
+            if existing.source == .slack {
+                if existing.events.isEmpty {
+                    let hasChannels =
+                        !existing.channels.isEmpty || filterHasChannelSelector(existing.filter)
+                    events =
+                        hasChannels
+                        ? ["dm", "mention", "channel_messages"]
+                        : ["dm", "mention"]
+                } else {
+                    events = existing.events
+                }
+                channels = existing.channels.joined(separator: ", ")
+                webhookEvents = ""
+            } else if existing.source == .webhook {
+                events = []
+                channels = ""
+                webhookEvents = existing.events.joined(separator: ", ")
+            } else {
+                events = existing.events
+                channels = ""
+                webhookEvents = ""
+            }
             debounceSecs = existing.debounceSecs == 0 ? 30 : existing.debounceSecs
             pollSecs = existing.pollSecs
             provider = existing.provider
@@ -444,6 +557,16 @@ private struct WatcherEditorSheet: View {
             model = client.workspace.settings.providerConfig(for: provider)?.defaultModel ?? ""
             effort = "low"
         }
+    }
+
+    private func filterHasChannelSelector(_ filter: String) -> Bool {
+        let lower = filter.lowercased()
+        let keys = [
+            "event.channel:", "event.channel_name:", "channel:", "channel_name:",
+            "event.channel==", "event.channel_name==", "channel==", "channel_name==",
+            "event.channel ==", "event.channel_name ==", "channel ==", "channel_name ==",
+        ]
+        return keys.contains { lower.contains($0) }
     }
 
     private func save() {
@@ -468,6 +591,36 @@ private struct WatcherEditorSheet: View {
                 ? ((2...).lazy.map { "\(base)-\($0)" }.first { !taken.contains($0) } ?? base)
                 : base
         }
+        let trimmedFilter = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedChannels =
+            source == .slack
+            ? channels
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            : []
+        let finalEvents: [String]
+        switch source {
+        case .slack:
+            guard !events.isEmpty else {
+                app.notify("Select at least one event to listen to.")
+                return
+            }
+            if events.contains("channel_messages") && parsedChannels.isEmpty
+                && !filterHasChannelSelector(trimmedFilter)
+            {
+                app.notify("Enter at least one channel (e.g. #comsec-shield).")
+                return
+            }
+            finalEvents = events
+        case .webhook:
+            finalEvents = webhookEvents
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        case .github, .sentry:
+            finalEvents = events
+        }
         let trimmedProject = targetProject.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedInstructions = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -477,7 +630,9 @@ private struct WatcherEditorSheet: View {
             enabled: enabled,
             source: source,
             connector: connector.trimmingCharacters(in: .whitespacesAndNewlines),
-            filter: filter.trimmingCharacters(in: .whitespacesAndNewlines),
+            filter: trimmedFilter,
+            events: finalEvents,
+            channels: parsedChannels,
             debounceSecs: debounceSecs,
             pollSecs: pollSecs,
             provider: provider,

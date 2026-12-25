@@ -9,8 +9,8 @@ use std::time::Duration;
 use mh_core::{BoxFuture, Domain, DomainError, Sender};
 use mh_protocol::Event as AnyEvent;
 use mh_protocol::connectors::{
-    Command, DEFAULT_WATCHER_POLL_SECS, Event, Watcher, WatcherConfig, WatcherRouting,
-    WatcherSource, WatcherStatus,
+    Command, DEFAULT_WATCHER_POLL_SECS, Event, SLACK_EVENT_CHANNEL_MESSAGES, SLACK_EVENT_DM,
+    SLACK_EVENT_MENTION, Watcher, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +20,8 @@ use crate::watcher_poll::{MAX_POLL_SECS, PollOutcome, PollState};
 use crate::{Runtime, lock, now_ms, unique};
 
 const MAX_BATCH_EVENTS: usize = 50;
+const MAX_WATCHER_EVENTS: usize = 20;
+const MAX_WATCHER_CHANNELS: usize = 20;
 const MAX_SUMMARY_CHARS: usize = 160;
 const MAX_EVENT_PREVIEW_CHARS: usize = 800;
 const DEFAULT_DEBOUNCE_SECS: u64 = 30;
@@ -234,6 +236,181 @@ fn default_connector_label(source: WatcherSource, id: &str) -> String {
     }
 }
 
+fn normalize_watcher_events(
+    source: WatcherSource,
+    raw: Vec<String>,
+) -> Result<Vec<String>, DomainError> {
+    let mut out = Vec::new();
+    for entry in raw {
+        for part in entry.split(',') {
+            let trimmed = part.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let canonical = match source {
+                WatcherSource::Slack => match trimmed.as_str() {
+                    "dm" | "dms" | "im" | "direct_message" | "direct_messages" => {
+                        SLACK_EVENT_DM.to_owned()
+                    }
+                    "mention" | "mentions" | "app_mention" | "@mention" | "@mentions" => {
+                        SLACK_EVENT_MENTION.to_owned()
+                    }
+                    "channel_messages" | "channel_message" | "channel" | "channels" => {
+                        SLACK_EVENT_CHANNEL_MESSAGES.to_owned()
+                    }
+                    other => {
+                        return Err(DomainError::Invalid(format!(
+                            "unknown Slack watcher event {other:?}; use dm, mention, or channel_messages"
+                        )));
+                    }
+                },
+                WatcherSource::Github | WatcherSource::Sentry | WatcherSource::Webhook => {
+                    if trimmed.len() > 64
+                        || !trimmed.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')
+                        })
+                    {
+                        return Err(DomainError::Invalid(format!(
+                            "invalid watcher event {trimmed:?}"
+                        )));
+                    }
+                    trimmed
+                }
+            };
+            if !out.contains(&canonical) {
+                out.push(canonical);
+            }
+            if out.len() > MAX_WATCHER_EVENTS {
+                return Err(DomainError::Invalid(format!(
+                    "at most {MAX_WATCHER_EVENTS} events can be configured per watcher"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn normalize_watcher_channels(raw: Vec<String>) -> Result<Vec<String>, DomainError> {
+    let mut out = Vec::new();
+    for entry in raw {
+        for part in entry.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let canonical = crate::watcher_poll::normalize_slack_channel_config(trimmed)
+                .map_err(DomainError::Invalid)?;
+            if !out
+                .iter()
+                .any(|e: &String| e.eq_ignore_ascii_case(&canonical))
+            {
+                out.push(canonical);
+            }
+            if out.len() > MAX_WATCHER_CHANNELS {
+                return Err(DomainError::Invalid(format!(
+                    "at most {MAX_WATCHER_CHANNELS} channels can be configured per watcher"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn matches_configured_events(watcher: &Watcher, payload: &Value) -> bool {
+    if watcher.events.is_empty() {
+        return true;
+    }
+    let is_mcp_poll = payload.get("source").and_then(Value::as_str) == Some("mcp_poll");
+    match watcher.source {
+        WatcherSource::Slack => {
+            if is_mcp_poll {
+                // `poll_slack_watcher` already queries and validates strictly against the
+                // configured Slack event plan.
+                return true;
+            }
+            let event = payload.get("event").unwrap_or(payload);
+            let is_bot = event
+                .get("subtype")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s == "bot_message")
+                || event
+                    .get("bot_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                || event
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.starts_with('B') || u.eq_ignore_ascii_case("USLACKBOT"));
+            if is_bot {
+                return false;
+            }
+            let event_type = event
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let channel_type = event
+                .get("channel_type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let channel_id = event
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let is_dm = matches!(channel_type, "im" | "mpim") || channel_id.starts_with('D');
+            if is_dm {
+                return watcher.events.iter().any(|e| e == SLACK_EVENT_DM);
+            }
+            if event_type == "app_mention"
+                && watcher.events.iter().any(|e| e == SLACK_EVENT_MENTION)
+            {
+                return true;
+            }
+            if watcher
+                .events
+                .iter()
+                .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
+            {
+                let channel_match = watcher
+                    .channels
+                    .iter()
+                    .any(|ch| matches_channel_term(payload, ch));
+                if channel_match {
+                    return true;
+                }
+            }
+            false
+        }
+        WatcherSource::Github | WatcherSource::Sentry | WatcherSource::Webhook => {
+            if is_mcp_poll {
+                return true;
+            }
+            let candidates = [
+                payload.get("event").and_then(Value::as_str),
+                payload
+                    .get("event")
+                    .and_then(|e| e.get("type"))
+                    .and_then(Value::as_str),
+                payload.get("type").and_then(Value::as_str),
+                payload.get("resource").and_then(Value::as_str),
+                payload.get("x_github_event").and_then(Value::as_str),
+            ];
+            let found: Vec<&str> = candidates.into_iter().flatten().collect();
+            if found.is_empty() {
+                return true;
+            }
+            found.iter().any(|actual| {
+                let actual_lower = actual.to_ascii_lowercase();
+                watcher.events.iter().any(|wanted| {
+                    actual_lower == *wanted
+                        || actual_lower
+                            .strip_prefix(wanted.as_str())
+                            .is_some_and(|rest| rest.starts_with('.'))
+                })
+            })
+        }
+    }
+}
+
 fn clamp_summary(raw: &str) -> String {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
@@ -258,7 +435,7 @@ pub fn matches_filter(filter: &str, payload: &Value) -> bool {
     })
 }
 
-fn split_keyword<'a>(input: &'a str, needle_lower: &str) -> Vec<&'a str> {
+pub(crate) fn split_keyword<'a>(input: &'a str, needle_lower: &str) -> Vec<&'a str> {
     let lower = input.to_ascii_lowercase();
     let mut parts = Vec::new();
     let mut start = 0;
@@ -279,29 +456,141 @@ fn split_keyword<'a>(input: &'a str, needle_lower: &str) -> Vec<&'a str> {
     if parts.is_empty() { vec![input] } else { parts }
 }
 
+fn strip_outer_parens(raw: &str) -> &str {
+    let mut s = raw.trim();
+    while s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
+        let inner = &s[1..s.len() - 1];
+        let mut depth = 0i32;
+        let mut balanced = true;
+        for ch in inner.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        balanced = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if balanced && depth == 0 {
+            s = inner.trim();
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+pub(crate) fn is_channel_filter_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "channel" | "channel_name" | "event.channel" | "event.channel_name"
+    )
+}
+
+fn normalize_channel_token(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c| matches!(c, '"' | '\''))
+        .trim()
+        .trim_start_matches('#')
+        .to_ascii_lowercase()
+}
+
+fn payload_channel_values(payload: &Value) -> Vec<String> {
+    fn push_str(out: &mut Vec<String>, v: Option<&Value>) {
+        if let Some(s) = v.and_then(Value::as_str) {
+            let norm = normalize_channel_token(s);
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(event) = payload.get("event").and_then(Value::as_object) {
+        push_str(&mut out, event.get("channel"));
+        push_str(&mut out, event.get("channel_name"));
+    }
+    if out.is_empty() {
+        push_str(&mut out, payload.get("channel"));
+        push_str(&mut out, payload.get("channel_name"));
+    }
+    out
+}
+
+fn matches_channel_term(payload: &Value, raw_val: &str) -> bool {
+    let trimmed = raw_val
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\''))
+        .trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let mut expected = Vec::new();
+    if let Some(inner) = trimmed.strip_prefix("<#").and_then(|s| s.strip_suffix('>')) {
+        for part in inner.split('|') {
+            let norm = normalize_channel_token(part);
+            if !norm.is_empty() && !expected.contains(&norm) {
+                expected.push(norm);
+            }
+        }
+    } else {
+        let norm = normalize_channel_token(trimmed);
+        if !norm.is_empty() {
+            expected.push(norm);
+        }
+    }
+    if expected.is_empty() {
+        return true;
+    }
+    let actual = payload_channel_values(payload);
+    expected.iter().any(|want| actual.iter().any(|a| a == want))
+}
+
 fn matches_term(term: &str, payload: &Value, serialized_lower: &str) -> bool {
+    let term = strip_outer_parens(term);
     if term.is_empty() {
         return true;
     }
-    if let Some((lhs, rhs)) = term.split_once(">=") {
+    if let Some((lhs, rhs)) = term.split_once(">=")
+        && !lhs.contains(':')
+        && !rhs.trim().is_empty()
+    {
         return numeric_compare(payload, lhs.trim(), rhs.trim(), |a, b| a >= b);
     }
-    if let Some((lhs, rhs)) = term.split_once("<=") {
+    if let Some((lhs, rhs)) = term.split_once("<=")
+        && !lhs.contains(':')
+        && !rhs.trim().is_empty()
+    {
         return numeric_compare(payload, lhs.trim(), rhs.trim(), |a, b| a <= b);
     }
-    if let Some((lhs, rhs)) = term.split_once("==") {
+    if let Some((lhs, rhs)) = term.split_once("==")
+        && !lhs.contains(':')
+    {
         let key = lhs.trim();
-        let expected = rhs.trim().to_ascii_lowercase();
+        let key_lower = key.to_ascii_lowercase();
+        if is_channel_filter_key(&key_lower) {
+            return matches_channel_term(payload, rhs);
+        }
+        let expected = rhs.trim().trim_matches('"').to_ascii_lowercase();
         if let Some(val) = lookup_field(payload, key) {
             return val.to_string().trim_matches('"').to_ascii_lowercase() == expected;
         }
         return serialized_lower.contains(&expected);
     }
-    if let Some((lhs, rhs)) = term.split_once('>') {
+    if let Some((lhs, rhs)) = term.split_once('>')
+        && !lhs.contains(':')
+        && !rhs.trim().is_empty()
+    {
         return numeric_compare(payload, lhs.trim(), rhs.trim(), |a, b| a > b);
     }
     if let Some((key, val)) = term.split_once(':') {
         let key_lower = key.trim().to_ascii_lowercase();
+        if is_channel_filter_key(&key_lower) {
+            return matches_channel_term(payload, val);
+        }
         let val_lower = val.trim().trim_matches('"').to_ascii_lowercase();
         if val_lower.is_empty() {
             return true;
@@ -496,6 +785,12 @@ fn triage_prompt(watcher: &Watcher, events: &[Value]) -> String {
     );
     lines.push_str(&format!("Watcher: {}\n", watcher.name));
     lines.push_str(&format!("Source: {:?}\n", watcher.source));
+    if !watcher.events.is_empty() {
+        lines.push_str(&format!("Events: {}\n", watcher.events.join(", ")));
+    }
+    if !watcher.channels.is_empty() {
+        lines.push_str(&format!("Channels: {}\n", watcher.channels.join(", ")));
+    }
     lines.push_str(&format!("Filter: {}\n", watcher.filter));
     if let Some(target) = &watcher.target_project {
         lines.push_str(&format!("Configured target project: #{target}\n"));
@@ -589,6 +884,35 @@ impl Runtime {
 
         let mut records = lock(&self.watchers.records);
         let existing = records.get(&id);
+        let same_source = existing.is_some_and(|r| r.watcher.source == config.source);
+        let events = match config.events {
+            Some(list) => normalize_watcher_events(config.source, list)?,
+            None if same_source => existing
+                .map(|r| r.watcher.events.clone())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let channels = if config.source != WatcherSource::Slack {
+            Vec::new()
+        } else {
+            match config.channels {
+                Some(list) => normalize_watcher_channels(list)?,
+                None if same_source => existing
+                    .map(|r| r.watcher.channels.clone())
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            }
+        };
+        let filter = config.filter.trim().to_owned();
+        if config.source == WatcherSource::Slack
+            && events.iter().any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
+            && channels.is_empty()
+            && crate::watcher_poll::extract_monitored_slack_channels(&filter).is_empty()
+        {
+            return Err(DomainError::Invalid(
+                "channel_messages requires at least one channel (e.g. #comsec-shield)".to_owned(),
+            ));
+        }
         let poll_secs = match config.poll_secs {
             Some(secs) => secs.min(MAX_POLL_SECS),
             None => existing.map_or(DEFAULT_WATCHER_POLL_SECS, |r| r.watcher.poll_secs),
@@ -610,7 +934,9 @@ impl Runtime {
             enabled: config.enabled,
             source: config.source,
             connector,
-            filter: config.filter.trim().to_owned(),
+            filter,
+            events,
+            channels,
             debounce_secs,
             poll_secs,
             provider: config.provider.trim().to_owned(),
@@ -688,21 +1014,19 @@ impl Runtime {
         payload: Value,
         debounce_override: Option<Duration>,
     ) -> IngestOutcome {
-        let (enabled, filter, debounce_secs) = {
+        let (watcher_snapshot, debounce_secs) = {
             let records = lock(&self.watchers.records);
             let Some(record) = records.get(id) else {
                 return IngestOutcome::NotFound;
             };
-            (
-                record.watcher.enabled,
-                record.watcher.filter.clone(),
-                record.watcher.debounce_secs.max(1),
-            )
+            (record.watcher.clone(), record.watcher.debounce_secs.max(1))
         };
-        if !enabled {
+        if !watcher_snapshot.enabled {
             return IngestOutcome::IgnoredDisabled;
         }
-        if !matches_filter(&filter, &payload) {
+        if !matches_configured_events(&watcher_snapshot, &payload)
+            || !matches_filter(&watcher_snapshot.filter, &payload)
+        {
             return IngestOutcome::IgnoredFiltered;
         }
         let now = now_ms();
@@ -971,6 +1295,118 @@ mod tests {
         assert!(matches_filter(filter, &slack_mention));
         assert!(matches_filter(filter, &slack_dm));
         assert!(!matches_filter(filter, &slack_other));
+    }
+
+    #[test]
+    fn filter_matching_handles_slack_channel_name_id_exact_match_and_no_text_leak() {
+        let shield_msg = json!({
+            "source": "mcp_poll",
+            "connector": "comsec-slack",
+            "event": {
+                "type": "message",
+                "channel": "C0C9XKG44CX",
+                "channel_name": "#comsec-shield",
+                "channel_type": "channel",
+                "user": "U08S4ATG0DT",
+                "ts": "1798165837.596039",
+                "text": "deploy check"
+            }
+        });
+        let alerts_msg = json!({
+            "source": "mcp_poll",
+            "connector": "comsec-slack",
+            "event": {
+                "type": "message",
+                "channel": "C0CBBSM0WB0",
+                "channel_name": "#comsec-shield-alerts",
+                "channel_type": "channel",
+                "user": "U091RBGQRSL",
+                "ts": "1798165838.000001",
+                "text": "alert fired"
+            }
+        });
+        let dm_mentioning_channel = json!({
+            "source": "mcp_poll",
+            "connector": "comsec-slack",
+            "event": {
+                "type": "message",
+                "channel": "D0DM00001",
+                "channel_type": "im",
+                "user": "U091RBGQRSL",
+                "ts": "1798165839.000001",
+                "text": "please check #comsec-shield and C0C9XKG44CX"
+            }
+        });
+
+        for expr in [
+            "event.channel:#comsec-shield",
+            "event.channel:comsec-shield",
+            "event.channel:C0C9XKG44CX",
+            "event.channel:<#C0C9XKG44CX>",
+            "event.channel:<#C0C9XKG44CX|comsec-shield>",
+            "event.channel_name:#comsec-shield",
+            "event.channel_name:comsec-shield",
+            "channel:#comsec-shield",
+            "channel_name:comsec-shield",
+            "event.channel == C0C9XKG44CX",
+            "event.channel_name == #comsec-shield",
+            "(event.channel:#comsec-shield)",
+        ] {
+            assert!(matches_filter(expr, &shield_msg), "should match: {expr}");
+            assert!(
+                !matches_filter(expr, &alerts_msg),
+                "must not substring-match #comsec-shield-alerts: {expr}"
+            );
+            assert!(
+                !matches_filter(expr, &dm_mentioning_channel),
+                "must not leak into DM message text: {expr}"
+            );
+        }
+
+        // Combined OR expression matches both DM and monitored channel.
+        let combined =
+            "event.type:app_mention OR event.type:message OR event.channel:#comsec-shield";
+        assert!(matches_filter(combined, &shield_msg));
+        assert!(matches_filter(combined, &dm_mentioning_channel));
+
+        // Combined AND expression narrows within the monitored channel.
+        assert!(matches_filter(
+            "event.channel:#comsec-shield AND keyword:deploy",
+            &shield_msg
+        ));
+        assert!(!matches_filter(
+            "event.channel:#comsec-shield AND keyword:billing",
+            &shield_msg
+        ));
+    }
+
+    #[test]
+    fn matches_configured_events_handles_slack_webhooks_and_ignores_bots() {
+        let watcher = Watcher {
+            id: "comsec".into(),
+            source: WatcherSource::Slack,
+            events: vec!["dm".into(), "channel_messages".into()],
+            channels: vec!["#comsec-shield".into()],
+            ..Watcher::default()
+        };
+        assert!(matches_configured_events(
+            &watcher,
+            &json!({ "event": { "type": "message", "channel": "D0DM00001", "channel_type": "im", "user": "U0ALICE01", "text": "hi" } })
+        ));
+        assert!(matches_configured_events(
+            &watcher,
+            &json!({ "event": { "type": "message", "channel": "C0C9XKG44CX", "channel_name": "#comsec-shield", "user": "U08S4ATG0DT", "text": "test" } })
+        ));
+        // Mention in unmonitored channel is rejected when `mention` is not selected.
+        assert!(!matches_configured_events(
+            &watcher,
+            &json!({ "event": { "type": "app_mention", "channel": "C04BJFW1K24", "channel_name": "#general", "user": "U0ALICE01", "text": "<@U08S4ATG0DT> hi" } })
+        ));
+        // Bots are rejected in webhook events too.
+        assert!(!matches_configured_events(
+            &watcher,
+            &json!({ "event": { "type": "message", "subtype": "bot_message", "channel": "C0C9XKG44CX", "channel_name": "#comsec-shield", "text": "deploy" } })
+        ));
     }
 
     #[test]

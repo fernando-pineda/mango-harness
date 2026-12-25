@@ -3,7 +3,8 @@ use std::rc::Rc;
 use mh_i18n::Lang;
 use mh_protocol::Command as WorkspaceCommand;
 use mh_protocol::connectors::{
-    Command, Secret, Watcher, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
+    Command, SLACK_EVENT_CHANNEL_MESSAGES, SLACK_EVENT_DM, SLACK_EVENT_MENTION, Secret, Watcher,
+    WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
 };
 use rune::{Align, Color, Cursor, El, GridTrack, Side, TextEdit, Tx, col, el, icon, row, text};
 
@@ -28,6 +29,9 @@ pub struct WatchersUiState {
     pub draft_name: TextEdit,
     pub draft_connector: TextEdit,
     pub draft_filter: TextEdit,
+    pub draft_events: Vec<String>,
+    pub draft_webhook_events: TextEdit,
+    pub draft_channels: TextEdit,
     pub draft_target: TextEdit,
     pub draft_instructions: TextEdit,
     pub draft_secret: TextEdit,
@@ -52,6 +56,27 @@ impl WatchersUiState {
         self.draft_name = TextEdit::new(w.name.clone());
         self.draft_connector = TextEdit::new(w.connector.clone());
         self.draft_filter = TextEdit::new(w.filter.clone());
+        if w.source == WatcherSource::Slack {
+            if w.events.is_empty() {
+                let mut defaults = vec![SLACK_EVENT_DM.to_owned(), SLACK_EVENT_MENTION.to_owned()];
+                if !w.channels.is_empty() || filter_has_channel_selector(&w.filter) {
+                    defaults.push(SLACK_EVENT_CHANNEL_MESSAGES.to_owned());
+                }
+                self.draft_events = defaults;
+            } else {
+                self.draft_events = w.events.clone();
+            }
+            self.draft_channels = TextEdit::new(w.channels.join(", "));
+            self.draft_webhook_events = TextEdit::default();
+        } else if w.source == WatcherSource::Webhook {
+            self.draft_events = Vec::new();
+            self.draft_channels = TextEdit::default();
+            self.draft_webhook_events = TextEdit::new(w.events.join(", "));
+        } else {
+            self.draft_events = w.events.clone();
+            self.draft_channels = TextEdit::default();
+            self.draft_webhook_events = TextEdit::default();
+        }
         self.draft_target = TextEdit::new(w.target_project.clone().unwrap_or_default());
         self.draft_instructions = TextEdit::new(w.instructions.clone());
         self.draft_secret = TextEdit::default();
@@ -75,6 +100,9 @@ impl WatchersUiState {
         self.draft_name = TextEdit::default();
         self.draft_connector = TextEdit::default();
         self.draft_filter = TextEdit::default();
+        self.draft_events = Vec::new();
+        self.draft_webhook_events = TextEdit::default();
+        self.draft_channels = TextEdit::default();
         self.draft_target = TextEdit::default();
         self.draft_instructions = TextEdit::default();
         self.draft_secret = TextEdit::default();
@@ -101,6 +129,28 @@ impl WatchersUiState {
             self.open_select = None;
         } else {
             self.open_select = Some(key.to_owned());
+        }
+    }
+
+    pub fn set_source(&mut self, next: WatcherSource) {
+        if self.draft_source == next {
+            return;
+        }
+        self.draft_source = next;
+        self.draft_events = if next == WatcherSource::Slack {
+            vec![SLACK_EVENT_DM.to_owned(), SLACK_EVENT_MENTION.to_owned()]
+        } else {
+            Vec::new()
+        };
+        self.draft_webhook_events = TextEdit::default();
+        self.draft_channels = TextEdit::default();
+    }
+
+    pub fn toggle_event(&mut self, event: &str) {
+        if let Some(pos) = self.draft_events.iter().position(|e| e == event) {
+            self.draft_events.remove(pos);
+        } else {
+            self.draft_events.push(event.to_owned());
         }
     }
 }
@@ -326,6 +376,181 @@ fn watcher_row(s: &AppState, t: &Tokens, w: &Watcher, expanded: bool, top_border
         wrapper = wrapper.child(expanded_editor(s, t, w));
     }
     wrapper
+}
+
+fn event_toggle_pill(
+    t: &Tokens,
+    key: String,
+    event_id: &'static str,
+    label: &str,
+    active: bool,
+) -> El {
+    let b = t.board;
+    let fill = if active {
+        b.background_tertiary_hover
+    } else {
+        Color::TRANSPARENT
+    };
+    let border = if active {
+        b.border_button_active
+    } else {
+        b.border_button_default
+    };
+    let ink = if active {
+        b.text_primary
+    } else {
+        b.text_secondary
+    };
+    let mut btn = row()
+        .key(key)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(b.background_tertiary_hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, b.border_focus_ring)
+        .role("checkbox")
+        .label(label.to_owned())
+        .checked(active)
+        .press_on_space_release()
+        .on_press(move |s: &mut AppState| s.settings.watchers.toggle_event(event_id));
+    if active {
+        btn = btn.child(
+            icon(&icons::CHECK, 12.0)
+                .color(b.text_primary)
+                .a11y_hidden(),
+        );
+    }
+    btn.child(text(label.to_owned()).font(body_2_medium()).color(ink))
+}
+
+fn events_section(s: &AppState, t: &Tokens, key_prefix: &str) -> El {
+    let ui_state = &s.settings.watchers;
+    let lang = t.lang;
+    match ui_state.draft_source {
+        WatcherSource::Slack => {
+            let choices = [
+                (SLACK_EVENT_DM, texts::WATCHER_EVENT_SLACK_DM.get(lang)),
+                (
+                    SLACK_EVENT_MENTION,
+                    texts::WATCHER_EVENT_SLACK_MENTION.get(lang),
+                ),
+                (
+                    SLACK_EVENT_CHANNEL_MESSAGES,
+                    texts::WATCHER_EVENT_SLACK_CHANNELS.get(lang),
+                ),
+            ];
+            let mut pills = row().w_full().flex_wrap().gap(8.0);
+            for (event_id, label) in choices {
+                let active = ui_state.draft_events.iter().any(|e| e == event_id);
+                pills = pills.child(event_toggle_pill(
+                    t,
+                    format!("{key_prefix}-event-{event_id}"),
+                    event_id,
+                    label,
+                    active,
+                ));
+            }
+            let show_channels = ui_state
+                .draft_events
+                .iter()
+                .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
+                || !ui_state.draft_channels.text.trim().is_empty();
+            let mut section =
+                col()
+                    .w_full()
+                    .gap(10.0)
+                    .child(field(t, texts::WATCHER_EVENTS.get(lang), pills));
+            if show_channels {
+                let channels_field = text_field(
+                    t,
+                    &format!("{key_prefix}-channels"),
+                    &ui_state.draft_channels,
+                    texts::WATCHER_CHANNELS.get(lang),
+                    texts::WATCHER_CHANNELS_HINT.get(lang),
+                    true,
+                    |s: &mut AppState| &mut s.settings.watchers.draft_channels,
+                );
+                section = section.child(
+                    col()
+                        .w_full()
+                        .gap(6.0)
+                        .child(field(t, texts::WATCHER_CHANNELS.get(lang), channels_field))
+                        .child(help(texts::WATCHER_CHANNELS_ABOUT.get(lang), t)),
+                );
+            }
+            section
+        }
+        WatcherSource::Github => {
+            let choices = [
+                ("pull_request", texts::WATCHER_EVENT_GH_PR.get(lang)),
+                ("issues", texts::WATCHER_EVENT_GH_ISSUES.get(lang)),
+                ("check_run", texts::WATCHER_EVENT_GH_CHECKS.get(lang)),
+                ("push", texts::WATCHER_EVENT_GH_PUSH.get(lang)),
+                ("release", texts::WATCHER_EVENT_GH_RELEASE.get(lang)),
+            ];
+            let mut pills = row().w_full().flex_wrap().gap(8.0);
+            for (event_id, label) in choices {
+                let active = ui_state.draft_events.iter().any(|e| e == event_id);
+                pills = pills.child(event_toggle_pill(
+                    t,
+                    format!("{key_prefix}-event-{event_id}"),
+                    event_id,
+                    label,
+                    active,
+                ));
+            }
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field(t, texts::WATCHER_EVENTS.get(lang), pills))
+                .child(help(texts::WATCHER_EVENTS_ALL_HINT.get(lang), t))
+        }
+        WatcherSource::Sentry => {
+            let choices = [
+                ("error", texts::WATCHER_EVENT_SENTRY_ERROR.get(lang)),
+                ("issue", texts::WATCHER_EVENT_SENTRY_ISSUE.get(lang)),
+                ("metric_alert", texts::WATCHER_EVENT_SENTRY_METRIC.get(lang)),
+            ];
+            let mut pills = row().w_full().flex_wrap().gap(8.0);
+            for (event_id, label) in choices {
+                let active = ui_state.draft_events.iter().any(|e| e == event_id);
+                pills = pills.child(event_toggle_pill(
+                    t,
+                    format!("{key_prefix}-event-{event_id}"),
+                    event_id,
+                    label,
+                    active,
+                ));
+            }
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field(t, texts::WATCHER_EVENTS.get(lang), pills))
+                .child(help(texts::WATCHER_EVENTS_ALL_HINT.get(lang), t))
+        }
+        WatcherSource::Webhook => {
+            let events_field = text_field(
+                t,
+                &format!("{key_prefix}-webhook-events"),
+                &ui_state.draft_webhook_events,
+                texts::WATCHER_EVENTS.get(lang),
+                texts::WATCHER_WEBHOOK_EVENTS_HINT.get(lang),
+                true,
+                |s: &mut AppState| &mut s.settings.watchers.draft_webhook_events,
+            );
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field(t, texts::WATCHER_EVENTS.get(lang), events_field))
+                .child(help(texts::WATCHER_EVENTS_ALL_HINT.get(lang), t))
+        }
+    }
 }
 
 fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
@@ -640,6 +865,7 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         .pl(42.0)
         .pb(16.0)
         .gap(12.0)
+        .child(events_section(s, t, &format!("watcher-{id}")))
         .child(fields_grid)
         .child(extra_row)
         .child(instructions_block)
@@ -684,12 +910,13 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         source_options,
         |s: &mut AppState, _: &mut Tx| s.settings.watchers.toggle_select("watcher-new-source"),
         |s: &mut AppState, chosen: &str, _: &mut Tx| {
-            s.settings.watchers.draft_source = match chosen {
+            let next = match chosen {
                 "github" => WatcherSource::Github,
                 "sentry" => WatcherSource::Sentry,
                 "slack" => WatcherSource::Slack,
                 _ => WatcherSource::Webhook,
             };
+            s.settings.watchers.set_source(next);
             s.settings.watchers.open_select = None;
         },
     )
@@ -833,8 +1060,37 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
         .border_layout()
         .child(grid)
+        .child(events_section(s, t, "watcher-new"))
         .child(instructions_block)
         .child(actions)
+}
+
+fn filter_has_channel_selector(filter: &str) -> bool {
+    let lower = filter.to_ascii_lowercase();
+    [
+        "event.channel:",
+        "event.channel_name:",
+        "channel:",
+        "channel_name:",
+        "event.channel==",
+        "event.channel_name==",
+        "channel==",
+        "channel_name==",
+        "event.channel ==",
+        "event.channel_name ==",
+        "channel ==",
+        "channel_name ==",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+fn split_csv(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enabled: bool) {
@@ -843,6 +1099,31 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
     if name.is_empty() {
         return s.notify(texts::NEEDS_NAME.get(s.lang()), tx);
     }
+    let filter = ui_state.draft_filter.text.trim().to_owned();
+    let channels = if ui_state.draft_source == WatcherSource::Slack {
+        split_csv(&ui_state.draft_channels.text)
+    } else {
+        Vec::new()
+    };
+    let events = match ui_state.draft_source {
+        WatcherSource::Slack => {
+            if ui_state.draft_events.is_empty() {
+                return s.notify(texts::WATCHER_NEEDS_EVENT.get(s.lang()), tx);
+            }
+            if ui_state
+                .draft_events
+                .iter()
+                .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
+                && channels.is_empty()
+                && !filter_has_channel_selector(&filter)
+            {
+                return s.notify(texts::WATCHER_NEEDS_CHANNEL.get(s.lang()), tx);
+            }
+            ui_state.draft_events.clone()
+        }
+        WatcherSource::Webhook => split_csv(&ui_state.draft_webhook_events.text),
+        WatcherSource::Github | WatcherSource::Sentry => ui_state.draft_events.clone(),
+    };
     let secret_raw = ui_state.draft_secret.text.trim().to_owned();
     let secret = if secret_raw.is_empty() {
         None
@@ -858,7 +1139,9 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
         enabled,
         source: ui_state.draft_source,
         connector: ui_state.draft_connector.text.trim().to_owned(),
-        filter: ui_state.draft_filter.text.trim().to_owned(),
+        filter,
+        events: Some(events),
+        channels: Some(channels),
         debounce_secs: ui_state.draft_debounce.max(5),
         poll_secs: Some(ui_state.draft_poll_secs),
         provider: ui_state.draft_provider.clone(),

@@ -163,7 +163,8 @@ struct ContractTests {
                     .init(
                         id: "sentry-prod", name: "Sentry", enabled: true, source: .sentry,
                         connector: "Webhook · prod-errors",
-                        filter: "level:fatal OR error.unhandled", debounceSecs: 30, pollSecs: 30,
+                        filter: "level:fatal OR error.unhandled", events: ["error"], channels: [],
+                        debounceSecs: 30, pollSecs: 30,
                         provider: "anthropic", model: "claude-haiku-4.5", effort: "low",
                         routing: .notifyChiefIfActionable, targetProject: nil,
                         instructions: "Leave a Slack draft if no fix needs delegation.",
@@ -280,9 +281,19 @@ struct LeniencyTests {
         let missing = try Wire.decoder().decode(
             Connectors.Watcher.self, from: Data(#"{"id":"w1"}"#.utf8))
         #expect(missing.pollSecs == 30)
+        #expect(missing.events.isEmpty)
+        #expect(missing.channels.isEmpty)
 
         let disabled = try Wire.decoder().decode(
             Connectors.Watcher.self, from: Data(#"{"id":"w2","poll_secs":0}"#.utf8))
         #expect(disabled.pollSecs == 0)
+
+        let configured = try Wire.decoder().decode(
+            Connectors.Watcher.self,
+            from: Data(
+                #"{"id":"w3","source":"slack","events":["dm","channel_messages"],"channels":["#comsec-shield"]}"#
+                    .utf8))
+        #expect(configured.events == ["dm", "channel_messages"])
+        #expect(configured.channels == ["#comsec-shield"])
     }
 }
