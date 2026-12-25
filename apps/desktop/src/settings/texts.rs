@@ -618,6 +618,41 @@ pub const WATCHERS_ABOUT: Text = Text::new(
     "Agrupa eventos entrantes con debounce y corre una sesión ligera de triaje antes de avisar al Chief.",
 );
 pub const NEW_WATCHER: Text = Text::new("+ New watcher", "+ Nuevo watcher");
+pub const WATCHER_EVENTS: Text = Text::new("Events to listen", "Eventos a escuchar");
+pub const WATCHER_EVENTS_ALL_HINT: Text = Text::new(
+    "Leave empty to listen to all events.",
+    "Déjalo vacío para escuchar todos los eventos.",
+);
+pub const WATCHER_WEBHOOK_EVENTS_HINT: Text = Text::new(
+    "Optional · e.g. deploy.failed, payment.error",
+    "Opcional · ej. deploy.failed, payment.error",
+);
+pub const WATCHER_CHANNELS: Text = Text::new("Channels", "Canales");
+pub const WATCHER_CHANNELS_HINT: Text =
+    Text::new("#comsec-shield, #alerts", "#comsec-shield, #alerts");
+pub const WATCHER_CHANNELS_ABOUT: Text = Text::new(
+    "Channel names or IDs separated by commas. Includes your own messages; ignores bots.",
+    "Nombres o IDs de canal separados por comas. Incluye tus mensajes; ignora bots.",
+);
+pub const WATCHER_NEEDS_EVENT: Text = Text::new(
+    "Select at least one event to listen to.",
+    "Selecciona al menos un evento a escuchar.",
+);
+pub const WATCHER_NEEDS_CHANNEL: Text = Text::new(
+    "Enter at least one channel (e.g. #comsec-shield).",
+    "Escribe al menos un canal (ej. #comsec-shield).",
+);
+pub const WATCHER_EVENT_SLACK_DM: Text = Text::new("DMs", "Mensajes directos");
+pub const WATCHER_EVENT_SLACK_MENTION: Text = Text::new("@mentions", "@menciones");
+pub const WATCHER_EVENT_SLACK_CHANNELS: Text = Text::new("Channel messages", "Mensajes en canales");
+pub const WATCHER_EVENT_GH_PR: Text = Text::new("Pull requests", "Pull requests");
+pub const WATCHER_EVENT_GH_ISSUES: Text = Text::new("Issues", "Issues");
+pub const WATCHER_EVENT_GH_CHECKS: Text = Text::new("CI checks", "Checks de CI");
+pub const WATCHER_EVENT_GH_PUSH: Text = Text::new("Pushes", "Pushes");
+pub const WATCHER_EVENT_GH_RELEASE: Text = Text::new("Releases", "Releases");
+pub const WATCHER_EVENT_SENTRY_ERROR: Text = Text::new("Errors", "Errores");
+pub const WATCHER_EVENT_SENTRY_ISSUE: Text = Text::new("Issues", "Issues");
+pub const WATCHER_EVENT_SENTRY_METRIC: Text = Text::new("Metric alerts", "Alertas de métricas");
 pub const WATCHER_EVENT_FILTER: Text = Text::new("Event filter", "Filtro de evento");
 pub const WATCHER_DEBOUNCE: Text = Text::new("Debounce", "Debounce");
 pub const WATCHER_POLL_INTERVAL: Text = Text::new("Poll interval", "Intervalo de sondeo");

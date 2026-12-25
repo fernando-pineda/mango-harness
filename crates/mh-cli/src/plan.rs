@@ -1050,6 +1050,37 @@ fn save_watcher_plan(
         Some(raw) => raw.trim().to_owned(),
         None => existing.map(|w| w.filter.clone()).unwrap_or_default(),
     };
+    let events = match args.events {
+        Some(raw) => Some(parse_watcher_events(source, &raw)?),
+        None => None,
+    };
+    let channels = match args.channels {
+        Some(raw) => Some(parse_watcher_channels(&raw)?),
+        None => None,
+    };
+    let effective_events: Vec<String> = match &events {
+        Some(list) => list.clone(),
+        None if existing.is_some_and(|w| w.source == source) => {
+            existing.map(|w| w.events.clone()).unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    let effective_channels: Vec<String> = match &channels {
+        Some(list) => list.clone(),
+        None if existing.is_some_and(|w| w.source == source) => {
+            existing.map(|w| w.channels.clone()).unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    if source == WatcherSource::Slack
+        && effective_events
+            .iter()
+            .any(|e| e == connectors::SLACK_EVENT_CHANNEL_MESSAGES)
+        && effective_channels.is_empty()
+        && !filter_has_channel_selector(&filter)
+    {
+        bail!("--events channel_messages requires --channels (e.g. --channels \"#comsec-shield\")");
+    }
     let debounce_secs = match args.debounce {
         Some(0) => bail!("--debounce must be between 1 and {MAX_WATCHER_DEBOUNCE_SECS} seconds"),
         Some(secs) if secs > MAX_WATCHER_DEBOUNCE_SECS => {
@@ -1127,6 +1158,8 @@ fn save_watcher_plan(
                 source,
                 connector,
                 filter,
+                events,
+                channels,
                 debounce_secs,
                 poll_secs,
                 provider,
@@ -1156,6 +1189,153 @@ fn set_watcher_enabled_plan(
         }),
         done: format!("Watcher {} {verb}.", found.name),
     })
+}
+
+fn filter_has_channel_selector(filter: &str) -> bool {
+    let lower = filter.to_ascii_lowercase();
+    for key in [
+        "event.channel:",
+        "event.channel_name:",
+        "channel:",
+        "channel_name:",
+        "event.channel==",
+        "event.channel_name==",
+        "channel==",
+        "channel_name==",
+        "event.channel ==",
+        "event.channel_name ==",
+        "channel ==",
+        "channel_name ==",
+    ] {
+        if lower.contains(key) {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_watcher_events(source: WatcherSource, raw: &str) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canonical = match source {
+            WatcherSource::Slack => match trimmed.as_str() {
+                "dm" | "dms" | "im" | "direct_message" | "direct_messages" => {
+                    connectors::SLACK_EVENT_DM.to_owned()
+                }
+                "mention" | "mentions" | "app_mention" | "@mention" | "@mentions" => {
+                    connectors::SLACK_EVENT_MENTION.to_owned()
+                }
+                "channel_messages" | "channel_message" | "channel" | "channels" => {
+                    connectors::SLACK_EVENT_CHANNEL_MESSAGES.to_owned()
+                }
+                other => {
+                    bail!(
+                        "unknown Slack watcher event {other:?}; use dm, mention, or channel_messages"
+                    )
+                }
+            },
+            WatcherSource::Github | WatcherSource::Sentry | WatcherSource::Webhook => {
+                if trimmed.len() > 64
+                    || !trimmed.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')
+                    })
+                {
+                    bail!("invalid watcher event {trimmed:?}");
+                }
+                trimmed
+            }
+        };
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+        if out.len() > 20 {
+            bail!("at most 20 events can be configured per watcher");
+        }
+    }
+    Ok(out)
+}
+
+fn parse_watcher_channels(raw: &str) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim().trim_matches(|c| matches!(c, '"' | '\'')).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canonical = if let Some(inner) =
+            trimmed.strip_prefix("<#").and_then(|s| s.strip_suffix('>'))
+        {
+            let id = inner.split('|').next().unwrap_or("").trim();
+            if id.len() >= 5
+                && (id.starts_with('C') || id.starts_with('G'))
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && id.bytes().any(|b| b.is_ascii_digit())
+            {
+                id.to_owned()
+            } else {
+                bail!(
+                    "invalid Slack channel {trimmed:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+                );
+            }
+        } else if let Some(rest) = trimmed.strip_prefix('#') {
+            let name = rest.trim();
+            if name.is_empty()
+                || name.len() > 80
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                bail!(
+                    "invalid Slack channel {trimmed:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+                );
+            }
+            format!("#{}", name.to_ascii_lowercase())
+        } else if trimmed.len() >= 5
+            && trimmed.starts_with('D')
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && trimmed.bytes().any(|b| b.is_ascii_digit())
+        {
+            bail!(
+                "invalid Slack channel {trimmed:?}; use --events dm for direct messages instead of a DM ID"
+            );
+        } else if trimmed.len() >= 5
+            && (trimmed.starts_with('C') || trimmed.starts_with('G'))
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && trimmed.bytes().any(|b| b.is_ascii_digit())
+        {
+            trimmed.to_owned()
+        } else if trimmed.len() <= 80
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            format!("#{}", trimmed.to_ascii_lowercase())
+        } else {
+            bail!(
+                "invalid Slack channel {trimmed:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+            );
+        };
+        if !out
+            .iter()
+            .any(|e: &String| e.eq_ignore_ascii_case(&canonical))
+        {
+            out.push(canonical);
+        }
+        if out.len() > 20 {
+            bail!("at most 20 channels can be configured per watcher");
+        }
+    }
+    Ok(out)
 }
 
 fn parse_watcher_source(raw: &str) -> anyhow::Result<WatcherSource> {
@@ -1265,6 +1445,12 @@ fn format_watcher(watcher: &Watcher) -> String {
     parts.push(format!("route:{routing}"));
     if let Some(project) = watcher.target_project.as_deref().filter(|p| !p.is_empty()) {
         parts.push(format!("project:#{project}"));
+    }
+    if !watcher.events.is_empty() {
+        parts.push(format!("events:{}", watcher.events.join(",")));
+    }
+    if !watcher.channels.is_empty() {
+        parts.push(format!("channels:{}", watcher.channels.join(",")));
     }
     if !watcher.filter.is_empty() {
         parts.push(format!("filter:{}", watcher.filter));
@@ -2817,6 +3003,146 @@ mod tests {
             panic!("expected UpsertWatcher");
         };
         assert_eq!(cfg.poll_secs, None);
+
+        // Slack watcher with first-class --events and --channels flags normalizes and sends them.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "watcher",
+                "save",
+                "comsec-slack",
+                "Comsec Slack",
+                "--source",
+                "slack",
+                "--connector",
+                "comsec-slack",
+                "--events",
+                "dm,mention,channel_messages",
+                "--channels",
+                "comsec-shield, C0CBBSM0WB0",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.source, WatcherSource::Slack);
+        assert_eq!(cfg.connector, "comsec-slack");
+        assert_eq!(
+            cfg.events,
+            Some(vec![
+                "dm".into(),
+                "mention".into(),
+                "channel_messages".into()
+            ])
+        );
+        assert_eq!(
+            cfg.channels,
+            Some(vec!["#comsec-shield".into(), "C0CBBSM0WB0".into()])
+        );
+
+        // Validation catches unknown Slack events, channel_messages without channels, and DM IDs.
+        for bad in [
+            &[
+                "watcher",
+                "save",
+                "bad-ev",
+                "Bad",
+                "--source",
+                "slack",
+                "--events",
+                "reactions",
+            ][..],
+            &[
+                "watcher",
+                "save",
+                "no-ch",
+                "No Ch",
+                "--source",
+                "slack",
+                "--events",
+                "channel_messages",
+            ],
+            &[
+                "watcher",
+                "save",
+                "bad-ch",
+                "Bad Ch",
+                "--source",
+                "slack",
+                "--channels",
+                "D0DM00001",
+            ],
+            &[
+                "watcher",
+                "save",
+                "loose-filter",
+                "Loose Filter",
+                "--source",
+                "slack",
+                "--events",
+                "channel_messages",
+                "--filter",
+                "keyword:channel",
+            ],
+        ] {
+            assert!(
+                run_connector(&state, None, bad, &[], "").is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+
+        // Passing --events "" resets to empty vec; omitting --events/--channels sends None.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(reset_cfg)),
+            ..
+        } = run_connector(
+            &state,
+            None,
+            &[
+                "watcher",
+                "save",
+                "comsec-slack",
+                "Comsec Slack",
+                "--source",
+                "slack",
+                "--events",
+                "",
+                "--channels",
+                "",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(reset_cfg.events, Some(Vec::new()));
+        assert_eq!(reset_cfg.channels, Some(Vec::new()));
+
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(omit_cfg)),
+            ..
+        } = run_connector(
+            &state,
+            None,
+            &["watcher", "save", "sentry-prod", "Sentry Prod"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(omit_cfg.events, None);
+        assert_eq!(omit_cfg.channels, None);
     }
 
     #[test]

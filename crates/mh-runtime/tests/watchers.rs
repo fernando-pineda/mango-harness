@@ -494,8 +494,13 @@ struct MockMcpState {
     owner_id: Mutex<String>,
     dm_results_md: Mutex<String>,
     mention_results_md: Mutex<String>,
+    channel_results_md: Mutex<String>,
+    channel_results_by_filter: Mutex<std::collections::HashMap<String, String>>,
     channels_md: Mutex<String>,
+    public_private_channels_md: Mutex<String>,
     channel_history_md: Mutex<String>,
+    channel_histories_by_id: Mutex<std::collections::HashMap<String, String>>,
+    search_filters_seen: Mutex<Vec<String>>,
     fail_calls: AtomicBool,
     delay_ms: Mutex<u64>,
     tool_calls: Mutex<Vec<String>>,
@@ -569,8 +574,20 @@ async fn mock_mcp_handler(
                 .get("channel_types")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            let filters = args.get("filters").and_then(Value::as_str).unwrap_or("");
+            state
+                .search_filters_seen
+                .lock()
+                .unwrap()
+                .push(filters.to_owned());
             let md = if channel_types.contains("im") {
                 state.dm_results_md.lock().unwrap().clone()
+            } else if filters.contains("in:") {
+                let by_filter = state.channel_results_by_filter.lock().unwrap();
+                by_filter
+                    .iter()
+                    .find_map(|(needle, body)| filters.contains(needle).then(|| body.clone()))
+                    .unwrap_or_else(|| state.channel_results_md.lock().unwrap().clone())
             } else {
                 state.mention_results_md.lock().unwrap().clone()
             };
@@ -579,10 +596,25 @@ async fn mock_mcp_handler(
                 "pagination_info": "End of results - No more pages available.\n"
             })
         } else if name.ends_with("__slack_list_user_channels") {
-            let md = state.channels_md.lock().unwrap().clone();
+            let types = args.get("types").and_then(Value::as_str).unwrap_or("");
+            let pub_priv = state.public_private_channels_md.lock().unwrap().clone();
+            let md = if (types.contains("public_channel") || types.contains("private_channel"))
+                && !pub_priv.is_empty()
+            {
+                pub_priv
+            } else {
+                state.channels_md.lock().unwrap().clone()
+            };
             json!({ "result": md })
         } else if name.ends_with("__slack_read_channel") {
-            let md = state.channel_history_md.lock().unwrap().clone();
+            let channel_id = args.get("channel_id").and_then(Value::as_str).unwrap_or("");
+            let by_id = state
+                .channel_histories_by_id
+                .lock()
+                .unwrap()
+                .get(channel_id)
+                .cloned();
+            let md = by_id.unwrap_or_else(|| state.channel_history_md.lock().unwrap().clone());
             json!({
                 "messages": md,
                 "pagination_info": "There are no more messages available.\n"
@@ -1880,6 +1912,924 @@ async fn generic_mcp_poll_supports_direct_mcp_endpoint_url_and_blocks_mutating_p
             ..
         }
     ));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_monitors_configured_channels_including_owner_while_preserving_dms_mentions_and_bot_filter()
+ {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_900_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_900_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U08S4ATG0DT");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("comsec-slack", true, true),
+    );
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-slack".into(),
+            name: "Comsec Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            filter: "event.type:app_mention OR event.type:message OR event.channel:#comsec-shield"
+                .into(),
+            debounce_secs: 60,
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        watchers.poll_once("comsec-slack").await,
+        PollOutcome::Initialized {
+            owner_user_id: Some("U08S4ATG0DT".into()),
+            cursor_ts: "1798900000.000000".into(),
+        }
+    );
+
+    CLOCK.store(1_798_900_030_000, Ordering::SeqCst);
+
+    // 1. DMs: teammate DM emitted; owner DM & Slackbot ignored.
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 3
+Channel: DM (ID: D0DM00001)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1798900005.000001
+Text:
+> quick DM question
+
+---
+
+### Result 2 of 3
+Channel: DM (ID: D0DM00001)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1798900006.000001
+Text:
+> my own DM reply must stay ignored
+
+---
+
+### Result 3 of 3
+Channel: DM (ID: D0DM00002)
+From: Slackbot (ID: USLACKBOT)
+Message_ts: 1798900007.000001
+Text:
+> bot dm ignored
+
+---
+"
+    .to_owned();
+
+    // 2. Mentions: mention in unmonitored #general emitted; unmentioned in #general ignored;
+    //    mention in monitored #comsec-shield overlaps with channel search and must be deduped to 1 event;
+    //    owner self-mention in #comsec-shield is ignored here but emitted once via monitored channel search.
+    *mock.mention_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 4
+Channel: #general (ID: C04BJFW1K24)
+From: Farbod (ID: U04B7E41QV7)
+Message_ts: 1798900010.000001
+Text:
+> <@U08S4ATG0DT|Fernando> check general
+
+---
+
+### Result 2 of 4
+Channel: #general (ID: C04BJFW1K24)
+From: Farbod (ID: U04B7E41QV7)
+Message_ts: 1798900011.000001
+Text:
+> plain message in unmonitored channel
+
+---
+
+### Result 3 of 4
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1798900012.000001
+Text:
+> <@U08S4ATG0DT|Fernando> please add zip export
+
+---
+
+### Result 4 of 4
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1798900015.000001
+Text:
+> <@U08S4ATG0DT> self-mention test in shield
+
+---
+"
+    .to_owned();
+
+    // 3. Monitored channel #comsec-shield:
+    //    - Parag mention (same ts 1798900012.000001 -> deduped with mention query!)
+    //    - Cavour plain message without mention -> emitted!
+    //    - Owner plain message without mention -> emitted!
+    //    - Owner self-mention (ts 1798900015.000001) -> emitted!
+    //    - Bot message in #comsec-shield -> ignored!
+    //    - Message from unmonitored #random (defensive check) -> ignored!
+    *mock.channel_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 6
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1798900012.000001
+Text:
+> <@U08S4ATG0DT|Fernando> please add zip export
+
+---
+
+### Result 2 of 6
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Cavour (ID: U0BHWMSV602)
+Message_ts: 1798900013.000001
+Text:
+> shield audit view looks slow without mentioning anyone
+
+---
+
+### Result 3 of 6
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1798900014.000001
+Text:
+> test from owner in shield channel
+
+---
+
+### Result 4 of 6
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1798900015.000001
+Text:
+> <@U08S4ATG0DT> self-mention test in shield
+
+---
+
+### Result 5 of 6
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: DeployBot (bot) (ID: B0BOT9999)
+Message_ts: 1798900016.000001
+Text:
+> automated deploy finished
+
+---
+
+### Result 6 of 6
+Channel: #random (ID: C0RAND001)
+From: Cavour (ID: U0BHWMSV602)
+Message_ts: 1798900017.000001
+Text:
+> unmonitored channel leak must be rejected
+
+---
+"
+    .to_owned();
+
+    let polled = watchers.poll_once("comsec-slack").await;
+    assert_eq!(
+        polled,
+        PollOutcome::Polled {
+            emitted: 6,
+            skipped_duplicates: 0,
+            cursor_ts: "1798900015.000001".into(),
+        }
+    );
+
+    // Verify search filter sent `in:#comsec-shield`.
+    let filters_seen = mock.search_filters_seen.lock().unwrap().clone();
+    assert!(
+        filters_seen.iter().any(|f| f.contains("in:#comsec-shield")),
+        "expected monitored channel search filter, got: {filters_seen:?}"
+    );
+
+    let (triaged, _) = watchers
+        .flush_with("comsec-slack", |_w, batch| {
+            assert_eq!(batch.len(), 6);
+            // 1. DM from Parag
+            assert_eq!(batch[0]["event"]["type"], "message");
+            assert_eq!(batch[0]["event"]["channel"], "D0DM00001");
+            assert_eq!(batch[0]["event"]["user"], "U091RBGQRSL");
+            // 2. Mention in unmonitored #general
+            assert_eq!(batch[1]["event"]["type"], "app_mention");
+            assert_eq!(batch[1]["event"]["channel"], "C04BJFW1K24");
+            // 3. Mention in monitored #comsec-shield (emitted once, as app_mention)
+            assert_eq!(batch[2]["event"]["type"], "app_mention");
+            assert_eq!(batch[2]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[2]["event"]["channel_name"], "#comsec-shield");
+            assert_eq!(batch[2]["event"]["ts"], "1798900012.000001");
+            // 4. Unmentioned teammate message in #comsec-shield
+            assert_eq!(batch[3]["event"]["type"], "message");
+            assert_eq!(batch[3]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[3]["event"]["user"], "U0BHWMSV602");
+            assert_eq!(
+                batch[3]["event"]["text"],
+                "shield audit view looks slow without mentioning anyone"
+            );
+            // 5. Owner message without mention in #comsec-shield
+            assert_eq!(batch[4]["event"]["type"], "message");
+            assert_eq!(batch[4]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[4]["event"]["user"], "U08S4ATG0DT");
+            assert_eq!(
+                batch[4]["event"]["text"],
+                "test from owner in shield channel"
+            );
+            // 6. Owner self-mention in #comsec-shield
+            assert_eq!(batch[5]["event"]["type"], "message");
+            assert_eq!(batch[5]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[5]["event"]["user"], "U08S4ATG0DT");
+            assert_eq!(batch[5]["event"]["ts"], "1798900015.000001");
+
+            Ok(TriageDecision {
+                actionable: false,
+                summary: "Triaged all 6 events".into(),
+                project: None,
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(triaged.status, WatcherStatus::Dismissed);
+
+    // Polling again skips the exact 6 previously seen messages (no double counting overlap).
+    assert_eq!(
+        watchers.poll_once("comsec-slack").await,
+        PollOutcome::Polled {
+            emitted: 0,
+            skipped_duplicates: 6,
+            cursor_ts: "1798900015.000001".into(),
+        }
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_channel_only_filter_and_keyword_skip_non_matching_events() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_950_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_950_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U08S4ATG0DT");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("comsec-slack", true, true),
+    );
+
+    // Channel-only watcher selected by channel ID + keyword filter.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "shield-only".into(),
+            name: "Shield Only".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            filter: "event.channel:C0C9XKG44CX AND keyword:urgent".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        watchers.poll_once("shield-only").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    CLOCK.store(1_798_950_030_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: DM (ID: D0DM00001)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1798950005.000001
+Text:
+> urgent dm mentioning C0C9XKG44CX must not match channel-only watcher
+
+---
+"
+    .to_owned();
+    *mock.mention_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: #general (ID: C04BJFW1K24)
+From: Farbod (ID: U04B7E41QV7)
+Message_ts: 1798950006.000001
+Text:
+> <@U08S4ATG0DT> urgent issue in general
+
+---
+"
+    .to_owned();
+    *mock.channel_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 2
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1798950010.000001
+Text:
+> casual note without keyword
+
+---
+
+### Result 2 of 2
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1798950011.000001
+Text:
+> urgent fix needed on shield export
+
+---
+"
+    .to_owned();
+
+    assert_eq!(
+        watchers.poll_once("shield-only").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 0,
+            cursor_ts: "1798950011.000001".into(),
+        }
+    );
+
+    let filters_seen = mock.search_filters_seen.lock().unwrap().clone();
+    assert!(
+        filters_seen.iter().any(|f| f.contains("in:<#C0C9XKG44CX>")),
+        "expected channel ID search modifier, got: {filters_seen:?}"
+    );
+
+    let (_updated, _) = watchers
+        .flush_with("shield-only", |_w, batch| {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[0]["event"]["user"], "U08S4ATG0DT");
+            assert_eq!(
+                batch[0]["event"]["text"],
+                "urgent fix needed on shield export"
+            );
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Urgent shield export fix".into(),
+                project: Some("shield".into()),
+            })
+        })
+        .await
+        .unwrap();
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_fallback_polls_monitored_private_channel_when_search_disabled() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_798_980_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_798_980_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U08S4ATG0DT");
+    *mock.channels_md.lock().unwrap() = "\
+## My Channels (showing 1)
+
+### DM with Client
+- **ID:** D0COM0001
+- **Type:** Direct Message
+- **Archived:** No
+"
+    .to_owned();
+    *mock.public_private_channels_md.lock().unwrap() = "\
+## My Channels (showing 2)
+
+### #general
+- **ID:** C04BJFW1K24
+- **Type:** Public Channel
+- **Archived:** No
+
+### #comsec-shield
+- **ID:** C0C9XKG44CX
+- **Type:** Private Channel
+- **Archived:** No
+"
+    .to_owned();
+
+    let mut histories = std::collections::HashMap::new();
+    histories.insert(
+        "D0COM0001".to_owned(),
+        "Channel: DM (D0COM0001)\n".to_owned(),
+    );
+    histories.insert(
+        "C0C9XKG44CX".to_owned(),
+        "\
+Channel: #comsec-shield (C0C9XKG44CX)
+
+=== Message from Fernando <fernando@com-sec.io> (U08S4ATG0DT) at 2026-12-24 20:40:00 CST ===
+Message TS: 1798980015.000001
+> owner test in private shield channel
+
+=== Message from Bot (B0BOT1234, bot) at 2026-12-24 20:40:05 CST ===
+Message TS: 1798980020.000001
+> bot alert ignored
+"
+        .to_owned(),
+    );
+    *mock.channel_histories_by_id.lock().unwrap() = histories;
+
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("comsec-slack", true, false), // search disabled -> fallback list + read
+    );
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-fallback".into(),
+            name: "Comsec Fallback".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            filter: "event.channel_name:comsec-shield".into(),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        watchers.poll_once("comsec-fallback").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    CLOCK.store(1_798_980_030_000, Ordering::SeqCst);
+    assert_eq!(
+        watchers.poll_once("comsec-fallback").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 0,
+            cursor_ts: "1798980015.000001".into(),
+        }
+    );
+
+    let (_updated, _) = watchers
+        .flush_with("comsec-fallback", |_w, batch| {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0]["event"]["type"], "message");
+            assert_eq!(batch[0]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[0]["event"]["channel_name"], "#comsec-shield");
+            assert_eq!(batch[0]["event"]["channel_type"], "channel");
+            assert_eq!(batch[0]["event"]["user"], "U08S4ATG0DT");
+            assert_eq!(
+                batch[0]["event"]["text"],
+                "owner test in private shield channel"
+            );
+            Ok(TriageDecision {
+                actionable: false,
+                summary: "Handled fallback channel message".into(),
+                project: None,
+            })
+        })
+        .await
+        .unwrap();
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_watcher_event_selection_configures_dms_mentions_channels_and_validates() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_799_000_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_799_000_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U08S4ATG0DT");
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("comsec-slack", true, true),
+    );
+
+    // Validation rejects unknown Slack event, channel_messages without channels, and DM IDs.
+    let bad_event = watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "bad-ev".into(),
+            name: "Bad".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            events: Some(vec!["reactions".into()]),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap_err();
+    assert!(
+        bad_event
+            .to_string()
+            .contains("unknown Slack watcher event"),
+        "{bad_event}"
+    );
+
+    let missing_ch = watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "no-ch".into(),
+            name: "No Ch".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            events: Some(vec!["channel_messages".into()]),
+            channels: Some(Vec::new()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap_err();
+    assert!(
+        missing_ch
+            .to_string()
+            .contains("channel_messages requires at least one channel"),
+        "{missing_ch}"
+    );
+
+    let bad_ch = watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "bad-ch".into(),
+            name: "Bad Ch".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            events: Some(vec!["channel_messages".into()]),
+            channels: Some(vec!["D0DM00001".into()]),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap_err();
+    assert!(
+        bad_ch.to_string().contains("invalid Slack channel"),
+        "{bad_ch}"
+    );
+
+    // 1. Channel-only Slack watcher (`events: ["channel_messages"]`, `channels: ["comsec-shield"]`, empty filter):
+    //    only polls `#comsec-shield` — zero DM or @mention search calls!
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-shield".into(),
+            name: "Comsec Shield".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            filter: String::new(),
+            events: Some(vec!["channel_messages".into()]),
+            channels: Some(vec!["comsec-shield".into()]),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // Normalized channel name stored as `#comsec-shield`.
+    let saved = hub
+        .snapshot()
+        .connectors
+        .watchers
+        .into_iter()
+        .find(|w| w.id == "comsec-shield")
+        .unwrap();
+    assert_eq!(saved.events, vec!["channel_messages"]);
+    assert_eq!(saved.channels, vec!["#comsec-shield"]);
+
+    // 0.0.6 compat: updating with events: None, channels: None preserves stored values!
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-shield".into(),
+            name: "Comsec Shield Renamed".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            filter: String::new(),
+            events: None,
+            channels: None,
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    let preserved = hub
+        .snapshot()
+        .connectors
+        .watchers
+        .into_iter()
+        .find(|w| w.id == "comsec-shield")
+        .unwrap();
+    assert_eq!(preserved.events, vec!["channel_messages"]);
+    assert_eq!(preserved.channels, vec!["#comsec-shield"]);
+
+    assert!(matches!(
+        watchers.poll_once("comsec-shield").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    CLOCK.store(1_799_000_030_000, Ordering::SeqCst);
+    mock.search_filters_seen.lock().unwrap().clear();
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: DM (ID: D0DM00001)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1799000005.000001
+Text:
+> dm must not be polled when dm event is off
+
+---
+"
+    .to_owned();
+    *mock.mention_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: #general (ID: C04BJFW1K24)
+From: Farbod (ID: U04B7E41QV7)
+Message_ts: 1799000006.000001
+Text:
+> <@U08S4ATG0DT> mention must not be polled when mention event is off
+
+---
+"
+    .to_owned();
+    *mock.channel_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 2
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1799000010.000001
+Text:
+> owner test message in shield
+
+---
+
+### Result 2 of 2
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Bot (bot) (ID: B0BOT1111)
+Message_ts: 1799000011.000001
+Text:
+> bot ignored
+
+---
+"
+    .to_owned();
+
+    assert_eq!(
+        watchers.poll_once("comsec-shield").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 0,
+            cursor_ts: "1799000010.000001".into(),
+        }
+    );
+    // Only 1 search call was made (for `in:#comsec-shield`); neither DM nor @mention queries ran!
+    let filters = mock.search_filters_seen.lock().unwrap().clone();
+    assert_eq!(filters.len(), 1, "{filters:?}");
+    assert!(filters[0].contains("in:#comsec-shield"), "{filters:?}");
+
+    let (_updated, _) = watchers
+        .flush_with("comsec-shield", |_w, batch| {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[0]["event"]["user"], "U08S4ATG0DT");
+            Ok(TriageDecision {
+                actionable: false,
+                summary: "Handled owner shield message".into(),
+                project: None,
+            })
+        })
+        .await
+        .unwrap();
+
+    // 2. DM-only Slack watcher (`events: ["dm"]`): polls ONLY DMs, never mentions or channels.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-dms".into(),
+            name: "Comsec DMs".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            events: Some(vec!["dm".into()]),
+            channels: Some(vec!["#comsec-shield".into()]),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert!(matches!(
+        watchers.poll_once("comsec-dms").await,
+        PollOutcome::Initialized { .. }
+    ));
+    CLOCK.store(1_799_000_060_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: DM (ID: D0DM00001)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1799000045.000001
+Text:
+> hello dm
+
+---
+"
+    .to_owned();
+    mock.search_filters_seen.lock().unwrap().clear();
+    assert_eq!(
+        watchers.poll_once("comsec-dms").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 0,
+            cursor_ts: "1799000045.000001".into(),
+        }
+    );
+    let dm_filters = mock.search_filters_seen.lock().unwrap().clone();
+    assert_eq!(dm_filters.len(), 1, "{dm_filters:?}");
+    assert!(!dm_filters[0].contains("in:"), "{dm_filters:?}");
+
+    // 3. Reloading from watchers.json preserves events and channels.
+    let (hub2, watchers2) = setup_with_clock(dir.path(), clock);
+    watchers2.load().unwrap();
+    let reloaded = hub2
+        .snapshot()
+        .connectors
+        .watchers
+        .into_iter()
+        .find(|w| w.id == "comsec-shield")
+        .unwrap();
+    assert_eq!(reloaded.events, vec!["channel_messages"]);
+    assert_eq!(reloaded.channels, vec!["#comsec-shield"]);
+
+    // 4. Non-Slack webhook event selection (GitHub): accepts selected event, ignores unselected.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "gh-pr-only".into(),
+            name: "GitHub PRs".into(),
+            enabled: true,
+            source: WatcherSource::Github,
+            events: Some(vec!["pull_request".into()]),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        watchers.ingest("gh-pr-only", json!({ "event": "push", "ref": "main" })),
+        IngestOutcome::IgnoredFiltered
+    );
+    assert_eq!(
+        watchers.ingest(
+            "gh-pr-only",
+            json!({ "event": "pull_request", "action": "opened" })
+        ),
+        IngestOutcome::Queued { grouped_events: 1 }
+    );
+
+    // 5. Multi-channel Slack search issues separate `in:` calls per channel and dedupes alias selectors.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "comsec-multi".into(),
+            name: "Comsec Multi".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            events: Some(vec!["channel_messages".into()]),
+            channels: Some(vec![
+                "#comsec-shield".into(),
+                "#comsec-shield-alerts".into(),
+                "C0C9XKG44CX".into(), // alias for #comsec-shield -> must dedupe
+            ]),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert!(matches!(
+        watchers.poll_once("comsec-multi").await,
+        PollOutcome::Initialized { .. }
+    ));
+
+    CLOCK.store(1_799_000_090_000, Ordering::SeqCst);
+    let mut by_filter = std::collections::HashMap::new();
+    let shield_md = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: #comsec-shield (ID: C0C9XKG44CX)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1799000070.000001
+Text:
+> msg in shield
+
+---
+"
+    .to_owned();
+    by_filter.insert("in:#comsec-shield ".to_owned(), shield_md.clone());
+    by_filter.insert("in:<#C0C9XKG44CX>".to_owned(), shield_md);
+    by_filter.insert(
+        "in:#comsec-shield-alerts ".to_owned(),
+        "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: #comsec-shield-alerts (ID: C0CBBSM0WB0)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1799000075.000001
+Text:
+> msg in shield alerts
+
+---
+"
+        .to_owned(),
+    );
+    *mock.channel_results_by_filter.lock().unwrap() = by_filter;
+    mock.search_filters_seen.lock().unwrap().clear();
+
+    assert_eq!(
+        watchers.poll_once("comsec-multi").await,
+        PollOutcome::Polled {
+            emitted: 2,
+            skipped_duplicates: 0,
+            cursor_ts: "1799000075.000001".into(),
+        }
+    );
+    let multi_filters = mock.search_filters_seen.lock().unwrap().clone();
+    assert_eq!(multi_filters.len(), 3, "{multi_filters:?}");
+    assert!(multi_filters[0].starts_with("in:#comsec-shield after:"));
+    assert!(multi_filters[1].starts_with("in:#comsec-shield-alerts after:"));
+    assert!(multi_filters[2].starts_with("in:<#C0C9XKG44CX> after:"));
+
+    // 6. Fallback mode without search rejects a mention-only watcher explicitly instead of silently dropping mentions.
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("comsec-slack", true, false),
+    );
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "mention-no-search".into(),
+            name: "Mention No Search".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "comsec-slack".into(),
+            events: Some(vec!["mention".into()]),
+            debounce_secs: 60,
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert!(matches!(
+        watchers.poll_once("mention-no-search").await,
+        PollOutcome::Initialized { .. }
+    ));
+    let failed = watchers.poll_once("mention-no-search").await;
+    assert!(
+        matches!(failed, PollOutcome::Failed(ref msg) if msg.contains("slack_search_public_and_private")),
+        "{failed:?}"
+    );
 
     server_handle.abort();
 }

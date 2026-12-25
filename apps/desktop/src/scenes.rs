@@ -61,6 +61,7 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-providers" => settings::scenes::settings_providers,
     "settings-connectors" => settings::scenes::settings_connectors,
     "settings-watchers" => settings::scenes::settings_watchers,
+    "settings-watchers-slack" => settings::scenes::settings_watchers_slack,
     "settings-agents" => settings::scenes::settings_agents,
     "settings-agents-delete" => settings::scenes::settings_agents_delete,
     "settings-connector-tools" => settings::scenes::settings_connector_tools,

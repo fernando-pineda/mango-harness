@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use chrono::DateTime;
 use mh_connectors::policy::{self, Rule};
 use mh_protocol::Event as AnyEvent;
-use mh_protocol::connectors::{GatewayStatus, Server, Watcher, WatcherSource};
+use mh_protocol::connectors::{
+    GatewayStatus, SLACK_EVENT_CHANNEL_MESSAGES, SLACK_EVENT_DM, SLACK_EVENT_MENTION, Server,
+    Watcher, WatcherSource,
+};
 use reqwest::header;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -30,6 +33,8 @@ const MAX_SEEN_KEYS: usize = 2000;
 const MAX_SEARCH_PAGES: usize = 5;
 const MAX_TOOL_LIST_PAGES: usize = 10;
 const MAX_FALLBACK_CHANNELS: usize = 20;
+const MAX_MONITORED_CHANNELS: usize = 20;
+const MAX_CHANNEL_LIST_PAGES: usize = 5;
 const MAX_GENERIC_TOOLS_PER_POLL: usize = 3;
 const GENERIC_LIMIT_VALUE: u64 = 20;
 const TOOL_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -460,6 +465,212 @@ pub(crate) struct SlackMessage {
     pub thread_ts: Option<String>,
     pub text: String,
     pub is_bot: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SlackChannelSelector {
+    /// Exact Slack channel ID (e.g. `C0C9XKG44CX`).
+    Id(String),
+    /// Normalized channel name without leading `#`, lowercase (e.g. `comsec-shield`).
+    Name(String),
+}
+
+impl SlackChannelSelector {
+    pub(crate) fn search_modifier(&self) -> String {
+        match self {
+            Self::Id(id) => format!("in:<#{id}>"),
+            Self::Name(name) => format!("in:#{name}"),
+        }
+    }
+
+    pub(crate) fn matches_message(&self, msg: &SlackMessage) -> bool {
+        match self {
+            Self::Id(id) => msg.channel.eq_ignore_ascii_case(id),
+            Self::Name(name) => msg
+                .channel_name
+                .trim()
+                .trim_start_matches('#')
+                .eq_ignore_ascii_case(name),
+        }
+    }
+
+    fn matches_channel(&self, ch: &SlackChannel) -> bool {
+        match self {
+            Self::Id(id) => ch.id.eq_ignore_ascii_case(id),
+            Self::Name(name) => ch
+                .name
+                .trim()
+                .trim_start_matches('#')
+                .eq_ignore_ascii_case(name),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CandidateKind {
+    Mention = 0,
+    MonitoredChannel = 1,
+    Dm = 2,
+}
+
+impl CandidateKind {
+    fn event_type(self) -> &'static str {
+        match self {
+            Self::Mention => "app_mention",
+            Self::MonitoredChannel | Self::Dm => "message",
+        }
+    }
+}
+
+fn is_slack_channel_id(raw: &str) -> bool {
+    raw.len() >= 5
+        && (raw.starts_with('C') || raw.starts_with('G'))
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && raw.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn is_slack_dm_id(raw: &str) -> bool {
+    raw.len() >= 5
+        && raw.starts_with('D')
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && raw.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn is_valid_slack_channel_name(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 80
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn parse_channel_selector(raw_val: &str) -> Option<SlackChannelSelector> {
+    let trimmed = raw_val
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\''))
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(inner) = trimmed.strip_prefix("<#").and_then(|s| s.strip_suffix('>')) {
+        let id = inner.split('|').next().unwrap_or("").trim();
+        if is_slack_channel_id(id) {
+            return Some(SlackChannelSelector::Id(id.to_owned()));
+        }
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('#') {
+        let name = rest.trim();
+        return is_valid_slack_channel_name(name)
+            .then(|| SlackChannelSelector::Name(name.to_ascii_lowercase()));
+    }
+    if is_slack_dm_id(trimmed) {
+        return None;
+    }
+    if is_slack_channel_id(trimmed) {
+        return Some(SlackChannelSelector::Id(trimmed.to_owned()));
+    }
+    is_valid_slack_channel_name(trimmed)
+        .then(|| SlackChannelSelector::Name(trimmed.to_ascii_lowercase()))
+}
+
+pub(crate) fn normalize_slack_channel_config(raw: &str) -> Result<String, String> {
+    match parse_channel_selector(raw) {
+        Some(SlackChannelSelector::Id(id)) => Ok(id),
+        Some(SlackChannelSelector::Name(name)) => Ok(format!("#{name}")),
+        None => Err(format!(
+            "invalid Slack channel {raw:?}; use a channel name like #comsec-shield or channel ID like C0C9XKG44CX"
+        )),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlackPollPlan {
+    pub(crate) dms: bool,
+    pub(crate) mentions: bool,
+    pub(crate) channels: Vec<SlackChannelSelector>,
+}
+
+pub(crate) fn build_slack_poll_plan(watcher: &Watcher) -> SlackPollPlan {
+    let mut merged = Vec::new();
+    for raw in &watcher.channels {
+        if let Some(sel) = parse_channel_selector(raw)
+            && !merged.contains(&sel)
+        {
+            merged.push(sel);
+            if merged.len() >= MAX_MONITORED_CHANNELS {
+                break;
+            }
+        }
+    }
+    if merged.len() < MAX_MONITORED_CHANNELS {
+        for sel in extract_monitored_slack_channels(&watcher.filter) {
+            if !merged.contains(&sel) {
+                merged.push(sel);
+                if merged.len() >= MAX_MONITORED_CHANNELS {
+                    break;
+                }
+            }
+        }
+    }
+
+    if watcher.events.is_empty() {
+        return SlackPollPlan {
+            dms: true,
+            mentions: true,
+            channels: merged,
+        };
+    }
+
+    let dms = watcher.events.iter().any(|e| e == SLACK_EVENT_DM);
+    let mentions = watcher.events.iter().any(|e| e == SLACK_EVENT_MENTION);
+    let channel_messages = watcher
+        .events
+        .iter()
+        .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES);
+    SlackPollPlan {
+        dms,
+        mentions,
+        channels: if channel_messages { merged } else { Vec::new() },
+    }
+}
+
+pub(crate) fn extract_monitored_slack_channels(filter: &str) -> Vec<SlackChannelSelector> {
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut selectors = Vec::new();
+    for branch in crate::watchers::split_keyword(trimmed, " or ") {
+        for raw_term in crate::watchers::split_keyword(branch, " and ") {
+            let term = raw_term
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim();
+            let pair = term.split_once("==").or_else(|| term.split_once(':'));
+            let Some((key, val)) = pair else {
+                continue;
+            };
+            let key_lower = key.trim().to_ascii_lowercase();
+            if !crate::watchers::is_channel_filter_key(&key_lower) {
+                continue;
+            }
+            if let Some(sel) = parse_channel_selector(val)
+                && !selectors.contains(&sel)
+            {
+                selectors.push(sel);
+                if selectors.len() >= MAX_MONITORED_CHANNELS {
+                    return selectors;
+                }
+            }
+        }
+    }
+    selectors
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1196,9 +1407,11 @@ fn now_slack_ts(clock: fn() -> i64) -> String {
 }
 
 fn format_after_date(after_unix_secs: u64) -> String {
-    // Subtract 1 day so workspace timezone offsets never exclude today's messages;
-    // the exact Unix-second `after` parameter performs sub-day filtering.
-    let date_secs = after_unix_secs.saturating_sub(86_400) as i64;
+    // Slack's `after:YYYY-MM-DD` search modifier is strictly exclusive of that date in the
+    // workspace's local timezone. Subtracting 2 days guarantees messages sent near UTC midnight
+    // in negative UTC offsets (e.g. UTC-12..UTC-1) are never dropped while the exact Unix-second
+    // `after` parameter performs sub-day filtering.
+    let date_secs = after_unix_secs.saturating_sub(2 * 86_400) as i64;
     DateTime::from_timestamp(date_secs, 0)
         .map(|dt| dt.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "1970-01-01".to_owned())
@@ -2015,10 +2228,20 @@ fn parse_json_message(item: &Value, default_channel_type: &str) -> Option<SlackM
     })
 }
 
-fn parse_user_channels(value: &Value) -> Vec<SlackChannel> {
+fn parse_user_channels(value: &Value) -> (Vec<SlackChannel>, Option<String>) {
     if let Some(obj) = value.as_object() {
+        let next_cursor = obj
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                obj.get("pagination_info")
+                    .and_then(Value::as_str)
+                    .and_then(extract_next_cursor)
+            });
         if let Some(arr) = obj.get("channels").and_then(Value::as_array) {
-            return arr
+            let channels = arr
                 .iter()
                 .filter_map(|ch| {
                     let id = ch.get("id").and_then(Value::as_str)?.trim().to_owned();
@@ -2033,10 +2256,22 @@ fn parse_user_channels(value: &Value) -> Vec<SlackChannel> {
                         "im".to_owned()
                     } else if ch.get("is_mpim").and_then(Value::as_bool).unwrap_or(false) {
                         "mpim".to_owned()
+                    } else if ch
+                        .get("is_channel")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || ch
+                            .get("is_private")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        || ch.get("is_group").and_then(Value::as_bool).unwrap_or(false)
+                        || id.starts_with('C')
+                    {
+                        "channel".to_owned()
                     } else {
                         ch.get("type")
                             .and_then(Value::as_str)
-                            .unwrap_or("im")
+                            .unwrap_or("channel")
                             .to_owned()
                     };
                     Some(SlackChannel {
@@ -2046,15 +2281,22 @@ fn parse_user_channels(value: &Value) -> Vec<SlackChannel> {
                     })
                 })
                 .collect();
+            return (channels, next_cursor);
         }
         if let Some(text) = obj.get("result").and_then(Value::as_str) {
-            return parse_user_channels_markdown(text);
+            return (
+                parse_user_channels_markdown(text),
+                next_cursor.or_else(|| extract_next_cursor(text)),
+            );
         }
     }
     if let Some(text) = value.as_str() {
-        return parse_user_channels_markdown(text);
+        return (
+            parse_user_channels_markdown(text),
+            extract_next_cursor(text),
+        );
     }
-    Vec::new()
+    (Vec::new(), None)
 }
 
 fn parse_user_channels_markdown(markdown: &str) -> Vec<SlackChannel> {
@@ -2065,65 +2307,112 @@ fn parse_user_channels_markdown(markdown: &str) -> Vec<SlackChannel> {
         let mut lines = section.lines();
         let name = lines.next().unwrap_or("").trim().to_owned();
         let mut id = String::new();
-        let mut channel_type = "im".to_owned();
+        let mut channel_type: Option<String> = None;
         for line in lines {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("- **ID:**") {
                 id = rest.trim().to_owned();
             } else if let Some(rest) = trimmed.strip_prefix("- **Type:**") {
                 let lower = rest.trim().to_ascii_lowercase();
-                if lower.contains("group") || lower.contains("mpim") {
-                    channel_type = "mpim".to_owned();
-                } else if lower.contains("direct") || lower.contains("im") {
-                    channel_type = "im".to_owned();
+                if lower.contains("group dm") || lower.contains("mpim") {
+                    channel_type = Some("mpim".to_owned());
+                } else if lower.contains("direct") || lower == "im" {
+                    channel_type = Some("im".to_owned());
+                } else if lower.contains("public")
+                    || lower.contains("private")
+                    || lower.contains("channel")
+                {
+                    channel_type = Some("channel".to_owned());
+                } else if lower.contains("group") {
+                    channel_type = Some("mpim".to_owned());
                 }
             }
         }
         if !id.is_empty() {
+            let resolved_type = channel_type.unwrap_or_else(|| {
+                if id.starts_with('D') {
+                    "im".to_owned()
+                } else {
+                    "channel".to_owned()
+                }
+            });
             channels.push(SlackChannel {
                 id,
                 name,
-                channel_type,
+                channel_type: resolved_type,
             });
         }
     }
     channels
 }
 
-fn parse_channel_history(
+fn parse_channel_history_with_cursor(
     value: &Value,
     channel_id: &str,
     channel_name: &str,
     channel_type: &str,
-) -> Vec<SlackMessage> {
+) -> (Vec<SlackMessage>, Option<String>) {
     if let Some(obj) = value.as_object() {
+        let next_cursor = obj
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                obj.get("pagination_info")
+                    .and_then(Value::as_str)
+                    .and_then(extract_next_cursor)
+            });
         if let Some(arr) = obj.get("messages").and_then(Value::as_array) {
-            return arr
+            let msgs = arr
                 .iter()
                 .filter_map(|item| {
                     let mut m = item.clone();
                     if let Some(map) = m.as_object_mut() {
                         map.entry("channel").or_insert_with(|| json!(channel_id));
-                        map.entry("channel_name")
-                            .or_insert_with(|| json!(channel_name));
+                        if !channel_name.is_empty() {
+                            map.entry("channel_name")
+                                .or_insert_with(|| json!(channel_name));
+                        }
                         map.entry("channel_type")
                             .or_insert_with(|| json!(channel_type));
                     }
                     parse_json_message(&m, channel_type)
                 })
                 .collect();
+            return (msgs, next_cursor);
         }
         if let Some(text) = obj.get("messages").and_then(Value::as_str) {
-            return parse_channel_history_markdown(text, channel_id, channel_name, channel_type);
+            return (
+                parse_channel_history_markdown(text, channel_id, channel_name, channel_type),
+                next_cursor.or_else(|| extract_next_cursor(text)),
+            );
         }
         if let Some(result) = obj.get("result") {
-            return parse_channel_history(result, channel_id, channel_name, channel_type);
+            let (msgs, inner_cursor) =
+                parse_channel_history_with_cursor(result, channel_id, channel_name, channel_type);
+            return (msgs, next_cursor.or(inner_cursor));
         }
     }
     if let Some(text) = value.as_str() {
-        return parse_channel_history_markdown(text, channel_id, channel_name, channel_type);
+        return (
+            parse_channel_history_markdown(text, channel_id, channel_name, channel_type),
+            extract_next_cursor(text),
+        );
     }
-    Vec::new()
+    (Vec::new(), None)
+}
+
+fn extract_channel_name_from_history_header(header: &str) -> Option<String> {
+    for line in header.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Channel:") {
+            let name = rest.split('(').next().unwrap_or("").trim();
+            if !name.is_empty() {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn parse_channel_history_markdown(
@@ -2134,7 +2423,12 @@ fn parse_channel_history_markdown(
 ) -> Vec<SlackMessage> {
     let mut out = Vec::new();
     let mut blocks = markdown.split("=== Message from ");
-    let _ = blocks.next();
+    let preamble = blocks.next().unwrap_or("");
+    let resolved_name = if channel_name.is_empty() {
+        extract_channel_name_from_history_header(preamble).unwrap_or_default()
+    } else {
+        channel_name.to_owned()
+    };
     for block in blocks {
         let mut lines = block.lines();
         let header = lines.next().unwrap_or("");
@@ -2176,7 +2470,7 @@ fn parse_channel_history_markdown(
         }
         out.push(SlackMessage {
             channel: channel_id.to_owned(),
-            channel_name: channel_name.to_owned(),
+            channel_name: resolved_name.clone(),
             channel_type: channel_type.to_owned(),
             user,
             user_name,
@@ -2842,48 +3136,107 @@ impl Runtime {
             .saturating_sub(SEARCH_OVERLAP_SECS)
             .max(started_secs);
 
-        // Fetch DMs/MPIMs and channel @mentions deterministically via MCP.
-        let mut candidates: Vec<(SlackMessage, &'static str)> = Vec::new();
+        let poll_plan = build_slack_poll_plan(watcher);
+        if !poll_plan.dms && !poll_plan.mentions && poll_plan.channels.is_empty() {
+            return Ok(PollOutcome::Polled {
+                emitted: 0,
+                skipped_duplicates: 0,
+                cursor_ts: cursor.last_ts,
+            });
+        }
+
+        // Fetch only the Slack event sources selected on this watcher deterministically via MCP.
+        let mut candidates: Vec<(SlackMessage, CandidateKind)> = Vec::new();
         let mut search_truncated = false;
-        let date_filter = Some(format!("after:{}", format_after_date(after_secs)));
+        let after_date = format_after_date(after_secs);
+        let date_filter = Some(format!("after:{after_date}"));
         if target_has_slack_tool(target, discovered, "slack_search_public_and_private") {
-            let (dms, dm_truncated) = self
-                .search_slack_messages(
-                    target,
-                    "im,mpim",
-                    Vec::new(),
-                    date_filter.clone(),
-                    after_secs,
-                    "im",
-                )
-                .await?;
-            search_truncated |= dm_truncated;
-            for msg in dms {
-                candidates.push((msg, "message"));
+            if poll_plan.dms {
+                let (dms, dm_truncated) = self
+                    .search_slack_messages(
+                        target,
+                        "im,mpim",
+                        Vec::new(),
+                        date_filter.clone(),
+                        after_secs,
+                        "im",
+                    )
+                    .await?;
+                search_truncated |= dm_truncated;
+                for msg in dms {
+                    candidates.push((msg, CandidateKind::Dm));
+                }
             }
 
-            let (mentions, mention_truncated) = self
-                .search_slack_messages(
-                    target,
-                    "public_channel,private_channel",
-                    vec![format!("<@{owner_user_id}>")],
-                    date_filter,
-                    after_secs,
-                    "channel",
-                )
-                .await?;
-            search_truncated |= mention_truncated;
-            for msg in mentions {
-                candidates.push((msg, "app_mention"));
+            if poll_plan.mentions {
+                let (mentions, mention_truncated) = self
+                    .search_slack_messages(
+                        target,
+                        "public_channel,private_channel",
+                        vec![format!("<@{owner_user_id}>")],
+                        date_filter,
+                        after_secs,
+                        "channel",
+                    )
+                    .await?;
+                search_truncated |= mention_truncated;
+                for msg in mentions {
+                    candidates.push((msg, CandidateKind::Mention));
+                }
+            }
+
+            for sel in &poll_plan.channels {
+                let channel_filter = format!("{} after:{after_date}", sel.search_modifier());
+                let (channel_msgs, channel_truncated) = self
+                    .search_slack_messages(
+                        target,
+                        "public_channel,private_channel",
+                        Vec::new(),
+                        Some(channel_filter),
+                        after_secs,
+                        "channel",
+                    )
+                    .await?;
+                search_truncated |= channel_truncated;
+                for msg in channel_msgs {
+                    candidates.push((msg, CandidateKind::MonitoredChannel));
+                }
             }
         } else if target_has_slack_tool(target, discovered, "slack_list_user_channels")
             && target_has_slack_tool(target, discovered, "slack_read_channel")
         {
-            let dms = self
-                .fallback_poll_slack_dms(target, &after_secs.to_string())
-                .await?;
-            for msg in dms {
-                candidates.push((msg, "message"));
+            if poll_plan.mentions && !poll_plan.dms && poll_plan.channels.is_empty() {
+                return Err(format!(
+                    "Slack connector {} requires slack_search_public_and_private enabled to poll @mentions",
+                    target.connector_label()
+                ));
+            }
+            if poll_plan.mentions {
+                // Mentions cannot be polled without search; keep watermark from skipping ahead.
+                search_truncated = true;
+            }
+            if poll_plan.dms {
+                let (dms, dm_truncated) = self
+                    .fallback_poll_slack_dms(target, &after_secs.to_string())
+                    .await?;
+                search_truncated |= dm_truncated;
+                for msg in dms {
+                    candidates.push((msg, CandidateKind::Dm));
+                }
+            }
+
+            if !poll_plan.channels.is_empty() {
+                let (channel_msgs, channel_truncated) = self
+                    .fallback_poll_slack_channels(
+                        target,
+                        &poll_plan.channels,
+                        &after_secs.to_string(),
+                    )
+                    .await?;
+                search_truncated |= channel_truncated;
+                for msg in channel_msgs {
+                    candidates.push((msg, CandidateKind::MonitoredChannel));
+                }
             }
         } else {
             return Err(format!(
@@ -2892,30 +3245,64 @@ impl Runtime {
             ));
         }
 
-        candidates.sort_by(|(a, _), (b, _)| {
-            compare_slack_ts(&a.ts, &b.ts).then_with(|| a.channel.cmp(&b.channel))
+        candidates.sort_by(|(a, ak), (b, bk)| {
+            compare_slack_ts(&a.ts, &b.ts)
+                .then_with(|| a.channel.cmp(&b.channel))
+                .then_with(|| ak.cmp(bk))
         });
 
         let mut batch_keys: HashSet<String> = HashSet::new();
-        let mut to_emit: Vec<(SlackMessage, &'static str)> = Vec::new();
+        let mut to_emit: Vec<(SlackMessage, Value)> = Vec::new();
         let mut skipped_duplicates = 0usize;
 
-        for (msg, event_type) in candidates {
+        for (msg, kind) in candidates {
             if compare_slack_ts(&msg.ts, &cursor.started_at_ts) != Ordering::Greater {
                 continue;
             }
-            if msg.user == owner_user_id || is_bot_message(&msg) {
+            if is_bot_message(&msg) {
                 continue;
             }
-            if event_type == "app_mention" && !mentions_user(&msg.text, &owner_user_id) {
-                continue;
+            match kind {
+                CandidateKind::Dm => {
+                    if msg.user == owner_user_id {
+                        continue;
+                    }
+                }
+                CandidateKind::Mention => {
+                    if msg.user == owner_user_id || !mentions_user(&msg.text, &owner_user_id) {
+                        continue;
+                    }
+                }
+                CandidateKind::MonitoredChannel => {
+                    // Monitored channels emit human messages including owner posts (e.g. testing/instructions).
+                    if !poll_plan
+                        .channels
+                        .iter()
+                        .any(|sel| sel.matches_message(&msg))
+                    {
+                        continue;
+                    }
+                }
             }
+
             let key = WatcherCursor::key(&msg.channel, &msg.ts);
-            if cursor.has_seen(&msg.channel, &msg.ts) || !batch_keys.insert(key) {
+            if batch_keys.contains(&key) {
+                continue;
+            }
+            if cursor.has_seen(&msg.channel, &msg.ts) {
+                batch_keys.insert(key);
                 skipped_duplicates += 1;
                 continue;
             }
-            to_emit.push((msg, event_type));
+
+            let payload =
+                build_slack_event_payload(target.connector_label(), kind.event_type(), &msg);
+            if !crate::watchers::matches_filter(&watcher.filter, &payload) {
+                continue;
+            }
+
+            batch_keys.insert(key);
+            to_emit.push((msg, payload));
             if to_emit.len() >= MAX_MESSAGES_PER_POLL {
                 break;
             }
@@ -2949,8 +3336,7 @@ impl Runtime {
             self.save_cursor(&watcher.id, cursor)?;
         }
 
-        for (msg, event_type) in to_emit {
-            let payload = build_slack_event_payload(target.connector_label(), event_type, &msg);
+        for (_, payload) in to_emit {
             let _ = self.ingest_watcher_event(&watcher.id, payload, None);
         }
 
@@ -3067,7 +3453,7 @@ impl Runtime {
         &self,
         target: &PollTarget,
         oldest_ts: &str,
-    ) -> Result<Vec<SlackMessage>, String> {
+    ) -> Result<(Vec<SlackMessage>, bool), String> {
         let list_reply = self
             .watchers
             .poll
@@ -3082,31 +3468,135 @@ impl Runtime {
                 }),
             )
             .await?;
-        let channels = parse_user_channels(&list_reply);
+        let (channels, list_next) = parse_user_channels(&list_reply);
         let mut all = Vec::new();
+        let mut truncated = list_next.is_some() || channels.len() > MAX_FALLBACK_CHANNELS;
         for ch in channels.into_iter().take(MAX_FALLBACK_CHANNELS) {
+            let (msgs, ch_truncated) = self
+                .read_slack_channel_history(target, &ch, oldest_ts)
+                .await?;
+            truncated |= ch_truncated;
+            all.extend(msgs);
+        }
+        Ok((all, truncated))
+    }
+
+    async fn fallback_poll_slack_channels(
+        &self,
+        target: &PollTarget,
+        selectors: &[SlackChannelSelector],
+        oldest_ts: &str,
+    ) -> Result<(Vec<SlackMessage>, bool), String> {
+        let mut discovered: Vec<SlackChannel> = Vec::new();
+        let mut list_cursor: Option<String> = None;
+        let mut truncated = false;
+        for page in 0..MAX_CHANNEL_LIST_PAGES {
+            let mut args = Map::new();
+            args.insert(
+                "types".to_owned(),
+                Value::String("public_channel,private_channel".to_owned()),
+            );
+            args.insert("exclude_archived".to_owned(), Value::Bool(true));
+            args.insert("limit".to_owned(), json!(200));
+            if let Some(ref cur) = list_cursor {
+                args.insert("cursor".to_owned(), Value::String(cur.clone()));
+            }
+            let reply = self
+                .watchers
+                .poll
+                .mcp
+                .call_slack_tool(target, "slack_list_user_channels", Value::Object(args))
+                .await?;
+            let (channels, next_cursor) = parse_user_channels(&reply);
+            discovered.extend(channels);
+            match next_cursor {
+                Some(next) if list_cursor.as_deref() != Some(next.as_str()) => {
+                    if page + 1 == MAX_CHANNEL_LIST_PAGES {
+                        truncated = true;
+                        break;
+                    }
+                    list_cursor = Some(next);
+                }
+                _ => break,
+            }
+        }
+
+        let mut to_read: Vec<SlackChannel> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        for selector in selectors {
+            let mut matched_any = false;
+            for ch in &discovered {
+                if selector.matches_channel(ch) {
+                    matched_any = true;
+                    if seen_ids.insert(ch.id.clone()) {
+                        to_read.push(ch.clone());
+                    }
+                }
+            }
+            if !matched_any
+                && let SlackChannelSelector::Id(id) = selector
+                && seen_ids.insert(id.clone())
+            {
+                to_read.push(SlackChannel {
+                    id: id.clone(),
+                    name: String::new(),
+                    channel_type: "channel".to_owned(),
+                });
+            }
+            if to_read.len() >= MAX_MONITORED_CHANNELS {
+                break;
+            }
+        }
+
+        let mut all = Vec::new();
+        for ch in to_read.into_iter().take(MAX_MONITORED_CHANNELS) {
+            let (msgs, ch_truncated) = self
+                .read_slack_channel_history(target, &ch, oldest_ts)
+                .await?;
+            truncated |= ch_truncated;
+            all.extend(msgs);
+        }
+        Ok((all, truncated))
+    }
+
+    async fn read_slack_channel_history(
+        &self,
+        target: &PollTarget,
+        ch: &SlackChannel,
+        oldest_ts: &str,
+    ) -> Result<(Vec<SlackMessage>, bool), String> {
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut truncated = false;
+        for page in 0..MAX_SEARCH_PAGES {
+            let mut args = Map::new();
+            args.insert("channel_id".to_owned(), Value::String(ch.id.clone()));
+            args.insert("oldest".to_owned(), Value::String(oldest_ts.to_owned()));
+            args.insert("limit".to_owned(), json!(50));
+            if let Some(ref cur) = cursor {
+                args.insert("cursor".to_owned(), Value::String(cur.clone()));
+            }
             let hist_reply = self
                 .watchers
                 .poll
                 .mcp
-                .call_slack_tool(
-                    target,
-                    "slack_read_channel",
-                    json!({
-                        "channel_id": ch.id,
-                        "oldest": oldest_ts,
-                        "limit": 50,
-                    }),
-                )
+                .call_slack_tool(target, "slack_read_channel", Value::Object(args))
                 .await?;
-            all.extend(parse_channel_history(
-                &hist_reply,
-                &ch.id,
-                &ch.name,
-                &ch.channel_type,
-            ));
+            let (msgs, next_cursor) =
+                parse_channel_history_with_cursor(&hist_reply, &ch.id, &ch.name, &ch.channel_type);
+            all.extend(msgs);
+            match next_cursor {
+                Some(next) if cursor.as_deref() != Some(next.as_str()) => {
+                    if page + 1 == MAX_SEARCH_PAGES {
+                        truncated = true;
+                        break;
+                    }
+                    cursor = Some(next);
+                }
+                _ => break,
+            }
         }
-        Ok(all)
+        Ok((all, truncated))
     }
 }
 
@@ -3197,6 +3687,115 @@ mod tests {
             read_only_hint: None,
             destructive_hint: None,
         }
+    }
+
+    #[test]
+    fn format_after_date_subtracts_two_days_for_negative_utc_offsets() {
+        // 2026-12-25 02:30:18 UTC == 2026-12-24 20:30:18 CST.
+        // Slack `after:YYYY-MM-DD` is exclusive of that calendar date in the workspace timezone,
+        // so subtracting 2 days yields 2026-12-23 and includes all 2026-12-24 CST messages.
+        assert_eq!(format_after_date(1_798_165_818), "2026-12-23");
+        // 2026-12-24 12:00:00 UTC -> 2026-12-22.
+        assert_eq!(format_after_date(1_798_113_600), "2026-12-22");
+    }
+
+    #[test]
+    fn extract_monitored_slack_channels_parses_names_ids_links_and_dedupes() {
+        assert!(extract_monitored_slack_channels("").is_empty());
+        assert!(
+            extract_monitored_slack_channels("event.type:app_mention OR event.type:message")
+                .is_empty()
+        );
+
+        assert_eq!(
+            extract_monitored_slack_channels(
+                "event.type:app_mention OR event.type:message OR event.channel:#comsec-shield"
+            ),
+            vec![SlackChannelSelector::Name("comsec-shield".into())]
+        );
+        assert_eq!(
+            extract_monitored_slack_channels(
+                "event.channel_name:Comsec-Shield OR channel:#comsec-shield OR event.channel:C0C9XKG44CX"
+            ),
+            vec![
+                SlackChannelSelector::Name("comsec-shield".into()),
+                SlackChannelSelector::Id("C0C9XKG44CX".into()),
+            ]
+        );
+        assert_eq!(
+            extract_monitored_slack_channels(
+                "event.channel:<#C0C9XKG44CX|comsec-shield> OR channel_name == #comsec-shield-alerts"
+            ),
+            vec![
+                SlackChannelSelector::Id("C0C9XKG44CX".into()),
+                SlackChannelSelector::Name("comsec-shield-alerts".into()),
+            ]
+        );
+        // DM IDs and malformed values with spaces/operators are not treated as monitored channels.
+        assert!(
+            extract_monitored_slack_channels(
+                "event.channel:D0DM00001 OR event.channel:#bad channel from:me"
+            )
+            .is_empty()
+        );
+
+        assert_eq!(
+            SlackChannelSelector::Name("comsec-shield".into()).search_modifier(),
+            "in:#comsec-shield"
+        );
+        assert_eq!(
+            SlackChannelSelector::Id("C0C9XKG44CX".into()).search_modifier(),
+            "in:<#C0C9XKG44CX>"
+        );
+    }
+
+    #[test]
+    fn parse_user_channels_markdown_distinguishes_public_private_and_dms() {
+        let md = "\
+## My Channels (showing 3 of 3 total)
+
+### #comsec-shield
+- **ID:** C0C9XKG44CX
+- **Type:** Private Channel
+- **Archived:** No
+
+### #comsec-shield-alerts
+- **ID:** C0CBBSM0WB0
+- **Type:** Public Channel
+- **Archived:** No
+
+### DM with Alice
+- **ID:** D0ALICE001
+- **Type:** Direct Message
+- **Archived:** No
+";
+        let channels = parse_user_channels_markdown(md);
+        assert_eq!(channels.len(), 3);
+        assert_eq!(channels[0].id, "C0C9XKG44CX");
+        assert_eq!(channels[0].name, "#comsec-shield");
+        assert_eq!(channels[0].channel_type, "channel");
+        assert_eq!(channels[1].id, "C0CBBSM0WB0");
+        assert_eq!(channels[1].name, "#comsec-shield-alerts");
+        assert_eq!(channels[1].channel_type, "channel");
+        assert_eq!(channels[2].id, "D0ALICE001");
+        assert_eq!(channels[2].channel_type, "im");
+    }
+
+    #[test]
+    fn parse_channel_history_markdown_extracts_channel_name_when_missing() {
+        let md = "\
+Channel: #comsec-shield (C0C9XKG44CX)
+
+=== Message from Owner <owner@com-sec.io> (U08S4ATG0DT) at 2026-12-24 20:30:37 CST ===
+Message TS: 1798165837.596039
+> test message in shield
+";
+        let msgs = parse_channel_history_markdown(md, "C0C9XKG44CX", "", "channel");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].channel, "C0C9XKG44CX");
+        assert_eq!(msgs[0].channel_name, "#comsec-shield");
+        assert_eq!(msgs[0].user, "U08S4ATG0DT");
+        assert_eq!(msgs[0].text, "test message in shield");
     }
 
     #[test]

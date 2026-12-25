@@ -5,6 +5,16 @@ use serde::{Deserialize, Serialize};
 
 pub const CUSTOM_SERVER: &str = "custom";
 pub const DEFAULT_WATCHER_POLL_SECS: u64 = 30;
+pub const SLACK_EVENT_DM: &str = "dm";
+pub const SLACK_EVENT_MENTION: &str = "mention";
+pub const SLACK_EVENT_CHANNEL_MESSAGES: &str = "channel_messages";
+pub const SLACK_EVENTS: &[&str] = &[
+    SLACK_EVENT_DM,
+    SLACK_EVENT_MENTION,
+    SLACK_EVENT_CHANNEL_MESSAGES,
+];
+pub const GITHUB_EVENTS: &[&str] = &["pull_request", "issues", "check_run", "push", "release"];
+pub const SENTRY_EVENTS: &[&str] = &["error", "issue", "metric_alert"];
 
 fn default_poll_secs() -> u64 {
     DEFAULT_WATCHER_POLL_SECS
@@ -242,6 +252,10 @@ pub struct WatcherConfig {
     pub source: WatcherSource,
     pub connector: String,
     pub filter: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
     pub debounce_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_secs: Option<u64>,
@@ -266,6 +280,10 @@ pub struct Watcher {
     pub source: WatcherSource,
     pub connector: String,
     pub filter: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
     pub debounce_secs: u64,
     #[serde(default = "default_poll_secs")]
     pub poll_secs: u64,
@@ -299,6 +317,8 @@ impl Default for Watcher {
             source: WatcherSource::default(),
             connector: String::new(),
             filter: String::new(),
+            events: Vec::new(),
+            channels: Vec::new(),
             debounce_secs: 0,
             poll_secs: DEFAULT_WATCHER_POLL_SECS,
             provider: String::new(),
@@ -685,8 +705,20 @@ mod tests {
         assert!(!minimal_watcher.has_secret);
         assert_eq!(minimal_watcher.grouped_events, 0);
         assert_eq!(minimal_watcher.poll_secs, DEFAULT_WATCHER_POLL_SECS);
+        assert!(minimal_watcher.events.is_empty());
+        assert!(minimal_watcher.channels.is_empty());
         let poll_off: Watcher = serde_json::from_str(r#"{"id":"w2","poll_secs":0}"#).unwrap();
         assert_eq!(poll_off.poll_secs, 0);
+
+        let slack_watcher: Watcher = serde_json::from_str(
+            r##"{"id":"w3","source":"slack","events":["dm","mention","channel_messages"],"channels":["#comsec-shield"]}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            slack_watcher.events,
+            vec!["dm", "mention", "channel_messages"]
+        );
+        assert_eq!(slack_watcher.channels, vec!["#comsec-shield"]);
     }
 
     #[test]

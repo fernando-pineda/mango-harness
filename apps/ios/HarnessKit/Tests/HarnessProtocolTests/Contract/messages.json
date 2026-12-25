@@ -517,6 +517,10 @@
             "source": "sentry",
             "connector": "Webhook · prod-errors",
             "filter": "level:fatal OR error.unhandled",
+            "events": [
+              "error"
+            ],
+            "channels": [],
             "debounce_secs": 30,
             "poll_secs": 30,
             "provider": "anthropic",

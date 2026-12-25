@@ -1979,4 +1979,26 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
     click(&mut rt, "watcher-add");
     assert!(shows(&rt, "Connector"));
     assert!(shows(&rt, "Poll interval"));
+    assert!(shows(&rt, "Events to listen"));
+
+    // Expanding Slack watcher shows selectable Slack events + Channels input and persists toggles.
+    click(&mut rt, "watcher-new-cancel");
+    click(&mut rt, "watcher-row-slack-alerts");
+    assert!(shows(&rt, "Events to listen"));
+    assert!(shows(&rt, "DMs"));
+    assert!(shows(&rt, "@mentions"));
+    assert!(shows(&rt, "Channel messages"));
+    assert!(shows(&rt, "Channels"));
+
+    click(&mut rt, "watcher-slack-alerts-event-dm");
+    rt.update(|_, tx| tx.scroll_into_view("watcher-save-slack-alerts"));
+    rt.frame(STEP.into());
+    click(&mut rt, "watcher-save-slack-alerts");
+    assert!(sent(&rt).iter().any(|cmd| matches!(
+        cmd,
+        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
+            if cfg.id == "slack-alerts"
+                && cfg.events.as_deref() == Some(&["mention".to_owned(), "channel_messages".to_owned()][..])
+                && cfg.channels.as_deref() == Some(&["#alerts".to_owned()][..])
+    )));
 }

@@ -214,6 +214,70 @@ and the scopes are not secret: both are part of the login page's address.
   `CompleteAuthorization` it had not finished sending, so the owner repeats it.
 - Credentials typed on a phone travel over the tailnet link, like everything else.
 
+## Watchers
+
+Event watchers live in `<data dir>/connectors/watchers.json` (mode 0600) with per-watcher polling
+cursors in `<data dir>/connectors/watcher-cursors.json` (mode 0600). Manage them from
+Settings > Connectors > Watchers (desktop and iOS) or with `mh watcher list|save|toggle|remove`.
+
+### Slack polling and event selection
+
+A Slack watcher (`--source slack --connector <slack-connector-id>`) polls its connector read-only
+over MCPJungle on `poll_secs` (default 30 s, `0` disables polling). It never sends or schedules
+Slack messages.
+
+Each watcher selects which events to listen to via `events` (Settings > Connectors > Watchers on
+desktop/iOS or `--events` in `mh watcher save`):
+
+| Source | Event IDs | Default when empty |
+|---|---|---|
+| `slack` | `dm`, `mention`, `channel_messages` | `dm` + `mention` (plus `channel_messages` if channels are configured) |
+| `github` | `pull_request`, `issues`, `check_run`, `push`, `release` (or any event slug) | All events |
+| `sentry` | `error`, `issue`, `metric_alert` | All events |
+| `webhook` | Optional custom event types | All events |
+
+For Slack:
+
+- `dm` polls direct messages and group DMs (`im,mpim`) from other human users (`event.type: "message"`).
+- `mention` polls public and private channel messages mentioning the owner (`<@owner_user_id>`,
+  `event.type: "app_mention"`).
+- `channel_messages` polls all human messages in the configured `channels` (`--channels`, e.g.
+  `#comsec-shield`, `#comsec-shield-alerts`, or Slack channel ID `C0C9XKG44CX`), without requiring
+  an `@mention` and **including the owner's own messages** in those channels. Bot messages are
+  always ignored. Only enabled event sources are queried.
+
+Examples:
+
+```sh
+# Listen to DMs, @mentions, AND all human messages in #comsec-shield
+mh watcher save comsec-slack "Comsec Slack" \
+  --source slack \
+  --connector comsec-slack \
+  --events dm,mention,channel_messages \
+  --channels "#comsec-shield"
+
+# Dedicated watcher for #comsec-shield only (skips DMs and other channels)
+mh watcher save comsec-shield "Comsec Shield" \
+  --source slack \
+  --connector comsec-slack \
+  --events channel_messages \
+  --channels "#comsec-shield"
+
+# Mentions only (no DMs, no channel feed)
+mh watcher save comsec-mentions "Comsec Mentions" \
+  --source slack \
+  --connector comsec-slack \
+  --events mention
+```
+
+Filter-based channel selectors (`event.channel:#name`, `event.channel_name:name`,
+`event.channel:C...`, `channel:...`, `channel_name:...`) also remain supported for narrowing
+events with `--filter`.
+
+When `slack_search_public_and_private` is enabled, monitored channels are queried via
+`in:#<name>` / `in:<#<id>>` modifiers (including thread replies). When search is disabled, the
+poller falls back to `slack_list_user_channels` + `slack_read_channel`.
+
 ## Tests
 
 `cargo test -p mh-connectors` runs the real `mcpjungle` against a local stdio server and a local
