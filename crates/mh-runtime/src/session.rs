@@ -41,6 +41,7 @@ const BLOCKED_COMMANDS: &[&str] = &[
     "detach",
     "disconnect",
     "effort",
+    "engine",
     "exit",
     "fork",
     "hand-off",
@@ -51,6 +52,7 @@ const BLOCKED_COMMANDS: &[&str] = &[
     "login",
     "logout",
     "mcp",
+    "mode",
     "model",
     "new",
     "plugin",
@@ -68,12 +70,13 @@ const BLOCKED_COMMANDS: &[&str] = &[
     "stop",
     "switch",
     "teleport",
+    "thought",
     "transcript",
     "update-config",
 ];
 const BLOCKED_COMMAND_PARTS: &[&str] = &[
-    "auth", "clear", "fork", "load", "login", "logout", "rename", "reset", "resume", "rewind",
-    "session", "sessions", "switch",
+    "auth", "clear", "engine", "fork", "load", "login", "logout", "mode", "rename", "reset",
+    "resume", "rewind", "session", "sessions", "switch", "thought",
 ];
 const OWN_MESSAGE: &str = "_claude/sdkMessage";
 const NOTICE: &str = "\n\n> ";
@@ -816,6 +819,13 @@ impl Session {
 
     pub(crate) async fn quota(&self) -> Result<Value, ProviderError> {
         let request = self.connection.request("quota/status", json!({}));
+        tokio::time::timeout(QUOTA_LIMIT, request)
+            .await
+            .unwrap_or(Err(ProviderError::EndedEarly(Early::Silent)))
+    }
+
+    pub(crate) async fn account_usage_stats(&self) -> Result<Value, ProviderError> {
+        let request = self.connection.request("account/usage_stats", json!({}));
         tokio::time::timeout(QUOTA_LIMIT, request)
             .await
             .unwrap_or(Err(ProviderError::EndedEarly(Early::Silent)))
@@ -2013,7 +2023,7 @@ impl Models {
                 .or_else(|| {
                     entries
                         .iter()
-                        .find(|entry| entry.id.rsplit('/').next() == Some(needle))
+                        .find(|entry| entry.id.rsplit(['/', '\\']).next() == Some(needle))
                 })
                 .map(|entry| entry.id.clone())
         };
@@ -3202,6 +3212,10 @@ mod tests {
                 { "name": "remote-control", "description": "Continue elsewhere" },
                 { "name": "send-to-project", "description": "Move session" },
                 { "name": "model", "description": "Switch model" },
+                { "name": "mode", "description": "Switch permission mode" },
+                { "name": "thought", "description": "Set reasoning effort" },
+                { "name": "engine:agy", "description": "Switch engine to Antigravity" },
+                { "name": "engine:zcode", "description": "Switch engine to ZCode" },
                 { "name": "bad name", "description": "Whitespace rejected" },
                 { "name": "code-review", "description": "Review current diff" },
             ],
@@ -3212,5 +3226,55 @@ mod tests {
         assert_eq!(parsed[0].description, "Compact context now");
         assert_eq!(parsed[0].input_hint.as_deref(), Some("<notes>"));
         assert_eq!(parsed[1].input_hint, None);
+    }
+
+    #[test]
+    fn zcode_backslash_qualified_models_and_thought_levels_resolve_cleanly() {
+        let session = json!({
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "builtin:zai-coding-plan\\GLM-5.3",
+                    "options": [
+                        { "value": "builtin:zai-coding-plan\\GLM-5.3", "name": "GLM-5.3" },
+                        { "value": "builtin:zai-coding-plan\\GLM-5-Turbo", "name": "GLM-5-Turbo" },
+                    ],
+                },
+                {
+                    "id": "thought",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "max",
+                    "options": [
+                        { "value": "low", "name": "low" },
+                        { "value": "high", "name": "high" },
+                        { "value": "max", "name": "max" },
+                    ],
+                },
+            ],
+        });
+        let models = Models::of(&session, "zcode");
+        let efforts = Efforts::of(&session, &models);
+        assert_eq!(
+            models.pick(Wish::Model("GLM-5-Turbo"), "", efforts.has_config),
+            Some(Pick::Option {
+                config: "model".into(),
+                value: "builtin:zai-coding-plan\\GLM-5-Turbo".into(),
+            })
+        );
+        assert_eq!(
+            models.pick(
+                Wish::Model("builtin:zai-coding-plan\\GLM-5.3"),
+                "",
+                efforts.has_config
+            ),
+            None
+        );
+        assert!(efforts.has_config);
+        assert_eq!(efforts.config, "thought");
+        assert_eq!(efforts.offered, ["low", "high", "max"]);
+        assert_eq!(efforts.pick("high"), Some("high"));
     }
 }

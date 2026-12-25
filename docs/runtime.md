@@ -27,7 +27,8 @@ uses the first of these found in the login shell's `PATH`:
 | `anthropic` | `claude-agent-acp` | Shortest plan window reported | The CLI's own quota status |
 | `google` | `agy acp` | 5 hour Gemini window | `agy usage --json` |
 | `openai` | Stays off, see [Slack](#slack) | None | |
-| `fireworks` | `opencode acp` | Monthly spend against its limit | `GET /v1/accounts/{id}/quotas`, needs `FIREWORKS_API_KEY` in the login shell |
+| `opencode` | `opencode acp` | None | |
+| `zcode` | `zcode-acp-server` (or `zcode-acp server`) | Shortest plan window reported | `account/usage_stats` (GLM Coding Plan / Start Plan) |
 
 Usage and models are read every 10 minutes while the owner is using a device (`SetActive`), on
 `RefreshUsage`, when a provider's settings change and when a session reports it. While the
@@ -69,11 +70,12 @@ only read.
 |---|---|---|---|---|
 | `anthropic` | 0.119.0 | `settings` option of the session | Denied by the CLI | Asks |
 | `google` | 1.6.1 | A copy of the owner's settings in `providers/google/`, passed with `--cli_dir_name` | Asks | Asks about every connector tool and command |
-| `fireworks` | 2.6.6 | `OPENCODE_CONFIG_CONTENT` | Denied by the CLI | Asks |
+| `opencode` | 2.6.6 | `OPENCODE_CONFIG_CONTENT` | Denied by the CLI | Asks |
+| `zcode` | 0.118.5 | Isolated `XDG_CONFIG_HOME` (`mode: build` / `plan`) + `ZCODE_DISALLOWED_TOOLS`, plus isolated `ZCODE_HOME` for reviews | Denied by the CLI + runtime guard | Asks |
 
 A session does not start when the rules cannot be applied: the CLI reports another name or an older
 version, a configuration file cannot be read, the owner's OpenCode configuration has a policy that
-lifts them, or `google` or `fireworks` has a custom command that does not start its own CLI.
+lifts them, or `google`, `opencode`, or `zcode` has a custom command that does not start its own CLI.
 `openai` stays off until its CLI is tested. After an update of a CLI, repeat the live check before
 raising its version.
 
@@ -92,8 +94,8 @@ these rules, so it runs without that file (`OPENCODE_DISABLE_PROJECT_CONFIG`). T
 A tool counts as Slack when its name or its server's name contains `slack`, when it is a known send
 of the policy, or when the server's entry in the CLI's configuration mentions Slack, such as a
 `slack.com` address, a `SLACK_` variable or a package name. The runtime reads `~/.claude.json` and
-`.mcp.json`, `~/.gemini/config/mcp_config.json` and `.agents/mcp_config.json`, and
-`~/.config/opencode/`.
+`.mcp.json`, `~/.gemini/config/mcp_config.json` and `.agents/mcp_config.json`,
+`~/.config/opencode/`, and `~/.zcode/cli/config.json` (plus enabled plugin `.mcp.json` files).
 
 A shell command is rejected when it has:
 
@@ -271,7 +273,8 @@ With `self_learning.enabled` off, nothing runs, and tasks that end meanwhile are
 ## `mh`
 
 ```
-mh projects | status
+mh projects | status | state
+mh provider list | refresh | set ID [--enabled BOOL] [--command CMD] [--model MODEL] [--effort EFFORT]
 mh dispatch '#folder' "task" [--provider ID]
 mh report [--progress N] ["status"]
 mh gate "title" [--summary S] [--fact F]... [--warn W]... [--path FILE]...
@@ -331,6 +334,7 @@ Under the daemon's data directory:
 | `worktrees/<folder>/<agent>/` | The agent's worktree |
 | `evidence/<agent>/` | Evidence images |
 | `providers/google/{sessions,reviews}/` | The settings each Google session starts with. For reviews, also links to the owner's Google CLI folder without its tool servers |
+| `providers/zcode/{sessions,reviews}/` | Isolated `XDG_CONFIG_HOME` config (`mode: build` / `plan`) and, for reviews, an isolated `.zcode` home without MCP servers or plugins |
 | `learning/<folder>/{memorias,wiki}/<id>.md` | One entry per file |
 
 ## Tests

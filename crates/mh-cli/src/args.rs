@@ -63,6 +63,9 @@ pub enum Verb {
     /// Manage event watchers in Settings > Connectors > Watchers
     #[command(subcommand)]
     Watcher(WatcherVerb),
+    /// Inspect and configure providers in Settings > Providers
+    #[command(subcommand, alias = "providers")]
+    Provider(ProviderVerb),
     /// Inspect or stop live session sidecars
     #[command(subcommand, alias = "sessions")]
     Session(SessionVerb),
@@ -148,7 +151,7 @@ pub struct SaveAgentArgs {
     pub id: String,
     /// Display name (e.g. Reviewer)
     pub name: String,
-    /// Provider id (anthropic, openai, google, opencode)
+    /// Provider id (anthropic, openai, google, opencode, zcode)
     #[arg(long)]
     pub provider: String,
     #[arg(long, default_value = "")]
@@ -327,7 +330,7 @@ pub struct SaveWatcherArgs {
     /// MCP polling interval in seconds (0 disables polling; 1..=3600 enables periodic polling; default 30)
     #[arg(long = "poll-secs", value_name = "SECS")]
     pub poll_secs: Option<u64>,
-    /// Provider id used for triage (anthropic, openai, google, opencode)
+    /// Provider id used for triage (anthropic, openai, google, opencode, zcode)
     #[arg(long, value_name = "PROVIDER")]
     pub provider: Option<String>,
     /// Model id used for triage
@@ -391,6 +394,34 @@ pub enum WatcherVerb {
         /// Watcher id or name
         id: String,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct SetProviderArgs {
+    /// Provider id (anthropic, google, openai, opencode, zcode)
+    pub id: String,
+    /// Enable or disable the provider
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub enabled: Option<bool>,
+    /// Override CLI command (pass empty string to restore default)
+    #[arg(long, value_name = "CMD")]
+    pub command: Option<String>,
+    /// Default model id (pass empty string to clear)
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Default reasoning effort (pass empty string to clear)
+    #[arg(long, value_name = "EFFORT")]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderVerb {
+    /// List configured and detected providers
+    List,
+    /// Refresh provider availability, models, commands, and usage
+    Refresh,
+    /// Update provider settings (enabled, command, default model/effort)
+    Set(SetProviderArgs),
 }
 
 #[derive(Debug, Subcommand)]

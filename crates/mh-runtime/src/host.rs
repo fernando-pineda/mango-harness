@@ -130,6 +130,23 @@ pub(crate) const KINDS: &[Kind] = &[
         }),
         model_prefix: None,
     },
+    Kind {
+        id: "zcode",
+        label: "ZCode",
+        commands: &["zcode-acp-server", "zcode-acp server"],
+        env: &[
+            ("ZCODE_ACP_BACKEND", "zcode"),
+            ("ZCODE_ACP_COMPILE", "0"),
+            ("ZCODE_ACP_SHOW_COMPLETION_STATUS", "0"),
+            ("ZCODE_ACP_REMOTE", "0"),
+        ],
+        tested: Some(Tested {
+            cli: Cli::ZCode,
+            reports: "zcode-acp-server",
+            since: [0, 118, 5],
+        }),
+        model_prefix: None,
+    },
 ];
 
 pub(crate) fn canonical_provider(id: &str) -> &str {

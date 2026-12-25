@@ -146,6 +146,7 @@ fn fields_page(s: &AppState, t: &Tokens, sheet: El) -> El {
                 ("google", 42),
                 ("openai", 100),
                 ("opencode", 0),
+                ("zcode", 35),
             ]
             .map(|(provider, used)| {
                 usage_ring(t, provider, used, size).key(format!("ring-{name}-{provider}"))

@@ -50,6 +50,7 @@ pub(crate) enum Cli {
     Claude,
     Antigravity,
     OpenCode,
+    ZCode,
 }
 
 #[derive(Debug)]
@@ -136,6 +137,7 @@ impl Rules {
             Cli::Claude => claude(permissions, start)?,
             Cli::Antigravity => (antigravity(permissions, start)?, None),
             Cli::OpenCode => (open_code(permissions, start)?, None),
+            Cli::ZCode => (zcode(permissions, start)?, None),
         };
         Ok(Self {
             guard: Guard { permissions, slack },
@@ -406,6 +408,262 @@ fn open_code_files(start: &Start<'_>) -> Result<Vec<PathBuf>, ProviderError> {
         .collect();
     files.extend(start.var("OPENCODE_CONFIG"));
     Ok(files)
+}
+
+const ZCODE_CRON_TOOLS: [&str; 4] = ["CronCreate", "CronList", "CronUpdate", "CronDelete"];
+const ZCODE_REVIEW_DENIED: [&str; 12] = [
+    "Bash",
+    "Read",
+    "Grep",
+    "Glob",
+    "WebFetch",
+    "WebSearch",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Agent",
+    "Task",
+];
+
+fn set_env(env: &mut Vec<(String, String)>, key: &str, value: String) {
+    env.retain(|(existing, _)| existing != key);
+    env.push((key.to_owned(), value));
+}
+
+fn zcode_command_ok(start: &Start<'_>) -> bool {
+    let base_ok = start.runs("zcode-acp-server")
+        || (start.runs("zcode-acp") && start.command.get(1).map(String::as_str) == Some("server"));
+    let switches_backend = start
+        .command
+        .iter()
+        .skip(1)
+        .any(|arg| arg == "--backend" || arg.starts_with("--backend="));
+    base_ok && !switches_backend
+}
+
+fn zcode_home_dir(start: &Start<'_>) -> Result<PathBuf, ProviderError> {
+    if let Some(dir) = start.var("ZCODE_HOME") {
+        return Ok(dir);
+    }
+    if let Some(base) = start.var("ZCODE_DATA_BASE_DIR") {
+        return Ok(base.join(".zcode"));
+    }
+    Ok(start.home()?.join(".zcode"))
+}
+
+fn zcode_acp_settings(own: &Path, review: bool) -> Result<Value, ProviderError> {
+    let mut settings = match std::fs::read(own) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(json!({})),
+        Err(error) => Err(error.to_string()),
+    }
+    .map_err(|error| cannot(format!("cannot read {}: {error}", own.display())))?;
+    let fields = settings
+        .as_object_mut()
+        .ok_or_else(|| cannot("the ZCode settings are not an object"))?;
+    let session = fields
+        .entry("session")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| cannot("the ZCode session settings are not an object"))?;
+    let mode = if review { "plan" } else { "build" };
+    session.insert("mode".to_owned(), json!(mode));
+    session.insert("showCompletionStatus".to_owned(), json!(false));
+    let remote = fields
+        .entry("remote")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| cannot("the ZCode remote settings are not an object"))?;
+    remote.insert("enabled".to_owned(), json!(false));
+    Ok(settings)
+}
+
+fn zcode_without_servers(own: &Path, home: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(home.join("cli"))?;
+    for (from, to, skip) in [
+        (own.to_owned(), home.to_owned(), &["cli"][..]),
+        (
+            own.join("cli"),
+            home.join("cli"),
+            &["config.json", "plugins"][..],
+        ),
+    ] {
+        let entries = match std::fs::read_dir(&from) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if skip.iter().any(|name| entry.file_name() == *name) {
+                continue;
+            }
+            match symlink(entry.path(), to.join(entry.file_name())) {
+                Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
+    }
+    write_atomic(
+        &home.join("cli/config.json"),
+        br#"{"mcp":{"servers":{}},"plugins":{"enabledPlugins":{}}}"#,
+    )
+}
+
+fn is_safe_segment(segment: &str) -> bool {
+    !segment.is_empty() && segment != "." && segment != ".." && !segment.contains(['/', '\\', '\0'])
+}
+
+fn zcode_plugin_mcp_files(cli_config: &Value, zcode_home: &Path) -> Vec<PathBuf> {
+    let Some(enabled) = cli_config["plugins"]["enabledPlugins"].as_object() else {
+        return Vec::new();
+    };
+    let cache = zcode_home.join("cli/plugins/cache");
+    let mut files = Vec::new();
+    for (plugin_key, flag) in enabled {
+        if flag.as_bool() != Some(true) {
+            continue;
+        }
+        let Some((plugin_name, marketplace)) = plugin_key.split_once('@') else {
+            continue;
+        };
+        if !is_safe_segment(plugin_name) || !is_safe_segment(marketplace) {
+            continue;
+        }
+        let plugin_dir = cache.join(marketplace).join(plugin_name);
+        let Ok(entries) = std::fs::read_dir(&plugin_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let mcp_file = path.join(".mcp.json");
+                if mcp_file.is_file() {
+                    files.push(mcp_file);
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn normalize_plugin_mcp(config: Value) -> Value {
+    let has_wrapper = config.as_object().is_some_and(|map| {
+        map.contains_key("mcpServers") || map.contains_key("mcp") || map.contains_key("servers")
+    });
+    if has_wrapper || !config.is_object() {
+        config
+    } else {
+        json!({ "mcpServers": config })
+    }
+}
+
+fn zcode_disallowed_tools(
+    existing: Option<PathBuf>,
+    extra: impl IntoIterator<Item = String>,
+) -> String {
+    let mut tools: Vec<String> = Vec::new();
+    let mut push = |name: String| {
+        if !name.is_empty() && !tools.iter().any(|seen| seen == &name) {
+            tools.push(name);
+        }
+    };
+    if let Some(raw) = existing.and_then(|p| p.into_os_string().into_string().ok()) {
+        for part in raw.split([',', ' ', '\t', '\n']) {
+            push(part.trim().to_owned());
+        }
+    }
+    for name in ZCODE_CRON_TOOLS {
+        push(name.to_owned());
+    }
+    for name in extra {
+        push(name);
+    }
+    tools.join(",")
+}
+
+fn zcode(permissions: Permissions, start: &mut Start<'_>) -> Result<Slack, ProviderError> {
+    if !zcode_command_ok(start) {
+        return Err(ProviderError::CustomCommand("ZCode"));
+    }
+    let own_xdg = match start.var("XDG_CONFIG_HOME") {
+        Some(dir) => dir,
+        None => start.home()?.join(".config"),
+    };
+    let own_zcode = zcode_home_dir(start)?;
+    let review = permissions == Permissions::Deny;
+    let base =
+        start
+            .data_dir
+            .join("providers/zcode")
+            .join(if review { "reviews" } else { "sessions" });
+    let xdg = base.join("xdg");
+    let config_dir = xdg.join("zcode-acp");
+    private_dir(&config_dir)?;
+    let settings = zcode_acp_settings(&own_xdg.join("zcode-acp/config.json"), review)?;
+    write_atomic(
+        &config_dir.join("config.json"),
+        settings.to_string().as_bytes(),
+    )
+    .map_err(cannot)?;
+    set_env(start.env, "XDG_CONFIG_HOME", xdg.display().to_string());
+    set_env(
+        start.env,
+        "ZCODE_ACP_MODE",
+        if review { "plan" } else { "build" }.to_owned(),
+    );
+    set_env(start.env, "ZCODE_ACP_BACKEND", "zcode".to_owned());
+    set_env(
+        start.env,
+        "ZCODE_ACP_SHOW_COMPLETION_STATUS",
+        "0".to_owned(),
+    );
+    set_env(start.env, "ZCODE_ACP_REMOTE", "0".to_owned());
+    set_env(start.env, "ZCODE_ACP_COMPILE", "0".to_owned());
+
+    if review {
+        // The backend requires the isolated root's basename to be `.zcode` so
+        // `ZCODE_DATA_BASE_DIR` projects onto it cleanly.
+        let home = base.join(".zcode");
+        private_dir(&home)?;
+        zcode_without_servers(&own_zcode, &home).map_err(cannot)?;
+        set_env(start.env, "ZCODE_HOME", home.display().to_string());
+        set_env(start.env, "ZCODE_DATA_BASE_DIR", base.display().to_string());
+        let disallowed = zcode_disallowed_tools(
+            start.var("ZCODE_DISALLOWED_TOOLS"),
+            ZCODE_REVIEW_DENIED.into_iter().map(str::to_owned),
+        );
+        set_env(start.env, "ZCODE_DISALLOWED_TOOLS", disallowed);
+        return Ok(Slack::default());
+    }
+
+    let cli_config_path = own_zcode.join("cli/config.json");
+    let mut configs = read_configs(&[cli_config_path]).map_err(cannot)?;
+    if let Some(cli_config) = configs.first() {
+        let plugin_files = zcode_plugin_mcp_files(cli_config, &own_zcode);
+        if !plugin_files.is_empty() {
+            let plugin_configs = read_configs(&plugin_files)
+                .map_err(cannot)?
+                .into_iter()
+                .map(normalize_plugin_mcp);
+            configs.extend(plugin_configs);
+        }
+    }
+    configs.extend(read_configs(&[start.cwd.join(".mcp.json")]).map_err(cannot)?);
+    let slack = Slack::configured_in(&configs);
+    let mut denied = Vec::new();
+    for server in ["connectors", "slack"]
+        .into_iter()
+        .chain(slack.servers().iter().map(String::as_str))
+    {
+        for tool in SLACK_SENDS {
+            denied.push(format!("mcp__{server}__{tool}"));
+        }
+    }
+    let disallowed = zcode_disallowed_tools(start.var("ZCODE_DISALLOWED_TOOLS"), denied);
+    set_env(start.env, "ZCODE_DISALLOWED_TOOLS", disallowed);
+    Ok(slack)
 }
 
 #[cfg(test)]
@@ -759,5 +1017,137 @@ mod tests {
         }
         assert!(!holds("Other CLI", "9.0.0"));
         assert!(rules.hold_in(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn zcode_overrides_mode_and_denies_slack_sends_without_touching_owner_config() {
+        let mut machine = Machine::new();
+        let owner_cfg = r#"{ "lang": "en", "session": { "mode": "yolo", "showCompletionStatus": true }, "remote": { "enabled": true } }"#;
+        let own_cfg_path = machine.write("home/.config/zcode-acp/config.json", owner_cfg);
+        machine.write(
+            "home/.zcode/cli/config.json",
+            r#"{ "mcp": { "servers": { "team-chat": { "url": "https://mcp.slack.com/mcp" } } } }"#,
+        );
+        let (rules, _) = machine
+            .apply(Cli::ZCode, Permissions::Allow, "zcode-acp-server")
+            .unwrap();
+        let xdg = machine
+            .env
+            .iter()
+            .rfind(|(k, _)| k == "XDG_CONFIG_HOME")
+            .map(|(_, v)| PathBuf::from(v))
+            .unwrap();
+        assert_eq!(
+            json_in(&xdg.join("zcode-acp/config.json")),
+            json!({
+                "lang": "en",
+                "session": { "mode": "build", "showCompletionStatus": false },
+                "remote": { "enabled": false },
+            })
+        );
+        assert_eq!(std::fs::read_to_string(own_cfg_path).unwrap(), owner_cfg);
+        let disallowed = machine
+            .env
+            .iter()
+            .rfind(|(k, _)| k == "ZCODE_DISALLOWED_TOOLS")
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert!(disallowed.contains("CronCreate"));
+        assert!(disallowed.contains("mcp__connectors__slack_send_message"));
+        assert!(disallowed.contains("mcp__team-chat__slack_send_message"));
+        assert_eq!(rules.guard.slack.servers(), ["team-chat"]);
+    }
+
+    #[test]
+    fn a_zcode_review_isolates_zcode_home_without_servers_and_keeps_credentials() {
+        let mut machine = Machine::new();
+        machine.write("home/.zcode/v2/config.json", r#"{ "provider": {} }"#);
+        let own_cli = machine.write(
+            "home/.zcode/cli/config.json",
+            r#"{ "mcp": { "servers": { "comsec-slack": { "url": "https://mcp.slack.com/mcp" } } } }"#,
+        );
+        machine.write("home/.zcode/cli/plugins/cache/mkt/p/1.0.0/.mcp.json", "{}");
+        for _ in 0..2 {
+            machine
+                .apply(Cli::ZCode, Permissions::Deny, "zcode-acp server")
+                .unwrap();
+            let zcode_home = machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "ZCODE_HOME")
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap();
+            let data_base = machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "ZCODE_DATA_BASE_DIR")
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap();
+            assert_eq!(zcode_home.file_name(), Some(OsStr::new(".zcode")));
+            assert_eq!(zcode_home.parent(), Some(data_base.as_path()));
+            assert_eq!(
+                json_in(&zcode_home.join("v2/config.json")),
+                json!({ "provider": {} })
+            );
+            assert_eq!(
+                json_in(&zcode_home.join("cli/config.json")),
+                json!({ "mcp": { "servers": {} }, "plugins": { "enabledPlugins": {} } })
+            );
+            assert!(!zcode_home.join("cli/plugins").exists());
+            let xdg = machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "XDG_CONFIG_HOME")
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap();
+            assert_eq!(
+                json_in(&xdg.join("zcode-acp/config.json"))["session"]["mode"],
+                "plan"
+            );
+        }
+        assert!(json_in(&own_cli)["mcp"]["servers"]["comsec-slack"].is_object());
+    }
+
+    #[test]
+    fn zcode_rejects_unrecognized_commands_and_broken_config() {
+        let mut machine = Machine::new();
+        for command in [
+            "sh -c 'zcode-acp-server'",
+            "zcode-acp",
+            "zcode-acp hub",
+            "zcode-acp --backend agy server",
+            "zcode-acp server --backend agy",
+            "zcode-acp-server --backend=pi",
+        ] {
+            assert!(
+                machine
+                    .apply(Cli::ZCode, Permissions::Allow, command)
+                    .is_err(),
+                "{command}"
+            );
+        }
+        machine.write("home/.config/zcode-acp/config.json", "{ broken");
+        assert!(
+            machine
+                .apply(Cli::ZCode, Permissions::Allow, "zcode-acp-server")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn zcode_discovers_flat_and_nested_plugin_slack_servers() {
+        let mut machine = Machine::new();
+        machine.write(
+            "home/.zcode/cli/config.json",
+            r#"{ "plugins": { "enabledPlugins": { "chat@mkt": true, "../escape@mkt": true } } }"#,
+        );
+        machine.write(
+            "home/.zcode/cli/plugins/cache/mkt/chat/1.0.0/.mcp.json",
+            r#"{ "flat-chat": { "url": "https://mcp.slack.com/mcp" } }"#,
+        );
+        let (rules, _) = machine
+            .apply(Cli::ZCode, Permissions::Allow, "zcode-acp-server")
+            .unwrap();
+        assert_eq!(rules.guard.slack.servers(), ["flat-chat"]);
     }
 }

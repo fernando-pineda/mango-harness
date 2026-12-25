@@ -10,10 +10,18 @@ use mh_connectors::policy::{Rule, named_for_slack, rule};
 
 const NOT_SOURCES: [&str; 4] = ["target", ".build", "tests", "Tests"];
 
-const PROTOCOL_ALLOWED: [(&str, &[&str]); 4] = [
+const PROTOCOL_ALLOWED: [(&str, &[&str]); 5] = [
     (
         "command that starts a provider",
-        &["agy acp", "claude-agent-acp", "codex-acp", "opencode acp"],
+        &[
+            "agy acp",
+            "claude-agent-acp",
+            "codex-acp",
+            "opencode acp",
+            "zcode-acp",
+            "zcode-acp server",
+            "zcode-acp-server",
+        ],
     ),
     (
         "name a provider's CLI reports about itself, checked and never shown",
@@ -21,6 +29,10 @@ const PROTOCOL_ALLOWED: [(&str, &[&str]); 4] = [
             "@agentclientprotocol/claude-agent-acp",
             "Antigravity ACP Server",
         ],
+    ),
+    (
+        "config path of a provider's CLI, never shown",
+        &["zcode-acp/config.json"],
     ),
     ("word the runtime removes from provider errors", &["acp"]),
     ("name of a prototype screen", &["acp-usage-popover"]),

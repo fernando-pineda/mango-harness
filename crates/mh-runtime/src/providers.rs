@@ -145,6 +145,12 @@ impl Runtime {
                     }
                 }
             }
+        } else if id == "zcode" {
+            session
+                .account_usage_stats()
+                .await
+                .map(|stats| usage::from_zcode(&stats))
+                .map_err(|error| error.to_string())
         } else if session.quota {
             session
                 .quota()

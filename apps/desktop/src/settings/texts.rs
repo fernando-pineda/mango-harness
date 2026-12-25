@@ -583,6 +583,7 @@ pub fn provider_program(id: &str) -> &'static str {
         "google" => "Antigravity CLI",
         "openai" => "Codex CLI",
         "opencode" | "fireworks" => "OpenCode CLI",
+        "zcode" => "ZCode CLI",
         _ => "CLI",
     }
 }

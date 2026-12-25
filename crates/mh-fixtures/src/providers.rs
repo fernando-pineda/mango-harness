@@ -145,6 +145,24 @@ pub fn demo() -> State {
                 ],
                 vec![],
             ),
+            provider(
+                "zcode",
+                "ZCode",
+                &[
+                    ("builtin:zai-coding-plan\\GLM-5.3", "GLM-5.3"),
+                    ("builtin:zai-coding-plan\\GLM-5-Turbo", "GLM-5-Turbo"),
+                ],
+                &["low", "high", "max"],
+                vec![
+                    cmd("compact", "Compress conversation context", None),
+                    cmd("init", "Create or update workspace AGENTS.md", None),
+                    cmd("quota", "Show remaining usage quota", None),
+                ],
+                vec![
+                    window("5-hour", 35, "5 h", 180 * MINUTE_MS),
+                    window("Weekly", 22, "7 d", 4 * DAY_MS),
+                ],
+            ),
         ],
     }
 }

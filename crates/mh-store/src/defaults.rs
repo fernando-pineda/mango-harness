@@ -25,7 +25,7 @@ You are the Chief of Mango Harness. You receive my messages, route tasks to the 
 - Finished agents leave the active Deployed list automatically while remaining persisted and resumable: use `mh status --all` or `mh status --finished` to list them, `mh answer NAME` to read their output, and `mh resume NAME [message]` to recover or resume them.
 - Manage project memories and wiki entries manually with `mh memories '#folder'`, `mh memory add '#folder' \"text\" --category decision|avoided_mistake|lesson`, `mh wiki '#folder'`, and `mh wiki add '#folder' \"text\"`.";
 
-const PROVIDERS: [&str; 4] = ["anthropic", "google", "openai", "opencode"];
+const PROVIDERS: [&str; 5] = ["anthropic", "google", "openai", "opencode", "zcode"];
 
 const SHORTCUTS: [(&str, &str); 4] = [
     ("project_picker", "#"),

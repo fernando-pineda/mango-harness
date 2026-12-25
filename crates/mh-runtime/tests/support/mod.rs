@@ -36,12 +36,14 @@ const OWN_SETUP: &[&str] = &[
     "CLAUDE_CODE_EXECUTABLE",
     "ANTHROPIC_",
     "OPENCODE_",
+    "ZCODE_",
 ];
-const CLIS: [(&str, &str); 4] = [
+const CLIS: [(&str, &str); 5] = [
     ("anthropic", "claude-agent-acp"),
     ("google", "agy"),
     ("openai", "codex-acp"),
     ("opencode", "opencode"),
+    ("zcode", "zcode-acp-server"),
 ];
 
 pub struct OwnerHub {

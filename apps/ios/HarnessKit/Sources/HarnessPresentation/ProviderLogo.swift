@@ -8,6 +8,7 @@ public enum ProviderLogo: String, CaseIterable, Equatable, Hashable, Sendable {
     case google
     case openai
     case opencode
+    case zcode
     case generic
 
     public init(providerId: String) {
@@ -16,6 +17,7 @@ public enum ProviderLogo: String, CaseIterable, Equatable, Hashable, Sendable {
         case "google": self = .google
         case "openai": self = .openai
         case "opencode": self = .opencode
+        case "zcode": self = .zcode
         default: self = .generic
         }
     }
@@ -26,6 +28,7 @@ public enum ProviderLogo: String, CaseIterable, Equatable, Hashable, Sendable {
         case .google: "provider-google"
         case .openai: "provider-openai"
         case .opencode: "provider-opencode"
+        case .zcode: "provider-zcode"
         case .generic: "provider-generic"
         }
     }
@@ -42,6 +45,7 @@ public enum ProviderLogo: String, CaseIterable, Equatable, Hashable, Sendable {
         case .google: 0x4285f4
         case .openai: 0x10a37f
         case .opencode: 0xe5e5e5
+        case .zcode: 0x6366f1
         case .generic: 0x83838d
         }
     }
@@ -53,6 +57,7 @@ public enum ProviderLogo: String, CaseIterable, Equatable, Hashable, Sendable {
         case .google: 0x4285f4
         case .openai: 0x10a37f
         case .opencode: 0x211e1e
+        case .zcode: 0x4f46e5
         case .generic: 0x71717a
         }
     }

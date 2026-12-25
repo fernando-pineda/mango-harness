@@ -13,12 +13,14 @@ use mh_protocol::connectors::{
 };
 use mh_protocol::journeys;
 use mh_protocol::learning::{self, Category, Store};
-use mh_protocol::settings::{self, AgentProfile, Avatar, Project};
+use mh_protocol::providers;
+use mh_protocol::settings::{self, AgentProfile, Avatar, Project, ProviderConfig};
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{
     AddConnectorArgs, AgentVerb, ConnectConnectorArgs, ConnectorVerb, CredentialArgs, EvidenceArgs,
-    GateArgs, GroupVerb, JourneyVerb, ProjectVerb, SaveWatcherArgs, Verb, WatcherVerb,
+    GateArgs, GroupVerb, JourneyVerb, ProjectVerb, ProviderVerb, SaveWatcherArgs, SetProviderArgs,
+    Verb, WatcherVerb,
 };
 use crate::journey::comments;
 
@@ -88,6 +90,7 @@ fn plan_with_io(
             | Verb::Project(_)
             | Verb::Connector(_)
             | Verb::Watcher(_)
+            | Verb::Provider(_)
     );
     let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
         state.agents.groups.iter().any(|group| {
@@ -173,6 +176,7 @@ fn plan_with_io(
         Verb::Project(verb) => project_plan(verb, state)?,
         Verb::Connector(verb) => connector_plan(verb, state, get_env, read_stdin)?,
         Verb::Watcher(verb) => watcher_plan(verb, state, get_env, read_stdin)?,
+        Verb::Provider(verb) => provider_plan(verb, state)?,
         Verb::State => Plan::Print(full_state(state, now)),
         Verb::Report { text, progress } => {
             if text.is_none() && progress.is_none() {
@@ -483,6 +487,144 @@ fn project_plan(verb: ProjectVerb, state: &WorkspaceState) -> anyhow::Result<Pla
             done: "Project removed.".into(),
         }),
     }
+}
+
+fn provider_plan(verb: ProviderVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
+    match verb {
+        ProviderVerb::List => Ok(Plan::Print(format_providers(state))),
+        ProviderVerb::Refresh => Ok(Plan::Send {
+            command: AnyCommand::Providers(providers::Command::RefreshUsage),
+            done: "Provider refresh requested.".into(),
+        }),
+        ProviderVerb::Set(SetProviderArgs {
+            id,
+            enabled,
+            command,
+            model,
+            effort,
+        }) => {
+            let normalized = id.trim().to_ascii_lowercase();
+            let canonical = providers::canonical_id(&normalized).to_owned();
+            if canonical.is_empty() {
+                bail!("provider id cannot be empty");
+            }
+            if enabled.is_none() && command.is_none() && model.is_none() && effort.is_none() {
+                bail!("pass at least one of --enabled, --command, --model, or --effort");
+            }
+            let existing = state
+                .settings
+                .providers
+                .iter()
+                .find(|p| providers::canonical_id(&p.id) == canonical)
+                .cloned()
+                .unwrap_or_else(|| ProviderConfig {
+                    id: canonical.clone(),
+                    enabled: true,
+                    ..ProviderConfig::default()
+                });
+            let updated = ProviderConfig {
+                id: canonical.clone(),
+                enabled: enabled.unwrap_or(existing.enabled),
+                command: command
+                    .map(|c| c.trim().to_owned())
+                    .unwrap_or(existing.command),
+                default_model: model
+                    .map(|m| m.trim().to_owned())
+                    .unwrap_or(existing.default_model),
+                default_effort: effort
+                    .map(|e| e.trim().to_owned())
+                    .unwrap_or(existing.default_effort),
+            };
+            Ok(Plan::Send {
+                command: AnyCommand::Settings(settings::Command::SetProvider(updated)),
+                done: format!("Provider {canonical} updated."),
+            })
+        }
+    }
+}
+
+fn format_providers(state: &WorkspaceState) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    for p in &state.providers.providers {
+        let id = providers::canonical_id(&p.id).to_owned();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    for cfg in &state.settings.providers {
+        let id = providers::canonical_id(&cfg.id).to_owned();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return "No providers configured.".into();
+    }
+    ids.into_iter()
+        .map(|id| {
+            let info = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| p.id == id)
+                .or_else(|| {
+                    state
+                        .providers
+                        .providers
+                        .iter()
+                        .find(|p| providers::canonical_id(&p.id) == id)
+                });
+            let cfg = state
+                .settings
+                .providers
+                .iter()
+                .find(|c| c.id == id)
+                .or_else(|| {
+                    state
+                        .settings
+                        .providers
+                        .iter()
+                        .find(|c| providers::canonical_id(&c.id) == id)
+                });
+            let enabled = cfg.is_none_or(|c| c.enabled);
+            let available = info.is_some_and(|p| p.available);
+            let mut parts = vec![
+                id.clone(),
+                if enabled { "enabled" } else { "disabled" }.to_owned(),
+                if available {
+                    "available"
+                } else {
+                    "unavailable"
+                }
+                .to_owned(),
+            ];
+            if let Some(model) = cfg
+                .map(|c| c.default_model.trim())
+                .filter(|m| !m.is_empty())
+            {
+                parts.push(format!("model={model}"));
+            }
+            if let Some(effort) = cfg
+                .map(|c| c.default_effort.trim())
+                .filter(|e| !e.is_empty())
+            {
+                parts.push(format!("effort={effort}"));
+            }
+            if let Some(cmd) = cfg.map(|c| c.command.trim()).filter(|c| !c.is_empty()) {
+                parts.push(format!("cmd={cmd}"));
+            }
+            if let Some(info) = info {
+                if !info.models.is_empty() {
+                    parts.push(format!("{} models", info.models.len()));
+                }
+                if let Some(usage) = &info.usage {
+                    parts.push(format!("usage={}% ({})", usage.used_pct, usage.window));
+                }
+            }
+            parts.join("  ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn resolve_dispatch_task(
@@ -1263,6 +1405,7 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
         "Watchers ({}): {watchers}",
         state.connectors.watchers.len()
     ));
+    sections.push(format!("Providers:\n{}", format_providers(state)));
     sections.join("\n\n")
 }
 
@@ -2958,5 +3101,121 @@ mod tests {
                 .to_string();
             assert!(!err.contains("never-leak"), "{bad:?}: {err}");
         }
+    }
+
+    #[test]
+    fn provider_cli_lists_updates_refreshes_and_blocks_deployed_agents() {
+        let mut state = WorkspaceState::default();
+        state.settings.providers.push(ProviderConfig {
+            id: "zcode".into(),
+            enabled: true,
+            command: String::new(),
+            default_model: "builtin:zai-coding-plan\\GLM-5.3".into(),
+            default_effort: "high".into(),
+        });
+        state.providers.providers.push(providers::Provider {
+            id: "zcode".into(),
+            label: "ZCode".into(),
+            available: true,
+            models: vec!["builtin:zai-coding-plan\\GLM-5.3".into()],
+            model_names: BTreeMap::new(),
+            efforts: vec!["low".into(), "high".into(), "max".into()],
+            commands: Vec::new(),
+            usage: Some(providers::Usage {
+                used_pct: 35,
+                window: "5 h".into(),
+                resets_at: None,
+                windows: Vec::new(),
+            }),
+        });
+
+        let listed = run_connector(&state, Some("chief"), &["provider", "list"], &[], "").unwrap();
+        let Plan::Print(text) = listed else {
+            panic!("expected print");
+        };
+        assert!(text.contains("zcode"), "{text}");
+        assert!(text.contains("available"), "{text}");
+        assert!(text.contains("usage=35% (5 h)"), "{text}");
+
+        let updated = run_connector(
+            &state,
+            None,
+            &[
+                "provider",
+                "set",
+                "ZCode",
+                "--enabled",
+                "false",
+                "--model",
+                "GLM-5-Turbo",
+                "--effort",
+                "max",
+            ],
+            &[],
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            updated,
+            Plan::Send {
+                command: AnyCommand::Settings(settings::Command::SetProvider(ProviderConfig {
+                    id: "zcode".into(),
+                    enabled: false,
+                    command: String::new(),
+                    default_model: "GLM-5-Turbo".into(),
+                    default_effort: "max".into(),
+                })),
+                done: "Provider zcode updated.".into(),
+            }
+        );
+
+        let legacy_alias = run_connector(
+            &state,
+            Some("chief"),
+            &["provider", "set", "Fireworks", "--enabled", "true"],
+            &[],
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_alias,
+            Plan::Send {
+                command: AnyCommand::Settings(settings::Command::SetProvider(ProviderConfig {
+                    id: "opencode".into(),
+                    enabled: true,
+                    command: String::new(),
+                    default_model: String::new(),
+                    default_effort: String::new(),
+                })),
+                done: "Provider opencode updated.".into(),
+            }
+        );
+
+        let refreshed = run_connector(&state, None, &["provider", "refresh"], &[], "").unwrap();
+        assert_eq!(
+            refreshed,
+            Plan::Send {
+                command: AnyCommand::Providers(providers::Command::RefreshUsage),
+                done: "Provider refresh requested.".into(),
+            }
+        );
+
+        let full = run_connector(&state, Some("chief"), &["state"], &[], "").unwrap();
+        let Plan::Print(summary) = full else {
+            panic!("expected print");
+        };
+        assert!(summary.contains("Providers:\nzcode"), "{summary}");
+
+        for args in [
+            &["provider", "list"][..],
+            &["provider", "refresh"],
+            &["provider", "set", "zcode", "--enabled", "true"],
+        ] {
+            assert!(
+                run_connector(&state, Some("nico"), args, &[], "").is_err(),
+                "{args:?}"
+            );
+        }
+        assert!(run_connector(&state, None, &["provider", "set", "zcode"], &[], "").is_err());
     }
 }
