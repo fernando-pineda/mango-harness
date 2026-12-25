@@ -1,5 +1,65 @@
 import Foundation
 
+public enum MediaKind: String, Codable, Equatable, Hashable, Sendable {
+    case image
+    case video
+    case audio
+    case pdf
+
+    public static func fromExtension(_ nameOrPath: String) -> MediaKind? {
+        let base = nameOrPath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+            ?? nameOrPath
+        guard let dot = base.lastIndex(of: ".") else { return nil }
+        let ext = String(base[base.index(after: dot)...]).lowercased()
+        switch ext {
+        case "png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "heic", "heif":
+            return .image
+        case "mp4", "webm", "mov", "m4v", "mkv", "avi":
+            return .video
+        case "mp3", "m4a", "wav", "ogg", "flac", "aac":
+            return .audio
+        case "pdf":
+            return .pdf
+        default:
+            return nil
+        }
+    }
+
+    public static func classify(name: String, mime: String) -> MediaKind? {
+        let essence = mime.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if essence.hasPrefix("image/") && essence != "image/tiff" { return .image }
+        if essence.hasPrefix("video/") { return .video }
+        if essence.hasPrefix("audio/") { return .audio }
+        if essence == "application/pdf" { return .pdf }
+        return fromExtension(name)
+    }
+}
+
+public struct InlineFileMedia: Equatable, Hashable, Sendable, Identifiable {
+    public let target: FileTarget
+    public let alt: String?
+    public let kind: MediaKind?
+
+    public var id: String { target.canonicalURL }
+
+    public var displayName: String {
+        if let alt = alt?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !alt.isEmpty, !alt.lowercased().hasPrefix("file://")
+        {
+            return alt
+        }
+        return target.fileName
+    }
+
+    public init(target: FileTarget, alt: String? = nil, kind: MediaKind? = nil) {
+        self.target = target
+        self.alt = alt
+        self.kind = kind ?? target.mediaKind
+    }
+}
+
 public struct FileTarget: Equatable, Hashable, Sendable, Identifiable {
     public let path: String
     public let lineStart: Int?
@@ -17,6 +77,14 @@ public struct FileTarget: Equatable, Hashable, Sendable, Identifiable {
         let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
         let name = trimmed.split(separator: "/").last.map(String.init) ?? ""
         return name.isEmpty ? path : name
+    }
+
+    public var mediaKind: MediaKind? {
+        MediaKind.fromExtension(path)
+    }
+
+    public var isMedia: Bool {
+        mediaKind != nil
     }
 
     public var lineBadge: String? {

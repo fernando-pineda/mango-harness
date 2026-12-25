@@ -72,6 +72,9 @@ pub enum Verb {
     /// Manage the local Mango Harness daemon
     #[command(subcommand)]
     Daemon(DaemonVerb),
+    /// Inspect inline chat media references, attachments, and local media previewability
+    #[command(subcommand)]
+    Media(MediaVerb),
     /// Inspect full harness state (agents, groups, projects, journeys, providers, connectors)
     State,
     /// Report the progress of this agent
@@ -561,4 +564,19 @@ pub enum DaemonVerb {
     Stop,
     /// Gracefully restart the daemon while preserving running agents
     Restart,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MediaVerb {
+    /// List attachments and file:// media references across chat streams
+    List {
+        /// Optional filter: 'chief', 'group:<id>', or 'agent:<id>'
+        #[arg(long)]
+        chat: Option<String>,
+    },
+    /// Inspect media type, MIME validation, size, and preview support for a local path
+    Inspect {
+        /// Absolute file path (or file:// URL) to inspect via the daemon
+        path: String,
+    },
 }

@@ -145,6 +145,7 @@ fn message_hash(s: &AppState, t: &Tokens, message: &Message, meta: RowMeta<'_>) 
         a.path.hash(&mut h);
         std::mem::discriminant(&a.kind).hash(&mut h);
     }
+    attachments::media_row_hash(s, &message.attachments, &message.text, meta.writing).hash(&mut h);
     meta.marker.hash(&mut h);
     meta.gap.to_bits().hash(&mut h);
     meta.last.hash(&mut h);

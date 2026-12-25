@@ -36,6 +36,8 @@ struct MarkdownTests {
                 return []
             case .table(_, let head, let rows):
                 return ([head] + rows).flatMap { $0.map { $0.map(\.text).joined() } }
+            case .media(let items):
+                return items.map(\.displayName)
             }
         }
     }
@@ -269,5 +271,49 @@ struct MarkdownTests {
         #expect(
             Markdown.plain("> cita\n- [x] listo") == "cita\n• listo")
         #expect(Markdown.plain("a\n\n---\n\nb") == "a\nb")
+    }
+
+    @Test func extractsInlineFileMediaWithoutLeakingRawFileUrls() {
+        let source = """
+            Preview ready:
+            ![](file:///Users/demo/mockups/contact-sheet.png)
+            Watch [clip.mp4](file:///Users/demo/recordings/clip.mp4) or open file:///Users/demo/specs/brief.pdf.
+            Code literal: `![](file:///Users/demo/ignored.png)`
+            """
+        let blocks = Markdown.blocks(source)
+        let mediaItems = blocks.flatMap { block -> [InlineFileMedia] in
+            if case .media(let items) = block { return items }
+            return []
+        }
+        #expect(mediaItems.map(\.target.path) == [
+            "/Users/demo/mockups/contact-sheet.png",
+            "/Users/demo/recordings/clip.mp4",
+            "/Users/demo/specs/brief.pdf",
+        ])
+        #expect(mediaItems.map(\.kind) == [.image, .video, .pdf])
+        let shown = visible(blocks).joined(separator: "\n")
+        #expect(!shown.contains("file:///Users/demo/mockups"))
+        #expect(MediaKind.fromExtension("voice.mp3") == .audio)
+        #expect(MediaKind.fromExtension("vector.svg") == .image)
+        #expect(MediaKind.classify(name: "blob", mime: "application/pdf") == .pdf)
+
+        let spaced = Markdown.blocks("![](<file:///Users/demo/My Shot.png>)")
+        #expect(spaced == [.media([
+            InlineFileMedia(
+                target: FileTarget(path: "/Users/demo/My Shot.png"),
+                alt: nil,
+                kind: .image
+            )
+        ])])
+
+        let indented = Markdown.blocks("    ![](file:///Users/demo/code.png)")
+        #expect(!indented.contains { if case .media = $0 { return true } else { return false } })
+
+        let quoted = Markdown.blocks("> Watch [clip.mp4](file:///Users/demo/clip.mp4)")
+        guard case .quote(let inner) = quoted.first else {
+            Issue.record("expected quote block")
+            return
+        }
+        #expect(inner.contains { if case .media = $0 { return true } else { return false } })
     }
 }

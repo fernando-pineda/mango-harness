@@ -78,6 +78,10 @@ private struct MarkdownBlocks: View {
                 .accessibilityHidden(true)
         case .table(let align, let head, let rows):
             table(align: align, head: head, rows: rows)
+        case .media(let items):
+            InlineMediaStripView(
+                items: items.map(ChatMediaItem.init(fileMedia:)),
+                alignment: .leading)
         }
     }
 

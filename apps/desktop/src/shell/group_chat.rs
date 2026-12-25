@@ -356,6 +356,7 @@ struct GroupRowMeta<'a> {
     marker: Option<&'a str>,
     gap: f32,
     last: bool,
+    writing: bool,
     animated: bool,
 }
 
@@ -380,6 +381,7 @@ fn group_message_hash(
         a.path.hash(&mut h);
         std::mem::discriminant(&a.kind).hash(&mut h);
     }
+    attachments::media_row_hash(s, &msg.attachments, &msg.text, meta.writing).hash(&mut h);
     meta.marker.hash(&mut h);
     meta.gap.to_bits().hash(&mut h);
     meta.last.hash(&mut h);
@@ -474,6 +476,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
             marker: marker.as_deref(),
             gap,
             last,
+            writing,
             animated,
         },
     );

@@ -20,6 +20,18 @@ pub struct FsReadFile {
     pub content: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsMediaInfo {
+    pub path: String,
+    pub name: String,
+    pub kind: Option<String>,
+    pub mime: String,
+    pub size: u64,
+    pub previewable: bool,
+    #[serde(default)]
+    pub page_count: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FsReadError {
     NoDaemon,
@@ -29,6 +41,8 @@ pub enum FsReadError {
     IsDirectory,
     NotAFile,
     InvalidPath,
+    UnsupportedMedia,
+    TooLarge,
     Unreadable(String),
 }
 
@@ -38,7 +52,7 @@ struct ErrorBody {
     error: String,
 }
 
-fn percent_encode_query(value: &str) -> String {
+pub fn percent_encode_query(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
@@ -51,15 +65,54 @@ fn percent_encode_query(value: &str) -> String {
     out
 }
 
-pub(crate) fn read_from(
+pub fn fs_media_path(path: &str) -> String {
+    format!("/v1/fs/media?path={}", percent_encode_query(path))
+}
+
+pub fn fs_preview_path(path: &str, page: usize) -> String {
+    format!(
+        "/v1/fs/preview?path={}&page={}",
+        percent_encode_query(path),
+        page.max(1)
+    )
+}
+
+pub fn fs_media_info_path(path: &str) -> String {
+    format!("/v1/fs/media/info?path={}", percent_encode_query(path))
+}
+
+fn decode_error(status: u16, bytes: &[u8]) -> FsReadError {
+    if let Ok(body) = serde_json::from_slice::<ErrorBody>(bytes) {
+        return match body.code.as_str() {
+            "not_found" => FsReadError::NotFound,
+            "outside_allowed" => FsReadError::OutsideAllowed,
+            "permission_denied" => FsReadError::PermissionDenied,
+            "is_directory" => FsReadError::IsDirectory,
+            "not_a_file" => FsReadError::NotAFile,
+            "invalid_path" => FsReadError::InvalidPath,
+            "unsupported_media" => FsReadError::UnsupportedMedia,
+            "too_large" => FsReadError::TooLarge,
+            _ => FsReadError::Unreadable(body.error),
+        };
+    }
+    match status {
+        404 => FsReadError::NotFound,
+        403 => FsReadError::PermissionDenied,
+        400 => FsReadError::InvalidPath,
+        413 => FsReadError::TooLarge,
+        415 => FsReadError::UnsupportedMedia,
+        _ => FsReadError::Unreadable(format!("HTTP {status}")),
+    }
+}
+
+fn fetch_json<T: for<'de> Deserialize<'de>>(
     endpoint: Option<Endpoint>,
-    path: String,
-) -> Result<FsReadFile, FsReadError> {
+    daemon_path: &str,
+) -> Result<T, FsReadError> {
     let Some(endpoint) = endpoint else {
         return Err(FsReadError::NoDaemon);
     };
-    let encoded = percent_encode_query(&path);
-    let url = endpoint.url(&format!("/v1/fs/read?path={encoded}"));
+    let url = endpoint.url(daemon_path);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(PATIENCE))
         .timeout_recv_response(Some(PATIENCE))
@@ -87,23 +140,22 @@ pub(crate) fn read_from(
         return serde_json::from_slice(&bytes)
             .map_err(|error| FsReadError::Unreadable(error.to_string()));
     }
-    if let Ok(body) = serde_json::from_slice::<ErrorBody>(&bytes) {
-        return Err(match body.code.as_str() {
-            "not_found" => FsReadError::NotFound,
-            "outside_allowed" => FsReadError::OutsideAllowed,
-            "permission_denied" => FsReadError::PermissionDenied,
-            "is_directory" => FsReadError::IsDirectory,
-            "not_a_file" => FsReadError::NotAFile,
-            "invalid_path" => FsReadError::InvalidPath,
-            _ => FsReadError::Unreadable(body.error),
-        });
-    }
-    Err(match status {
-        404 => FsReadError::NotFound,
-        403 => FsReadError::PermissionDenied,
-        400 => FsReadError::InvalidPath,
-        _ => FsReadError::Unreadable(format!("HTTP {status}")),
-    })
+    Err(decode_error(status, &bytes))
+}
+
+pub(crate) fn read_from(
+    endpoint: Option<Endpoint>,
+    path: String,
+) -> Result<FsReadFile, FsReadError> {
+    let encoded = percent_encode_query(&path);
+    fetch_json(endpoint, &format!("/v1/fs/read?path={encoded}"))
+}
+
+pub(crate) fn media_info_from(
+    endpoint: Option<Endpoint>,
+    path: String,
+) -> Result<FsMediaInfo, FsReadError> {
+    fetch_json(endpoint, &fs_media_info_path(&path))
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,6 +16,7 @@ use infer::MatcherType;
 use mh_protocol::chat::{Attachment, AttachmentKind};
 use mime_guess::Mime;
 use percent_encoding::percent_decode;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
@@ -40,6 +41,14 @@ const FILENAME: HeaderName = HeaderName::from_static("x-filename");
 const NEVER_CHANGES: &str = "private, max-age=31536000, immutable";
 const THUMB_LIMIT: Duration = Duration::from_secs(30);
 const THUMB_STARTS: [&str; 2] = ["00:00:00.5", "0"];
+const MAX_PDF_PAGE: usize = 500;
+const PDF_PAGES_HEADER: &str = "x-pdf-pages";
+
+#[derive(Deserialize)]
+struct ThumbQuery {
+    #[serde(default)]
+    page: Option<usize>,
+}
 
 pub(crate) fn routes(host: Arc<Host>) -> Router {
     Router::new()
@@ -256,6 +265,7 @@ async fn download(
 async fn thumb(
     State(host): State<Arc<Host>>,
     UrlPath(id): UrlPath<String>,
+    Query(query): Query<ThumbQuery>,
     request: Request,
 ) -> Response {
     let Ok(found) = resolve(&host.ctx.data_dir, &id) else {
@@ -271,7 +281,142 @@ async fn thumb(
                 StatusCode::NOT_FOUND.into_response()
             }
         },
+        AttachmentKind::File if is_valid_pdf(&found, &file) => {
+            let page = query.page.unwrap_or(1).clamp(1, MAX_PDF_PAGE);
+            let pages = cached_pdf_page_count(&file).await;
+            let clamped = pages.map_or(page, |total| page.min(total).max(1));
+            match pdf_preview(&file, clamped, host.env().await).await {
+                Ok(rendered) => {
+                    let mut response = serve(&rendered, "image/png", request).await;
+                    if let Some(total) = pages
+                        && let Ok(val) = HeaderValue::from_str(&total.to_string())
+                    {
+                        response.headers_mut().insert(PDF_PAGES_HEADER, val);
+                    }
+                    response
+                }
+                Err(reason) => {
+                    tracing::warn!(reason, id = found.id, "a pdf has no thumbnail");
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+        }
         AttachmentKind::File => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn is_valid_pdf(attachment: &Attachment, file: &Path) -> bool {
+    let matches_type = attachment.mime.eq_ignore_ascii_case("application/pdf")
+        || attachment
+            .name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"));
+    if !matches_type {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(file) else {
+        return false;
+    };
+    let mut head = [0u8; 1024];
+    let n = std::io::Read::read(&mut f, &mut head).unwrap_or(0);
+    head[..n]
+        .windows(6)
+        .any(|w| &w[..5] == b"%PDF-" && w[5].is_ascii_digit())
+}
+
+async fn cached_pdf_page_count(pdf: &Path) -> Option<usize> {
+    let sidecar = beside(pdf, ".pages");
+    if let Ok(raw) = std::fs::read_to_string(&sidecar)
+        && let Ok(pages) = raw.trim().parse::<usize>()
+        && pages > 0
+    {
+        return Some(pages);
+    }
+    let mut cmd = tokio::process::Command::new("pdfinfo");
+    cmd.arg(pdf)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await
+        && output.status.success()
+        && let Ok(text) = std::str::from_utf8(&output.stdout)
+    {
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Pages:")
+                && let Ok(pages) = rest.trim().parse::<usize>()
+                && pages > 0
+            {
+                let _ = write_atomic(&sidecar, pages.to_string().as_bytes());
+                return Some(pages);
+            }
+        }
+    }
+    None
+}
+
+async fn pdf_preview(pdf: &Path, page: usize, env: Env<'_>) -> Result<PathBuf, String> {
+    let kept = beside(pdf, &format!(".p{page}.png"));
+    if kept.is_file() {
+        return Ok(kept);
+    }
+    let dir = pdf.parent().ok_or("the pdf has no folder")?;
+    let stem = format!(".pdf-preview-{}-p{page}-{}", std::process::id(), random());
+    let prefix = dir.join(&stem);
+    let made = dir.join(format!("{stem}.png"));
+    let input = pdf.to_string_lossy();
+    let prefix_str = prefix.to_string_lossy();
+    let page_str = page.to_string();
+    let args = [
+        "-png",
+        "-r",
+        "144",
+        "-scale-to",
+        "1280",
+        "-f",
+        &page_str,
+        "-l",
+        &page_str,
+        "-singlefile",
+        &input,
+        &prefix_str,
+    ];
+    if run("pdftoppm", &args, dir, env, THUMB_LIMIT).await.is_ok()
+        && std::fs::metadata(&made).is_ok_and(|m| m.len() > 0)
+    {
+        std::fs::rename(&made, &kept).map_err(|error| error.to_string())?;
+        return Ok(kept);
+    }
+    let _ = std::fs::remove_file(&made);
+    let out_arg = format!("-sOutputFile={}", made.display());
+    let first_arg = format!("-dFirstPage={page}");
+    let last_arg = format!("-dLastPage={page}");
+    let gs_args = [
+        "-q",
+        "-dNOPAUSE",
+        "-dBATCH",
+        "-dSAFER",
+        "-sDEVICE=png16m",
+        "-dPDFFitPage",
+        "-g1280x1280",
+        &first_arg,
+        &last_arg,
+        &out_arg,
+        &input,
+    ];
+    match run("gs", &gs_args, dir, env, THUMB_LIMIT).await {
+        Ok(_) if std::fs::metadata(&made).is_ok_and(|m| m.len() > 0) => {
+            std::fs::rename(&made, &kept).map_err(|error| error.to_string())?;
+            Ok(kept)
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(&made);
+            Err("pdf renderer produced no image".to_owned())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&made);
+            Err(error)
+        }
     }
 }
 

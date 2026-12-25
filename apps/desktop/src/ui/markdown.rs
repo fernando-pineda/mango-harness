@@ -70,7 +70,11 @@ pub fn markdown(t: &Tokens, source: &str, writing: bool) -> El {
 
 fn open(s: &mut AppState, url: &str, tx: &mut Tx) {
     if let Some(target) = parse_file_url(url) {
-        crate::shell::file_viewer::open(s, target, tx);
+        if target.is_media() {
+            crate::shell::attachments::open_file_media(s, target, tx);
+        } else {
+            crate::shell::file_viewer::open(s, target, tx);
+        }
         return;
     }
     let url = if !url.contains("://") && !url.starts_with("mailto:") {
@@ -323,6 +327,35 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
                 link_type: LinkType::Email,
                 ..
             }) => done = range.end,
+            Event::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) if parse_file_url(dest_url.as_ref()).is_some() => {
+                if let Some(target) = parse_file_url(dest_url.as_ref()) {
+                    let alt = inline_image_alt(source, &range);
+                    let label = alt
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| {
+                            !s.is_empty()
+                                && !s
+                                    .get(..7)
+                                    .is_some_and(|head| head.eq_ignore_ascii_case("file://"))
+                        })
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| target.display_label());
+                    edits.push(InputEdit::new(
+                        range.clone(),
+                        format!(
+                            "[{}]({})",
+                            escape_markdown_label(&label),
+                            target.canonical_url()
+                        ),
+                    ));
+                    done = range.end;
+                }
+            }
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
                 done = range.end;
                 edits.extend(as_written(source, range));
@@ -393,6 +426,16 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
         edits.push(InputEdit::delete(line..source.len()));
     }
     edits
+}
+
+fn inline_image_alt(source: &str, range: &Range<usize>) -> Option<String> {
+    let slice = source.get(range.clone())?;
+    if !slice.starts_with('!') {
+        return None;
+    }
+    let inner = range.start + 1..range.end;
+    let label_range = inline_link_label_range(source, &inner)?;
+    Some(source[label_range].to_owned())
 }
 
 fn inline_link_label_range(source: &str, range: &Range<usize>) -> Option<Range<usize>> {

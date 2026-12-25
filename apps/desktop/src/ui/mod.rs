@@ -58,7 +58,7 @@ pub use effort::{effort_label, effort_levels, effort_slider};
 pub use field::{
     FieldSize, area_box, field_label, input, search_field, secret_field, text_area, text_field,
 };
-pub use file_link::FileTarget;
+pub use file_link::{FileTarget, MediaKind};
 pub use kbd::kbd;
 pub use markdown::{markdown, plain};
 pub use menu::{MenuItem, menu_divider, menu_item, menu_label, radio_dot};

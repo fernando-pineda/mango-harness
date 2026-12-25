@@ -1,5 +1,29 @@
+import CryptoKit
 import Foundation
 import HarnessProtocol
+
+public struct FsMediaInfo: Codable, Equatable, Sendable {
+    public let path: String
+    public let name: String
+    public let kind: String?
+    public let mime: String
+    public let size: UInt64
+    public let previewable: Bool
+    public let pageCount: Int?
+
+    public init(
+        path: String, name: String, kind: String?, mime: String, size: UInt64,
+        previewable: Bool, pageCount: Int? = nil
+    ) {
+        self.path = path
+        self.name = name
+        self.kind = kind
+        self.mime = mime
+        self.size = size
+        self.previewable = previewable
+        self.pageCount = pageCount
+    }
+}
 
 public struct FsReadFile: Codable, Equatable, Sendable {
     public let path: String
@@ -34,6 +58,8 @@ public enum FsReadError: Error, Equatable, Sendable {
     case isDirectory
     case notAFile
     case invalidPath
+    case unsupportedMedia
+    case tooLarge
     case unreadable(String)
 }
 
@@ -69,6 +95,74 @@ private struct FsErrorBody: Decodable {
 }
 
 extension SyncClient {
+    public static func fsMediaPath(for path: String) -> String {
+        "/v1/fs/media?path=\(percentEncodeQuery(path))"
+    }
+
+    public static func fsPreviewPath(for path: String, page: Int = 1) -> String {
+        "/v1/fs/preview?path=\(percentEncodeQuery(path))&page=\(max(page, 1))"
+    }
+
+    public func readRemoteMediaInfo(path: String) async throws -> FsMediaInfo {
+        guard link == .online else { throw FsReadError.offline }
+        let encoded = Self.percentEncodeQuery(path)
+        let request = endpoint.request("/v1/fs/media/info?path=\(encoded)")
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw FsReadError.unreadable(error.localizedDescription)
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if (200..<300).contains(status) {
+            do {
+                return try Wire.decoder().decode(FsMediaInfo.self, from: data)
+            } catch {
+                throw FsReadError.unreadable(error.localizedDescription)
+            }
+        }
+        throw Self.decodeFsError(status: status, data: data)
+    }
+
+    public func downloadRemoteMedia(path: String, fileName: String) async throws -> URL {
+        guard link == .online else { throw FsReadError.offline }
+        let digest = SHA256.hash(data: Data(path.utf8)).prefix(12).map {
+            String(format: "%02x", $0)
+        }.joined()
+        let ext = (fileName as NSString).pathExtension
+        let safeExt = ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appending(path: "RemoteMedia", directoryHint: .isDirectory)
+        let cachedName = safeExt.isEmpty ? digest : "\(digest).\(safeExt.lowercased())"
+        let dest = cacheDir.appending(path: cachedName)
+        let files = FileManager.default
+        if let attrs = try? files.attributesOfItem(atPath: dest.path),
+            let mtime = attrs[.modificationDate] as? Date,
+            Date().timeIntervalSince(mtime) < 60
+        {
+            return dest
+        }
+        let request = endpoint.request(Self.fsMediaPath(for: path))
+        let (tmp, response) = try await URLSession.shared.download(for: request)
+        defer { try? files.removeItem(at: tmp) }
+        try Task.checkCancellation()
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let errData: Data
+            if let handle = try? FileHandle(forReadingFrom: tmp) {
+                defer { try? handle.close() }
+                errData = (try? handle.read(upToCount: 4096)) ?? Data()
+            } else {
+                errData = Data()
+            }
+            throw Self.decodeFsError(status: status, data: errData)
+        }
+        try files.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try? files.removeItem(at: dest)
+        try files.moveItem(at: tmp, to: dest)
+        return dest
+    }
+
     public func readRemoteFile(path: String) async throws -> FsReadFile {
         guard link == .online else { throw FsReadError.offline }
         let encoded = Self.percentEncodeQuery(path)
@@ -87,22 +181,30 @@ extension SyncClient {
                 throw FsReadError.unreadable(error.localizedDescription)
             }
         }
+        throw Self.decodeFsError(status: status, data: data)
+    }
+
+    private static func decodeFsError(status: Int, data: Data) -> FsReadError {
         if let body = try? Wire.decoder().decode(FsErrorBody.self, from: data) {
             switch body.code {
-            case "not_found": throw FsReadError.notFound
-            case "outside_allowed": throw FsReadError.outsideAllowed
-            case "permission_denied": throw FsReadError.permissionDenied
-            case "is_directory": throw FsReadError.isDirectory
-            case "not_a_file": throw FsReadError.notAFile
-            case "invalid_path": throw FsReadError.invalidPath
-            default: throw FsReadError.unreadable(body.error)
+            case "not_found": return .notFound
+            case "outside_allowed": return .outsideAllowed
+            case "permission_denied": return .permissionDenied
+            case "is_directory": return .isDirectory
+            case "not_a_file": return .notAFile
+            case "invalid_path": return .invalidPath
+            case "unsupported_media": return .unsupportedMedia
+            case "too_large": return .tooLarge
+            default: return .unreadable(body.error)
             }
         }
         switch status {
-        case 404: throw FsReadError.notFound
-        case 403: throw FsReadError.permissionDenied
-        case 400: throw FsReadError.invalidPath
-        default: throw FsReadError.unreadable("HTTP \(status)")
+        case 404: return .notFound
+        case 403: return .permissionDenied
+        case 400: return .invalidPath
+        case 413: return .tooLarge
+        case 415: return .unsupportedMedia
+        default: return .unreadable("HTTP \(status)")
         }
     }
 

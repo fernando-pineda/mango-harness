@@ -19,8 +19,8 @@ use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{
     AddConnectorArgs, AgentVerb, ConnectConnectorArgs, ConnectorVerb, CredentialArgs, EvidenceArgs,
-    GateArgs, GroupVerb, JourneyVerb, ProjectVerb, ProviderVerb, SaveWatcherArgs, SetProviderArgs,
-    Verb, WatcherVerb,
+    GateArgs, GroupVerb, JourneyVerb, MediaVerb, ProjectVerb, ProviderVerb, SaveWatcherArgs,
+    SetProviderArgs, Verb, WatcherVerb,
 };
 use crate::journey::comments;
 
@@ -91,6 +91,7 @@ fn plan_with_io(
             | Verb::Connector(_)
             | Verb::Watcher(_)
             | Verb::Provider(_)
+            | Verb::Media(_)
     );
     let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
         state.agents.groups.iter().any(|group| {
@@ -114,8 +115,11 @@ fn plan_with_io(
             .context("this command only works inside a deployed agent")
     };
     Ok(match verb {
-        Verb::Session(_) | Verb::Daemon(_) => {
+        Verb::Session(_) | Verb::Daemon(_) | Verb::Media(MediaVerb::Inspect { .. }) => {
             bail!("handled directly before opening the websocket link")
+        }
+        Verb::Media(MediaVerb::List { chat }) => {
+            Plan::Print(list_chat_media(state, chat.as_deref()))
         }
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status { all, finished } => Plan::Print(status(state, now, all, finished)),
@@ -1873,6 +1877,128 @@ pub fn deployed<'a>(state: &'a WorkspaceState, before: &[String], task: &str) ->
         })
 }
 
+fn classify_media_kind(name: &str, mime: &str) -> Option<&'static str> {
+    let essence = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if essence.starts_with("image/") && essence != "image/tiff" {
+        return Some("image");
+    }
+    if essence.starts_with("video/") {
+        return Some("video");
+    }
+    if essence.starts_with("audio/") {
+        return Some("audio");
+    }
+    if essence == "application/pdf" {
+        return Some("pdf");
+    }
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "heic" | "heif" => Some("image"),
+        "mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi" => Some("video"),
+        "mp3" | "m4a" | "wav" | "ogg" | "flac" | "aac" => Some("audio"),
+        "pdf" => Some("pdf"),
+        _ => None,
+    }
+}
+
+fn extract_file_urls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() {
+        if bytes[i..i + 7].eq_ignore_ascii_case(b"file://") {
+            let mut end = i + 7;
+            while end < bytes.len() {
+                let ch = text[end..].chars().next().unwrap_or(' ');
+                if ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '`') {
+                    break;
+                }
+                end += ch.len_utf8();
+            }
+            let raw = text[i..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let rest = raw
+                .get(7..)
+                .unwrap_or("")
+                .strip_prefix("localhost")
+                .unwrap_or(raw.get(7..).unwrap_or(""));
+            let path_part = rest.split(['#', '?']).next().unwrap_or(rest);
+            if path_part.starts_with('/') {
+                let decoded = percent_encoding::percent_decode_str(path_part)
+                    .decode_utf8_lossy()
+                    .into_owned();
+                if !out.contains(&decoded) {
+                    out.push(decoded);
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn push_message_media(
+    rows: &mut Vec<String>,
+    scope: &str,
+    msg_id: &str,
+    text: &str,
+    attachments: &[mh_protocol::chat::Attachment],
+) {
+    for a in attachments {
+        let kind = classify_media_kind(&a.name, &a.mime).unwrap_or("file");
+        rows.push(format!(
+            "{scope}\t{msg_id}\tattachment\t{kind}\t{}\t{}\t{}B",
+            a.name, a.path, a.size
+        ));
+    }
+    for path in extract_file_urls(text) {
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        if let Some(kind) = classify_media_kind(name, "") {
+            rows.push(format!(
+                "{scope}\t{msg_id}\tfile_url\t{kind}\t{name}\t{path}"
+            ));
+        }
+    }
+}
+
+fn list_chat_media(state: &WorkspaceState, filter: Option<&str>) -> String {
+    let filter = filter.map(str::trim).filter(|f| !f.is_empty());
+    let mut rows = Vec::new();
+    let include = |scope: &str| filter.is_none_or(|f| f.eq_ignore_ascii_case(scope));
+
+    if include("chief") {
+        for msg in &state.chat.messages {
+            push_message_media(&mut rows, "chief", &msg.id, &msg.text, &msg.attachments);
+        }
+    }
+    for group in &state.agents.groups {
+        let scope = format!("group:{}", group.id);
+        if include(&scope) {
+            for msg in &group.messages {
+                push_message_media(&mut rows, &scope, &msg.id, &msg.text, &msg.attachments);
+            }
+        }
+    }
+    for agent in &state.agents.agents {
+        let scope = format!("agent:{}", agent.id);
+        if include(&scope) {
+            for msg in &agent.messages {
+                push_message_media(&mut rows, &scope, &msg.id, &msg.text, &msg.attachments);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return "No chat media found.".to_owned();
+    }
+    rows.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser;
@@ -3543,5 +3669,45 @@ mod tests {
             );
         }
         assert!(run_connector(&state, None, &["provider", "set", "zcode"], &[], "").is_err());
+    }
+
+    #[test]
+    fn media_list_reports_attachments_and_file_urls_for_owner_and_chief() {
+        let mut state = WorkspaceState::default();
+        state.chat.messages.push(mh_protocol::chat::Message {
+            id: "m1".into(),
+            role: mh_protocol::chat::Role::Chief,
+            text:
+                "Preview: ![](file:///home/user/mockups/sheet.png) and file:///home/user/spec.pdf"
+                    .into(),
+            at: 1,
+            routed: Vec::new(),
+            reply_to: None,
+            audio: None,
+            error: None,
+            attachments: vec![mh_protocol::chat::Attachment {
+                id: "a1.mp4".into(),
+                kind: mh_protocol::chat::AttachmentKind::Video,
+                name: "demo.mp4".into(),
+                mime: "video/mp4".into(),
+                size: 4096,
+                path: "/v1/chat/attachments/a1.mp4".into(),
+            }],
+        });
+        let Plan::Print(out) =
+            run_connector(&state, Some("chief"), &["media", "list"], &[], "").unwrap()
+        else {
+            panic!("expected print");
+        };
+        assert!(
+            out.contains("chief\tm1\tattachment\tvideo\tdemo.mp4"),
+            "{out}"
+        );
+        assert!(
+            out.contains("chief\tm1\tfile_url\timage\tsheet.png"),
+            "{out}"
+        );
+        assert!(out.contains("chief\tm1\tfile_url\tpdf\tspec.pdf"), "{out}");
+        assert!(run_connector(&state, Some("nico"), &["media", "list"], &[], "").is_err());
     }
 }
