@@ -45,6 +45,12 @@ public enum Providers {
             if let named = modelNames[base], !named.isEmpty {
                 return named
             }
+            if let slash = base.lastIndex(of: "\\") {
+                let tail = base[base.index(after: slash)...]
+                if !tail.isEmpty {
+                    return String(tail)
+                }
+            }
             return base
         }
 
@@ -69,6 +75,7 @@ public enum Providers {
         case "google": "Google"
         case "openai": "OpenAI"
         case "opencode": "OpenCode"
+        case "zcode": "ZCode"
         default: raw.isEmpty ? "Provider" : raw
         }
     }
@@ -79,6 +86,7 @@ public enum Providers {
         case "google": "gemini"
         case "openai": "codex"
         case "opencode": "opencode"
+        case "zcode": "zcode"
         default: raw
         }
     }

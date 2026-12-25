@@ -398,7 +398,11 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
             model_list = model_list.child(
                 menu_item(
                     t,
-                    format!("{}-model-{}", spec.item_prefix, model.replace('/', "-")),
+                    format!(
+                        "{}-model-{}",
+                        spec.item_prefix,
+                        model.replace(['/', '\\'], "-")
+                    ),
                     display.clone(),
                     selected,
                 )

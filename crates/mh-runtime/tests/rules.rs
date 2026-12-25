@@ -28,7 +28,7 @@ async fn only(provider: &str) -> World {
 
 #[tokio::test]
 async fn every_provider_gets_the_slack_rules_in_each_kind_of_session() {
-    for provider in ["anthropic", "google", "opencode"] {
+    for provider in ["anthropic", "google", "opencode", "zcode"] {
         let world = only(provider).await;
         world
             .chat(chat::Command::SendAudio {
@@ -93,7 +93,7 @@ async fn a_provider_that_cannot_take_the_rules_does_not_start() {
 
 #[tokio::test]
 async fn an_older_cli_is_closed_before_it_opens_a_session() {
-    for provider in ["anthropic", "google", "opencode"] {
+    for provider in ["anthropic", "google", "opencode", "zcode"] {
         let world = only(provider).await;
         std::fs::write(
             world.dir.path().join("fake/agent-info"),

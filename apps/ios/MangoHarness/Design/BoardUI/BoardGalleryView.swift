@@ -209,6 +209,7 @@
                 ("google", "Google", 42),
                 ("openai", "OpenAI", 92),
                 ("opencode", "OpenCode", 24),
+                ("zcode", "ZCode", 35),
                 ("fireworks", "Legacy fireworks -> OpenCode", 55),
                 ("custom-vendor", "Unknown fallback", 15),
             ]

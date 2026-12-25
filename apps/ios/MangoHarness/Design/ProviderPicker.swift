@@ -4,7 +4,7 @@ import HarnessSync
 import SwiftUI
 
 /// Vector provider logo matching `provider_icon` in `apps/desktop/src/ui/usage.rs`.
-/// Google renders in multicolor; Anthropic, OpenAI, OpenCode and the generic fallback tint with
+/// Google renders in multicolor; Anthropic, OpenAI, OpenCode, ZCode and the generic fallback tint with
 /// the desktop provider brand token.
 struct ProviderBadge: View {
     let providerId: String

@@ -56,6 +56,7 @@ pub struct Tokens {
     pub provider_google: Color,
     pub provider_openai: Color,
     pub provider_opencode: Color,
+    pub provider_zcode: Color,
     pub focus_ring: Color,
     pub empty_paper: Color,
     pub empty_edge: Color,
@@ -72,6 +73,7 @@ impl Tokens {
             "google" => self.provider_google,
             "openai" => self.provider_openai,
             "opencode" | "fireworks" => self.provider_opencode,
+            "zcode" => self.provider_zcode,
             _ => self.text_3,
         }
     }
@@ -145,6 +147,7 @@ pub fn tokens(dark: bool) -> Tokens {
             provider_google: rgb(0x4285f4),
             provider_openai: rgb(0x10a37f),
             provider_opencode: rgb(0xe5e5e5),
+            provider_zcode: rgb(0x6366f1),
             focus_ring: white(0.035),
             empty_paper: rgb(0x2a2a2a),
             empty_edge: rgb(0x363636),
@@ -204,6 +207,7 @@ pub fn tokens(dark: bool) -> Tokens {
             provider_google: rgb(0x4285f4),
             provider_openai: rgb(0x10a37f),
             provider_opencode: rgb(0x211e1e),
+            provider_zcode: rgb(0x4f46e5),
             focus_ring: ink(0.035),
             empty_paper: rgb(0xe8e8eb),
             empty_edge: rgb(0xd5d5da),

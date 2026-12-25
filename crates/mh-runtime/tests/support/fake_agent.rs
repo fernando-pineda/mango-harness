@@ -11,6 +11,7 @@ enum Cli {
     Claude,
     Antigravity,
     OpenCode,
+    ZCode,
 }
 
 struct Fake {
@@ -179,10 +180,10 @@ impl Fake {
     }
 
     fn options(&self) -> Value {
-        let own = if self.cli == Cli::OpenCode {
-            "fireworks-ai/"
-        } else {
-            ""
+        let own = match self.cli {
+            Cli::OpenCode => "fireworks-ai/",
+            Cli::ZCode => "builtin:zai-coding-plan\\",
+            _ => "",
         };
         json!([{
             "id": "model",
@@ -203,6 +204,7 @@ impl Fake {
             Cli::Claude => ("@agentclientprotocol/claude-agent-acp", "0.119.0"),
             Cli::Antigravity => ("Antigravity ACP Server", "1.6.1"),
             Cli::OpenCode => ("OpenCode", "2.6.6"),
+            Cli::ZCode => ("zcode-acp-server", "0.118.5"),
         };
         json!({ "name": name, "version": version })
     }
@@ -258,6 +260,32 @@ impl Fake {
                     alone && work && asks("*slack*:*") && asks("shell:*"),
                     alone && denies("mcp.use", "*") && asks("*"),
                 )
+            }
+            Cli::ZCode => {
+                let var = |name: &str| std::env::var(name).unwrap_or_default();
+                let xdg = PathBuf::from(var("XDG_CONFIG_HOME"));
+                let config = read(xdg.join("zcode-acp/config.json"));
+                let mode = config["session"]["mode"].as_str().unwrap_or("");
+                let quiet = config["session"]["showCompletionStatus"] == false;
+                let no_remote = config["remote"]["enabled"] == false;
+                let backend_ok = var("ZCODE_ACP_BACKEND") == "zcode";
+                let disallowed = var("ZCODE_DISALLOWED_TOOLS");
+                let work = backend_ok
+                    && quiet
+                    && no_remote
+                    && mode == "build"
+                    && disallowed.contains("mcp__connectors__slack_send_message");
+                let zcode_home = PathBuf::from(var("ZCODE_HOME"));
+                let alone = zcode_home.file_name().and_then(|n| n.to_str()) == Some(".zcode")
+                    && read(zcode_home.join("cli/config.json"))
+                        == json!({ "mcp": { "servers": {} }, "plugins": { "enabledPlugins": {} } });
+                let review = backend_ok
+                    && quiet
+                    && no_remote
+                    && mode == "plan"
+                    && alone
+                    && disallowed.contains("Bash");
+                (work, review)
             }
         };
         match (work, review) {
@@ -334,6 +362,17 @@ impl Fake {
                 { "meterId": "five_hour", "usedPercent": 42.0, "window": "PT5H",
                   "resetsAt": "2026-12-22T00:00:00Z" },
             ]}]})),
+            "account/usage_stats" => Ok(json!({
+                "glm": {
+                    "kind": "success",
+                    "level": "pro",
+                    "items": [
+                        { "key": "token_5h", "label": "5h", "usedPercent": 35.0, "nextResetTime": 1_797_897_600_000i64 },
+                        { "key": "token_7d", "label": "Week", "usedPercent": 20.0, "nextResetTime": 1_798_500_000_000i64 },
+                    ]
+                },
+                "zcode": { "kind": "unavailable" }
+            })),
             _ => Err(json!({ "code": -32601, "message": "Method not found" })),
         }
     }
@@ -737,6 +776,7 @@ fn main() {
         Some("claude-agent-acp") => Cli::Claude,
         Some("agy") => Cli::Antigravity,
         Some("opencode") => Cli::OpenCode,
+        Some("zcode-acp-server") => Cli::ZCode,
         other => panic!("no provider is called {other:?}"),
     };
     let mut args = args.skip_while(|arg| arg == "acp").peekable();

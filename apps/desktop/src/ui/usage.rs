@@ -25,6 +25,11 @@ static OPENCODE_LOGO: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M4 3H20V21H4V3ZM8 7V17H16V7H8ZM10 11H14V15H10V11Z"/></svg>"#,
 );
 
+static ZCODE_LOGO: Icon = Icon::svg(
+    "provider-zcode",
+    r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4H20V7.5L9.5 16.5H20V20H4V16.5L14.5 7.5H4V4Z"/></svg>"#,
+);
+
 static GENERIC_LOGO: Icon = Icon::svg(
     "provider-generic",
     r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="5.5"/></svg>"#,
@@ -49,6 +54,7 @@ pub fn provider_logo(provider: &str) -> &'static Icon {
         "google" => &GOOGLE_LOGO,
         "openai" => &OPENAI_LOGO,
         "opencode" | "fireworks" => &OPENCODE_LOGO,
+        "zcode" => &ZCODE_LOGO,
         _ => &GENERIC_LOGO,
     }
 }
@@ -59,6 +65,7 @@ pub fn provider_label(id: &str) -> String {
         "google" => "Google".into(),
         "openai" => "OpenAI".into(),
         "opencode" | "fireworks" => "OpenCode".into(),
+        "zcode" => "ZCode".into(),
         "" => "Anthropic".into(),
         other => other
             .split(['-', '_', ' '])
@@ -181,6 +188,7 @@ pub fn model_display_name(
     {
         return clean_display_name(name);
     }
+    let base = base.rsplit_once('\\').map_or(base, |(_, model)| model);
     if let Some((prefix, rest)) = base.split_once('/') {
         let model_part = rest.rsplit('/').next().unwrap_or(rest);
         let left = humanize_segment(prefix);
@@ -348,6 +356,8 @@ mod tests {
         assert_eq!(provider_logo("opencode").name, "provider-opencode");
         assert_eq!(provider_logo("fireworks").name, "provider-opencode");
         assert_eq!(provider_logo("Fireworks").name, "provider-opencode");
+        assert_eq!(provider_logo("zcode").name, "provider-zcode");
+        assert_eq!(provider_logo("ZCode").name, "provider-zcode");
         assert_eq!(provider_logo("").name, "provider-generic");
         assert_eq!(provider_logo("custom-vendor").name, "provider-generic");
     }
@@ -359,12 +369,18 @@ mod tests {
         assert_eq!(canonical_provider_id("fireworks"), "opencode");
         assert_eq!(canonical_provider_id("  Fireworks "), "opencode");
         assert_eq!(canonical_provider_id("openai"), "openai");
+        assert_eq!(canonical_provider_id("zcode"), "zcode");
         assert_eq!(provider_label("anthropic"), "Anthropic");
         assert_eq!(provider_label("google"), "Google");
         assert_eq!(provider_label("openai"), "OpenAI");
         assert_eq!(provider_label("opencode"), "OpenCode");
         assert_eq!(provider_label("Fireworks"), "OpenCode");
+        assert_eq!(provider_label("zcode"), "ZCode");
         assert_eq!(provider_label("custom-vendor"), "Custom Vendor");
+        assert_eq!(
+            model_display_name(None, "builtin:zai-coding-plan\\GLM-5.3"),
+            "GLM 5.3"
+        );
     }
 
     #[test]
@@ -377,6 +393,8 @@ mod tests {
             assert_eq!(t.provider("OpenAI"), t.provider_openai);
             assert_eq!(t.provider("opencode"), t.provider_opencode);
             assert_eq!(t.provider("Fireworks"), t.provider_opencode);
+            assert_eq!(t.provider("zcode"), t.provider_zcode);
+            assert_eq!(t.provider("ZCODE"), t.provider_zcode);
             assert_eq!(t.provider("unknown-provider"), t.text_3);
             assert_eq!(t.provider(""), t.text_3);
         }

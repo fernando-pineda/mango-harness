@@ -56,6 +56,41 @@ async fn a_provider_without_a_usage_source_shows_no_number() {
     assert_eq!(anthropic.usage, None);
 }
 
+#[tokio::test]
+async fn zcode_refresh_reads_models_and_account_usage_stats() {
+    let world = World::with("resume", options(), |state| {
+        for config in &mut state.settings.providers {
+            config.enabled = config.id == "zcode";
+        }
+    })
+    .await;
+    Providers(world.runtime.clone())
+        .handle(Command::RefreshUsage)
+        .await
+        .unwrap();
+    let provider = world
+        .until("the usage of zcode", |state| {
+            state
+                .providers
+                .providers
+                .iter()
+                .find(|p| p.id == "zcode" && p.usage.is_some())
+                .cloned()
+        })
+        .await;
+    assert!(provider.available);
+    assert_eq!(
+        provider.models,
+        [
+            "builtin:zai-coding-plan\\fake-large",
+            "builtin:zai-coding-plan\\fake-small",
+        ]
+    );
+    let usage = provider.usage.unwrap();
+    assert_eq!((usage.used_pct, usage.window.as_str()), (35, "5 h"));
+    assert_eq!(usage.windows.len(), 2);
+}
+
 async fn a_few_looks(world: &World) {
     let seen = world.hub.looks();
     world

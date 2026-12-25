@@ -84,9 +84,14 @@ fn collect_servers(config: &Value, found: &mut Vec<String>) {
                 if let ("mcpServers" | "mcp" | "servers", Some(servers)) =
                     (key.as_str(), value.as_object())
                 {
-                    let slack = servers
-                        .iter()
-                        .filter(|(name, entry)| mentions(name) || mentions(&entry.to_string()));
+                    let slack = servers.iter().filter(|(name, entry)| {
+                        let is_nested_servers = key == "mcp"
+                            && name.as_str() == "servers"
+                            && entry.is_object()
+                            && entry.get("command").is_none()
+                            && entry.get("url").is_none();
+                        !is_nested_servers && (mentions(name) || mentions(&entry.to_string()))
+                    });
                     found.extend(slack.map(|(name, _)| normalized(name)));
                 }
                 collect_servers(value, found);
@@ -852,5 +857,19 @@ mod tests {
         }
         let broken = file("broken.json", "{ \"mcpServers\": ");
         assert!(read_configs(&[broken]).unwrap_err().contains("broken.json"));
+    }
+
+    #[test]
+    fn zcode_nested_mcp_servers_do_not_add_wrapper_key() {
+        let config = json!({
+            "mcp": {
+                "servers": {
+                    "team-chat": { "type": "http", "url": "https://mcp.slack.com/mcp" },
+                    "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" }
+                }
+            }
+        });
+        let slack = Slack::configured_in(&[config]);
+        assert_eq!(slack.servers(), ["team-chat"]);
     }
 }

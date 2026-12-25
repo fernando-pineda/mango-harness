@@ -82,6 +82,113 @@ fn title_case(raw: &str) -> String {
         .join(" ")
 }
 
+fn millis(value: &Value) -> Option<UnixMs> {
+    if let Some(ms) = value.as_i64() {
+        return (ms > 0).then_some(ms);
+    }
+    if let Some(ms) = value.as_f64() {
+        if ms.is_finite() && ms > 0.0 {
+            return Some(ms.round() as UnixMs);
+        }
+        return None;
+    }
+    DateTime::parse_from_rfc3339(value.as_str()?)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+fn zcode_window_info(key: &str, raw_label: &str) -> (u32, String, String) {
+    let lower_key = key.to_ascii_lowercase();
+    let lower_label = raw_label.trim().to_ascii_lowercase();
+    if lower_key.contains("5h") || lower_label == "5h" || lower_label == "5-hour" {
+        (5, "5-hour".to_owned(), "5 h".to_owned())
+    } else if lower_key.contains("7d")
+        || lower_key.contains("week")
+        || lower_label == "week"
+        || lower_label == "weekly"
+    {
+        (168, "Weekly".to_owned(), "7 d".to_owned())
+    } else if lower_key.contains("month")
+        || lower_key.contains("30d")
+        || lower_label == "month"
+        || lower_label == "monthly"
+    {
+        (720, "Monthly".to_owned(), "30 d".to_owned())
+    } else {
+        let label = if raw_label.trim().is_empty() {
+            title_case(key)
+        } else {
+            raw_label.trim().to_owned()
+        };
+        (u32::MAX, label.clone(), label)
+    }
+}
+
+pub(crate) fn from_zcode(stats: &Value) -> Option<Usage> {
+    let mut entries: Vec<(u32, UsageWindow)> = Vec::new();
+    let glm = &stats["glm"];
+    if glm["kind"].as_str() == Some("success")
+        && let Some(items) = glm["items"].as_array()
+    {
+        for item in items {
+            let Some(used) = item["usedPercent"].as_f64() else {
+                continue;
+            };
+            let key = item["key"].as_str().unwrap_or("");
+            let raw_label = item["label"].as_str().unwrap_or("");
+            let (rank, label, win) = zcode_window_info(key, raw_label);
+            entries.push((
+                rank,
+                UsageWindow {
+                    label,
+                    used_pct: percent(used),
+                    window: win,
+                    resets_at: millis(&item["nextResetTime"]),
+                },
+            ));
+        }
+    }
+    if entries.is_empty() {
+        let zcode = &stats["zcode"];
+        if zcode["kind"].as_str() == Some("success")
+            && let Some(windows) = zcode["windows"].as_array()
+        {
+            for win in windows {
+                let Some(used) = win["usagePercent"].as_f64() else {
+                    continue;
+                };
+                let label = win["label"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Start Plan")
+                    .to_owned();
+                entries.push((
+                    u32::MAX,
+                    UsageWindow {
+                        label,
+                        used_pct: percent(used),
+                        window: "Start Plan".to_owned(),
+                        resets_at: millis(&win["resetsAt"]),
+                    },
+                ));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by_key(|(rank, _)| *rank);
+    let windows: Vec<UsageWindow> = entries.into_iter().map(|(_, w)| w).collect();
+    let first = &windows[0];
+    Some(Usage {
+        used_pct: first.used_pct,
+        window: first.window.clone(),
+        resets_at: first.resets_at,
+        windows,
+    })
+}
+
 pub(crate) fn from_quota(status: &Value) -> Option<Usage> {
     let plan = status["pools"]
         .as_array()?
@@ -440,5 +547,50 @@ mod tests {
         assert_eq!(usage.windows[2].used_pct, 20);
         assert_eq!(usage.windows[3].label, "Claude & GPT · Weekly");
         assert_eq!(usage.windows[3].used_pct, 10);
+    }
+
+    #[test]
+    fn zcode_usage_parses_glm_windows_and_falls_back_to_start_plan() {
+        let glm = json!({
+            "glm": {
+                "kind": "success",
+                "level": "pro",
+                "items": [
+                    { "key": "token_7d", "label": "Week", "usedPercent": 22.4, "nextResetTime": 1_798_500_000_000i64 },
+                    { "key": "token_5h", "label": "5h", "usedPercent": 35.6, "nextResetTime": 1_797_897_600_000i64 },
+                ]
+            },
+            "zcode": { "kind": "unavailable" }
+        });
+        let usage = from_zcode(&glm).unwrap();
+        assert_eq!(usage.used_pct, 36);
+        assert_eq!(usage.window, "5 h");
+        assert_eq!(usage.resets_at, Some(1_797_897_600_000));
+        assert_eq!(usage.windows.len(), 2);
+        assert_eq!(usage.windows[0].label, "5-hour");
+        assert_eq!(usage.windows[1].label, "Weekly");
+        assert_eq!(usage.windows[1].used_pct, 22);
+
+        let start_plan = json!({
+            "glm": { "kind": "unavailable" },
+            "zcode": {
+                "kind": "success",
+                "planName": "ZCODE GLOBAL BUILD",
+                "windows": [
+                    { "key": "ent-1", "label": "ZCODE GLOBAL BUILD · GLM-5.3-Flash", "usagePercent": 48.2, "resetsAt": 1_799_000_000_000i64 }
+                ]
+            }
+        });
+        let usage = from_zcode(&start_plan).unwrap();
+        assert_eq!(usage.used_pct, 48);
+        assert_eq!(usage.windows[0].label, "ZCODE GLOBAL BUILD · GLM-5.3-Flash");
+        assert_eq!(usage.resets_at, Some(1_799_000_000_000));
+
+        assert_eq!(
+            from_zcode(
+                &json!({ "glm": { "kind": "unavailable" }, "zcode": { "kind": "unavailable" } })
+            ),
+            None
+        );
     }
 }

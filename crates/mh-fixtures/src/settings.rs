@@ -148,11 +148,12 @@ const PROJECTS: [(&str, &str, &str, &str); 10] = [
     ),
 ];
 
-const PROVIDERS: [(&str, &str); 4] = [
+const PROVIDERS: [(&str, &str); 5] = [
     ("anthropic", "claude-haiku-4.5"),
     ("google", "gemini-3-flash"),
     ("openai", "gpt-5-mini"),
     ("opencode", "fireworks-ai/deepseek-v4-flash"),
+    ("zcode", "builtin:zai-coding-plan\\GLM-5.3"),
 ];
 
 const SHORTCUTS: [(&str, &str); 4] = [

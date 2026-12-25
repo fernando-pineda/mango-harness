@@ -15,7 +15,7 @@ public struct AgentFilter: Equatable, Sendable {
         }
     }
 
-    public static let providers = ["anthropic", "google", "openai", "opencode"]
+    public static let providers = ["anthropic", "google", "openai", "opencode", "zcode"]
 
     public var status = Status.all
     public var provider: String?
@@ -51,6 +51,7 @@ extension Agents.Agent {
         case "google": "Google"
         case "openai": "OpenAI"
         case "opencode", "fireworks": "OpenCode"
+        case "zcode": "ZCode"
         default: provider
         }
     }
