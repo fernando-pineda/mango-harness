@@ -57,6 +57,14 @@ if tool == "xcodebuild":
         if bundle == app and expanded_dsn is not None and not os.environ.get("BREAK_DSN"):
             info["MHSentryDSN"] = expanded_dsn
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+    for item in [name for name in os.environ.get("EMBEDDED_FRAMEWORKS", "").split(",") if name]:
+        target = app / "Frameworks" / item
+        if item.endswith(".framework"):
+            target.mkdir(parents=True)
+            (target / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": f"io.test.{target.stem}"}))
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"dylib")
     if not os.environ.get("NO_DSYM"):
         dwarf = archive / "dSYMs/MangoHarness.app.dSYM/Contents/Resources/DWARF/MangoHarness"
         dwarf.parent.mkdir(parents=True)
@@ -84,7 +92,12 @@ elif args[0] == "find-identity":
 elif args[0] == "delete-keychain":
     keychain.unlink()
 elif tool == "codesign" and "--force" in args:
-    shutil.copy(after("--entitlements"), pathlib.Path(args[-1]) / "signature")
+    target = pathlib.Path(args[-1])
+    if "--entitlements" in args:
+        shutil.copy(after("--entitlements"), target / "signature")
+    else:
+        marker = target / "signature" if target.is_dir() else target.with_suffix(target.suffix + ".signature")
+        marker.write_text(args[args.index("--sign") + 1])
 elif tool == "codesign" and "-d" in args:
     sys.stdout.write((pathlib.Path(args[-1]) / "signature").read_text())
 elif tool == "ditto" and args[0] == "-c":
@@ -183,6 +196,22 @@ class ReleaseTest(unittest.TestCase):
             del expected["keychain-access-groups"]
             self.assertEqual(plistlib.loads((bundle / "signature").read_bytes()), expected)
             self.assertEqual((bundle / "embedded.mobileprovision").read_bytes(), profile.read_bytes())
+        self.assert_clean()
+
+    def test_embedded_frameworks_and_dylibs_are_signed_before_their_bundle(self):
+        output = self.release(EMBEDDED_FRAMEWORKS="Sentry.framework,libhelper.dylib")
+        self.assertIn("validated by App Store Connect", output)
+        force_calls = [args for _, args, _ in self.calls("codesign") if "--force" in args]
+        self.assertEqual(
+            [Path(args[-1]).name for args in force_calls],
+            ["Notifications.appex", "Sentry.framework", "libhelper.dylib", "MangoHarness.app"],
+        )
+        for args in force_calls[1:3]:
+            self.assertNotIn("--entitlements", args)
+            self.assertEqual(args[args.index("--sign") + 1], IDENTITY)
+        app = self.dir / "out/MangoHarness.xcarchive/Products/Applications/MangoHarness.app"
+        self.assertEqual((app / "Frameworks/Sentry.framework/signature").read_text(), IDENTITY)
+        self.assertEqual((app / "Frameworks/libhelper.dylib.signature").read_text(), IDENTITY)
         self.assert_clean()
 
     def test_the_temporary_keychain_is_searched_while_signing(self):

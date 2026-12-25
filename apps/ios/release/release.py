@@ -149,9 +149,19 @@ def signing_identity(certificate, password_file):
                 subprocess.run(command, capture_output=True)
 
 
+def sign_embedded(bundle, identity, keychain):
+    frameworks = bundle / "Frameworks"
+    if not frameworks.is_dir():
+        return
+    for target in sorted(frameworks.iterdir()):
+        if target.suffix in (".framework", ".dylib"):
+            run("codesign", "--force", "--sign", identity, "--keychain", keychain, target)
+
+
 def sign(bundle, profile, identity, keychain):
     if identity not in profile["signers"]:
         sys.exit(f"{profile['path'].name} does not accept this certificate")
+    sign_embedded(bundle, identity, keychain)
     (bundle / "embedded.mobileprovision").write_bytes(profile["path"].read_bytes())
     with tempfile.NamedTemporaryFile(suffix=".plist") as file:
         file.write(plistlib.dumps(profile["entitlements"]))
