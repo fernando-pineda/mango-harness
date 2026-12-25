@@ -34,13 +34,67 @@ public enum Push {
         }
     }
 
+    public struct GateRef: Equatable, Hashable, Sendable {
+        public let agent: String
+        public let gate: String?
+
+        public init(agent: String, gate: String? = nil) {
+            self.agent = agent
+            self.gate = gate
+        }
+
+        public init?(notification: [AnyHashable: Any]) {
+            guard let open = notification["open"] as? [String: Any],
+                let agent = open["agent"] as? String, !agent.isEmpty
+            else { return nil }
+            let rawGate = open["gate"] as? String
+            self.agent = agent
+            self.gate = rawGate.flatMap { $0.isEmpty ? nil : $0 }
+        }
+    }
+
+    public static func isGateOpen(_ ref: GateRef, in agents: Agents.State) -> Bool {
+        guard let agent = agents.agents.first(where: { $0.id == ref.agent }) else { return false }
+        guard agent.status == .gate else { return false }
+        if let expected = ref.gate {
+            return agent.gateID == expected
+        }
+        return true
+    }
+
+    public static func shouldPresent(
+        target: Target,
+        gateRef: GateRef?,
+        in agents: Agents.State,
+        hasState: Bool,
+        viewingAgent: String?
+    ) -> Bool {
+        switch target {
+        case .chat:
+            return false
+        case .agent(let agentID):
+            if viewingAgent == agentID {
+                return false
+            }
+            if hasState, let gateRef, !isGateOpen(gateRef, in: agents) {
+                return false
+            }
+            return true
+        }
+    }
+
     public enum Target: Equatable, Sendable {
         case agent(String)
         case chat
 
         public init?(notification: [AnyHashable: Any]) {
             guard let open = notification["open"] as? [String: Any] else { return nil }
-            self = (open["agent"] as? String).map(Self.agent) ?? .chat
+            if let agent = open["agent"] as? String {
+                guard !agent.isEmpty else { return nil }
+                self = .agent(agent)
+            } else {
+                self = .chat
+            }
         }
     }
 

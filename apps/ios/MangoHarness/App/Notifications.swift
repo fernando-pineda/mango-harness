@@ -59,6 +59,38 @@ extension AppModel {
         }
     }
 
+    func shouldPresent(target: Push.Target, gateRef: Push.GateRef?) -> Bool {
+        let viewingAgent: String? =
+            if browser == nil, sheet == .agents, case .agent(let id) = agentPath.last {
+                id
+            } else {
+                nil
+            }
+        let agents = client?.workspace.agents ?? .defaultValue
+        let hasState = client?.hasState ?? false
+        return Push.shouldPresent(
+            target: target,
+            gateRef: gateRef,
+            in: agents,
+            hasState: hasState,
+            viewingAgent: viewingAgent
+        )
+    }
+
+    func pruneResolvedGateNotifications(in agents: Agents.State) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let stale = delivered.compactMap { item -> String? in
+            guard let ref = Push.GateRef(notification: item.request.content.userInfo),
+                !Push.isGateOpen(ref, in: agents)
+            else { return nil }
+            return item.request.identifier
+        }
+        if !stale.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: stale)
+        }
+    }
+
     private func tell(_ client: SyncClient, _ command: Push.Command) async {
         do {
             try await client.perform(.push(command))

@@ -52,6 +52,14 @@ pub fn open_gate(agent: &Agent) -> Option<&Gate> {
     }
 }
 
+pub fn is_gate_open(state: &WorkspaceState, key: &GateKey) -> bool {
+    state
+        .agents
+        .agents
+        .iter()
+        .any(|agent| agent.id == key.0 && open_gate(agent).is_some_and(|gate| gate.id == key.1))
+}
+
 fn reply(ended: Message, owner_is_here: bool) -> Option<Notice> {
     let says_something = ended.error.is_some() || !ended.text.trim().is_empty();
     (says_something && !owner_is_here).then_some(Notice::Reply(ended))
@@ -61,6 +69,7 @@ impl Watch {
     pub fn new(state: &WorkspaceState, told: &BTreeSet<GateKey>, now: UnixMs) -> Self {
         let mut watch = Self::default();
         watch.listen_again(&state.chat);
+        watch.seen.extend(told.iter().cloned());
         for agent in &state.agents.agents {
             if let Some(gate) = open_gate(agent) {
                 let key = (agent.id.clone(), gate.id.clone());
@@ -80,6 +89,8 @@ impl Watch {
         owner_is_here: bool,
         now: UnixMs,
     ) -> Vec<Notice> {
+        let open: HashSet<GateKey> = state.agents.agents.iter().filter_map(gate_key).collect();
+        self.held.retain(|key, _| open.contains(key));
         let ended = self.ended.take();
         self.listen_again(&state.chat);
         let missed = (state.chat.messages.iter())
@@ -111,6 +122,10 @@ impl Watch {
         self.held.values().min().copied()
     }
 
+    pub fn held_gates(&self) -> BTreeSet<GateKey> {
+        self.held.keys().cloned().collect()
+    }
+
     pub fn due(&mut self, state: &WorkspaceState, now: UnixMs) -> Vec<Notice> {
         let due: Vec<GateKey> = self
             .held
@@ -130,8 +145,11 @@ impl Watch {
     }
 
     fn agent(&mut self, agent: &Agent, owner_is_here: bool, now: UnixMs) -> Option<Notice> {
-        let gate = open_gate(agent)?;
-        let key = (agent.id.clone(), gate.id.clone());
+        let current = gate_key(agent);
+        self.held.retain(|(aid, gid), _| {
+            *aid != agent.id || current.as_ref() == Some(&(aid.clone(), gid.clone()))
+        });
+        let key = current?;
         if !self.seen.insert(key.clone()) {
             return None;
         }
@@ -375,5 +393,42 @@ mod tests {
         let told = watch.catch_up(&state, false, NOW);
         assert_eq!(told, [Notice::Gate(Box::new(agent))]);
         assert_eq!(watch.catch_up(&state, false, NOW), []);
+    }
+
+    #[test]
+    fn closing_a_held_gate_immediately_clears_its_timer() {
+        let (_, agent) = gated();
+        let mut watch = Watch::default();
+        assert_eq!(watch.event(&opened(&agent), true, NOW), None);
+        assert_eq!(watch.next(), Some(NOW + PATIENCE_MS));
+
+        let mut closed = agent.clone();
+        closed.status = Status::Running;
+        closed.inspector = None;
+        assert_eq!(watch.event(&opened(&closed), true, NOW + 1_000), None);
+        assert_eq!(watch.next(), None);
+        assert!(watch.held_gates().is_empty());
+        // Even a stale replay of the same gate must never notify again.
+        assert_eq!(watch.event(&opened(&agent), false, NOW + 2_000), None);
+    }
+
+    #[test]
+    fn catch_up_drops_held_timers_for_resolved_gates() {
+        let (mut state, agent) = gated();
+        let mut watch = Watch::default();
+        watch.listen_again(&state.chat);
+        assert_eq!(watch.event(&opened(&agent), true, NOW), None);
+        assert_eq!(watch.next(), Some(NOW + PATIENCE_MS));
+
+        let resolved = state
+            .agents
+            .agents
+            .iter_mut()
+            .find(|a| a.id == agent.id)
+            .unwrap();
+        resolved.status = Status::Done;
+        resolved.inspector = None;
+        assert_eq!(watch.catch_up(&state, false, NOW + 1_000), []);
+        assert_eq!(watch.next(), None);
     }
 }

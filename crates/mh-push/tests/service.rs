@@ -169,6 +169,13 @@ fn saved(dir: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(dir.join("push.json")).unwrap()).unwrap()
 }
 
+fn close_gate(hub: &Workspace, next_status: Status) {
+    let mut agent = hub.snapshot().agents.agents[0].clone();
+    agent.status = next_status;
+    agent.inspector = None;
+    hub.emit(Event::Agents(agents::Event::AgentUpserted(Box::new(agent))));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gate_reaches_the_paired_phone() {
     let dir = tempfile::tempdir().unwrap();
@@ -305,4 +312,100 @@ async fn only_a_paired_phone_with_a_real_token_registers() {
     };
     service.handle(gone).await.unwrap();
     assert_eq!(saved(dir.path())["phones"], json!({}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolving_a_gate_cancels_pending_retries_and_cleans_push_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = workspace();
+    let (relay, mut received) = relay(vec![StatusCode::BAD_GATEWAY, StatusCode::OK]).await;
+    let relay = relay.with_pauses([Duration::from_millis(250), Duration::from_secs(5)]);
+    let service = started(&hub, dir.path(), relay).await;
+    service.handle(register("phone", "aa11")).await.unwrap();
+
+    ask_for_approval(&hub);
+    // First attempt hits BAD_GATEWAY; retry is paused for 250ms.
+    let first = received.recv().await.unwrap();
+    assert_eq!(first["payload"]["open"]["gate"], "g-1");
+
+    // Resolve the gate before the retry pause elapses.
+    close_gate(&hub, Status::Running);
+    until(|| saved(dir.path())["told_gates"] == json!([])).await;
+
+    // Wait past the first retry pause; no second attempt may ever be sent.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(received.try_recv().is_err());
+    service.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn resolving_a_held_gate_before_patience_never_notifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = workspace();
+    *hub.here.lock().unwrap() = true;
+    let (relay, mut received) = relay(vec![StatusCode::OK]).await;
+    let service = started(&hub, dir.path(), relay).await;
+    service.handle(register("phone", "aa11")).await.unwrap();
+
+    ask_for_approval(&hub);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    close_gate(&hub, Status::Done);
+    tokio::time::sleep(Duration::from_secs(70)).await;
+
+    assert!(received.try_recv().is_err());
+    assert_eq!(saved(dir.path())["told_gates"], json!([]));
+    service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_status_endpoint_reports_state_without_leaking_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = workspace();
+    let (relay, mut received) = relay(vec![StatusCode::OK]).await;
+    let service = started(&hub, dir.path(), relay).await;
+    service
+        .handle(register("phone", "deadbeefcafebabe"))
+        .await
+        .unwrap();
+    ask_for_approval(&hub);
+    received.recv().await.unwrap();
+    until(|| {
+        saved(dir.path())["told_gates"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    })
+    .await;
+
+    let response = service
+        .routes()
+        .oneshot(Request::get("/v1/push/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!text.contains("deadbeefcafebabe"));
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["relay_configured"], true);
+    assert_eq!(parsed["devices"][0]["id"], "phone");
+    assert_eq!(parsed["devices"][0]["environment"], "sandbox");
+    assert_eq!(parsed["open_gates"][0][1], "g-1");
+    assert_eq!(parsed["told_gates"][0][1], "g-1");
+
+    close_gate(&hub, Status::Done);
+    until(|| saved(dir.path())["told_gates"] == json!([])).await;
+    let after = service
+        .routes()
+        .oneshot(Request::get("/v1/push/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let after_body = axum::body::to_bytes(after.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let after_json: Value = serde_json::from_slice(&after_body).unwrap();
+    assert_eq!(after_json["open_gates"], json!([]));
+    assert_eq!(after_json["told_gates"], json!([]));
+    service.stop().await;
 }

@@ -46,8 +46,19 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let target = Push.Target(notification: notification.request.content.userInfo)
-        return target == .chat ? [] : [.banner, .sound]
+        let userInfo = notification.request.content.userInfo
+        let target = Push.Target(notification: userInfo)
+        let gateRef = Push.GateRef(notification: userInfo)
+        let identifier = notification.request.identifier
+        guard let target else { return [.banner, .sound] }
+        let shouldShow = await MainActor.run {
+            self.app.shouldPresent(target: target, gateRef: gateRef)
+        }
+        if !shouldShow {
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
+            return []
+        }
+        return [.banner, .sound]
     }
 
     nonisolated func userNotificationCenter(

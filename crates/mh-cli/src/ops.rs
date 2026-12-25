@@ -7,7 +7,7 @@ use mh_protocol::envelope::ClientKind;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
-use crate::args::{DaemonVerb, SessionVerb};
+use crate::args::{DaemonVerb, PushVerb, SessionVerb};
 use crate::retry::{Budget, is_transient_http_status, is_transient_ureq};
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
@@ -41,6 +41,121 @@ fn parse_sessions(body: &str) -> anyhow::Result<Vec<SessionSummary>> {
             tail_seq: item["tail_seq"].as_u64().unwrap_or_default(),
         })
         .collect())
+}
+
+#[derive(Debug)]
+struct PushDeviceSummary {
+    id: String,
+    environment: String,
+}
+
+#[derive(Debug)]
+struct PushStatusSummary {
+    relay_configured: bool,
+    devices: Vec<PushDeviceSummary>,
+    open_gates: Vec<(String, String)>,
+    told_gates: Vec<(String, String)>,
+    held_gates: Vec<(String, String)>,
+    in_flight_gates: Vec<(String, String)>,
+}
+
+fn parse_gate_list(value: &Value) -> Vec<(String, String)> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|pair| {
+                    let arr = pair.as_array()?;
+                    let agent = arr.first()?.as_str()?.to_owned();
+                    let gate = arr.get(1)?.as_str()?.to_owned();
+                    Some((agent, gate))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_push_status(body: &str) -> anyhow::Result<PushStatusSummary> {
+    let parsed: Value =
+        serde_json::from_str(body.trim()).context("invalid push status response")?;
+    let devices = parsed["devices"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| PushDeviceSummary {
+                    id: item["id"].as_str().unwrap_or_default().to_owned(),
+                    environment: item["environment"].as_str().unwrap_or_default().to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(PushStatusSummary {
+        relay_configured: parsed["relay_configured"].as_bool().unwrap_or(false),
+        devices,
+        open_gates: parse_gate_list(&parsed["open_gates"]),
+        told_gates: parse_gate_list(&parsed["told_gates"]),
+        held_gates: parse_gate_list(&parsed["held_gates"]),
+        in_flight_gates: parse_gate_list(&parsed["in_flight_gates"]),
+    })
+}
+
+fn format_gate_list(gates: &[(String, String)]) -> String {
+    if gates.is_empty() {
+        return "none".to_owned();
+    }
+    gates
+        .iter()
+        .map(|(agent, gate)| format!("{agent}/{gate}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_push_status(status: &PushStatusSummary) -> String {
+    let devices = if status.devices.is_empty() {
+        "none".to_owned()
+    } else {
+        status
+            .devices
+            .iter()
+            .map(|d| format!("{} ({})", d.id, d.environment))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    [
+        format!(
+            "relay: {}",
+            if status.relay_configured {
+                "configured"
+            } else {
+                "disabled"
+            }
+        ),
+        format!("devices: {devices}"),
+        format!("open_gates: {}", format_gate_list(&status.open_gates)),
+        format!("told_gates: {}", format_gate_list(&status.told_gates)),
+        format!("held_gates: {}", format_gate_list(&status.held_gates)),
+        format!(
+            "in_flight_gates: {}",
+            format_gate_list(&status.in_flight_gates)
+        ),
+    ]
+    .join("\n")
+}
+
+pub fn run_push(verb: PushVerb, me: Option<&str>) -> anyhow::Result<String> {
+    match verb {
+        PushVerb::Status => {
+            if me.is_some_and(|agent| agent != "chief") {
+                bail!("only the owner and the Chief can inspect push notification status");
+            }
+            let endpoint = Config::load(ClientKind::Cli)?.endpoint;
+            let body = request_get(&endpoint, "/v1/push/status")?;
+            let status = parse_push_status(&body)?;
+            Ok(format_push_status(&status))
+        }
+    }
 }
 
 pub fn run_session(verb: SessionVerb, me: Option<&str>) -> anyhow::Result<String> {
@@ -496,5 +611,25 @@ mod tests {
         assert!(rendered.contains("kind: pdf"));
         assert!(rendered.contains("pages: 3"));
         assert!(rendered.contains("previewable: true"));
+    }
+
+    #[test]
+    fn parses_and_formats_push_status_without_secrets() {
+        let body = r#"{
+            "relay_configured": true,
+            "devices": [{ "id": "iphone-1", "environment": "production" }],
+            "open_gates": [["sonata-1", "g-1"]],
+            "told_gates": [["sonata-1", "g-1"]],
+            "held_gates": [],
+            "in_flight_gates": []
+        }"#;
+        let parsed = parse_push_status(body).unwrap();
+        let out = format_push_status(&parsed);
+        assert!(out.contains("relay: configured"));
+        assert!(out.contains("devices: iphone-1 (production)"));
+        assert!(out.contains("open_gates: sonata-1/g-1"));
+        assert!(out.contains("told_gates: sonata-1/g-1"));
+        assert!(out.contains("held_gates: none"));
+        assert!(out.contains("in_flight_gates: none"));
     }
 }

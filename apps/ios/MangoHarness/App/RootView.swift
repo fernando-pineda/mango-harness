@@ -64,6 +64,11 @@ struct RootView: View {
                 .task(id: Registration(token: app.pushToken, isOnline: client.link == .online)) {
                     if client.link == .online { await app.registerToNotify() }
                 }
+                .task(id: openGateSignature(for: client)) {
+                    if client.hasState, frozenNow == nil {
+                        await app.pruneResolvedGateNotifications(in: client.workspace.agents)
+                    }
+                }
             } else {
                 ConnectView()
             }
@@ -94,6 +99,16 @@ struct RootView: View {
                 app.notify("That link is not from Mango Harness.")
             }
         }
+    }
+
+    private func openGateSignature(for client: SyncClient) -> [String] {
+        guard client.hasState else { return [] }
+        return client.workspace.agents.agents
+            .compactMap { agent -> String? in
+                guard agent.status == .gate, let gateID = agent.gateID else { return nil }
+                return "\(agent.id)/\(gateID)"
+            }
+            .sorted()
     }
 }
 
