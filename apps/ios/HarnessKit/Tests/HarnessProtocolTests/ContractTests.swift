@@ -142,6 +142,8 @@ struct ContractTests {
                         notifications: true))),
             .agents(.setBotPaused(id: "bot-sol", paused: true)),
             .agents(.setBotNotifications(id: "bot-sol", notifications: false)),
+            .agents(.setBotPinned(id: "bot-sol", pinned: true)),
+            .agents(.setGroupPinned(id: "bot-group-growth", pinned: true)),
             .agents(
                 .setBotProvider(
                     id: "bot-sol", provider: "google", model: "gemini-3-pro", effort: "high")),

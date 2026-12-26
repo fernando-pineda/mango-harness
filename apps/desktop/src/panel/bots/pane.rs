@@ -354,6 +354,8 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
         });
 
     let edit_bot = bot.clone();
+    let pin_id = bot.id.clone();
+    let pinned = bot.is_bot_pinned();
     let pause_id = bot.id.clone();
     let del_id = bot.id.clone();
     let more_trigger = el()
@@ -376,6 +378,36 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     let more_btn = if s.panel.bots.header_more_open {
         let popup = menu(t, "bot-head-more-menu", texts::MORE_OPTIONS.get(t.lang))
             .w(184.0)
+            .child(
+                MenuItem::new(
+                    "bot-more-pin",
+                    if pinned {
+                        texts::UNPIN.get(t.lang)
+                    } else {
+                        texts::PIN.get(t.lang)
+                    },
+                )
+                .leading(
+                    icon(
+                        if pinned {
+                            &icons::PIN_FILL
+                        } else {
+                            &icons::PIN
+                        },
+                        14.0,
+                    )
+                    .color(t.text_2)
+                    .a11y_hidden(),
+                )
+                .build(t)
+                .on_press(move |s: &mut AppState| {
+                    s.panel.bots.header_more_open = false;
+                    s.client.send(Workspace::Agents(AgentCommand::SetBotPinned {
+                        id: pin_id.clone(),
+                        pinned: !pinned,
+                    }));
+                }),
+            )
             .child(
                 MenuItem::new("bot-more-edit", texts::EDIT_BOT.get(t.lang))
                     .leading(icon(&icons::EDIT, 14.0).color(t.text_2).a11y_hidden())
@@ -1459,6 +1491,8 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
     let notif_on = group.notifications;
     let notif_group = group.clone();
     let edit_group = group.clone();
+    let pin_id = group.id.clone();
+    let pinned = group.pinned;
     let del_id = group.id.clone();
 
     let bell_btn = el()
@@ -1515,6 +1549,37 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
     let more_btn = if s.panel.bots.header_more_open {
         let popup = menu(t, "bot-group-more-menu", texts::MORE_OPTIONS.get(t.lang))
             .w(184.0)
+            .child(
+                MenuItem::new(
+                    "bot-group-more-pin",
+                    if pinned {
+                        texts::UNPIN.get(t.lang)
+                    } else {
+                        texts::PIN.get(t.lang)
+                    },
+                )
+                .leading(
+                    icon(
+                        if pinned {
+                            &icons::PIN_FILL
+                        } else {
+                            &icons::PIN
+                        },
+                        14.0,
+                    )
+                    .color(t.text_2)
+                    .a11y_hidden(),
+                )
+                .build(t)
+                .on_press(move |s: &mut AppState| {
+                    s.panel.bots.header_more_open = false;
+                    s.client
+                        .send(Workspace::Agents(AgentCommand::SetGroupPinned {
+                            id: pin_id.clone(),
+                            pinned: !pinned,
+                        }));
+                }),
+            )
             .child(
                 MenuItem::new("bot-group-more-edit", texts::EDIT_BOT_GROUP.get(t.lang))
                     .leading(icon(&icons::EDIT, 14.0).color(t.text_2).a11y_hidden())

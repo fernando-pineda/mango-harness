@@ -270,6 +270,7 @@ pub mod scenes {
                     project: Some("mango-harness".into()),
                     is_bot_group: false,
                     notifications: true,
+                    pinned: false,
                     members: vec![
                         "milo".into(),
                         "brisa".into(),
@@ -499,6 +500,11 @@ pub mod scenes {
 
     pub fn bots_home(s: &mut AppState) {
         seed_bots_home(s);
+    }
+
+    pub fn bots_add_menu(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.add_menu_open = true;
     }
 
     pub fn bot_chat(s: &mut AppState) {

@@ -399,6 +399,36 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             ))
         }
         GroupVerb::Remove { id } => Ok(send(Command::RemoveGroup { id }, "Group removed.")),
+        GroupVerb::Pin { group } => {
+            let found = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no group {group}"))?;
+            Ok(send(
+                Command::SetGroupPinned {
+                    id: found.id.clone(),
+                    pinned: true,
+                },
+                format!("Group {} pinned.", found.name),
+            ))
+        }
+        GroupVerb::Unpin { group } => {
+            let found = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no group {group}"))?;
+            Ok(send(
+                Command::SetGroupPinned {
+                    id: found.id.clone(),
+                    pinned: false,
+                },
+                format!("Group {} unpinned.", found.name),
+            ))
+        }
         GroupVerb::Send { group, text } => {
             let found = state
                 .agents
@@ -685,6 +715,26 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                     paused: false,
                 },
                 format!("Bot {} resumed.", found.name),
+            ))
+        }
+        BotVerb::Pin { bot } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::SetBotPinned {
+                    id: found.id.clone(),
+                    pinned: true,
+                },
+                format!("Bot {} pinned.", found.name),
+            ))
+        }
+        BotVerb::Unpin { bot } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::SetBotPinned {
+                    id: found.id.clone(),
+                    pinned: false,
+                },
+                format!("Bot {} unpinned.", found.name),
             ))
         }
         BotVerb::Notifications { bot, state: raw } => {
@@ -2781,6 +2831,7 @@ mod tests {
             project: Some("shield".to_owned()),
             is_bot_group: false,
             notifications: true,
+            pinned: false,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -3067,6 +3118,7 @@ mod tests {
             project: None,
             is_bot_group: false,
             notifications: true,
+            pinned: false,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -3144,6 +3196,7 @@ mod tests {
             project: None,
             is_bot_group: false,
             notifications: true,
+            pinned: false,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -4517,6 +4570,80 @@ mod tests {
         assert!(
             run_connector(&state, Some("nico"), &["task", "list"], &[], "").is_err(),
             "deployed agent cannot list admin tasks"
+        );
+
+        let Plan::Send {
+            command: pin_bot, ..
+        } = run_connector(&state, Some("chief"), &["bot", "pin", "bot-sol"], &[], "").unwrap()
+        else {
+            panic!("expected SetBotPinned");
+        };
+        assert_eq!(
+            pin_bot,
+            AnyCommand::Agents(Command::SetBotPinned {
+                id: "bot-sol".into(),
+                pinned: true,
+            })
+        );
+        state.agents.groups.push(mh_protocol::agents::Group {
+            id: "bot-group-growth".into(),
+            name: "Growth".into(),
+            members: vec!["bot-sol".into()],
+            chief: None,
+            rules: String::new(),
+            project: Some("sonata".into()),
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 1,
+            updated_at: 1,
+            messages: Vec::new(),
+        });
+        let Plan::Send {
+            command: pin_grp, ..
+        } = run_connector(&state, Some("chief"), &["group", "pin", "Growth"], &[], "").unwrap()
+        else {
+            panic!("expected SetGroupPinned");
+        };
+        assert_eq!(
+            pin_grp,
+            AnyCommand::Agents(Command::SetGroupPinned {
+                id: "bot-group-growth".into(),
+                pinned: true,
+            })
+        );
+        let Plan::Send {
+            command: unpin_bot, ..
+        } = run_connector(&state, Some("chief"), &["bot", "unpin", "bot-sol"], &[], "").unwrap()
+        else {
+            panic!("expected SetBotPinned false");
+        };
+        assert_eq!(
+            unpin_bot,
+            AnyCommand::Agents(Command::SetBotPinned {
+                id: "bot-sol".into(),
+                pinned: false,
+            })
+        );
+        let Plan::Send {
+            command: unpin_grp, ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "unpin", "Growth"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected SetGroupPinned false");
+        };
+        assert_eq!(
+            unpin_grp,
+            AnyCommand::Agents(Command::SetGroupPinned {
+                id: "bot-group-growth".into(),
+                pinned: false,
+            })
         );
     }
 }

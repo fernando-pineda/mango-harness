@@ -25,6 +25,25 @@ private struct TaskHistoryPresentation: Identifiable {
 
 // MARK: - Bots Panel List
 
+private enum MixedBotEntry: Identifiable {
+    case group(Agents.Group)
+    case bot(Agents.Agent)
+
+    var id: String {
+        switch self {
+        case .group(let g): "group-\(g.id)"
+        case .bot(let b): "bot-\(b.id)"
+        }
+    }
+
+    var isPinned: Bool {
+        switch self {
+        case .group(let g): g.pinned
+        case .bot(let b): b.isBotPinned
+        }
+    }
+}
+
 struct BotsPanelList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
@@ -32,23 +51,21 @@ struct BotsPanelList: View {
     @State private var query = ""
     @State private var botEditor: BotEditorPresentation?
     @State private var groupEditor: BotGroupEditorPresentation?
-    @State private var isTasksOverviewOpen = false
 
     var body: some View {
         let state = client.workspace.agents
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let groups = state.botGroups.filter { group in
-            q.isEmpty
-                || group.name.localizedCaseInsensitiveContains(q)
-                || (group.project?.localizedCaseInsensitiveContains(q) ?? false)
+            q.isEmpty || group.name.localizedCaseInsensitiveContains(q)
         }
         let bots = state.bots.filter { bot in
             q.isEmpty
                 || bot.name.localizedCaseInsensitiveContains(q)
-                || bot.folder.localizedCaseInsensitiveContains(q)
                 || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
         }
-        let activeTasks = state.scheduledTasks.filter(\.enabled).count
+        let combined: [MixedBotEntry] =
+            (groups.map(MixedBotEntry.group) + bots.map(MixedBotEntry.bot))
+            .sorted { lhs, rhs in lhs.isPinned && !rhs.isPinned }
 
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -57,12 +74,12 @@ struct BotsPanelList: View {
                     Button {
                         botEditor = BotEditorPresentation(bot: nil)
                     } label: {
-                        Label("New bot", systemImage: "plus.circle")
+                        Label("Add Bot", systemImage: "person.badge.plus")
                     }
                     Button {
                         groupEditor = BotGroupEditorPresentation(group: nil)
                     } label: {
-                        Label("New bot group", systemImage: "person.2")
+                        Label("Add Group", systemImage: "person.2")
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -71,13 +88,13 @@ struct BotsPanelList: View {
                         .frame(width: 34, height: 34)
                         .background(Theme.hover, in: .rect(cornerRadius: 9))
                 }
-                .accessibilityLabel("New bot or group")
+                .accessibilityLabel("Add")
             }
             .padding(.top, 12)
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
 
-            if groups.isEmpty && bots.isEmpty {
+            if combined.isEmpty {
                 if !q.isEmpty {
                     VStack(spacing: 8) {
                         Text("No matches")
@@ -98,7 +115,7 @@ struct BotsPanelList: View {
                             .type(14)
                             .foregroundStyle(Theme.text3)
                             .multilineTextAlignment(.center)
-                        Button("New bot") {
+                        Button("Add Bot") {
                             botEditor = BotEditorPresentation(bot: nil)
                         }
                         .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
@@ -110,19 +127,14 @@ struct BotsPanelList: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if !groups.isEmpty {
-                            sectionTitle("Bot groups")
-                            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                                if index > 0 { Hairline().padding(.horizontal, 16) }
+                        ForEach(Array(combined.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { Hairline().padding(.horizontal, 16) }
+                            switch item {
+                            case .group(let group):
                                 BotGroupRow(group: group) {
                                     groupEditor = BotGroupEditorPresentation(group: group)
                                 }
-                            }
-                        }
-                        if !bots.isEmpty {
-                            sectionTitle("Bots")
-                            ForEach(Array(bots.enumerated()), id: \.element.id) { index, bot in
-                                if index > 0 { Hairline().padding(.horizontal, 16) }
+                            case .bot(let bot):
                                 BotRow(bot: bot) {
                                     botEditor = BotEditorPresentation(bot: bot)
                                 }
@@ -134,31 +146,6 @@ struct BotsPanelList: View {
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.immediately)
             }
-
-            Hairline()
-            Button {
-                isTasksOverviewOpen = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "repeat")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.text2)
-                    Text("Recurring tasks")
-                        .type(14, .semibold)
-                        .foregroundStyle(Theme.text)
-                    Spacer()
-                    Text("\(activeTasks) active")
-                        .mono(12)
-                        .foregroundStyle(Theme.text3)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.text3)
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 46)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
         }
         .sheet(item: $botEditor) { item in
             BotEditorSheet(bot: item.bot)
@@ -166,79 +153,45 @@ struct BotsPanelList: View {
         .sheet(item: $groupEditor) { item in
             BotGroupEditorSheet(group: item.group)
         }
-        .sheet(isPresented: $isTasksOverviewOpen) {
-            RecurringTasksOverviewSheet()
-        }
-    }
-
-    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .type(12, .semibold)
-            .foregroundStyle(Theme.text3)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
     }
 }
 
 private struct BotRow: View {
     @Environment(AppModel.self) private var app
-    @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
     let onEdit: () -> Void
 
     var body: some View {
-        let state = client.workspace.agents
-        let nextTask = state.nextTaskForBot(bot.id)
         let role = bot.bot?.role ?? ""
-        let providerId = Providers.canonicalId(bot.provider)
-        let configuredDefault =
-            client.workspace.settings.providers
-            .first { Providers.canonicalId($0.id) == providerId }?.defaultModel ?? ""
-        let rawModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? configuredDefault
-        let modelLabel =
-            client.workspace.providers.providers
-            .first { Providers.canonicalId($0.id) == providerId }
-            .map { $0.displayName(for: rawModel) }
-            .flatMap { $0.isEmpty ? nil : $0 }
-            ?? (!rawModel.isEmpty ? rawModel : Providers.displayLabel(for: providerId))
+        let pinned = bot.isBotPinned
 
         HStack(spacing: 12) {
             BotAvatarBadge(bot: bot, size: 36)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(bot.name)
-                        .type(15.5, .semibold)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    FolderChip(folder: "#\(bot.folder)")
-                    Spacer(minLength: 4)
-                    if bot.isBotPaused {
-                        Text("Paused")
-                            .type(11.5, .medium)
-                            .foregroundStyle(Theme.text3)
-                    } else if let nextTask {
-                        Text(BotScheduleFormatter.shortTime(nextTask.schedule))
-                            .mono(11.5)
-                            .foregroundStyle(Theme.text3)
-                    }
-                }
-                HStack(spacing: 6) {
-                    if !role.isEmpty {
-                        Text(role)
-                            .type(13)
-                            .foregroundStyle(Theme.text2)
-                            .lineLimit(1)
-                        Text(verbatim: "·")
-                            .foregroundStyle(Theme.muted)
-                    }
-                    ProviderBadge(providerId: providerId, size: 12)
-                    Text(verbatim: modelLabel)
-                        .type(12.5)
+                .frame(width: 44, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(bot.name)
+                    .type(15.5, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                if !role.isEmpty {
+                    Text(role)
+                        .type(13)
                         .foregroundStyle(Theme.text3)
                         .lineLimit(1)
                 }
             }
+            Spacer(minLength: 4)
+            Button {
+                app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
+            } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 13))
+                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(pinned ? "Unpin" : "Pin")
         }
         .opacity(bot.isBotPaused ? 0.65 : 1)
         .padding(.vertical, 10)
@@ -246,6 +199,9 @@ private struct BotRow: View {
         .contentShape(.rect)
         .onTapGesture { app.agentPath = [.bot(bot.id)] }
         .contextMenu {
+            Button(pinned ? "Unpin" : "Pin") {
+                app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
+            }
             Button("Edit bot", action: onEdit)
             Button(bot.isBotPaused ? "Resume" : "Pause") {
                 app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
@@ -264,35 +220,52 @@ private struct BotGroupRow: View {
     let onEdit: () -> Void
 
     var body: some View {
-        let nextTask = client.workspace.agents.nextTaskForGroup(group.id)
+        let state = client.workspace.agents
+        let membersLine = group.members
+            .compactMap { mid in
+                state.bots.first {
+                    $0.id == mid || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
+                }?.name
+            }
+            .joined(separator: " · ")
+        let pinned = group.pinned
+
         HStack(spacing: 12) {
             GroupStack(group: group, size: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(group.name)
-                        .type(15.5, .semibold)
-                        .foregroundStyle(Theme.text)
+                .frame(width: 44, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.name)
+                    .type(15.5, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                if !membersLine.isEmpty {
+                    Text(membersLine)
+                        .type(13)
+                        .foregroundStyle(Theme.text3)
                         .lineLimit(1)
-                    if let project = group.project, !project.isEmpty {
-                        FolderChip(folder: "#\(project)")
-                    }
-                    Spacer(minLength: 4)
-                    if let nextTask {
-                        Text(BotScheduleFormatter.shortTime(nextTask.schedule))
-                            .mono(11.5)
-                            .foregroundStyle(Theme.text3)
-                    }
                 }
-                Text(group.members.count == 1 ? LocalizedStringKey("1 bot") : LocalizedStringKey("\(group.members.count) bots"))
-                    .type(13)
-                    .foregroundStyle(Theme.text3)
             }
+            Spacer(minLength: 4)
+            Button {
+                app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
+            } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 13))
+                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(pinned ? "Unpin" : "Pin")
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 16)
         .contentShape(.rect)
         .onTapGesture { app.agentPath = [.botGroup(group.id)] }
         .contextMenu {
+            Button(pinned ? "Unpin" : "Pin") {
+                app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
+            }
             Button("Edit bot group", action: onEdit)
             Button("Delete group", role: .destructive) {
                 app.perform(.agents(.removeGroup(id: group.id)))
@@ -486,6 +459,10 @@ struct BotDetailView: View {
                 .accessibilityLabel("Notifications")
 
                 Menu {
+                    Button(bot.isBotPinned ? "Unpin" : "Pin") {
+                        app.perform(
+                            .agents(.setBotPinned(id: bot.id, pinned: !bot.isBotPinned)))
+                    }
                     Button("Edit bot") { botEditor = BotEditorPresentation(bot: bot) }
                     Button(bot.isBotPaused ? "Resume" : "Pause") {
                         app.perform(
@@ -901,6 +878,10 @@ struct BotGroupDetailView: View {
             .accessibilityLabel("Notifications")
 
             Menu {
+                Button(group.pinned ? "Unpin" : "Pin") {
+                    app.perform(
+                        .agents(.setGroupPinned(id: group.id, pinned: !group.pinned)))
+                }
                 Button("Edit bot group") {
                     groupEditor = BotGroupEditorPresentation(group: group)
                 }

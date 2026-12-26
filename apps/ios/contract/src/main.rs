@@ -270,6 +270,7 @@ fn agent_events() -> Vec<Event> {
             project: Some(s("mango-harness")),
             is_bot_group: false,
             notifications: true,
+            pinned: false,
             members: vec![s("nori"), s("brisa")],
             chief: Some(s("nori")),
             created_at: 1_798_360_800_000,
@@ -323,6 +324,7 @@ fn agent_events() -> Vec<Event> {
                 expression: s("neutral"),
                 notifications: true,
                 paused: false,
+                pinned: true,
                 memories: vec![agents::BotMemory {
                     id: s("bm-1"),
                     text: s("Sonata lives at sonata.bynougat.com"),
@@ -376,6 +378,7 @@ fn agent_events() -> Vec<Event> {
             chief: Some(s("bot-sol")),
             is_bot_group: true,
             notifications: false,
+            pinned: true,
             created_at: 1_798_360_800_000,
             updated_at: 1_798_360_800_000,
             messages: vec![agents::GroupMessage {
@@ -924,6 +927,14 @@ fn commands() -> Vec<Command> {
             agents::Command::SetBotNotifications {
                 id: s("bot-sol"),
                 notifications: false,
+            },
+            agents::Command::SetBotPinned {
+                id: s("bot-sol"),
+                pinned: true,
+            },
+            agents::Command::SetGroupPinned {
+                id: s("bot-group-growth"),
+                pinned: true,
             },
             agents::Command::SetBotProvider {
                 id: s("bot-sol"),

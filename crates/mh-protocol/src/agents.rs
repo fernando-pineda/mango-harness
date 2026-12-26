@@ -175,6 +175,8 @@ pub struct BotConfig {
     pub expression: String,
     pub notifications: bool,
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<BotMemory>,
 }
@@ -188,6 +190,7 @@ impl Default for BotConfig {
             expression: "neutral".to_owned(),
             notifications: true,
             paused: false,
+            pinned: false,
             memories: Vec::new(),
         }
     }
@@ -403,6 +406,8 @@ pub struct Group {
     pub is_bot_group: bool,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notifications: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,
     #[serde(default)]
@@ -517,6 +522,10 @@ impl Agent {
 
     pub fn is_bot_paused(&self) -> bool {
         self.bot.as_ref().is_some_and(|bot| bot.paused)
+    }
+
+    pub fn is_bot_pinned(&self) -> bool {
+        self.bot.as_ref().is_some_and(|bot| bot.pinned)
     }
 
     pub fn bot_avatar(&self) -> crate::settings::Avatar {
@@ -899,6 +908,14 @@ pub enum Command {
         id: AgentId,
         notifications: bool,
     },
+    SetBotPinned {
+        id: AgentId,
+        pinned: bool,
+    },
+    SetGroupPinned {
+        id: GroupId,
+        pinned: bool,
+    },
     SetBotProvider {
         id: AgentId,
         provider: String,
@@ -1165,6 +1182,7 @@ mod tests {
             project: Some("medstone".to_owned()),
             is_bot_group: false,
             notifications: true,
+            pinned: false,
             created_at: 1,
             updated_at: 2,
             messages: Vec::new(),
@@ -1283,6 +1301,7 @@ mod tests {
             expression: "neutral".into(),
             notifications: true,
             paused: false,
+            pinned: true,
             memories: vec![BotMemory {
                 id: "mem-1".into(),
                 text: "Sonata lives at sonata.bynougat.com.".into(),

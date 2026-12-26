@@ -87,6 +87,7 @@ pub const SCENES: &[Scene] = scenes! {
     "seamless-chief-no-task-list" => panel::scenes::seamless_chief_no_task_list,
     "seamless-agent-completed" => panel::scenes::seamless_agent_completed,
     "bots-home" => panel::scenes::bots_home,
+    "bots-add-menu" => panel::scenes::bots_add_menu,
     "bot-chat" => panel::scenes::bot_chat,
     "bot-tasks" => panel::scenes::bot_tasks,
     "bot-task-editor" => panel::scenes::bot_task_editor,

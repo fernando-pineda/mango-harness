@@ -301,6 +301,7 @@ pub struct BotsState {
     pub header_provider_open: bool,
     pub header_model_query: TextEdit,
     pub header_more_open: bool,
+    pub add_menu_open: bool,
     pub group_mention_open: bool,
     pub group_mention_index: usize,
     pub group_rules_draft: Option<(GroupId, TextEdit)>,
@@ -332,6 +333,7 @@ impl BotsState {
         self.joined = None;
         self.header_provider_open = false;
         self.header_more_open = false;
+        self.add_menu_open = false;
         self.group_mention_open = false;
         self.editing_memory = None;
     }
@@ -342,6 +344,7 @@ impl BotsState {
         self.bot_tab = BotViewTab::Chat;
         self.header_provider_open = false;
         self.header_more_open = false;
+        self.add_menu_open = false;
         self.editing_memory = None;
     }
 
@@ -350,6 +353,7 @@ impl BotsState {
         self.joined = Some(JoinedSelection::BotGroup(id));
         self.group_tab = BotGroupViewTab::Chat;
         self.header_more_open = false;
+        self.add_menu_open = false;
         self.group_mention_open = false;
     }
 }

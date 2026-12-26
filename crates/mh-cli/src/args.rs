@@ -262,6 +262,10 @@ pub enum BotVerb {
     Pause { bot: String },
     /// Resume a paused bot
     Resume { bot: String },
+    /// Pin a bot to the top of the Bots list
+    Pin { bot: String },
+    /// Unpin a bot from the top of the Bots list
+    Unpin { bot: String },
     /// Toggle notifications for a bot
     Notifications {
         bot: String,
@@ -397,6 +401,10 @@ pub enum GroupVerb {
     },
     /// Remove a persistent group
     Remove { id: String },
+    /// Pin a group to the top of the Bots list
+    Pin { group: String },
+    /// Unpin a group from the top of the Bots list
+    Unpin { group: String },
     /// Send a message to a group (delivered to members even while working)
     Send { group: String, text: String },
     /// Read messages in a group chat

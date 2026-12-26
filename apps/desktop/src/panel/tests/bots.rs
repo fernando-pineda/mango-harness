@@ -15,7 +15,32 @@ fn segmented_switch_toggles_bots_and_deployed_and_opens_bot_tabs() {
     assert_eq!(ui.state().panel.bots.tab, PanelTab::Bots);
     assert!(ui.shows("bot-row-bot-sol"));
     assert!(ui.shows("bot-group-row-bot-group-growth"));
-    assert!(ui.shows("bots-panel-footer"));
+    assert!(ui.shows("bots-add-btn"));
+    assert!(!ui.shows("bots-groups-head"));
+    assert!(!ui.shows("bots-section-head"));
+    assert!(!ui.shows("bots-panel-footer"));
+
+    // Pressing icon-only + button opens Add Bot / Add Group menu
+    ui.click("bots-add-btn");
+    assert!(ui.shows("bots-add-menu"));
+    assert!(ui.shows("bots-add-bot"));
+    assert!(ui.shows("bots-add-group"));
+    ui.click("bots-add-btn");
+    assert!(!ui.shows("bots-add-menu"));
+
+    // Pinning a bot and a group emits SetBotPinned / SetGroupPinned without opening the row
+    ui.click("bot-pin-bot-vera");
+    assert!(ui.state().panel.bots.joined.is_none());
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotPinned { id, pinned: true }) if id == "bot-vera"
+    )));
+    ui.click("bot-group-pin-bot-group-product");
+    assert!(ui.state().panel.bots.joined.is_none());
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetGroupPinned { id, pinned: true }) if id == "bot-group-product"
+    )));
 
     // Open Sol -> Chat / Scheduled / Memory
     ui.click("bot-row-bot-sol");
@@ -116,7 +141,9 @@ fn bot_group_chat_mentions_tasks_and_overview_work() {
 
     // Open All Recurring Tasks overview & filter
     ui.click("bot-group-head-back");
-    ui.click("bots-panel-footer");
+    ui.update(|s| {
+        s.panel.bots.tasks_overview.open = true;
+    });
     assert!(ui.shows("tasks-overview-modal"));
     ui.click("ov-filter-groups");
     ui.click("ov-filter-bots");

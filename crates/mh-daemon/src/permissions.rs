@@ -161,6 +161,8 @@ fn refusal_to_deployed(
         | Command::RemoveBot { .. }
         | Command::SetBotPaused { .. }
         | Command::SetBotNotifications { .. }
+        | Command::SetBotPinned { .. }
+        | Command::SetGroupPinned { .. }
         | Command::SetBotProvider { .. }
         | Command::UpsertScheduledTask(_)
         | Command::RemoveScheduledTask { .. }
@@ -567,6 +569,7 @@ mod tests {
             project: None,
             is_bot_group: false,
             notifications: true,
+            pinned: false,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),

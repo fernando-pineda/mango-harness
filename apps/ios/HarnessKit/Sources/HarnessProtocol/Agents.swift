@@ -141,6 +141,7 @@ public enum Agents {
         @Default public var expression: String
         @DefaultTrue public var notifications: Bool
         @Default public var paused: Bool
+        @Default public var pinned: Bool
         @Default public var memories: [BotMemory]
     }
 
@@ -403,6 +404,7 @@ public enum Agents {
         public var chief: String?
         @Default public var isBotGroup: Bool
         @DefaultTrue public var notifications: Bool
+        @Default public var pinned: Bool
         @Default public var createdAt: Int
         @Default public var updatedAt: Int
         @Default public var messages: [GroupMessage]
@@ -456,6 +458,7 @@ public enum Agents {
         public var isActiveInPanel: Bool { !archived || recovered }
         public var isBot: Bool { bot != nil }
         public var isBotPaused: Bool { bot?.paused ?? false }
+        public var isBotPinned: Bool { bot?.pinned ?? false }
 
         public var botAvatar: Settings.Avatar {
             let expr = bot?.expression.isEmpty == false ? (bot?.expression ?? "neutral") : "neutral"
@@ -606,6 +609,8 @@ public enum Agents {
         case removeBot(id: String)
         case setBotPaused(id: String, paused: Bool)
         case setBotNotifications(id: String, notifications: Bool)
+        case setBotPinned(id: String, pinned: Bool)
+        case setGroupPinned(id: String, pinned: Bool)
         case setBotProvider(id: String, provider: String, model: String? = nil, effort: String? = nil)
         case upsertBotMemory(bot: String, id: String? = nil, text: String, source: MemorySource? = nil)
         case removeBotMemory(bot: String, id: String)
@@ -665,6 +670,10 @@ public enum Agents {
                 TaggedCommand("set_bot_paused", ["id": id, "paused": paused])
             case .setBotNotifications(let id, let notifications):
                 TaggedCommand("set_bot_notifications", ["id": id, "notifications": notifications])
+            case .setBotPinned(let id, let pinned):
+                TaggedCommand("set_bot_pinned", ["id": id, "pinned": pinned])
+            case .setGroupPinned(let id, let pinned):
+                TaggedCommand("set_group_pinned", ["id": id, "pinned": pinned])
             case .setBotProvider(let id, let provider, let model, let effort):
                 TaggedCommand(
                     "set_bot_provider",

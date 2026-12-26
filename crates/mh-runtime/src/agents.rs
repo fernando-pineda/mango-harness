@@ -804,6 +804,7 @@ impl Runtime {
                             project: resolved_project.flatten(),
                             is_bot_group,
                             notifications: notifications.unwrap_or(true),
+                            pinned: false,
                             created_at: now,
                             updated_at: now,
                             messages: Vec::new(),
@@ -1008,6 +1009,29 @@ impl Runtime {
                 } else {
                     self.emit_agent(Event::AgentUpserted(Box::new(bot)));
                 }
+                Ok(())
+            }
+            Command::SetBotPinned { id, pinned } => {
+                let mut bot = self.find_bot(&id)?;
+                if let Some(cfg) = bot.bot.as_mut() {
+                    cfg.pinned = pinned;
+                }
+                if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.pinned = pinned;
+                        }
+                    });
+                } else {
+                    self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+                }
+                Ok(())
+            }
+            Command::SetGroupPinned { id, pinned } => {
+                let mut group = self.find_group(&id)?;
+                group.pinned = pinned;
+                group.updated_at = now_ms();
+                self.emit_agent(Event::GroupUpserted(Box::new(group)));
                 Ok(())
             }
             Command::SetBotProvider {
@@ -2805,6 +2829,7 @@ impl Runtime {
                 expression,
                 notifications: input.notifications,
                 paused: input.paused.unwrap_or(prev.paused),
+                pinned: prev.pinned,
                 memories: prev.memories,
             };
             bot.name = name;
@@ -2857,6 +2882,7 @@ impl Runtime {
             expression,
             notifications: input.notifications,
             paused: input.paused.unwrap_or(false),
+            pinned: false,
             memories: Vec::new(),
         };
         let bot = Agent {

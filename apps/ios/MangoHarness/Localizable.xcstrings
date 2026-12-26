@@ -1229,6 +1229,26 @@
         }
       }
     },
+    "Add Bot": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir Bot"
+          }
+        }
+      }
+    },
+    "Add Group": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir Grupo"
+          }
+        }
+      }
+    },
     "Add agent": {
       "localizations": {
         "es": {
@@ -5185,6 +5205,16 @@
         }
       }
     },
+    "Pin": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fijar"
+          }
+        }
+      }
+    },
     "Plain text · applies to every agent of the project.": {
       "localizations": {
         "es": {
@@ -7001,6 +7031,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "URL o comando"
+          }
+        }
+      }
+    },
+    "Unpin": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desfijar"
           }
         }
       }
