@@ -47,13 +47,31 @@ impl Registry {
         self.lock().phones.clone()
     }
 
+    pub fn device_summaries(&self) -> Vec<(String, Environment)> {
+        self.lock()
+            .phones
+            .iter()
+            .map(|(id, phone)| (id.clone(), phone.environment))
+            .collect()
+    }
+
     pub fn told_gates(&self) -> BTreeSet<GateKey> {
         self.lock().told_gates.clone()
     }
 
-    pub fn told(&self, gate: GateKey) -> io::Result<()> {
+    pub fn record_told(&self, gate: GateKey) -> io::Result<bool> {
+        let mut inserted = false;
         self.change(|saved| {
-            saved.told_gates.insert(gate);
+            inserted = saved.told_gates.insert(gate);
+        })?;
+        Ok(inserted)
+    }
+
+    pub fn forget_agent_gates(&self, agent: &str, keep: Option<&str>) -> io::Result<()> {
+        self.change(|saved| {
+            saved
+                .told_gates
+                .retain(|(aid, gid)| aid != agent || keep == Some(gid.as_str()));
         })
     }
 
@@ -163,10 +181,13 @@ mod tests {
         let registry = Registry::open(file.clone()).unwrap();
         let state = mh_fixtures::demo();
         let open = state.agents.agents.iter().find_map(gate_key).unwrap();
-        registry.told(open.clone()).unwrap();
-        registry.told(("gone".into(), "g-0".into())).unwrap();
+        assert!(registry.record_told(open.clone()).unwrap());
+        assert!(!registry.record_told(open.clone()).unwrap());
+        assert!(registry.record_told(("gone".into(), "g-0".into())).unwrap());
         registry.forget_closed_gates(&state).unwrap();
-        let kept = Registry::open(file).unwrap().told_gates();
-        assert_eq!(kept, BTreeSet::from([open]));
+        let kept = Registry::open(file.clone()).unwrap().told_gates();
+        assert_eq!(kept, BTreeSet::from([open.clone()]));
+        registry.forget_agent_gates(&open.0, None).unwrap();
+        assert!(Registry::open(file).unwrap().told_gates().is_empty());
     }
 }

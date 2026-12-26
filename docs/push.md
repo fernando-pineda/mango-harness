@@ -27,8 +27,12 @@ still open after 60 seconds, which is sent anyway. Texts use the language in `se
 - With the permission, the app gets a token from Apple and sends `Register { device, token, environment }`.
   `device` is the `device_id` of `POST /v1/pair`.
 - The daemon keeps them in `push.json` in its data folder, readable only by its owner, with the open
-  gates it already told, so a restart does not repeat them. A revoked phone is removed. A token is removed only when Apple says it is dead: 410, or 400 with `BadDeviceToken` or
-  `Unregistered`.
+  gates it already told, so a restart does not repeat them. Resolved, closed or removed gates are
+  pruned immediately, and any held timer or in-flight retry for a resolved gate is cancelled so an
+  already-decided gate is never sent again. `GET /v1/push/status` (and `mh push status`) inspects
+  relay availability, registered device environments (without raw tokens), and gate push state. A
+  revoked phone is removed. A token is removed only when Apple says it is dead: 410, or 400 with
+  `BadDeviceToken` or `Unregistered`.
 - `environment` is `sandbox` or `production`. The app reads it from `aps-environment` in its own
   `embedded.mobileprovision`, because a TestFlight build with the wrong one gets `BadDeviceToken`.
 - A phone that pairs with another daemon unregisters from the previous one first, if that one answers
@@ -90,7 +94,9 @@ curl -fsS http://127.0.0.1:8788/health
 ## The app
 
 - `AppDelegate` receives Apple's token directly and opens what a tapped notification points to.
-- With the app open only gates show a banner. Opening the app clears the delivered notifications.
+- With the app open only still-open gates not currently on screen show a banner; resolved gates are
+  suppressed and pruned from Notification Center as soon as state syncs. Opening the app clears the
+  delivered notifications.
 - The `Notifications` extension draws the avatar and turns the notification into a message from that
   agent (`INSendMessageIntent`). If iOS refuses, it attaches the picture instead.
 - The target needs Push Notifications and Communication Notifications. The extension needs nothing, and

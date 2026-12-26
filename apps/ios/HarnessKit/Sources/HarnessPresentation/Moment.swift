@@ -48,10 +48,11 @@ public enum Moment {
     }
 
     public static func day(_ at: Int, now: Int, calendar: Calendar) -> Day {
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: Date(milliseconds: at)),
-            to: calendar.startOfDay(for: Date(milliseconds: now))
-        ).day!
+        let days =
+            calendar.dateComponents(
+                [.day], from: calendar.startOfDay(for: Date(milliseconds: at)),
+                to: calendar.startOfDay(for: Date(milliseconds: now))
+            ).day ?? 0
         return switch days {
         case 0: .today
         case 1: .yesterday
@@ -61,7 +62,7 @@ public enum Moment {
 
     public static func time(_ at: Int, calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: Date(milliseconds: at))
-        return "\(parts.hour!):\(padded(parts.minute!))"
+        return "\(parts.hour ?? 0):\(padded(parts.minute ?? 0))"
     }
 
     public static func stopwatch(_ seconds: Int) -> String {

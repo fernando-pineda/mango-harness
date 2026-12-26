@@ -90,6 +90,10 @@ SWIFT_STRINGS_AND_COMMENTS = re.compile(
     re.S,
 )
 DYNAMIC_UICOLOR = re.compile(r"(?<!\bextension\s)\bUIColor(?:\.init)?\s*(?:\(\s*dynamicProvider\s*:|\{)")
+INLINE_ASYNC_VIEW_CLOSURE = re.compile(
+    r"\bCanvas(?:\s*\([^)]*\))?\s*\{|\.(?:containerRelativeFrame|alignmentGuide)\s*\([^)]*\)\s*\{"
+)
+FORCE_UNWRAPPED_UIIMAGE = re.compile(r"\bUIImage\s*\(\s*named\s*:[^)\n]*\)\s*!")
 TYPE_KEYWORD = re.compile(r"\b(?:enum|struct|class|actor|extension)\b")
 MEMBER_KEYWORD = re.compile(r"\b(?:func|init|var|let|subscript)\b")
 NONISOLATED_DECL = re.compile(r"\bnonisolated\b(?!\s*\()")
@@ -194,9 +198,84 @@ def dsyms(archive_path):
         yield "MangoHarness.app.dSYM is missing from the archive"
 
 
+def async_swiftui_closures(ios=IOS):
+    """Ensure SwiftUI closures invoked during async display updates are nonisolated.
+
+    Under Swift 6 with SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor, inline `Canvas { ... }`,
+    `.containerRelativeFrame(...) { ... }`, and `.alignmentGuide(...) { ... }` closures
+    defined inside isolated View bodies inherit `@MainActor` isolation and can trap on
+    ViewGraphDisplayLink.asyncThread. Pass a `nonisolated` function/factory instead.
+    """
+    for folder in ("MangoHarness", "Shared", "Notifications"):
+        root = ios / folder
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*.swift")):
+            where = path.relative_to(ios)
+            cleaned = _strip_swift_trivia(path.read_text())
+            stack = [(False, False)]
+            header = []
+            paren_depth = 0
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
+                if FORCE_UNWRAPPED_UIIMAGE.search(line):
+                    yield f"{where}:{lineno}: avoid force-unwrapping UIImage(named:)"
+                for match in INLINE_ASYNC_VIEW_CLOSURE.finditer(line):
+                    before = " ".join(header) + " " + line[: match.start()]
+                    decl_nonisolated = bool(NONISOLATED_DECL.search(before)) and not bool(
+                        MAINACTOR_DECL.search(before)
+                    )
+                    in_nonisolated = stack[-1][0] or decl_nonisolated
+                    if not in_nonisolated:
+                        yield (
+                            f"{where}:{lineno}: SwiftUI closure must use a nonisolated"
+                            " function or factory instead of an isolated trailing closure"
+                        )
+                stripped = line.strip()
+                if stripped and "{" not in stripped and "}" not in stripped:
+                    if (
+                        paren_depth > 0
+                        or TYPE_KEYWORD.search(stripped)
+                        or MEMBER_KEYWORD.search(stripped)
+                        or NONISOLATED_DECL.search(stripped)
+                        or MAINACTOR_DECL.search(stripped)
+                        or stripped.endswith("(")
+                    ):
+                        header.append(stripped)
+                    else:
+                        header = []
+                    paren_depth = max(0, paren_depth + stripped.count("(") - stripped.count(")"))
+                    continue
+                pos = 0
+                for idx, ch in enumerate(line):
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth = max(0, paren_depth - 1)
+                    elif ch == "{":
+                        prefix = " ".join(header) + " " + line[pos:idx]
+                        is_member = bool(MEMBER_KEYWORD.search(prefix))
+                        is_type = bool(TYPE_KEYWORD.search(prefix)) and not is_member
+                        parent_iso = stack[-1][0]
+                        if MAINACTOR_DECL.search(prefix):
+                            next_iso = False
+                        elif NONISOLATED_DECL.search(prefix):
+                            next_iso = True
+                        else:
+                            next_iso = parent_iso
+                        stack.append((next_iso, is_type))
+                        header = []
+                        pos = idx + 1
+                    elif ch == "}":
+                        if len(stack) > 1:
+                            stack.pop()
+                        header = []
+                        pos = idx + 1
+
+
 def sources(names=(), ios=IOS):
     names = (*NAMES, *names)
     yield from dynamic_colors(ios)
+    yield from async_swiftui_closures(ios)
     for path in sorted(ios.rglob("*.swift")):
         where = path.relative_to(ios)
         if NOT_BUILT & set(where.parts):

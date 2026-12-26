@@ -2,7 +2,7 @@ import HarnessProtocol
 import SwiftUI
 import UIKit
 
-enum FoldShape: String, CaseIterable, Identifiable {
+nonisolated enum FoldShape: String, CaseIterable, Identifiable {
     case slender, pocket, petal, flower, star, heart, cloud, diamond, escudo
 
     var id: String { rawValue }
@@ -40,7 +40,7 @@ enum FoldShape: String, CaseIterable, Identifiable {
     }
 }
 
-enum FoldEyes: String, CaseIterable, Identifiable {
+nonisolated enum FoldEyes: String, CaseIterable, Identifiable {
     case neutral, happy, angry, thinking, shook, curious, wink, sleepy
     case sad, worried, skeptical, focused, excited, calm, shy, confused
 
@@ -97,7 +97,7 @@ enum ChiefArt {
         let hex: String
     }
 
-    static let defaultHex = "#f8c48d"
+    nonisolated static let defaultHex = "#f8c48d"
 
     static let swatches: [Swatch] = [
         Swatch(id: "blue", label: "Periwinkle blue", hex: "#8fb3f5"),
@@ -115,25 +115,25 @@ enum ChiefArt {
         colors: [0x8fb3f5, 0xb494f0, 0xf094d0, 0xf8c48d, 0xd4ed95, 0xa3e0df, 0x8fb3f5]
             .map { Color(hex: $0) }, center: .center, angle: .degrees(120))
 
-    static func isValidHex(_ raw: String) -> Bool {
+    nonisolated static func isValidHex(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count == 7, trimmed.first == "#" else { return false }
         return trimmed.dropFirst().allSatisfy(\.isHexDigit)
     }
 
-    static func resolveHex(_ raw: String) -> String {
+    nonisolated static func resolveHex(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if isValidHex(trimmed) { return trimmed.lowercased() }
         switch trimmed.lowercased() {
-        case "azul", "blue": return swatches[0].hex
-        case "menta", "teal": return swatches[1].hex
-        case "lavanda", "violet", "custom": return swatches[2].hex
-        case "rosa", "pink": return swatches[3].hex
-        case "coral", "red": return swatches[4].hex
-        case "durazno", "orange", "": return swatches[5].hex
-        case "celeste", "cyan": return swatches[6].hex
-        case "lima", "lime": return swatches[7].hex
-        case "salvia", "green": return swatches[8].hex
+        case "azul", "blue": return "#8fb3f5"
+        case "menta", "teal": return "#a3e0df"
+        case "lavanda", "violet", "custom": return "#b494f0"
+        case "rosa", "pink": return "#f094d0"
+        case "coral", "red": return "#f29191"
+        case "durazno", "orange", "": return "#f8c48d"
+        case "celeste", "cyan": return "#91dcf2"
+        case "lima", "lime": return "#d4ed95"
+        case "salvia", "green": return "#a2e2bc"
         default: return defaultHex
         }
     }
@@ -143,7 +143,7 @@ enum ChiefArt {
         return swatches.contains { $0.hex == hex }
     }
 
-    static func rgb(fromHex raw: String) -> (Double, Double, Double) {
+    nonisolated static func rgb(fromHex raw: String) -> (Double, Double, Double) {
         let hex = resolveHex(raw)
         let value = UInt32(hex.dropFirst(), radix: 16) ?? 0xf8c48d
         return (
@@ -153,7 +153,7 @@ enum ChiefArt {
         )
     }
 
-    static func color(fromHex raw: String) -> Color {
+    nonisolated static func color(fromHex raw: String) -> Color {
         let (r, g, b) = rgb(fromHex: raw)
         return Color(.sRGB, red: r, green: g, blue: b, opacity: 1)
     }
@@ -171,7 +171,7 @@ enum ChiefArt {
         return String(format: "#%02x%02x%02x", ri, gi, bi)
     }
 
-    static func hsl(fromHex raw: String) -> (Double, Double, Double) {
+    nonisolated static func hsl(fromHex raw: String) -> (Double, Double, Double) {
         let (r, g, b) = rgb(fromHex: raw)
         let hi = max(r, g, b)
         let lo = min(r, g, b)
@@ -192,7 +192,7 @@ enum ChiefArt {
         return (hue, s * 100, l * 100)
     }
 
-    static func hslColor(_ h: Double, _ sPct: Double, _ lPct: Double, alpha: Double = 1) -> Color {
+    nonisolated static func hslColor(_ h: Double, _ sPct: Double, _ lPct: Double, alpha: Double = 1) -> Color {
         let hue = ((h.truncatingRemainder(dividingBy: 360)) + 360).truncatingRemainder(
             dividingBy: 360)
         let s = min(max(sPct / 100, 0), 1)
@@ -213,7 +213,7 @@ enum ChiefArt {
     }
 }
 
-private struct FoldPose {
+nonisolated private struct FoldPose {
     var phase: Double = 0
     var blink: Double = 1
     var gazeX: Double = 0
@@ -241,7 +241,7 @@ private struct FoldPose {
     }
 }
 
-private struct FaceRig {
+nonisolated private struct FaceRig {
     var leftOpen: Double = 1.0
     var rightOpen: Double = 1.0
     var width: Double = 0.45
@@ -358,7 +358,7 @@ private struct FaceRig {
     }
 }
 
-private struct Mat2 {
+nonisolated private struct Mat2 {
     var a: Double = 1
     var b: Double = 0
     var c: Double = 0
@@ -394,7 +394,7 @@ private struct Mat2 {
     }
 }
 
-private enum FoldRenderer {
+nonisolated private enum FoldRenderer {
     typealias Curve6 = (Double, Double, Double, Double, Double, Double)
 
     private static let heartStart = (0.0, -46.0)
@@ -945,13 +945,19 @@ struct ChiefSilhouette: View {
     var body: some View {
         let fold = FoldShape.parse(shape)
         let hex = ChiefArt.resolveHex(color)
-        Canvas { context, canvasSize in
+        Canvas(renderer: Self.makeRenderer(shape: fold, hexColor: hex))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer(
+        shape: FoldShape, hexColor: String
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, canvasSize in
             FoldRenderer.drawFold(
-                in: &context, size: canvasSize, shape: fold, eyes: .neutral, hexColor: hex,
+                in: &context, size: canvasSize, shape: shape, eyes: .neutral, hexColor: hexColor,
                 pose: FoldPose(), showFace: false)
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }
 
@@ -962,12 +968,18 @@ struct ExpressionChipFace: View {
 
     var body: some View {
         let hex = ChiefArt.resolveHex(color)
-        Canvas { context, canvasSize in
+        Canvas(renderer: Self.makeRenderer(eyes: expression, hexColor: hex))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer(
+        eyes: FoldEyes, hexColor: String
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, canvasSize in
             FoldRenderer.drawChipFace(
-                in: &context, size: canvasSize, eyes: expression, hexColor: hex)
+                in: &context, size: canvasSize, eyes: eyes, hexColor: hexColor)
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }
 
@@ -984,22 +996,29 @@ struct ChiefAvatar: View {
         if isAnimated && !reduceMotion {
             TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { timeline in
                 let pose = FoldPose.at(timeline.date.timeIntervalSinceReferenceDate)
-                Canvas { context, canvasSize in
-                    FoldRenderer.drawFold(
-                        in: &context, size: canvasSize, shape: shape, eyes: eyes, hexColor: hex,
-                        pose: pose, showFace: true)
-                }
+                Canvas(
+                    renderer: Self.makeRenderer(
+                        shape: shape, eyes: eyes, hexColor: hex, pose: pose))
             }
             .frame(width: size, height: size)
             .accessibilityHidden(true)
         } else {
-            Canvas { context, canvasSize in
-                FoldRenderer.drawFold(
-                    in: &context, size: canvasSize, shape: shape, eyes: eyes, hexColor: hex,
-                    pose: FoldPose(), showFace: true)
-            }
+            Canvas(
+                renderer: Self.makeRenderer(
+                    shape: shape, eyes: eyes, hexColor: hex, pose: FoldPose())
+            )
             .frame(width: size, height: size)
             .accessibilityHidden(true)
+        }
+    }
+
+    nonisolated private static func makeRenderer(
+        shape: FoldShape, eyes: FoldEyes, hexColor: String, pose: FoldPose
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, canvasSize in
+            FoldRenderer.drawFold(
+                in: &context, size: canvasSize, shape: shape, eyes: eyes, hexColor: hexColor,
+                pose: pose, showFace: true)
         }
     }
 }
@@ -1011,10 +1030,17 @@ struct AgentAvatar: View {
     let size: CGFloat
 
     var body: some View {
-        Image(UIImage(named: "agent-\(shape)") ?? UIImage(named: "agent-\(Self.fallback)")!)
-            .resizable()
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        Group {
+            if let image = UIImage(named: "agent-\(shape)")
+                ?? UIImage(named: "agent-\(Self.fallback)")
+            {
+                Image(image).resizable()
+            } else {
+                Circle().fill(Color(hex: 0x3a3a3e))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 

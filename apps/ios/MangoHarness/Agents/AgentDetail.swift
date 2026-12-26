@@ -321,7 +321,7 @@ struct AgentDetail: View {
                     AgentProgressPopover(model: progressModel) { isProgressOpen = false }
                 }
             }
-            .alignmentGuide(.top) { $0[.bottom] + 4 }
+            .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 10)

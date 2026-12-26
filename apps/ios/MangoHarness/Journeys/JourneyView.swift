@@ -198,7 +198,8 @@ private struct ScreenCard: View {
         let usual =
             platform == .mobile
             ? CGSize(width: 390, height: 844) : CGSize(width: 1440, height: 900)
-        let known = capture ?? usual
+        let known =
+            capture.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? usual
         let scale = min(room.width / known.width, room.height / known.height)
         return CGSize(width: known.width * scale, height: known.height * scale)
     }
@@ -212,6 +213,7 @@ private struct ScreenCard: View {
                 .shadow(color: .black.opacity(0.2), radius: 14, y: 12)
                 .contentShape(.rect)
                 .onTapGesture { point in
+                    guard size.width > 0, size.height > 0 else { return }
                     onPin(
                         CGPoint(x: point.x / size.width, y: point.y / size.height))
                 }
@@ -266,17 +268,26 @@ private struct ScreenCard: View {
 
 private struct DotGrid: View {
     var body: some View {
-        Canvas { context, size in
+        Canvas(renderer: Self.makeRenderer(color: Theme.lineStrong))
+            .background(Theme.panel)
+            .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer(
+        color: Color
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, size in
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+                return
+            }
             for x in stride(from: 15.0, to: size.width, by: 20) {
                 for y in stride(from: 18.0, to: size.height, by: 20) {
                     context.fill(
                         Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)),
-                        with: .color(Theme.lineStrong))
+                        with: .color(color))
                 }
             }
         }
-        .background(Theme.panel)
-        .accessibilityHidden(true)
     }
 }
 

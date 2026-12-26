@@ -34,21 +34,29 @@ struct BoardCompletedCheckGlyph: View {
         ZStack {
             Circle()
                 .fill(Theme.doneFill)
-            Canvas { context, canvasSize in
-                var path = Path()
-                path.move(to: CGPoint(x: canvasSize.width * 0.29, y: canvasSize.height * 0.52))
-                path.addLine(to: CGPoint(x: canvasSize.width * 0.42, y: canvasSize.height * 0.65))
-                path.addLine(to: CGPoint(x: canvasSize.width * 0.72, y: canvasSize.height * 0.36))
-                context.stroke(
-                    path,
-                    with: .color(Theme.doneInk),
-                    style: StrokeStyle(
-                        lineWidth: max(size * 0.11, 1.2), lineCap: .round, lineJoin: .round)
-                )
-            }
+            Canvas(
+                renderer: Self.makeRenderer(
+                    color: Theme.doneInk, lineWidth: max(size * 0.11, 1.2)))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer(
+        color: Color, lineWidth: CGFloat
+    ) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, canvasSize in
+            var path = Path()
+            path.move(to: CGPoint(x: canvasSize.width * 0.29, y: canvasSize.height * 0.52))
+            path.addLine(to: CGPoint(x: canvasSize.width * 0.42, y: canvasSize.height * 0.65))
+            path.addLine(to: CGPoint(x: canvasSize.width * 0.72, y: canvasSize.height * 0.36))
+            context.stroke(
+                path,
+                with: .color(color),
+                style: StrokeStyle(
+                    lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+            )
+        }
     }
 }
 

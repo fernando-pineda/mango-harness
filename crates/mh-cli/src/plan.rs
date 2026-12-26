@@ -115,7 +115,10 @@ fn plan_with_io(
             .context("this command only works inside a deployed agent")
     };
     Ok(match verb {
-        Verb::Session(_) | Verb::Daemon(_) | Verb::Media(MediaVerb::Inspect { .. }) => {
+        Verb::Session(_)
+        | Verb::Daemon(_)
+        | Verb::Media(MediaVerb::Inspect { .. })
+        | Verb::Push(_) => {
             bail!("handled directly before opening the websocket link")
         }
         Verb::Media(MediaVerb::List { chat }) => {

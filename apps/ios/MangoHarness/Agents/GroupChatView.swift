@@ -105,7 +105,7 @@ struct GroupChatView: View {
                                 focus = .message
                             }
                         )
-                        .alignmentGuide(.top) { $0[.bottom] + 4 }
+                        .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
                     }
                 }
                 .padding(.horizontal, 10)

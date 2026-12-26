@@ -75,6 +75,9 @@ pub enum Verb {
     /// Inspect inline chat media references, attachments, and local media previewability
     #[command(subcommand)]
     Media(MediaVerb),
+    /// Inspect push notification delivery state and registered devices
+    #[command(subcommand)]
+    Push(PushVerb),
     /// Inspect full harness state (agents, groups, projects, journeys, providers, connectors)
     State,
     /// Report the progress of this agent
@@ -579,4 +582,10 @@ pub enum MediaVerb {
         /// Absolute file path (or file:// URL) to inspect via the daemon
         path: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PushVerb {
+    /// Inspect push relay availability, registered devices, and gate notification state
+    Status,
 }
