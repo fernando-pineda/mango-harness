@@ -210,6 +210,11 @@ public enum Markdown {
                 i = list.next
                 continue
             }
+            if let indented = parseIndentedCode(lines, at: i) {
+                blocks.append(indented.block)
+                i = indented.next
+                continue
+            }
             if let standalone = standaloneFileImages(in: line, isArriving: isArriving && i == lines.count - 1) {
                 if case .media(var prev) = blocks.last {
                     for item in standalone where !prev.contains(where: { $0.target.path == item.target.path }) {
@@ -227,6 +232,38 @@ public enum Markdown {
             i = parsed.next
         }
         return appendInlineMediaBlocks(blocks)
+    }
+
+    private static func stripIndentedCodePrefix(_ line: String) -> String? {
+        if line.hasPrefix("    ") {
+            return String(line.dropFirst(4))
+        }
+        if line.hasPrefix("\t") {
+            return String(line.dropFirst(1))
+        }
+        return nil
+    }
+
+    private static func parseIndentedCode(
+        _ lines: [String], at start: Int
+    ) -> (block: Block, next: Int)? {
+        guard stripIndentedCodePrefix(lines[start]) != nil else { return nil }
+        var code: [String] = []
+        var j = start
+        while j < lines.count {
+            if let stripped = stripIndentedCodePrefix(lines[j]) {
+                code.append(stripped)
+                j += 1
+            } else if lines[j].trimmingCharacters(in: .whitespaces).isEmpty {
+                code.append("")
+                j += 1
+            } else {
+                break
+            }
+        }
+        while code.last?.allSatisfy(\.isWhitespace) == true { code.removeLast() }
+        guard !code.isEmpty else { return nil }
+        return (.code(language: nil, code.joined(separator: "\n")), j)
     }
 
     private static func standaloneFileImages(in line: String, isArriving: Bool) -> [InlineFileMedia]? {
