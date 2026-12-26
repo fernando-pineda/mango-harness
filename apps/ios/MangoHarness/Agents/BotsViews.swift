@@ -928,7 +928,7 @@ struct BotGroupDetailView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     ChiefAvatar(avatar: bot.botAvatar, size: 18)
-                                    Text("@\(bot.name)")
+                                    Text(verbatim: "@\(bot.name)")
                                         .type(12.5, .medium)
                                         .foregroundStyle(Theme.text)
                                 }
@@ -1506,7 +1506,7 @@ struct BotGroupEditorSheet: View {
                                         Text(bot.name)
                                             .type(14.5, .semibold)
                                             .foregroundStyle(Theme.text)
-                                        Text("\(bot.bot?.role ?? "") · #\(bot.folder)")
+                                        Text(verbatim: "\(bot.bot?.role ?? "") · #\(bot.folder)")
                                             .type(12)
                                             .foregroundStyle(Theme.text3)
                                             .lineLimit(1)
