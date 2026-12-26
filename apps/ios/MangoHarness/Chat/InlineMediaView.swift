@@ -444,7 +444,7 @@ struct InlineAudioCard: View {
                         duration = total
                         if elapsed >= total - 0.05 {
                             isPlaying = false
-                            player.seek(to: .zero)
+                            await player.seek(to: .zero)
                             elapsed = 0
                             break
                         }
