@@ -626,23 +626,25 @@ public enum Agents {
         private var wire: TaggedCommand {
             switch self {
             case .setEffort(let agent, let effort):
-                TaggedCommand("set_effort", ["agent": agent, "effort": effort])
+                return TaggedCommand("set_effort", ["agent": agent, "effort": effort])
             case .sendMessage(let agent, let text, let attachments):
-                TaggedCommand(
+                return TaggedCommand(
                     "send_message",
                     ["agent": agent, "text": text, "attachments": attachments])
             case .approveGate(let agent, let gate):
-                TaggedCommand("approve_gate", ["agent": agent, "gate": gate])
+                return TaggedCommand("approve_gate", ["agent": agent, "gate": gate])
             case .requestChanges(let agent, let gate, let note):
-                TaggedCommand("request_changes", ["agent": agent, "gate": gate, "note": note])
+                return TaggedCommand("request_changes", ["agent": agent, "gate": gate, "note": note])
             case .requestChangesAudio(let agent, let gate, let mime, let dataB64):
-                TaggedCommand(
+                return TaggedCommand(
                     "request_changes_audio",
                     ["agent": agent, "gate": gate, "mime": mime, "dataB64": dataB64])
-            case .stop(let agent): TaggedCommand("stop", ["agent": agent])
-            case .dismiss(let agent): TaggedCommand("dismiss", ["agent": agent])
+            case .stop(let agent):
+                return TaggedCommand("stop", ["agent": agent])
+            case .dismiss(let agent):
+                return TaggedCommand("dismiss", ["agent": agent])
             case .resume(let agent, let text):
-                TaggedCommand("resume", ["agent": agent, "text": text])
+                return TaggedCommand("resume", ["agent": agent, "text": text])
             case .upsertGroup(
                 let id, let name, let rules, let project, let members, let chief,
                 let isBotGroup, let notifications):
@@ -657,41 +659,42 @@ public enum Agents {
                     fields["notifications"] = notifications
                 }
                 return TaggedCommand("upsert_group", fields)
-            case .removeGroup(let id): TaggedCommand("remove_group", ["id": id])
+            case .removeGroup(let id):
+                return TaggedCommand("remove_group", ["id": id])
             case .sendGroupMessage(let group, let text, let attachments):
-                TaggedCommand(
+                return TaggedCommand(
                     "send_group_message",
                     ["group": group, "text": text, "attachments": attachments])
             case .upsertBot(let input):
-                TaggedCommand("upsert_bot", value: input)
+                return TaggedCommand("upsert_bot", value: input)
             case .removeBot(let id):
-                TaggedCommand("remove_bot", ["id": id])
+                return TaggedCommand("remove_bot", ["id": id])
             case .setBotPaused(let id, let paused):
-                TaggedCommand("set_bot_paused", ["id": id, "paused": paused])
+                return TaggedCommand("set_bot_paused", ["id": id, "paused": paused])
             case .setBotNotifications(let id, let notifications):
-                TaggedCommand("set_bot_notifications", ["id": id, "notifications": notifications])
+                return TaggedCommand("set_bot_notifications", ["id": id, "notifications": notifications])
             case .setBotPinned(let id, let pinned):
-                TaggedCommand("set_bot_pinned", ["id": id, "pinned": pinned])
+                return TaggedCommand("set_bot_pinned", ["id": id, "pinned": pinned])
             case .setGroupPinned(let id, let pinned):
-                TaggedCommand("set_group_pinned", ["id": id, "pinned": pinned])
+                return TaggedCommand("set_group_pinned", ["id": id, "pinned": pinned])
             case .setBotProvider(let id, let provider, let model, let effort):
-                TaggedCommand(
+                return TaggedCommand(
                     "set_bot_provider",
                     ["id": id, "provider": provider, "model": model, "effort": effort])
             case .upsertBotMemory(let bot, let id, let text, let source):
-                TaggedCommand(
+                return TaggedCommand(
                     "upsert_bot_memory",
                     ["bot": bot, "id": id, "text": text, "source": source])
             case .removeBotMemory(let bot, let id):
-                TaggedCommand("remove_bot_memory", ["bot": bot, "id": id])
+                return TaggedCommand("remove_bot_memory", ["bot": bot, "id": id])
             case .upsertScheduledTask(let input):
-                TaggedCommand("upsert_scheduled_task", value: input)
+                return TaggedCommand("upsert_scheduled_task", value: input)
             case .removeScheduledTask(let id):
-                TaggedCommand("remove_scheduled_task", ["id": id])
+                return TaggedCommand("remove_scheduled_task", ["id": id])
             case .setScheduledTaskEnabled(let id, let enabled):
-                TaggedCommand("set_scheduled_task_enabled", ["id": id, "enabled": enabled])
+                return TaggedCommand("set_scheduled_task_enabled", ["id": id, "enabled": enabled])
             case .runScheduledTaskNow(let id):
-                TaggedCommand("run_scheduled_task_now", ["id": id])
+                return TaggedCommand("run_scheduled_task_now", ["id": id])
             }
         }
     }
