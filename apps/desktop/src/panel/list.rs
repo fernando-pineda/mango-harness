@@ -48,7 +48,10 @@ pub fn width(s: &AppState, cx: &Cx<AppState>) -> f32 {
 
 fn root_agents(state: &mh_protocol::agents::State) -> impl Iterator<Item = &Agent> {
     state.agents.iter().filter(|agent| {
-        agent.is_active_in_panel() && agent.parent.is_none() && !state.belongs_to_group(agent)
+        agent.is_active_in_panel()
+            && agent.parent.is_none()
+            && !agent.is_bot()
+            && !state.belongs_to_group(agent)
     })
 }
 
@@ -109,14 +112,13 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
     let query = s.panel.search.text.trim().to_ascii_lowercase();
     let mut all_roots: Vec<&Agent> = root_agents(agents).collect();
     all_roots.sort_by_key(|agent| agent.status != Status::Gate);
-    let idle = all_roots.is_empty() && agents.groups.is_empty();
+    let idle = all_roots.is_empty() && agents.deployed_groups().next().is_none();
     let shown: Vec<&Agent> = all_roots
         .into_iter()
         .filter(|agent| agent_matches(agent, &query))
         .collect();
     let groups: Vec<&Group> = agents
-        .groups
-        .iter()
+        .deployed_groups()
         .filter(|group| group_matches(s, group, &query))
         .collect();
     let base_pane = col()
@@ -129,6 +131,7 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
         .pl(if is_joined { 0.0 } else { 14.0 })
         .pr(12.0)
         .pb(12.0)
+        .child(super::bots::panel::segmented_switch(s, &t, is_joined))
         .child(
             el().key("agents-title-row")
                 .w_full()

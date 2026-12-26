@@ -14,6 +14,8 @@ struct AgentsSheet: View {
                     switch route {
                     case .agent(let id): AgentDetail(id: id)
                     case .group(let id): GroupChatView(id: id)
+                    case .bot(let id): BotDetailView(id: id)
+                    case .botGroup(let id): BotGroupDetailView(id: id)
                     }
                 }
         }
@@ -39,42 +41,63 @@ struct AgentList: View {
         let agents = client.workspace.agents
         let trimmed = app.agentFilter.query.trimmingCharacters(in: .whitespaces)
         let rows = app.agentFilter.apply(to: agents)
-        let groups = agents.groups.filter { group in
+        let groups = agents.deployedGroups.filter { group in
             trimmed.isEmpty
                 || group.name.localizedCaseInsensitiveContains(trimmed)
                 || (group.project?.localizedCaseInsensitiveContains(trimmed) ?? false)
                 || GroupRoster.agents(in: group, of: agents).contains { $0.matches(query: trimmed) }
         }
-        let isIdle = agents.ungroupedTopLevel.isEmpty && agents.groups.isEmpty
+        let botsCount = agents.bots.count + agents.botGroups.count
+        let deployedCount = agents.ungroupedTopLevel.count + agents.deployedGroups.count
+        let isIdle = agents.ungroupedTopLevel.isEmpty && agents.deployedGroups.isEmpty
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Agents").type(20, .bold).foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                    .fixedSize()
-                SearchField(prompt: "Search agents...", text: $app.agentFilter.query)
-            }
-            .frame(minHeight: 40)
-            .padding(.top, 22)
+            BoardSegmentedControl(
+                label: "Panel view",
+                options: [AppModel.AgentsTab.bots, AppModel.AgentsTab.deployed],
+                selection: app.agentsTab,
+                title: { tab in
+                    switch tab {
+                    case .bots: Text("Bots \(botsCount)")
+                    case .deployed: Text("Deployed agents \(deployedCount)")
+                    }
+                },
+                onSelect: { app.agentsTab = $0 }
+            )
+            .padding(.top, 18)
             .padding(.horizontal, 16)
-            if isIdle {
-                NoAgents()
-            } else if rows.isEmpty && groups.isEmpty {
-                NoMatches { app.agentFilter = AgentFilter() }
+
+            if app.agentsTab == .bots {
+                BotsPanelList()
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { AgentRow(agent: $0) }
-                        ForEach(groups) { group in
-                            GroupRow(group: group) {
-                                editor = GroupEditor(draft: GroupDraft(group: group))
+                HStack(spacing: 12) {
+                    Text("Agents").type(20, .bold).foregroundStyle(Theme.text)
+                        .accessibilityAddTraits(.isHeader)
+                        .fixedSize()
+                    SearchField(prompt: "Search agents...", text: $app.agentFilter.query)
+                }
+                .frame(minHeight: 40)
+                .padding(.top, 12)
+                .padding(.horizontal, 16)
+                if isIdle {
+                    NoAgents()
+                } else if rows.isEmpty && groups.isEmpty {
+                    NoMatches { app.agentFilter = AgentFilter() }
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(rows) { AgentRow(agent: $0) }
+                            ForEach(groups) { group in
+                                GroupRow(group: group) {
+                                    editor = GroupEditor(draft: GroupDraft(group: group))
+                                }
                             }
                         }
+                        .padding(.top, 8)
+                        .padding(.bottom, 8)
                     }
-                    .padding(.top, 8)
-                    .padding(.bottom, 8)
+                    .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.immediately)
                 }
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.immediately)
             }
         }
         .sheet(item: $editor) { editor in

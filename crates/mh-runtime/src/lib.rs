@@ -14,6 +14,7 @@ mod oneshot;
 mod providers;
 mod routing;
 mod rules;
+pub mod scheduler;
 mod session;
 #[doc(hidden)]
 pub mod sidecar;
@@ -162,6 +163,7 @@ impl Domain for Agents {
             self.0.clone().resume_agents().await;
             self.0.sweep_orphaned_sidecars();
             self.0.host.spawn(self.0.clone().deliver_comments());
+            self.0.host.spawn(self.0.clone().run_scheduler());
             Ok(())
         })
     }

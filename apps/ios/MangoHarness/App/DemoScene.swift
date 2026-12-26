@@ -64,6 +64,11 @@
                     self.shown(UIView.self).first { $0 is any UITextInput }?.becomeFirstResponder()
                 }
             case "agents-sheet", "agents-empty": sheet = .agents
+            case "bots-home":
+                agentsTab = .bots
+                sheet = .agents
+            case "bot-chat": show(bot: "bot-sol")
+            case "bot-group-chat": show(botGroup: "bot-group-growth")
             case "filter-open": (sheet, isFilterOpen) = (.agents, true)
             case "filtered-active":
                 agentFilter.status = .active

@@ -335,6 +335,8 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                         chief,
                         rules: Some(rules),
                         project,
+                        is_bot_group: false,
+                        notifications: None,
                     }));
                 }),
         );

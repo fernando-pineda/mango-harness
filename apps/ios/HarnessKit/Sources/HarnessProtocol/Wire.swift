@@ -46,6 +46,27 @@ extension KeyedDecodingContainer {
     {
         try decodeIfPresent(type, forKey: key) ?? Default()
     }
+
+    public func decode(_ type: DefaultTrue.Type, forKey key: Key) throws -> DefaultTrue {
+        try decodeIfPresent(type, forKey: key) ?? DefaultTrue()
+    }
+}
+
+@propertyWrapper
+public struct DefaultTrue: Model {
+    public var wrappedValue: Bool
+
+    public init(wrappedValue: Bool = true) {
+        self.wrappedValue = wrappedValue
+    }
+
+    public init(from decoder: any Decoder) throws {
+        wrappedValue = try Bool(from: decoder)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try wrappedValue.encode(to: encoder)
+    }
 }
 
 extension String: DefaultValue { public static var defaultValue: String { "" } }

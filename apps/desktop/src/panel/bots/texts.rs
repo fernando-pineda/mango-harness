@@ -1,0 +1,547 @@
+use mh_i18n::Lang::{self, En, Es};
+use mh_i18n::Text;
+use mh_protocol::UnixMs;
+use mh_protocol::agents::{SchedulePreset, TaskSchedule};
+
+use crate::app::AppState;
+
+pub fn clock(s: &AppState, at: UnixMs) -> String {
+    let local = s.local_time(at);
+    format!("{}:{:02}", local.hour, local.minute)
+}
+
+pub fn day_stamp(s: &AppState, lang: Lang, at: UnixMs, now: UnixMs) -> String {
+    let local = s.local_time(at);
+    let today = crate::shell::time::day(now, s.local_time(now));
+    let days_ago = today - crate::shell::time::day(at, local);
+    crate::shell::time::date_marker(lang, local, days_ago)
+}
+
+pub fn short_date(s: &AppState, lang: Lang, at: UnixMs, now: UnixMs) -> String {
+    let local = s.local_time(at);
+    let today = crate::shell::time::day(now, s.local_time(now));
+    let days_ago = today - crate::shell::time::day(at, local);
+    match (lang, days_ago) {
+        (En, 0) => "Today".into(),
+        (En, 1) => "Yesterday".into(),
+        (Es, 0) => "Hoy".into(),
+        (Es, 1) => "Ayer".into(),
+        (En, _) => {
+            const MONTHS: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            let m = MONTHS[(local.month.saturating_sub(1) as usize).min(11)];
+            format!("{m} {}", local.day)
+        }
+        (Es, _) => {
+            const MONTHS: [&str; 12] = [
+                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+            ];
+            let m = MONTHS[(local.month.saturating_sub(1) as usize).min(11)];
+            format!("{} {m}", local.day)
+        }
+    }
+}
+
+pub const BOTS: Text = Text::new("Bots", "Bots");
+pub const DEPLOYED_AGENTS: Text = Text::new("Deployed agents", "Deployed agents");
+pub const PANEL_SWITCH: Text = Text::new("Panel view", "Vista del panel");
+pub const NEW_BOT: Text = Text::new("New bot", "Nuevo bot");
+pub const EDIT_BOT: Text = Text::new("Edit bot", "Editar bot");
+pub const NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
+pub const EDIT_BOT_GROUP: Text = Text::new("Edit bot group", "Editar grupo de bots");
+pub const NEW_BOT_GROUP: Text = Text::new("New bot group", "Nuevo grupo de bots");
+pub const GROUPS_HEAD: Text = Text::new("GROUPS", "GRUPOS");
+pub const BOTS_HEAD: Text = Text::new("BOTS", "BOTS");
+pub const RECURRING_TASKS: Text = Text::new("Recurring tasks", "Tareas recurrentes");
+pub const NO_SCHEDULED_TASKS: Text = Text::new("No scheduled tasks", "Sin tareas programadas");
+pub const PAUSED_TASKS: Text = Text::new("Paused · 0 active tasks", "Pausada · 0 tareas activas");
+pub const NO_BOTS: Text = Text::new("No bots yet", "Aún no hay bots");
+pub const NO_BOTS_ABOUT: Text = Text::new(
+    "Create a persistent bot with its own memory, project folder, provider and recurring tasks.",
+    "Crea un bot persistente con su memoria, carpeta de proyecto, proveedor y tareas recurrentes.",
+);
+
+pub const TAB_CHAT: Text = Text::new("Chat", "Chat");
+pub const TAB_SCHEDULED: Text = Text::new("Scheduled", "Programadas");
+pub const TAB_MEMORY: Text = Text::new("Memory", "Memoria");
+pub const TAB_RULES: Text = Text::new("Rules", "Reglas");
+pub const BACK_TO_BOTS: Text = Text::new("Back to Bots", "Volver a Bots");
+pub const NOTIFICATIONS: Text = Text::new("Notifications", "Notificaciones");
+pub const MORE_OPTIONS: Text = Text::new("More options", "Más opciones");
+pub const PAUSE_BOT: Text = Text::new("Pause bot", "Pausar bot");
+pub const RESUME_BOT: Text = Text::new("Resume bot", "Reanudar bot");
+pub const DELETE_BOT: Text = Text::new("Delete bot", "Eliminar bot");
+pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
+
+pub const SCHEDULED_TASK: Text = Text::new("Scheduled task", "Tarea programada");
+pub const GROUP_TASK: Text = Text::new("Group task", "Tarea del grupo");
+pub const COMPLETED: Text = Text::new("Completed", "Completada");
+pub const FAILED: Text = Text::new("Failed", "Fallida");
+pub const RUNNING: Text = Text::new("Running", "En curso");
+pub const NEXT: Text = Text::new("Next", "Próxima");
+pub const LAST: Text = Text::new("Last", "Última");
+pub const PAUSED: Text = Text::new("Paused", "Pausada");
+pub const PAUSED_BY_YOU: Text = Text::new("Paused by you", "Pausada por ti");
+pub const RUN_NOW: Text = Text::new("Run now", "Ejecutar ahora");
+pub const NEW_TASK: Text = Text::new("New task", "Nueva tarea");
+pub const OPEN_IN_CHAT: Text = Text::new("Open in chat", "Abrir en el chat");
+pub const EDIT_TASK: Text = Text::new("Edit task", "Editar tarea");
+pub const DELETE: Text = Text::new("Delete", "Eliminar");
+pub const CLOSE: Text = Text::new("Close", "Cerrar");
+pub const CANCEL: Text = Text::new("Cancel", "Cancelar");
+pub const SAVE_CHANGES: Text = Text::new("Save changes", "Guardar cambios");
+pub const CREATE_TASK: Text = Text::new("Create task", "Crear tarea");
+pub const TEST_NOW: Text = Text::new("Test now", "Probar ahora");
+
+pub const NEW_RECURRING_TASK: Text = Text::new("New recurring task", "Nueva tarea recurrente");
+pub const EDIT_RECURRING_TASK: Text = Text::new("Edit recurring task", "Editar tarea recurrente");
+pub const FIELD_NAME: Text = Text::new("Name", "Nombre");
+pub const FIELD_ROLE: Text = Text::new("Role", "Rol");
+pub const FIELD_PROMPT: Text = Text::new("Instruction for the bot", "Instrucción para el bot");
+pub const FIELD_REPEAT: Text = Text::new("Repeat", "Repetir");
+pub const FIELD_DAYS: Text = Text::new("Days", "Días");
+pub const FIELD_TIME: Text = Text::new("Time", "Hora");
+pub const FIELD_TIMEZONE: Text = Text::new("Time zone", "Zona horaria");
+pub const NOTIFY_ON_FINISH: Text = Text::new("Notify me when it finishes", "Avisarme al terminar");
+pub const RECENT_RUNS: Text = Text::new("Recent runs", "Últimas ejecuciones");
+pub const NO_RUNS_YET: Text = Text::new("No runs recorded yet.", "Aún no hay ejecuciones.");
+pub const NO_TASKS_YET: Text = Text::new(
+    "No recurring tasks yet. Create one to run on a schedule.",
+    "Aún no hay tareas recurrentes. Crea una para ejecutarla automáticamente.",
+);
+
+pub const PRESET_DAILY: Text = Text::new("Daily", "Diario");
+pub const PRESET_WEEKDAYS: Text = Text::new("Weekdays", "Días hábiles");
+pub const PRESET_WEEKLY: Text = Text::new("Weekly", "Semanal");
+pub const PRESET_MONTHLY: Text = Text::new("Monthly", "Mensual");
+pub const PRESET_CUSTOM: Text = Text::new("Custom", "Personalizado");
+
+pub const MEM_PLACEHOLDER: Text = Text::new("Add a memory...", "Agregar un recuerdo...");
+pub const MEM_ADD: Text = Text::new("Add", "Agregar");
+pub const ADDED_BY_YOU: Text = Text::new("Added by you", "Agregado por ti");
+pub const NO_MEMORIES: Text = Text::new(
+    "No saved memories yet. Add a fact above or let the bot save key context.",
+    "Aún no hay recuerdos guardados. Agrega un dato arriba o deja que el bot guarde contexto clave.",
+);
+
+pub const BOT_SUB: Text = Text::new(
+    "A bot is a persistent agent: it keeps its chat, memory, soul and instructions across tasks.",
+    "Un bot es un agente persistente: conserva su chat, memoria, alma e instrucciones entre tareas.",
+);
+pub const PROVIDER_AND_MODEL: Text = Text::new("Provider and model", "Proveedor y modelo");
+pub const PROVIDER_MODEL_HELP: Text = Text::new(
+    "Choose provider, model and effort in one picker, just like the main chat.",
+    "Se elige proveedor, modelo y esfuerzo en un solo selector, igual que en el chat principal.",
+);
+pub const SOUL: Text = Text::new("Soul", "Alma");
+pub const SOUL_HELP: Text = Text::new(
+    "Its character and tone. Injected when each session starts.",
+    "Su carácter y tono. Se inyecta al iniciar cada sesión.",
+);
+pub const INSTRUCTIONS: Text = Text::new("Instructions", "Instrucciones");
+pub const INSTRUCTIONS_PH: Text = Text::new(
+    "Extra rules for this bot (optional)...",
+    "Reglas adicionales para este bot (opcional)...",
+);
+pub const PROJECT_FOLDER: Text = Text::new("Project folder", "Carpeta de proyecto");
+pub const BOT_NOTIFICATIONS_SUB: Text = Text::new(
+    "Notify me when a task finishes or it replies in a group.",
+    "Avisarme cuando termine una tarea o responda en un grupo.",
+);
+pub const CREATE_BOT: Text = Text::new("Create bot", "Crear bot");
+
+pub const GROUP_SUB: Text = Text::new(
+    "Bots in a group share one chat and its rules. They reply when you mention them with @.",
+    "Los bots del grupo comparten un chat y reglas. Responden cuando los mencionas con @.",
+);
+pub const GROUP_MEMBERS: Text = Text::new("Members", "Miembros");
+pub const GROUP_MEMBER_HINT: Text = Text::new(
+    "Each bot keeps its own session, memory and provider.",
+    "Cada bot conserva su propia sesión, memoria y proveedor.",
+);
+pub const GROUP_RULES: Text = Text::new("Group rules", "Reglas del grupo");
+pub const SUPERVISOR: Text = Text::new("Supervisor", "Supervisor");
+pub const OPTIONAL: Text = Text::new("Optional", "Opcional");
+pub const NONE: Text = Text::new("None", "Ninguno");
+pub const SUPERVISOR_HELP: Text = Text::new(
+    "Optional. Wakes once after every mentioned bot finishes.",
+    "Opcional. Se activa una sola vez cuando terminan todos los bots mencionados.",
+);
+pub const CREATE_GROUP: Text = Text::new("Create group", "Crear grupo");
+pub const SUPERVISES: Text = Text::new("Supervises", "Supervisa");
+pub const BOT_GROUP: Text = Text::new("Bot group", "Grupo de bots");
+pub const MENTION_BOT: Text = Text::new("Mention a bot", "Mencionar a un bot");
+pub const MENTION_ENTER: Text = Text::new("Enter to mention", "Enter para mencionar");
+pub const GROUP_TASKS_HEAD: Text =
+    Text::new("Group recurring tasks", "Tareas recurrentes del grupo");
+pub const GROUP_TASKS_SUB: Text = Text::new(
+    "Each task runs in the group chat and can be assigned to one bot or everyone.",
+    "Cada tarea se ejecuta en el chat del grupo y puede asignarse a un bot o a todos.",
+);
+pub const ASSIGNED_TO: Text = Text::new("To", "Para");
+pub const EVERYONE: Text = Text::new("Everyone", "Todos");
+
+pub const OV_SUB: Text = Text::new(
+    "Every task across your bots and groups, ordered by next run.",
+    "Todas las tareas de tus bots y grupos, ordenadas por la próxima ejecución.",
+);
+pub const OV_ALL: Text = Text::new("All", "Todas");
+pub const OV_GROUPS: Text = Text::new("Groups", "Grupos");
+pub const OV_SEARCH: Text = Text::new("Search task or bot...", "Buscar tarea o bot...");
+pub const OV_TODAY: Text = Text::new("TODAY", "HOY");
+pub const OV_TOMORROW: Text = Text::new("TOMORROW", "MAÑANA");
+pub const OV_UPCOMING: Text = Text::new("UPCOMING", "PRÓXIMAS");
+pub const OV_PAUSED_GROUP: Text = Text::new("PAUSED", "PAUSADAS");
+pub const OV_MANAGE: Text = Text::new("Manage bots", "Administrar bots");
+
+pub const NEEDS_BOT_NAME: Text = Text::new("Enter a bot name", "Escribe un nombre para el bot");
+pub const NEEDS_TASK_NAME: Text = Text::new("Enter a task name", "Escribe un nombre para la tarea");
+pub const NEEDS_TASK_PROMPT: Text = Text::new(
+    "Enter an instruction for the task",
+    "Escribe una instrucción para la tarea",
+);
+pub const NEEDS_GROUP_MEMBERS: Text = Text::new(
+    "Pick at least one bot for the group",
+    "Elige al menos un bot para el grupo",
+);
+pub const BOT_SAVED: Text = Text::new("Bot saved", "Bot guardado");
+pub const TASK_SAVED: Text = Text::new("Recurring task saved", "Tarea recurrente guardada");
+pub const TASK_STARTED: Text = Text::new("Task run started", "Ejecución iniciada");
+pub const RULES_SAVED: Text = Text::new("Group rules saved", "Reglas del grupo guardadas");
+
+pub const DAY_LETTERS_EN: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+pub const DAY_LETTERS_ES: [&str; 7] = ["L", "M", "M", "J", "V", "S", "D"];
+
+pub fn day_letters(lang: Lang) -> &'static [&'static str; 7] {
+    match lang {
+        En => &DAY_LETTERS_EN,
+        Es => &DAY_LETTERS_ES,
+    }
+}
+
+pub fn preset_label(lang: Lang, preset: SchedulePreset) -> &'static str {
+    match preset {
+        SchedulePreset::Daily => PRESET_DAILY.get(lang),
+        SchedulePreset::Weekdays => PRESET_WEEKDAYS.get(lang),
+        SchedulePreset::Weekly => PRESET_WEEKLY.get(lang),
+        SchedulePreset::Monthly => PRESET_MONTHLY.get(lang),
+        SchedulePreset::Custom => PRESET_CUSTOM.get(lang),
+    }
+}
+
+pub fn bot_tasks_sub(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("{name} runs them in its chat, with its memory, folder and tools."),
+        Es => {
+            format!("{name} las ejecuta en su chat, con su memoria, su carpeta y sus herramientas.")
+        }
+    }
+}
+
+pub fn bot_memory_title(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("What {name} remembers"),
+        Es => format!("Lo que {name} recuerda"),
+    }
+}
+
+pub fn bot_memory_sub(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!(
+            "Short facts {name} uses in every conversation and task. {name} saves them with tools; you can edit or delete them."
+        ),
+        Es => format!(
+            "Datos breves que {name} usa en cada conversación y tarea. Los guarda con sus herramientas; tú puedes corregirlos o borrarlos."
+        ),
+    }
+}
+
+pub fn saved_by(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Saved by {name}"),
+        Es => format!("Guardado por {name}"),
+    }
+}
+
+pub fn mem_foot(lang: Lang, folder: &str) -> String {
+    match lang {
+        En => format!("Memory and wiki for #{folder} load when each session starts."),
+        Es => format!("La memoria y el wiki de #{folder} se cargan al iniciar cada sesión."),
+    }
+}
+
+pub fn open_folder_wiki(lang: Lang, folder: &str) -> String {
+    match lang {
+        En => format!("Open #{folder} wiki"),
+        Es => format!("Ver wiki de #{folder}"),
+    }
+}
+
+pub fn message_bot_placeholder(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Message {name}..."),
+        Es => format!("Escríbele a {name}..."),
+    }
+}
+
+pub fn message_group_placeholder(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Message {name}... type @ to mention"),
+        Es => format!("Mensaje para {name}... escribe @ para mencionar"),
+    }
+}
+
+pub fn bots_count(lang: Lang, n: usize) -> String {
+    match (lang, n) {
+        (_, 1) => "1 bot".into(),
+        (_, n) => format!("{n} bots"),
+    }
+}
+
+pub fn active_paused_summary(lang: Lang, active: usize, paused: usize) -> String {
+    match lang {
+        En => format!("{active} active · {paused} paused"),
+        Es => format!(
+            "{active} activas · {paused} pausada{}",
+            if paused == 1 { "" } else { "s" }
+        ),
+    }
+}
+
+pub const DEFAULT_BOT_NAME: &str = "Sol";
+pub const DEFAULT_TIMEZONE: &str = "CDMX";
+
+pub const VOICE: Text = Text::new("Voice", "Voz");
+pub const SEND: Text = Text::new("Send", "Enviar");
+pub const EDIT: Text = Text::new("Edit", "Editar");
+pub const ROLE_PLACEHOLDER: Text = Text::new("Growth analyst", "Analista de crecimiento");
+pub const GROUP_NAME_PLACEHOLDER: Text = Text::new("Growth", "Crecimiento");
+pub const TASK_NAME_PLACEHOLDER: Text = Text::new("Morning recap", "Resumen matutino");
+pub const BOT_FALLBACK: Text = Text::new("Bot", "Bot");
+pub const GROUP_FALLBACK: Text = Text::new("Group", "Grupo");
+pub const FIELD_DAY_OF_MONTH: Text = Text::new("Day of month", "Día del mes");
+pub const NO_BOTS_FOR_GROUP: Text = Text::new(
+    "Create a bot first to add members to a group.",
+    "Crea un bot primero para agregar miembros a un grupo.",
+);
+pub const CREATE_BOT_FIRST: Text = Text::new(
+    "Create a bot first to schedule a task.",
+    "Crea un bot primero para programar una tarea.",
+);
+
+pub fn timezone_options() -> Vec<(String, String)> {
+    vec![
+        ("CDMX".into(), "CDMX".into()),
+        ("America/New_York".into(), "New York".into()),
+        ("America/Los_Angeles".into(), "Los Angeles".into()),
+        ("Europe/Madrid".into(), "Madrid".into()),
+        ("UTC".into(), "UTC".into()),
+    ]
+}
+
+pub fn selected_count(lang: Lang, n: usize) -> String {
+    match lang {
+        En => format!("{n} selected"),
+        Es => format!("{n} seleccionados"),
+    }
+}
+
+pub fn task_editor_sub(lang: Lang, target: &str, folder: &str) -> String {
+    match lang {
+        En => format!("Runs in {target}'s chat, with memory, #{folder} folder and tools."),
+        Es => format!(
+            "Se ejecuta en el chat de {target}, con su memoria, su carpeta #{folder} y sus herramientas."
+        ),
+    }
+}
+
+pub fn task_prompt_help(lang: Lang, target: &str) -> String {
+    match lang {
+        En => format!(
+            "Sent to {target} on the chosen day and time. Keeps session context and memory."
+        ),
+        Es => format!(
+            "Se envía a {target} el día y hora elegidos. Conserva el contexto de sesión y su memoria."
+        ),
+    }
+}
+
+pub fn task_notify_sub(lang: Lang, target: &str) -> String {
+    match lang {
+        En => format!("The reply stays in {target}'s chat and arrives as a notification."),
+        Es => format!("La respuesta queda en el chat de {target} y llega como notificación."),
+    }
+}
+
+pub fn replying_status(lang: Lang, names: &[String]) -> String {
+    match (lang, names) {
+        (En, [one]) => format!("{one} is replying…"),
+        (En, [a, b]) => format!("{a} and {b} are replying…"),
+        (En, many) => format!("{} bots are replying…", many.len()),
+        (Es, [one]) => format!("{one} está respondiendo…"),
+        (Es, [a, b]) => format!("{a} y {b} están respondiendo…"),
+        (Es, many) => format!("{} bots están respondiendo…", many.len()),
+    }
+}
+
+pub fn format_schedule(lang: Lang, s: &TaskSchedule) -> String {
+    if let Some(interval) = s.interval_hours.filter(|&h| h > 0) {
+        let base = match lang {
+            En => format!("Every {interval} h"),
+            Es => format!("Cada {interval} h"),
+        };
+        if let (Some(a), Some(b)) = (s.window_start_hour, s.window_end_hour) {
+            return format!("{base} · {a}:00–{b}:00");
+        }
+        return base;
+    }
+    let time = format!("{}:{:02}", s.hour, s.minute);
+    match s.preset {
+        SchedulePreset::Daily => match lang {
+            En => format!("Every day · {time}"),
+            Es => format!("Cada día · {time}"),
+        },
+        SchedulePreset::Weekdays => match lang {
+            En => format!("Mon–Fri · {time}"),
+            Es => format!("Lun–Vie · {time}"),
+        },
+        SchedulePreset::Weekly => {
+            let day = s
+                .days
+                .first()
+                .copied()
+                .map(|d| weekday_name(lang, d))
+                .unwrap_or_else(|| weekday_name(lang, 0));
+            format!("{day} · {time}")
+        }
+        SchedulePreset::Monthly => match lang {
+            En => format!("Monthly · {time}"),
+            Es => format!("Mensual · {time}"),
+        },
+        SchedulePreset::Custom => {
+            let short = short_days(lang, &s.days);
+            if short.is_empty() {
+                time
+            } else {
+                format!("{short} · {time}")
+            }
+        }
+    }
+}
+
+pub fn format_cadence_short(lang: Lang, s: &TaskSchedule) -> String {
+    if let Some(interval) = s.interval_hours.filter(|&h| h > 0) {
+        return match lang {
+            En => format!("Every {interval} h"),
+            Es => format!("Cada {interval} h"),
+        };
+    }
+    match s.preset {
+        SchedulePreset::Daily => PRESET_DAILY.get(lang).into(),
+        SchedulePreset::Weekdays => match lang {
+            En => "Mon–Fri".into(),
+            Es => "Lun–Vie".into(),
+        },
+        SchedulePreset::Weekly => PRESET_WEEKLY.get(lang).into(),
+        SchedulePreset::Monthly => PRESET_MONTHLY.get(lang).into(),
+        SchedulePreset::Custom => short_days(lang, &s.days),
+    }
+}
+
+fn weekday_name(lang: Lang, day: u8) -> &'static str {
+    match (lang, day % 7) {
+        (En, 0) => "Monday",
+        (En, 1) => "Tuesday",
+        (En, 2) => "Wednesday",
+        (En, 3) => "Thursday",
+        (En, 4) => "Friday",
+        (En, 5) => "Saturday",
+        (En, _) => "Sunday",
+        (Es, 0) => "Lunes",
+        (Es, 1) => "Martes",
+        (Es, 2) => "Miércoles",
+        (Es, 3) => "Jueves",
+        (Es, 4) => "Viernes",
+        (Es, 5) => "Sábado",
+        (Es, _) => "Domingo",
+    }
+}
+
+fn short_days(lang: Lang, days: &[u8]) -> String {
+    let letters = day_letters(lang);
+    days.iter()
+        .filter_map(|&d| letters.get(d as usize).copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn format_duration_ms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    if mins > 0 {
+        format!("{mins}m {secs:02}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn short_weekday_name(lang: Lang, day: u8) -> &'static str {
+    match (lang, day % 7) {
+        (En, 0) => "Mon",
+        (En, 1) => "Tue",
+        (En, 2) => "Wed",
+        (En, 3) => "Thu",
+        (En, 4) => "Fri",
+        (En, 5) => "Sat",
+        (En, _) => "Sun",
+        (Es, 0) => "Lun",
+        (Es, 1) => "Mar",
+        (Es, 2) => "Mié",
+        (Es, 3) => "Jue",
+        (Es, 4) => "Vie",
+        (Es, 5) => "Sáb",
+        (Es, _) => "Dom",
+    }
+}
+
+pub fn calendar_days_ahead(s: &AppState, at: UnixMs, now: UnixMs) -> i64 {
+    let target_day = crate::shell::time::day(at, s.local_time(at));
+    let today = crate::shell::time::day(now, s.local_time(now));
+    target_day - today
+}
+
+pub fn format_relative_next(
+    s: &AppState,
+    lang: Lang,
+    next_at: i64,
+    now: i64,
+    hour: u8,
+    minute: u8,
+) -> String {
+    let diff_ms = next_at - now;
+    if diff_ms > 0 && diff_ms < 2 * 3_600_000 {
+        let total_mins = (diff_ms / 60_000).max(1);
+        let h = total_mins / 60;
+        let m = total_mins % 60;
+        return match (lang, h) {
+            (En, 0) => format!("In {m} min"),
+            (En, _) => format!("In {h} h {m} min"),
+            (Es, 0) => format!("En {m} min"),
+            (Es, _) => format!("En {h} h {m} min"),
+        };
+    }
+    let time = format!("{hour}:{minute:02}");
+    let target_day = crate::shell::time::day(next_at, s.local_time(next_at));
+    let today = crate::shell::time::day(now, s.local_time(now));
+    let days = target_day - today;
+    let dow = (target_day + 3).rem_euclid(7) as u8;
+    match (lang, days) {
+        (En, ..=0) => format!("Today {time}"),
+        (En, 1) => format!("Tomorrow {time}"),
+        (Es, ..=0) => format!("Hoy {time}"),
+        (Es, 1) => format!("Mañana {time}"),
+        (lang, _) => format!("{} {time}", short_weekday_name(lang, dow)),
+    }
+}

@@ -9,7 +9,7 @@ struct AgentsPeek: View {
 
     var body: some View {
         let agents = client.workspace.agents.ungroupedTopLevel
-        let groups = client.workspace.agents.groups
+        let groups = client.workspace.agents.deployedGroups
         let gates = client.workspace.agents.topLevel.filter { $0.isActiveInPanel && $0.status == .gate }
         let faces = (gates + agents.filter(\.isActive)).prefix(4)
         Button(action: open) {

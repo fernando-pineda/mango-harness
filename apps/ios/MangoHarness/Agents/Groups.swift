@@ -60,7 +60,9 @@ struct GroupStack: View {
             }) {
                 add(
                     "agent-\(agent.id)",
-                    AnyView(DeployedAvatar(agent: agent, profiles: profiles, size: size)))
+                    agent.isBot
+                        ? AnyView(ChiefAvatar(avatar: agent.botAvatar, size: size))
+                        : AnyView(DeployedAvatar(agent: agent, profiles: profiles, size: size)))
             } else if let profile = profiles.first(where: {
                 $0.id == member || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
             }) {

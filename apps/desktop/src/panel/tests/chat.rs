@@ -15,6 +15,7 @@ fn message(id: &str, sender: AgentMessageSender, text: &str) -> AgentMessage {
         at: 0,
         attachments: Vec::new(),
         error: None,
+        scheduled_run: None,
     }
 }
 

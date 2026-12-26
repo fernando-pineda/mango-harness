@@ -41,9 +41,10 @@ const AREA_H: f32 = 152.0;
 const SLIDER_H: f32 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AvatarTarget {
+pub(crate) enum AvatarTarget {
     Chief,
     Agent,
+    Bot,
 }
 
 impl AvatarTarget {
@@ -51,6 +52,7 @@ impl AvatarTarget {
         match self {
             Self::Chief => "chief",
             Self::Agent => "agent",
+            Self::Bot => "bot",
         }
     }
 
@@ -58,6 +60,7 @@ impl AvatarTarget {
         match self {
             Self::Chief => s.client.state().settings.chief.avatar.color.clone(),
             Self::Agent => s.settings.agent_editor.avatar.color.clone(),
+            Self::Bot => s.panel.bots.bot_editor.avatar.color.clone(),
         }
     }
 
@@ -65,6 +68,7 @@ impl AvatarTarget {
         match self {
             Self::Chief => update(s, |chief| change(&mut chief.avatar)),
             Self::Agent => change(&mut s.settings.agent_editor.avatar),
+            Self::Bot => change(&mut s.panel.bots.bot_editor.avatar),
         }
     }
 }
@@ -146,7 +150,8 @@ pub fn sync_state(s: &mut AppState) {
 
 pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let active = s.nav.settings == Some(SettingsSection::Chief)
-        || (s.nav.settings == Some(SettingsSection::Agents) && s.settings.agent_editor.editing);
+        || (s.nav.settings == Some(SettingsSection::Agents) && s.settings.agent_editor.editing)
+        || s.panel.bots.bot_editor.open;
     if !active || !s.visible || s.frozen_now.is_some() {
         s.settings.avatar_anim.last_tick = None;
         return false;
@@ -246,7 +251,7 @@ fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn avatar_creator(
+pub(crate) fn avatar_creator(
     s: &AppState,
     t: &Tokens,
     target: AvatarTarget,

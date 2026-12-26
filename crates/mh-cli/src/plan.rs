@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use mh_protocol::agents::{
-    Agent, Command, EvidenceRequest, GateFact, GateRequest, Inspector, ShotFile, Status,
+    Agent, BotInput, Command, EvidenceRequest, GateFact, GateRequest, Inspector, MemorySource,
+    RunStatus, SchedulePreset, ScheduledTaskInput, ShotFile, Status, TaskSchedule, TaskTarget,
     find_project,
 };
 use mh_protocol::connectors::{
@@ -18,9 +19,10 @@ use mh_protocol::settings::{self, AgentProfile, Avatar, Project, ProviderConfig}
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{
-    AddConnectorArgs, AgentVerb, ConnectConnectorArgs, ConnectorVerb, CredentialArgs, EvidenceArgs,
-    GateArgs, GroupVerb, JourneyVerb, MediaVerb, ProjectVerb, ProviderVerb, SaveWatcherArgs,
-    SetProviderArgs, Verb, WatcherVerb,
+    AddConnectorArgs, AgentVerb, BotMemoryVerb, BotVerb, ConnectConnectorArgs, ConnectorVerb,
+    CredentialArgs, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, MediaVerb, ProjectVerb,
+    ProviderVerb, SaveBotArgs, SaveTaskArgs, SaveWatcherArgs, SetProviderArgs, TaskVerb, Verb,
+    WatcherVerb,
 };
 use crate::journey::comments;
 
@@ -86,6 +88,16 @@ fn plan_with_io(
             | Verb::Resume { .. }
             | Verb::Dismiss { .. }
             | Verb::Agent(_)
+            | Verb::Bot(
+                BotVerb::Save(_)
+                    | BotVerb::Pause { .. }
+                    | BotVerb::Resume { .. }
+                    | BotVerb::Notifications { .. }
+                    | BotVerb::Provider { .. }
+                    | BotVerb::Send { .. }
+                    | BotVerb::Remove { .. }
+            )
+            | Verb::Task(_)
             | Verb::Group(_)
             | Verb::Project(_)
             | Verb::Connector(_)
@@ -179,6 +191,8 @@ fn plan_with_io(
             )
         }
         Verb::Agent(verb) => agent_profile(verb, state)?,
+        Verb::Bot(verb) => bot_plan(verb, state, me)?,
+        Verb::Task(verb) => task_plan(verb, state)?,
         Verb::Group(verb) => group_plan(verb, state)?,
         Verb::Project(verb) => project_plan(verb, state)?,
         Verb::Connector(verb) => connector_plan(verb, state, get_env, read_stdin)?,
@@ -342,19 +356,23 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             members,
             rules,
             project: wanted_project,
+            bot_group,
+            notifications,
         } => {
             let resolved: Vec<String> = members.into_iter().map(|m| member_id(state, &m)).collect();
             let existing = id
                 .as_ref()
                 .and_then(|id| state.agents.groups.iter().find(|group| &group.id == id));
+            let is_bot_group = bot_group || existing.is_some_and(|g| g.is_bot_group);
             let chief = match chief {
-                Some(chief) => Some(member_id(state, &chief)),
+                Some(chief) if !chief.trim().is_empty() => Some(member_id(state, &chief)),
+                Some(_) => None,
                 None => existing
                     .and_then(|group| group.chief.clone())
                     .filter(|c| resolved.iter().any(|m| m.eq_ignore_ascii_case(c))),
             };
             let had_chief = existing.is_some_and(|group| group.chief.is_some());
-            if chief.is_none() && (existing.is_none() || had_chief) {
+            if !is_bot_group && chief.is_none() && (existing.is_none() || had_chief) {
                 bail!("choose a Group Chief with --chief");
             }
             if let Some(chief) = &chief
@@ -374,6 +392,8 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     chief,
                     rules,
                     project: project_id,
+                    is_bot_group,
+                    notifications,
                 },
                 format!("Group {name} saved."),
             ))
@@ -469,6 +489,556 @@ fn parse_category(raw: &str) -> anyhow::Result<Category> {
         "avoided_mistake" | "avoided-mistake" => Ok(Category::AvoidedMistake),
         "lesson" => Ok(Category::Lesson),
         other => bail!("unknown category {other:?}; use decision, avoided_mistake or lesson"),
+    }
+}
+
+fn find_bot_cli<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Agent> {
+    state
+        .agents
+        .bots()
+        .find(|b| b.id == wanted)
+        .or_else(|| {
+            state
+                .agents
+                .bots()
+                .find(|b| b.name.eq_ignore_ascii_case(wanted))
+        })
+        .with_context(|| format!("there is no bot {wanted}; see mh bot list"))
+}
+
+fn find_task_cli<'a>(
+    state: &'a WorkspaceState,
+    wanted: &str,
+) -> anyhow::Result<&'a mh_protocol::agents::ScheduledTask> {
+    state
+        .agents
+        .scheduled_tasks
+        .iter()
+        .find(|t| t.id == wanted)
+        .or_else(|| {
+            state
+                .agents
+                .scheduled_tasks
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(wanted))
+        })
+        .with_context(|| format!("there is no recurring task {wanted}; see mh task list"))
+}
+
+fn parse_preset(raw: &str) -> anyhow::Result<SchedulePreset> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "daily" => Ok(SchedulePreset::Daily),
+        "weekdays" => Ok(SchedulePreset::Weekdays),
+        "weekly" => Ok(SchedulePreset::Weekly),
+        "monthly" => Ok(SchedulePreset::Monthly),
+        "custom" => Ok(SchedulePreset::Custom),
+        other => bail!(
+            "unknown schedule preset {other:?}; use daily, weekdays, weekly, monthly or custom"
+        ),
+    }
+}
+
+fn parse_days(raw: Option<&str>, preset: SchedulePreset) -> anyhow::Result<Vec<u8>> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(list) => {
+            let mut out = Vec::new();
+            for part in list.split(',') {
+                let d: u8 = part
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("invalid weekday index {part:?}; use 0..=6"))?;
+                if d > 6 && preset != SchedulePreset::Monthly {
+                    bail!("weekday index must be 0..=6 (0=Mon..6=Sun)");
+                }
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+            Ok(out)
+        }
+        None => Ok(match preset {
+            SchedulePreset::Daily => vec![0, 1, 2, 3, 4, 5, 6],
+            SchedulePreset::Weekdays => vec![0, 1, 2, 3, 4],
+            SchedulePreset::Weekly => vec![0],
+            SchedulePreset::Monthly => vec![1],
+            SchedulePreset::Custom => vec![0, 1, 2, 3, 4],
+        }),
+    }
+}
+
+fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::Result<Plan> {
+    match verb {
+        BotVerb::List => {
+            let bots: Vec<&Agent> = state.agents.bots().collect();
+            if bots.is_empty() {
+                return Ok(Plan::Print(
+                    "No bots yet. Create one with `mh bot save`.".into(),
+                ));
+            }
+            let out = bots
+                .iter()
+                .map(|b| {
+                    let cfg = b.bot.as_ref();
+                    let role = cfg.map(|c| c.role.as_str()).unwrap_or("");
+                    let state_str = if b.is_bot_paused() {
+                        "paused"
+                    } else if matches!(b.status, Status::Planning | Status::Running) {
+                        "working"
+                    } else {
+                        "idle"
+                    };
+                    let tasks = state.agents.tasks_for_bot(&b.id).count();
+                    let mems = cfg.map_or(0, |c| c.memories.len());
+                    format!(
+                        "{}  {}  #{}  {}  {}  [{}]  {} tasks  {} memories",
+                        b.id,
+                        b.name,
+                        b.folder,
+                        b.provider,
+                        b.model.as_deref().unwrap_or("-"),
+                        if role.is_empty() {
+                            state_str.to_owned()
+                        } else {
+                            format!("{role} · {state_str}")
+                        },
+                        tasks,
+                        mems
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+        BotVerb::Save(args) => {
+            let SaveBotArgs {
+                name,
+                id,
+                role,
+                project: folder_raw,
+                provider,
+                model,
+                effort,
+                shape,
+                color,
+                expression,
+                soul,
+                instructions,
+                notifications,
+                paused,
+            } = *args;
+            let folder = find_project(&state.settings.projects, &folder_raw)
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| folder_raw.trim().trim_start_matches('#').to_owned());
+            let prev = id
+                .as_deref()
+                .and_then(|wanted| state.agents.bots().find(|b| b.id == wanted));
+            let prev_cfg = prev.and_then(|b| b.bot.as_ref());
+            Ok(send(
+                Command::UpsertBot(Box::new(BotInput {
+                    id,
+                    name: name.clone(),
+                    role: role
+                        .or_else(|| prev_cfg.map(|c| c.role.clone()))
+                        .unwrap_or_default(),
+                    folder,
+                    provider,
+                    model: model.or_else(|| prev.and_then(|b| b.model.clone())),
+                    effort: effort.or_else(|| prev.and_then(|b| b.effort.clone())),
+                    shape: shape
+                        .or_else(|| prev.map(|b| b.avatar.shape.clone()))
+                        .unwrap_or_else(|| "flower".to_owned()),
+                    color: color
+                        .or_else(|| prev.map(|b| b.avatar.color.clone()))
+                        .unwrap_or_else(|| "#b494f0".to_owned()),
+                    expression: expression
+                        .or_else(|| prev_cfg.map(|c| c.expression.clone()))
+                        .unwrap_or_else(|| "neutral".to_owned()),
+                    soul: soul
+                        .or_else(|| prev_cfg.map(|c| c.soul.clone()))
+                        .unwrap_or_default(),
+                    instructions: instructions
+                        .or_else(|| prev_cfg.map(|c| c.instructions.clone()))
+                        .unwrap_or_default(),
+                    notifications: notifications
+                        .or_else(|| prev_cfg.map(|c| c.notifications))
+                        .unwrap_or(true),
+                    paused,
+                })),
+                format!("Bot {name} saved."),
+            ))
+        }
+        BotVerb::Pause { bot } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::SetBotPaused {
+                    id: found.id.clone(),
+                    paused: true,
+                },
+                format!("Bot {} paused.", found.name),
+            ))
+        }
+        BotVerb::Resume { bot } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::SetBotPaused {
+                    id: found.id.clone(),
+                    paused: false,
+                },
+                format!("Bot {} resumed.", found.name),
+            ))
+        }
+        BotVerb::Notifications { bot, state: raw } => {
+            let found = find_bot_cli(state, &bot)?;
+            let on = parse_toggle_state(&raw)?;
+            Ok(send(
+                Command::SetBotNotifications {
+                    id: found.id.clone(),
+                    notifications: on,
+                },
+                format!(
+                    "Notifications for {} {}.",
+                    found.name,
+                    if on { "enabled" } else { "muted" }
+                ),
+            ))
+        }
+        BotVerb::Provider {
+            bot,
+            provider,
+            model,
+            effort,
+        } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::SetBotProvider {
+                    id: found.id.clone(),
+                    provider,
+                    model,
+                    effort,
+                },
+                format!("Provider updated for {}.", found.name),
+            ))
+        }
+        BotVerb::Send { bot, text } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::SendMessage {
+                    agent: found.id.clone(),
+                    text,
+                    attachments: Vec::new(),
+                },
+                format!("Message sent to {}.", found.name),
+            ))
+        }
+        BotVerb::Messages { bot } => {
+            let found = find_bot_cli(state, &bot)?;
+            if found.messages.is_empty() {
+                return Ok(Plan::Print(format!("No messages with {} yet.", found.name)));
+            }
+            let out = found
+                .messages
+                .iter()
+                .map(|m| {
+                    if let Some(rn) = &m.scheduled_run {
+                        format!("[scheduled: {} ({:?})]", rn.task_name, rn.status)
+                    } else {
+                        let who = match m.sender {
+                            mh_protocol::agents::AgentMessageSender::Owner => "owner",
+                            mh_protocol::agents::AgentMessageSender::Chief => "chief",
+                            mh_protocol::agents::AgentMessageSender::Agent => found.name.as_str(),
+                        };
+                        format!("{who}: {}", m.text)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+        BotVerb::Memory(mem_verb) => match mem_verb {
+            BotMemoryVerb::List { bot } => {
+                let found = find_bot_cli(state, &bot)?;
+                let memories = found
+                    .bot
+                    .as_ref()
+                    .map(|c| c.memories.as_slice())
+                    .unwrap_or(&[]);
+                if memories.is_empty() {
+                    return Ok(Plan::Print(format!(
+                        "No memories saved for {}.",
+                        found.name
+                    )));
+                }
+                let out = memories
+                    .iter()
+                    .map(|m| {
+                        let src = match m.source {
+                            MemorySource::Bot => "bot",
+                            MemorySource::Owner => "owner",
+                        };
+                        format!("{}  [{}]  {}", m.id, src, m.text)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(Plan::Print(out))
+            }
+            BotMemoryVerb::Add { bot, text, id } => {
+                let found = find_bot_cli(state, &bot)?;
+                if let Some(caller) = me
+                    && caller != "chief"
+                    && caller != found.id
+                {
+                    bail!("a bot can only save memories for itself");
+                }
+                let source = match me {
+                    Some(caller) if caller != "chief" => Some(MemorySource::Bot),
+                    _ => Some(MemorySource::Owner),
+                };
+                Ok(send(
+                    Command::UpsertBotMemory {
+                        bot: found.id.clone(),
+                        id,
+                        text,
+                        source,
+                    },
+                    format!("Memory saved for {}.", found.name),
+                ))
+            }
+            BotMemoryVerb::Remove { bot, id } => {
+                let found = find_bot_cli(state, &bot)?;
+                if let Some(caller) = me
+                    && caller != "chief"
+                    && caller != found.id
+                {
+                    bail!("a bot can only remove its own memories");
+                }
+                Ok(send(
+                    Command::RemoveBotMemory {
+                        bot: found.id.clone(),
+                        id,
+                    },
+                    format!("Memory removed from {}.", found.name),
+                ))
+            }
+        },
+        BotVerb::Remove { bot } => {
+            let found = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::RemoveBot {
+                    id: found.id.clone(),
+                },
+                format!("Bot {} removed.", found.name),
+            ))
+        }
+    }
+}
+
+fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
+    match verb {
+        TaskVerb::List { bot, group } => {
+            let bot_id = match bot {
+                Some(ref b) => Some(find_bot_cli(state, b)?.id.clone()),
+                None => None,
+            };
+            let group_id = match group {
+                Some(ref g) => Some(
+                    state
+                        .agents
+                        .groups
+                        .iter()
+                        .find(|x| x.id == *g || x.name.eq_ignore_ascii_case(g))
+                        .with_context(|| format!("there is no group {g}"))?
+                        .id
+                        .clone(),
+                ),
+                None => None,
+            };
+            let tasks: Vec<_> = state
+                .agents
+                .scheduled_tasks
+                .iter()
+                .filter(|t| match (&t.target, &bot_id, &group_id) {
+                    (TaskTarget::Bot { bot_id: id }, Some(wanted), _) => id == wanted,
+                    (TaskTarget::Group { group_id: id, .. }, _, Some(wanted)) => id == wanted,
+                    (_, Some(_), _) | (_, _, Some(_)) => false,
+                    _ => true,
+                })
+                .collect();
+            if tasks.is_empty() {
+                return Ok(Plan::Print("No recurring tasks configured.".into()));
+            }
+            let out = tasks
+                .iter()
+                .map(|t| {
+                    let target = match &t.target {
+                        TaskTarget::Bot { bot_id } => format!("bot:{bot_id}"),
+                        TaskTarget::Group { group_id, .. } => format!("group:{group_id}"),
+                    };
+                    let state_str = if t.enabled { "active" } else { "paused" };
+                    format!(
+                        "{}  {}  {}  {:02}:{:02} {}  [{}]  {} runs",
+                        t.id,
+                        t.name,
+                        target,
+                        t.schedule.hour,
+                        t.schedule.minute,
+                        t.schedule.timezone,
+                        state_str,
+                        t.runs.len()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+        TaskVerb::Save(args) => {
+            let SaveTaskArgs {
+                name,
+                id,
+                prompt,
+                bot,
+                group,
+                assignees,
+                preset,
+                days,
+                hour,
+                minute,
+                interval_hours,
+                window_start,
+                window_end,
+                timezone,
+                enabled,
+                notify,
+            } = *args;
+            let target = match (bot, group) {
+                (Some(b), None) => TaskTarget::Bot {
+                    bot_id: find_bot_cli(state, &b)?.id.clone(),
+                },
+                (None, Some(g)) => {
+                    let grp = state
+                        .agents
+                        .groups
+                        .iter()
+                        .find(|x| x.id == g || x.name.eq_ignore_ascii_case(&g))
+                        .with_context(|| format!("there is no group {g}"))?;
+                    let resolved_assignees = assignees
+                        .into_iter()
+                        .map(|a| find_bot_cli(state, &a).map(|b| b.id.clone()).unwrap_or(a))
+                        .collect();
+                    TaskTarget::Group {
+                        group_id: grp.id.clone(),
+                        assignees: resolved_assignees,
+                    }
+                }
+                _ => bail!("specify either --bot <bot> or --group <group>"),
+            };
+            let preset = parse_preset(&preset)?;
+            let days = parse_days(days.as_deref(), preset)?;
+            let prev_task = id
+                .as_deref()
+                .and_then(|wanted| state.agents.scheduled_tasks.iter().find(|t| t.id == wanted));
+            Ok(send(
+                Command::UpsertScheduledTask(Box::new(ScheduledTaskInput {
+                    id,
+                    name: name.clone(),
+                    prompt,
+                    target,
+                    schedule: TaskSchedule {
+                        preset,
+                        days,
+                        hour: hour.min(23),
+                        minute: minute.min(59),
+                        interval_hours,
+                        window_start_hour: window_start,
+                        window_end_hour: window_end,
+                        timezone,
+                    },
+                    enabled: enabled
+                        .or_else(|| prev_task.map(|t| t.enabled))
+                        .unwrap_or(true),
+                    notify: notify
+                        .or_else(|| prev_task.map(|t| t.notify))
+                        .unwrap_or(true),
+                })),
+                format!("Recurring task {name} saved."),
+            ))
+        }
+        TaskVerb::Toggle { id, state: raw } => {
+            let found = find_task_cli(state, &id)?;
+            let enabled = parse_toggle_state(&raw)?;
+            Ok(send(
+                Command::SetScheduledTaskEnabled {
+                    id: found.id.clone(),
+                    enabled,
+                },
+                format!(
+                    "Task {} {}.",
+                    found.name,
+                    if enabled { "enabled" } else { "paused" }
+                ),
+            ))
+        }
+        TaskVerb::Enable { id } => {
+            let found = find_task_cli(state, &id)?;
+            Ok(send(
+                Command::SetScheduledTaskEnabled {
+                    id: found.id.clone(),
+                    enabled: true,
+                },
+                format!("Task {} enabled.", found.name),
+            ))
+        }
+        TaskVerb::Disable { id } => {
+            let found = find_task_cli(state, &id)?;
+            Ok(send(
+                Command::SetScheduledTaskEnabled {
+                    id: found.id.clone(),
+                    enabled: false,
+                },
+                format!("Task {} paused.", found.name),
+            ))
+        }
+        TaskVerb::Run { id } => {
+            let found = find_task_cli(state, &id)?;
+            Ok(send(
+                Command::RunScheduledTaskNow {
+                    id: found.id.clone(),
+                },
+                format!("Triggered {}.", found.name),
+            ))
+        }
+        TaskVerb::History { id } => {
+            let found = find_task_cli(state, &id)?;
+            if found.runs.is_empty() {
+                return Ok(Plan::Print(format!("No runs recorded for {}.", found.name)));
+            }
+            let out = found
+                .runs
+                .iter()
+                .map(|r| {
+                    let st = match r.status {
+                        RunStatus::Running => "running",
+                        RunStatus::Done => "completed",
+                        RunStatus::Failed => "failed",
+                    };
+                    let dur = r
+                        .duration_ms
+                        .map(|ms| format!("{}s", ms / 1000))
+                        .unwrap_or_else(|| "-".into());
+                    format!("{}  {}  {}  {}", r.id, st, dur, r.excerpt)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Plan::Print(out))
+        }
+        TaskVerb::Remove { id } => {
+            let found = find_task_cli(state, &id)?;
+            Ok(send(
+                Command::RemoveScheduledTask {
+                    id: found.id.clone(),
+                },
+                format!("Task {} removed.", found.name),
+            ))
+        }
     }
 }
 
@@ -1559,6 +2129,41 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
             .join(", ")
     };
     sections.push(format!("Groups ({}): {groups}", state.agents.groups.len()));
+    let bots_list: Vec<&Agent> = state.agents.bots().collect();
+    let bots = if bots_list.is_empty() {
+        "none".to_owned()
+    } else {
+        bots_list
+            .iter()
+            .map(|b| {
+                let paused = if b.is_bot_paused() { ", paused" } else { "" };
+                format!(
+                    "{} ({}, #{}, {}{paused})",
+                    b.name, b.id, b.folder, b.provider
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    sections.push(format!("Bots ({}): {bots}", bots_list.len()));
+    let tasks = if state.agents.scheduled_tasks.is_empty() {
+        "none".to_owned()
+    } else {
+        state
+            .agents
+            .scheduled_tasks
+            .iter()
+            .map(|t| {
+                let st = if t.enabled { "active" } else { "paused" };
+                format!("{} ({}, {st})", t.name, t.id)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    sections.push(format!(
+        "Recurring tasks ({}): {tasks}",
+        state.agents.scheduled_tasks.len()
+    ));
     let journeys = if state.journeys.journeys.is_empty() {
         "none".to_owned()
     } else {
@@ -2054,6 +2659,7 @@ mod tests {
             messages: Vec::new(),
             archived: false,
             recovered: false,
+            bot: None,
         });
         state.learning.entries.push(Entry {
             id: "e".to_owned(),
@@ -2173,6 +2779,8 @@ mod tests {
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
             project: Some("shield".to_owned()),
+            is_bot_group: false,
+            notifications: true,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -2445,6 +3053,8 @@ mod tests {
                 chief: Some("nori-1".to_owned()),
                 rules: None,
                 project: None,
+                is_bot_group: false,
+                notifications: None,
             }
         );
         let mut state = state();
@@ -2455,6 +3065,8 @@ mod tests {
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
             project: None,
+            is_bot_group: false,
+            notifications: true,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -2486,6 +3098,8 @@ mod tests {
                 chief: Some("nori-1".to_owned()),
                 rules: None,
                 project: None,
+                is_bot_group: false,
+                notifications: None,
             }
         );
         let removed = run_in(
@@ -2528,6 +3142,8 @@ mod tests {
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
             project: None,
+            is_bot_group: false,
+            notifications: true,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -3712,5 +4328,195 @@ mod tests {
         );
         assert!(out.contains("chief\tm1\tfile_url\tpdf\tspec.pdf"), "{out}");
         assert!(run_connector(&state, Some("nico"), &["media", "list"], &[], "").is_err());
+    }
+
+    #[test]
+    fn bot_task_and_bot_group_cli_commands_and_permissions() {
+        let mut state = WorkspaceState::default();
+        for (id, name) in [("bot-sol", "Sol"), ("bot-vera", "Vera")] {
+            state.agents.agents.push(mh_protocol::agents::Agent {
+                id: id.into(),
+                name: name.into(),
+                folder: "sonata".into(),
+                provider: "google".into(),
+                model: Some("gemini-3-pro".into()),
+                effort: Some("high".into()),
+                task: String::new(),
+                status: mh_protocol::agents::Status::Done,
+                started_at: 1,
+                finished_at: Some(1),
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: None,
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "flower".into(),
+                    color: "#b494f0".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: None,
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                bot: Some(mh_protocol::agents::BotConfig {
+                    role: "Analyst".into(),
+                    ..Default::default()
+                }),
+            });
+        }
+        state
+            .agents
+            .scheduled_tasks
+            .push(mh_protocol::agents::ScheduledTask {
+                id: "task-1".into(),
+                name: "Morning recap".into(),
+                prompt: "Summarize yesterday".into(),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-sol".into(),
+                },
+                schedule: mh_protocol::agents::TaskSchedule::default(),
+                enabled: true,
+                notify: true,
+                next_run_at: Some(100),
+                last_run_at: None,
+                runs: Vec::new(),
+                created_at: 1,
+                updated_at: 1,
+            });
+        let Plan::Print(bot_list) =
+            run_connector(&state, Some("chief"), &["bot", "list"], &[], "").unwrap()
+        else {
+            panic!("expected bot list");
+        };
+        assert!(
+            bot_list.contains("bot-sol") && bot_list.contains("Sol"),
+            "{bot_list}"
+        );
+
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "bot",
+                "save",
+                "Nova",
+                "--role",
+                "QA lead",
+                "--project",
+                "sonata",
+                "--provider",
+                "anthropic",
+                "--model",
+                "claude-sonnet-4.5",
+                "--effort",
+                "high",
+            ],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected UpsertBot");
+        };
+        assert!(matches!(command, AnyCommand::Agents(Command::UpsertBot(_))));
+
+        // Bot can manage its own memory, but cannot manage another bot's memory.
+        let own_mem = run_connector(
+            &state,
+            Some("bot-sol"),
+            &["bot", "memory", "add", "bot-sol", "Track activation weekly"],
+            &[],
+            "",
+        );
+        assert!(own_mem.is_ok(), "{own_mem:?}");
+        assert!(
+            run_connector(
+                &state,
+                Some("bot-sol"),
+                &["bot", "memory", "add", "bot-vera", "Cross-bot write"],
+                &[],
+                "",
+            )
+            .is_err()
+        );
+
+        let Plan::Send {
+            command: task_cmd, ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "task",
+                "save",
+                "Weekly pulse",
+                "--bot",
+                "bot-sol",
+                "--prompt",
+                "Summarize metrics",
+                "--preset",
+                "weekdays",
+                "--hour",
+                "9",
+                "--minute",
+                "0",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertScheduledTask");
+        };
+        assert!(matches!(
+            task_cmd,
+            AnyCommand::Agents(Command::UpsertScheduledTask(_))
+        ));
+
+        let Plan::Send {
+            command: grp_cmd, ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "group",
+                "save",
+                "Ops",
+                "--member",
+                "bot-sol",
+                "--member",
+                "bot-vera",
+                "--bot-group",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertGroup");
+        };
+        assert!(matches!(
+            grp_cmd,
+            AnyCommand::Agents(Command::UpsertGroup {
+                is_bot_group: true,
+                ..
+            })
+        ));
+
+        let Plan::Print(summary) =
+            run_connector(&state, Some("chief"), &["state"], &[], "").unwrap()
+        else {
+            panic!("expected state print");
+        };
+        assert!(
+            summary.contains("Bots (2):") && summary.contains("Recurring tasks (1):"),
+            "{summary}"
+        );
+        assert!(
+            run_connector(&state, Some("nico"), &["task", "list"], &[], "").is_err(),
+            "deployed agent cannot list admin tasks"
+        );
     }
 }

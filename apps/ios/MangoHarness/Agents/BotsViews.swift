@@ -1,0 +1,2184 @@
+import HarnessPresentation
+import HarnessProtocol
+import HarnessSync
+import SwiftUI
+
+private struct BotEditorPresentation: Identifiable {
+    let id = UUID()
+    let bot: Agents.Agent?
+}
+
+private struct BotGroupEditorPresentation: Identifiable {
+    let id = UUID()
+    let group: Agents.Group?
+}
+
+private struct TaskEditorPresentation: Identifiable {
+    let id = UUID()
+    let target: Agents.TaskTarget
+    let task: Agents.ScheduledTask?
+}
+
+private struct TaskHistoryPresentation: Identifiable {
+    let id: String
+}
+
+// MARK: - Bots Panel List
+
+struct BotsPanelList: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+
+    @State private var query = ""
+    @State private var botEditor: BotEditorPresentation?
+    @State private var groupEditor: BotGroupEditorPresentation?
+    @State private var isTasksOverviewOpen = false
+
+    var body: some View {
+        let state = client.workspace.agents
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groups = state.botGroups.filter { group in
+            q.isEmpty
+                || group.name.localizedCaseInsensitiveContains(q)
+                || (group.project?.localizedCaseInsensitiveContains(q) ?? false)
+        }
+        let bots = state.bots.filter { bot in
+            q.isEmpty
+                || bot.name.localizedCaseInsensitiveContains(q)
+                || bot.folder.localizedCaseInsensitiveContains(q)
+                || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
+        }
+        let activeTasks = state.scheduledTasks.filter(\.enabled).count
+
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                SearchField(prompt: "Search bots and groups...", text: $query, size: .small)
+                Menu {
+                    Button {
+                        botEditor = BotEditorPresentation(bot: nil)
+                    } label: {
+                        Label("New bot", systemImage: "plus.circle")
+                    }
+                    Button {
+                        groupEditor = BotGroupEditorPresentation(group: nil)
+                    } label: {
+                        Label("New bot group", systemImage: "person.2")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.hover, in: .rect(cornerRadius: 9))
+                }
+                .accessibilityLabel("New bot or group")
+            }
+            .padding(.top, 12)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+
+            if groups.isEmpty && bots.isEmpty {
+                if !q.isEmpty {
+                    VStack(spacing: 8) {
+                        Text("No matches")
+                            .type(17, .semibold)
+                            .foregroundStyle(Theme.text)
+                        Button("Clear filter") { query = "" }
+                            .buttonStyle(OutlineButtonStyle(height: 36, ink: Theme.text))
+                            .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 36)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 8) {
+                        Text("No bots yet")
+                            .type(17, .semibold)
+                            .foregroundStyle(Theme.text)
+                        Text("Create a persistent bot with its own chat, memory and recurring tasks.")
+                            .type(14)
+                            .foregroundStyle(Theme.text3)
+                            .multilineTextAlignment(.center)
+                        Button("New bot") {
+                            botEditor = BotEditorPresentation(bot: nil)
+                        }
+                        .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+                        .padding(.top, 6)
+                    }
+                    .padding(.horizontal, 36)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if !groups.isEmpty {
+                            sectionTitle("Bot groups")
+                            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                                if index > 0 { Hairline().padding(.horizontal, 16) }
+                                BotGroupRow(group: group) {
+                                    groupEditor = BotGroupEditorPresentation(group: group)
+                                }
+                            }
+                        }
+                        if !bots.isEmpty {
+                            sectionTitle("Bots")
+                            ForEach(Array(bots.enumerated()), id: \.element.id) { index, bot in
+                                if index > 0 { Hairline().padding(.horizontal, 16) }
+                                BotRow(bot: bot) {
+                                    botEditor = BotEditorPresentation(bot: bot)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, 12)
+                }
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.immediately)
+            }
+
+            Hairline()
+            Button {
+                isTasksOverviewOpen = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.text2)
+                    Text("Recurring tasks")
+                        .type(14, .semibold)
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Text("\(activeTasks) active")
+                        .mono(12)
+                        .foregroundStyle(Theme.text3)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.text3)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 46)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .sheet(item: $botEditor) { item in
+            BotEditorSheet(bot: item.bot)
+        }
+        .sheet(item: $groupEditor) { item in
+            BotGroupEditorSheet(group: item.group)
+        }
+        .sheet(isPresented: $isTasksOverviewOpen) {
+            RecurringTasksOverviewSheet()
+        }
+    }
+
+    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .type(12, .semibold)
+            .foregroundStyle(Theme.text3)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+    }
+}
+
+private struct BotRow: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let bot: Agents.Agent
+    let onEdit: () -> Void
+
+    var body: some View {
+        let state = client.workspace.agents
+        let nextTask = state.nextTaskForBot(bot.id)
+        let role = bot.bot?.role ?? ""
+        let providerId = Providers.canonicalId(bot.provider)
+        let configuredDefault =
+            client.workspace.settings.providers
+            .first { Providers.canonicalId($0.id) == providerId }?.defaultModel ?? ""
+        let rawModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? configuredDefault
+        let modelLabel =
+            client.workspace.providers.providers
+            .first { Providers.canonicalId($0.id) == providerId }
+            .map { $0.displayName(for: rawModel) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? (!rawModel.isEmpty ? rawModel : Providers.displayLabel(for: providerId))
+
+        HStack(spacing: 12) {
+            BotAvatarBadge(bot: bot, size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(bot.name)
+                        .type(15.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    FolderChip(folder: "#\(bot.folder)")
+                    Spacer(minLength: 4)
+                    if bot.isBotPaused {
+                        Text("Paused")
+                            .type(11.5, .medium)
+                            .foregroundStyle(Theme.text3)
+                    } else if let nextTask {
+                        Text(BotScheduleFormatter.shortTime(nextTask.schedule))
+                            .mono(11.5)
+                            .foregroundStyle(Theme.text3)
+                    }
+                }
+                HStack(spacing: 6) {
+                    if !role.isEmpty {
+                        Text(role)
+                            .type(13)
+                            .foregroundStyle(Theme.text2)
+                            .lineLimit(1)
+                        Text(verbatim: "·")
+                            .foregroundStyle(Theme.muted)
+                    }
+                    ProviderBadge(providerId: providerId, size: 12)
+                    Text(verbatim: modelLabel)
+                        .type(12.5)
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .opacity(bot.isBotPaused ? 0.65 : 1)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .contentShape(.rect)
+        .onTapGesture { app.agentPath = [.bot(bot.id)] }
+        .contextMenu {
+            Button("Edit bot", action: onEdit)
+            Button(bot.isBotPaused ? "Resume" : "Pause") {
+                app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+            }
+            Button("Delete bot", role: .destructive) {
+                app.perform(.agents(.removeBot(id: bot.id)))
+            }
+        }
+    }
+}
+
+private struct BotGroupRow: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let group: Agents.Group
+    let onEdit: () -> Void
+
+    var body: some View {
+        let nextTask = client.workspace.agents.nextTaskForGroup(group.id)
+        HStack(spacing: 12) {
+            GroupStack(group: group, size: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(group.name)
+                        .type(15.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if let project = group.project, !project.isEmpty {
+                        FolderChip(folder: "#\(project)")
+                    }
+                    Spacer(minLength: 4)
+                    if let nextTask {
+                        Text(BotScheduleFormatter.shortTime(nextTask.schedule))
+                            .mono(11.5)
+                            .foregroundStyle(Theme.text3)
+                    }
+                }
+                Text(group.members.count == 1 ? LocalizedStringKey("1 bot") : LocalizedStringKey("\(group.members.count) bots"))
+                    .type(13)
+                    .foregroundStyle(Theme.text3)
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .contentShape(.rect)
+        .onTapGesture { app.agentPath = [.botGroup(group.id)] }
+        .contextMenu {
+            Button("Edit bot group", action: onEdit)
+            Button("Delete group", role: .destructive) {
+                app.perform(.agents(.removeGroup(id: group.id)))
+            }
+        }
+    }
+}
+
+private struct BotAvatarBadge: View {
+    let bot: Agents.Agent
+    let size: CGFloat
+
+    var body: some View {
+        let dotColor: Color =
+            if bot.isBotPaused {
+                Theme.text3
+            } else if bot.isActive {
+                Theme.amber
+            } else {
+                Theme.green
+            }
+        ZStack(alignment: .bottomTrailing) {
+            ChiefAvatar(avatar: bot.botAvatar, size: size)
+            Circle()
+                .fill(dotColor)
+                .frame(width: 9, height: 9)
+                .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
+        }
+    }
+}
+
+// MARK: - Bot Detail View (Chat / Scheduled / Memory)
+
+struct BotDetailView: View {
+    enum Tab: Hashable { case chat, scheduled, memory }
+
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let id: String
+
+    @State private var tab: Tab = .chat
+    @State private var draft = ""
+    @State private var memoryDraft = ""
+    @State private var editingMemoryId: String?
+    @State private var editingMemoryText = ""
+    @State private var isProviderOpen = false
+    @State private var botEditor: BotEditorPresentation?
+    @State private var taskEditor: TaskEditorPresentation?
+    @State private var taskHistory: TaskHistoryPresentation?
+
+    var body: some View {
+        let state = client.workspace.agents
+        if let bot = state.bots.first(where: { $0.id == id }) {
+            let tasks = state.tasksForBot(bot.id)
+            let memories = bot.bot?.memories ?? []
+            VStack(spacing: 0) {
+                botHeader(bot)
+                BoardTabList(
+                    options: [Tab.chat, Tab.scheduled, Tab.memory],
+                    selection: tab,
+                    title: { item in
+                        switch item {
+                        case .chat: "Chat"
+                        case .scheduled: "Scheduled"
+                        case .memory: "Memory"
+                        }
+                    },
+                    onSelect: { tab = $0 }
+                )
+                .padding(.horizontal, 12)
+
+                switch tab {
+                case .chat:
+                    botChatTab(bot, nextTask: state.nextTaskForBot(bot.id))
+                case .scheduled:
+                    botTasksTab(bot, tasks: tasks)
+                case .memory:
+                    botMemoryTab(bot, memories: memories)
+                }
+            }
+            .background(Theme.canvas)
+            .toolbarVisibility(.hidden, for: .navigationBar)
+            .sheet(isPresented: $isProviderOpen) {
+                ProviderPickerSheet(
+                    providers: client.workspace.providers.providers,
+                    selectedProvider: bot.provider,
+                    selectedModel: bot.model ?? "",
+                    selectedEffort: bot.effort ?? "",
+                    onSelectProvider: { provider in
+                        let defaultModel = client.workspace.settings.providers
+                            .first { Providers.canonicalId($0.id) == provider }?.defaultModel
+                        app.perform(
+                            .agents(
+                                .setBotProvider(
+                                    id: bot.id,
+                                    provider: provider,
+                                    model: defaultModel?.isEmpty == false ? defaultModel : nil,
+                                    effort: nil)))
+                    },
+                    onSelectModel: { provider, model in
+                        app.perform(
+                            .agents(
+                                .setBotProvider(
+                                    id: bot.id,
+                                    provider: provider,
+                                    model: model.isEmpty ? nil : model,
+                                    effort: bot.effort)))
+                    },
+                    onSelectEffort: { effort in
+                        app.perform(
+                            .agents(
+                                .setBotProvider(
+                                    id: bot.id,
+                                    provider: Providers.canonicalId(bot.provider),
+                                    model: bot.model,
+                                    effort: effort.isEmpty ? nil : effort)))
+                    }
+                )
+            }
+            .sheet(item: $botEditor) { item in
+                BotEditorSheet(bot: item.bot)
+            }
+            .sheet(item: $taskEditor) { item in
+                ScheduledTaskEditorSheet(target: item.target, task: item.task)
+            }
+            .sheet(item: $taskHistory) { item in
+                TaskHistorySheet(taskId: item.id)
+            }
+        } else {
+            VStack(spacing: 14) {
+                Text("This bot no longer exists.")
+                    .type(15)
+                    .foregroundStyle(Theme.text3)
+                Button("Back to Bots") { app.agentPath = [] }
+                    .buttonStyle(OutlineButtonStyle())
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.canvas)
+            .toolbarVisibility(.hidden, for: .navigationBar)
+        }
+    }
+
+    private func botHeader(_ bot: Agents.Agent) -> some View {
+        let providerId = Providers.canonicalId(bot.provider)
+        let modelName =
+            client.workspace.providers.providers
+            .first { Providers.canonicalId($0.id) == providerId }
+            .map { $0.displayName(for: bot.model ?? "") } ?? (bot.model ?? "")
+        let notifOn = bot.bot?.notifications ?? true
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    app.agentPath = []
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.text2)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back to Bots")
+
+                BotAvatarBadge(bot: bot, size: 32)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(bot.name)
+                            .type(16, .semibold)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        FolderChip(folder: "#\(bot.folder)")
+                    }
+                    if let role = bot.bot?.role, !role.isEmpty {
+                        Text(role)
+                            .type(12)
+                            .foregroundStyle(Theme.text3)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                Button {
+                    app.perform(
+                        .agents(.setBotNotifications(id: bot.id, notifications: !notifOn)))
+                } label: {
+                    Image(systemName: notifOn ? "bell.fill" : "bell.slash")
+                        .font(.system(size: 14))
+                        .foregroundStyle(notifOn ? Theme.text2 : Theme.text3)
+                        .frame(width: 32, height: 32)
+                        .background(notifOn ? Theme.hover : .clear, in: .rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Notifications")
+
+                Menu {
+                    Button("Edit bot") { botEditor = BotEditorPresentation(bot: bot) }
+                    Button(bot.isBotPaused ? "Resume" : "Pause") {
+                        app.perform(
+                            .agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+                    }
+                    Button("Delete bot", role: .destructive) {
+                        app.perform(.agents(.removeBot(id: bot.id)))
+                        app.agentPath = []
+                    }
+                } label: {
+                    Icon("more", 16)
+                        .foregroundStyle(Theme.text3)
+                        .frame(width: 32, height: 32)
+                }
+                .accessibilityLabel("More options")
+            }
+            HStack {
+                ProviderTriggerButton(
+                    providerId: providerId,
+                    modelName: modelName,
+                    effort: bot.effort ?? "",
+                    style: .compact,
+                    isOpen: isProviderOpen
+                ) {
+                    isProviderOpen = true
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+    }
+
+    private func botChatTab(_ bot: Agents.Agent, nextTask: Agents.ScheduledTask?) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(bot.messages) { msg in
+                        if let notice = msg.scheduledRun {
+                            ScheduledRunNoticePill(notice: notice, isGroup: false)
+                        } else if msg.sender == .owner {
+                            HStack {
+                                Spacer(minLength: 40)
+                                Text(msg.text)
+                                    .type(14.5)
+                                    .foregroundStyle(Theme.text)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 9)
+                                    .background(Theme.bubble, in: .rect(cornerRadius: 15))
+                            }
+                        } else {
+                            HStack(alignment: .top, spacing: 9) {
+                                ChiefAvatar(avatar: bot.botAvatar, size: 24)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(bot.name)
+                                        .type(12.5, .semibold)
+                                        .foregroundStyle(Theme.text)
+                                    if !msg.text.isEmpty {
+                                        MarkdownText(source: msg.text, isArriving: false)
+                                    }
+                                    if let err = msg.error,
+                                        !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    {
+                                        Text(err)
+                                            .type(13)
+                                            .foregroundStyle(Theme.red)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+
+            if let nextTask {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                    Text("Next:")
+                        .type(12)
+                        .foregroundStyle(Theme.text3)
+                    Text(
+                        verbatim:
+                            "\(BotScheduleFormatter.shortTime(nextTask.schedule)) · \(nextTask.name)"
+                    )
+                    .type(12, .medium)
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+            }
+
+            BotSimpleComposer(
+                prompt: "Message \(bot.name)...",
+                text: $draft
+            ) {
+                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                draft = ""
+                app.perform(.agents(.sendMessage(agent: bot.id, text: text)))
+            }
+        }
+    }
+
+    private func botTasksTab(_ bot: Agents.Agent, tasks: [Agents.ScheduledTask]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recurring tasks")
+                            .type(16, .semibold)
+                            .foregroundStyle(Theme.text)
+                        Text("Scheduled runs delivered into this chat.")
+                            .type(12.5)
+                            .foregroundStyle(Theme.text3)
+                    }
+                    Spacer()
+                    Button("New task") {
+                        taskEditor = TaskEditorPresentation(
+                            target: .bot(botId: bot.id), task: nil)
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+
+                if tasks.isEmpty {
+                    Text("No recurring tasks yet.")
+                        .type(14)
+                        .foregroundStyle(Theme.text3)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                } else {
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
+                        if idx > 0 { Hairline().padding(.horizontal, 16) }
+                        ScheduledTaskRow(task: task, onOpenHistory: {
+                            taskHistory = TaskHistoryPresentation(id: task.id)
+                        })
+                    }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func botMemoryTab(_ bot: Agents.Agent, memories: [Agents.BotMemory]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Persistent memory for \(bot.name)")
+                    .type(15, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .padding(.top, 14)
+
+                HStack(spacing: 8) {
+                    TextField("Add something to remember...", text: $memoryDraft)
+                        .type(14)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 38)
+                        .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                    Button("Add") {
+                        let trimmed = memoryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        memoryDraft = ""
+                        app.perform(
+                            .agents(
+                                .upsertBotMemory(
+                                    bot: bot.id, id: nil, text: trimmed, source: .owner)))
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                }
+
+                if memories.isEmpty {
+                    Text("No memories yet.")
+                        .type(14)
+                        .foregroundStyle(Theme.text3)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 28)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(memories.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 { Hairline() }
+                            HStack(alignment: .top, spacing: 10) {
+                                Dot(color: Theme.text3, size: 5).padding(.top, 7)
+                                if editingMemoryId == item.id {
+                                    HStack(spacing: 8) {
+                                        TextField("Memory", text: $editingMemoryText)
+                                            .type(14)
+                                            .foregroundStyle(Theme.text)
+                                            .padding(.horizontal, 10)
+                                            .frame(minHeight: 34)
+                                            .modifier(BoardFieldBox(radius: 8, isFocused: true))
+                                        Button("Save changes") {
+                                            let trimmed = editingMemoryText
+                                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                            editingMemoryId = nil
+                                            guard !trimmed.isEmpty else { return }
+                                            app.perform(
+                                                .agents(
+                                                    .upsertBotMemory(
+                                                        bot: bot.id, id: item.id, text: trimmed,
+                                                        source: nil)))
+                                        }
+                                        .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                                    }
+                                } else {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.text)
+                                            .type(14)
+                                            .foregroundStyle(Theme.text)
+                                        Text(
+                                            item.source == .owner
+                                                ? LocalizedStringKey("Added by you")
+                                                : LocalizedStringKey("Saved by \(bot.name)")
+                                        )
+                                        .type(12)
+                                        .foregroundStyle(Theme.text3)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Button {
+                                        editingMemoryId = item.id
+                                        editingMemoryText = item.text
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Theme.text3)
+                                            .frame(width: 28, height: 28)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Edit")
+                                    Button {
+                                        app.perform(
+                                            .agents(.removeBotMemory(bot: bot.id, id: item.id)))
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Theme.text3)
+                                            .frame(width: 28, height: 28)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Delete")
+                                }
+                            }
+                            .padding(.vertical, 12)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+    }
+}
+
+// MARK: - Bot Group Detail View (Chat / Scheduled / Rules)
+
+struct BotGroupDetailView: View {
+    enum Tab: Hashable { case chat, scheduled, rules }
+
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let id: String
+
+    @State private var tab: Tab = .chat
+    @State private var draft = ""
+    @State private var rulesDraft = ""
+    @State private var rulesLoadedFor: String?
+    @State private var groupEditor: BotGroupEditorPresentation?
+    @State private var taskEditor: TaskEditorPresentation?
+    @State private var taskHistory: TaskHistoryPresentation?
+
+    var body: some View {
+        let state = client.workspace.agents
+        if let group = state.botGroups.first(where: { $0.id == id }) {
+            let memberBots = group.members.compactMap { mid in
+                state.bots.first {
+                    $0.id == mid || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
+                }
+            }
+            let tasks = state.tasksForGroup(group.id)
+
+            VStack(spacing: 0) {
+                groupHeader(group)
+                BoardTabList(
+                    options: [Tab.chat, Tab.scheduled, Tab.rules],
+                    selection: tab,
+                    title: { item in
+                        switch item {
+                        case .chat: "Chat"
+                        case .scheduled: "Scheduled"
+                        case .rules: "Rules"
+                        }
+                    },
+                    onSelect: { tab = $0 }
+                )
+                .padding(.horizontal, 12)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(memberBots) { bot in
+                            Button {
+                                app.agentPath.append(.bot(bot.id))
+                            } label: {
+                                HStack(spacing: 5) {
+                                    ChiefAvatar(avatar: bot.botAvatar, size: 18)
+                                    Text(bot.name)
+                                        .type(12, .medium)
+                                        .foregroundStyle(Theme.text2)
+                                    Dot(
+                                        color: bot.isBotPaused
+                                            ? Theme.text3 : (bot.isActive ? Theme.amber : Theme.green),
+                                        size: 6)
+                                }
+                                .padding(.leading, 5)
+                                .padding(.trailing, 9)
+                                .frame(height: 28)
+                                .background(Theme.chip, in: .rect(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+
+                switch tab {
+                case .chat:
+                    groupChatTab(group, members: memberBots)
+                case .scheduled:
+                    groupTasksTab(group, tasks: tasks)
+                case .rules:
+                    groupRulesTab(group)
+                }
+            }
+            .background(Theme.canvas)
+            .toolbarVisibility(.hidden, for: .navigationBar)
+            .sheet(item: $groupEditor) { item in
+                BotGroupEditorSheet(group: item.group)
+            }
+            .sheet(item: $taskEditor) { item in
+                ScheduledTaskEditorSheet(target: item.target, task: item.task)
+            }
+            .sheet(item: $taskHistory) { item in
+                TaskHistorySheet(taskId: item.id)
+            }
+        } else {
+            VStack(spacing: 14) {
+                Text("This group no longer exists.")
+                    .type(15)
+                    .foregroundStyle(Theme.text3)
+                Button("Back to Bots") { app.agentPath = [] }
+                    .buttonStyle(OutlineButtonStyle())
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.canvas)
+            .toolbarVisibility(.hidden, for: .navigationBar)
+        }
+    }
+
+    private func groupHeader(_ group: Agents.Group) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                app.agentPath = []
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.text2)
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back to Bots")
+
+            GroupStack(group: group, size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(group.name)
+                        .type(16, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if let project = group.project, !project.isEmpty {
+                        FolderChip(folder: "#\(project)")
+                    }
+                }
+                Text(group.members.count == 1 ? LocalizedStringKey("1 bot") : LocalizedStringKey("\(group.members.count) bots"))
+                    .type(12)
+                    .foregroundStyle(Theme.text3)
+            }
+            Spacer(minLength: 4)
+            Button {
+                app.perform(
+                    .agents(
+                        .upsertGroup(
+                            id: group.id, name: group.name, rules: group.rules,
+                            project: group.project, members: group.members, chief: group.chief,
+                            isBotGroup: true, notifications: !group.notifications)))
+            } label: {
+                Image(systemName: group.notifications ? "bell.fill" : "bell.slash")
+                    .font(.system(size: 14))
+                    .foregroundStyle(group.notifications ? Theme.text2 : Theme.text3)
+                    .frame(width: 32, height: 32)
+                    .background(group.notifications ? Theme.hover : .clear, in: .rect(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Notifications")
+
+            Menu {
+                Button("Edit bot group") {
+                    groupEditor = BotGroupEditorPresentation(group: group)
+                }
+                Button("Delete group", role: .destructive) {
+                    app.perform(.agents(.removeGroup(id: group.id)))
+                    app.agentPath = []
+                }
+            } label: {
+                Icon("more", 16)
+                    .foregroundStyle(Theme.text3)
+                    .frame(width: 32, height: 32)
+            }
+            .accessibilityLabel("More options")
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+    }
+
+    private func groupChatTab(_ group: Agents.Group, members: [Agents.Agent]) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(group.messages) { msg in
+                        if let notice = msg.scheduledRun {
+                            ScheduledRunNoticePill(notice: notice, isGroup: true)
+                        } else {
+                            groupMessageRow(group, msg: msg)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+
+            if draft.hasSuffix("@"), !members.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(members) { bot in
+                            Button {
+                                draft = String(draft.dropLast()) + "@\(bot.name) "
+                            } label: {
+                                HStack(spacing: 5) {
+                                    ChiefAvatar(avatar: bot.botAvatar, size: 18)
+                                    Text("@\(bot.name)")
+                                        .type(12.5, .medium)
+                                        .foregroundStyle(Theme.text)
+                                }
+                                .padding(.horizontal, 9)
+                                .frame(height: 28)
+                                .background(Theme.selected, in: .rect(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+                }
+            }
+
+            BotSimpleComposer(
+                prompt: "Message \(group.name)... Use @ to mention a bot",
+                text: $draft
+            ) {
+                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                draft = ""
+                app.perform(.agents(.sendGroupMessage(group: group.id, text: text)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupMessageRow(_ group: Agents.Group, msg: Agents.GroupMessage) -> some View {
+        switch msg.sender {
+        case .owner:
+            HStack {
+                Spacer(minLength: 40)
+                Text(msg.text)
+                    .type(14.5)
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(Theme.bubble, in: .rect(cornerRadius: 15))
+            }
+        case .chief:
+            HStack(alignment: .top, spacing: 9) {
+                ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 24)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(client.workspace.settings.chief.name)
+                        .type(12.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                    MarkdownText(source: msg.text, isArriving: false)
+                }
+            }
+        case .agent(let senderId, let name, _, let av):
+            let botAv =
+                client.workspace.agents.bots.first(where: { $0.id == senderId })?.botAvatar
+                ?? Settings.Avatar(expression: "neutral", shape: av.shape, color: av.color)
+            let isSupervisor =
+                group.chief.map {
+                    $0 == senderId || $0.compare(name, options: .caseInsensitive) == .orderedSame
+                } ?? false
+            HStack(alignment: .top, spacing: 9) {
+                ChiefAvatar(avatar: botAv, size: 24)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(name)
+                            .type(12.5, .semibold)
+                            .foregroundStyle(Theme.text)
+                        if isSupervisor {
+                            Text("Supervises")
+                                .type(10.5, .medium)
+                                .foregroundStyle(Theme.blue)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Theme.chip, in: .rect(cornerRadius: 5))
+                        }
+                    }
+                    if !msg.text.isEmpty {
+                        MarkdownText(source: msg.text, isArriving: false)
+                    }
+                    if let err = msg.error,
+                        !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        Text(err)
+                            .type(13)
+                            .foregroundStyle(Theme.red)
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupTasksTab(_ group: Agents.Group, tasks: [Agents.ScheduledTask]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Group recurring tasks")
+                            .type(16, .semibold)
+                            .foregroundStyle(Theme.text)
+                        Text("Run on schedule for assigned bots or everyone.")
+                            .type(12.5)
+                            .foregroundStyle(Theme.text3)
+                    }
+                    Spacer()
+                    Button("New task") {
+                        taskEditor = TaskEditorPresentation(
+                            target: .group(groupId: group.id, assignees: []), task: nil)
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                if tasks.isEmpty {
+                    Text("No recurring tasks yet.")
+                        .type(14)
+                        .foregroundStyle(Theme.text3)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                } else {
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
+                        if idx > 0 { Hairline().padding(.horizontal, 16) }
+                        ScheduledTaskRow(task: task, onOpenHistory: {
+                            taskHistory = TaskHistoryPresentation(id: task.id)
+                        })
+                    }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func groupRulesTab(_ group: Agents.Group) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                AreaField(label: "Group rules", text: $rulesDraft)
+                Text("Only mentioned bots reply. Supervisor wakes once after everyone finishes.")
+                    .type(12.5)
+                    .foregroundStyle(Theme.text3)
+                HStack {
+                    Spacer()
+                    Button("Save changes") {
+                        app.perform(
+                            .agents(
+                                .upsertGroup(
+                                    id: group.id, name: group.name,
+                                    rules: rulesDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    project: group.project, members: group.members,
+                                    chief: group.chief, isBotGroup: true,
+                                    notifications: group.notifications)),
+                            done: "Rules saved")
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+                }
+            }
+            .padding(16)
+        }
+        .onAppear {
+            if rulesLoadedFor != group.id {
+                rulesDraft = group.rules
+                rulesLoadedFor = group.id
+            }
+        }
+        .onChange(of: group.rules) { _, next in
+            rulesDraft = next
+        }
+    }
+}
+
+// MARK: - Shared Rows & Composer
+
+private struct ScheduledRunNoticePill: View {
+    let notice: Agents.ScheduledRunNotice
+    let isGroup: Bool
+
+    var body: some View {
+        let color: Color =
+            switch notice.status {
+            case .done: Theme.green
+            case .failed: Theme.red
+            case .running: Theme.amber
+            }
+        HStack {
+            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                Text(isGroup ? "Group task" : "Scheduled task")
+                    .type(11.5, .medium)
+                    .foregroundStyle(Theme.text2)
+                Text(verbatim: "·")
+                    .foregroundStyle(Theme.text3)
+                Text(notice.taskName)
+                    .type(11.5, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Image(
+                    systemName: notice.status == .failed
+                        ? "xmark"
+                        : (notice.status == .running ? "clock" : "checkmark")
+                )
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(color)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Theme.chip, in: .rect(cornerRadius: 9))
+            Spacer()
+        }
+    }
+}
+
+private struct ScheduledTaskRow: View {
+    @Environment(AppModel.self) private var app
+    let task: Agents.ScheduledTask
+    let onOpenHistory: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            Image(systemName: "repeat")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.text2)
+                .frame(width: 30, height: 30)
+                .background(Theme.chip, in: .rect(cornerRadius: 9))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(task.name)
+                        .type(14.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(BotScheduleFormatter.summary(task.schedule, lang: app.language))
+                        .type(12)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                }
+                Text(task.prompt)
+                    .type(13)
+                    .foregroundStyle(Theme.text3)
+                    .lineLimit(2)
+                HStack(spacing: 10) {
+                    Button {
+                        app.perform(
+                            .agents(.runScheduledTaskNow(id: task.id)), done: "Task started")
+                    } label: {
+                        Label("Run now", systemImage: "play.fill")
+                            .type(12, .medium)
+                            .foregroundStyle(Theme.text2)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Theme.hover, in: .rect(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+
+                    if let last = task.runs.first {
+                        Text(
+                            last.status == .done
+                                ? LocalizedStringKey("Completed")
+                                : (last.status == .failed
+                                    ? LocalizedStringKey("Failed")
+                                    : LocalizedStringKey("Running"))
+                        )
+                        .type(12)
+                        .foregroundStyle(last.status == .done ? Theme.green : Theme.text3)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            Spacer(minLength: 4)
+            BoardSwitch(
+                label: LocalizedStringKey(task.name),
+                isOn: Binding(
+                    get: { task.enabled },
+                    set: { next in
+                        app.perform(
+                            .agents(.setScheduledTaskEnabled(id: task.id, enabled: next)))
+                    }
+                )
+            )
+        }
+        .opacity(task.enabled ? 1 : 0.65)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(.rect)
+        .onTapGesture(perform: onOpenHistory)
+    }
+}
+
+private struct BotSimpleComposer: View {
+    let prompt: LocalizedStringKey
+    @Binding var text: String
+    let onSend: () -> Void
+
+    var body: some View {
+        let canSend = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(prompt, text: $text, axis: .vertical)
+                .type(15)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1...6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            Button(action: onSend) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(canSend ? Theme.panel : Theme.text3)
+                    .frame(width: 30, height: 30)
+                    .background(canSend ? Theme.text : Theme.hover, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .padding(.trailing, 6)
+            .padding(.bottom, 6)
+            .accessibilityLabel("Send")
+        }
+        .background(Theme.composer, in: .rect(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.composerBorder, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+    }
+}
+
+// MARK: - Bot Editor Sheet (Exact Avatar Creator + Single Provider/Model/Effort Picker)
+
+struct BotEditorSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+
+    let bot: Agents.Agent?
+
+    @State private var name: String
+    @State private var role: String
+    @State private var folder: String
+    @State private var provider: String
+    @State private var model: String
+    @State private var effort: String
+    @State private var avatar: Settings.Avatar
+    @State private var soul: String
+    @State private var instructions: String
+    @State private var notifications: Bool
+    @State private var isProviderOpen = false
+
+    init(bot: Agents.Agent?) {
+        self.bot = bot
+        _name = State(initialValue: bot?.name ?? "")
+        _role = State(initialValue: bot?.bot?.role ?? "")
+        _folder = State(initialValue: bot?.folder ?? "")
+        _provider = State(initialValue: Providers.canonicalId(bot?.provider ?? "anthropic"))
+        _model = State(initialValue: bot?.model ?? "")
+        _effort = State(initialValue: bot?.effort ?? "medium")
+        _avatar = State(
+            initialValue: bot?.botAvatar
+                ?? Settings.Avatar(expression: "neutral", shape: "flower", color: "#b494f0"))
+        _soul = State(initialValue: bot?.bot?.soul ?? "")
+        _instructions = State(initialValue: bot?.bot?.instructions ?? "")
+        _notifications = State(initialValue: bot?.bot?.notifications ?? true)
+    }
+
+    var body: some View {
+        let projects = client.workspace.settings.projects.map(\.id)
+        let modelDisplay =
+            client.workspace.providers.providers
+            .first { Providers.canonicalId($0.id) == provider }
+            .map { $0.displayName(for: model) } ?? model
+
+        VStack(spacing: 0) {
+            HStack {
+                Text(bot == nil ? "New bot" : "Edit bot")
+                    .type(20, .bold)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                BoardCloseButton(size: .sm, label: "Close") { dismiss() }
+            }
+            .padding(.top, 18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    AvatarCreatorView(avatar: $avatar)
+
+                    LineField(label: "Name", text: $name)
+                    LineField(label: "Role", text: $role)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        FieldLabel(text: "Provider and model")
+                        ProviderTriggerButton(
+                            providerId: provider,
+                            modelName: modelDisplay,
+                            effort: effort,
+                            style: .field,
+                            isOpen: isProviderOpen
+                        ) {
+                            isProviderOpen = true
+                        }
+                    }
+
+                    AreaField(label: "Soul", text: $soul)
+                    AreaField(label: "Instructions", text: $instructions)
+
+                    if !projects.isEmpty {
+                        ChoiceField(
+                            label: "Project folder",
+                            options: projects,
+                            selection: Binding(
+                                get: { folder.isEmpty ? (projects.first ?? "") : folder },
+                                set: { folder = $0 }
+                            ),
+                            displayName: { "#\($0)" },
+                            leading: { _ in EmptyView() }
+                        )
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Notifications")
+                                .type(14, .medium)
+                                .foregroundStyle(Theme.text)
+                            Text("Notify when recurring tasks finish.")
+                                .type(12)
+                                .foregroundStyle(Theme.text3)
+                        }
+                        Spacer()
+                        BoardSwitch(label: "Notifications", isOn: $notifications)
+                    }
+
+                    HStack(spacing: 10) {
+                        Spacer()
+                        Button("Cancel") { dismiss() }
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .medium))
+                        Button(bot == nil ? "Create bot" : "Save changes") {
+                            save(defaultFolder: projects.first ?? "sonata")
+                        }
+                        .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+                    }
+                    .padding(.top, 8)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 28)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(Board.backgroundFull)
+        .sheet(isPresented: $isProviderOpen) {
+            ProviderPickerSheet(
+                providers: client.workspace.providers.providers,
+                selectedProvider: provider,
+                selectedModel: model,
+                selectedEffort: effort,
+                onSelectProvider: { next in
+                    provider = next
+                    model =
+                        client.workspace.settings.providers
+                        .first { Providers.canonicalId($0.id) == next }?.defaultModel ?? ""
+                },
+                onSelectModel: { nextProv, nextModel in
+                    provider = nextProv
+                    model = nextModel
+                },
+                onSelectEffort: { nextEffort in
+                    effort = nextEffort
+                }
+            )
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
+    }
+
+    private func save(defaultFolder: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            app.notify("Give the bot a name")
+            return
+        }
+        let targetFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = Agents.BotInput(
+            id: bot?.id,
+            name: trimmedName,
+            role: role.trimmingCharacters(in: .whitespacesAndNewlines),
+            folder: targetFolder.isEmpty ? defaultFolder : targetFolder,
+            provider: provider,
+            model: model.isEmpty ? nil : model,
+            effort: effort.isEmpty ? nil : effort,
+            shape: avatar.shape,
+            color: avatar.color,
+            expression: avatar.expression,
+            soul: soul.trimmingCharacters(in: .whitespacesAndNewlines),
+            instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines),
+            notifications: notifications,
+            paused: nil
+        )
+        Task {
+            if await app.attempt(.agents(.upsertBot(input)), done: "Bot saved") {
+                dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Bot Group Editor Sheet
+
+struct BotGroupEditorSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+
+    let group: Agents.Group?
+
+    @State private var name: String
+    @State private var folder: String
+    @State private var members: Set<String>
+    @State private var supervisor: String
+    @State private var rules: String
+    @State private var notifications: Bool
+
+    init(group: Agents.Group?) {
+        self.group = group
+        _name = State(initialValue: group?.name ?? "")
+        _folder = State(initialValue: group?.project ?? "")
+        _members = State(initialValue: Set(group?.members ?? []))
+        _supervisor = State(initialValue: group?.chief ?? "")
+        _rules = State(initialValue: group?.rules ?? "")
+        _notifications = State(initialValue: group?.notifications ?? true)
+    }
+
+    var body: some View {
+        let bots = client.workspace.agents.bots
+        let projects = client.workspace.settings.projects.map(\.id)
+        let memberBots = bots.filter { members.contains($0.id) }
+
+        VStack(spacing: 0) {
+            HStack {
+                Text(group == nil ? "New bot group" : "Edit bot group")
+                    .type(20, .bold)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                BoardCloseButton(size: .sm, label: "Close") { dismiss() }
+            }
+            .padding(.top, 18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    LineField(label: "Name", text: $name)
+                    if !projects.isEmpty {
+                        ChoiceField(
+                            label: "Project folder",
+                            options: [""] + projects,
+                            selection: $folder,
+                            displayName: { $0.isEmpty ? "None" : "#\($0)" },
+                            leading: { _ in EmptyView() }
+                        )
+                    }
+
+                    Text("Bots in this group")
+                        .type(14, .semibold)
+                        .foregroundStyle(Theme.text2)
+                    VStack(spacing: 4) {
+                        ForEach(bots) { bot in
+                            let on = members.contains(bot.id)
+                            Button {
+                                if on {
+                                    members.remove(bot.id)
+                                    if supervisor == bot.id { supervisor = "" }
+                                } else {
+                                    members.insert(bot.id)
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    ChiefAvatar(avatar: bot.botAvatar, size: 26)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(bot.name)
+                                            .type(14.5, .semibold)
+                                            .foregroundStyle(Theme.text)
+                                        Text("\(bot.bot?.role ?? "") · #\(bot.folder)")
+                                            .type(12)
+                                            .foregroundStyle(Theme.text3)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if on {
+                                        Icon("check", 15).foregroundStyle(Theme.blue)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 46)
+                                .background(on ? Theme.selected : .clear, in: .rect(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    AreaField(label: "Group rules", text: $rules)
+
+                    ChoiceField(
+                        label: "Supervisor",
+                        options: [""] + memberBots.map(\.id),
+                        selection: $supervisor,
+                        displayName: { id in
+                            if id.isEmpty { return "None" }
+                            return memberBots.first(where: { $0.id == id })?.name ?? id
+                        },
+                        leading: { _ in EmptyView() }
+                    )
+
+                    HStack {
+                        Text("Notifications")
+                            .type(14, .medium)
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        BoardSwitch(label: "Notifications", isOn: $notifications)
+                    }
+
+                    HStack(spacing: 10) {
+                        Spacer()
+                        Button("Cancel") { dismiss() }
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .medium))
+                        Button(group == nil ? "Create group" : "Save changes", action: save)
+                            .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+                    }
+                    .padding(.top, 8)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 28)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(Board.backgroundFull)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
+    }
+
+    private func save() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            app.notify("Choose a group name")
+            return
+        }
+        guard !members.isEmpty else {
+            app.notify("Select at least one bot")
+            return
+        }
+        let sup = supervisor.isEmpty || !members.contains(supervisor) ? nil : supervisor
+        let proj = folder.isEmpty ? nil : folder
+        Task {
+            if await app.attempt(
+                .agents(
+                    .upsertGroup(
+                        id: group?.id, name: trimmed,
+                        rules: rules.trimmingCharacters(in: .whitespacesAndNewlines),
+                        project: proj, members: members.sorted(), chief: sup,
+                        isBotGroup: true, notifications: notifications)),
+                done: "Group saved")
+            {
+                dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Scheduled Task Editor Sheet
+
+struct ScheduledTaskEditorSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+
+    let target: Agents.TaskTarget
+    let task: Agents.ScheduledTask?
+
+    @State private var name: String
+    @State private var prompt: String
+    @State private var preset: Agents.SchedulePreset
+    @State private var days: Set<Int>
+    @State private var hour: Int
+    @State private var minute: Int
+    @State private var timezone: String
+    @State private var notify: Bool
+    @State private var assignees: Set<String>
+
+    init(target: Agents.TaskTarget, task: Agents.ScheduledTask?) {
+        self.target = target
+        self.task = task
+        _name = State(initialValue: task?.name ?? "")
+        _prompt = State(initialValue: task?.prompt ?? "")
+        _preset = State(initialValue: task?.schedule.preset ?? .weekdays)
+        _days = State(initialValue: Set(task?.schedule.days ?? [0, 1, 2, 3, 4]))
+        _hour = State(initialValue: task?.schedule.hour ?? 9)
+        _minute = State(initialValue: task?.schedule.minute ?? 0)
+        _timezone = State(initialValue: task?.schedule.timezone ?? "CDMX")
+        _notify = State(initialValue: task?.notify ?? true)
+        if case .group(_, let list) = (task?.target ?? target) {
+            _assignees = State(initialValue: Set(list))
+        } else {
+            _assignees = State(initialValue: [])
+        }
+    }
+
+    var body: some View {
+        let presets: [Agents.SchedulePreset] = [.daily, .weekdays, .weekly, .monthly, .custom]
+        let groupMembers: [Agents.Agent] = {
+            guard case .group(let groupId, _) = target,
+                let grp = client.workspace.agents.botGroups.first(where: { $0.id == groupId })
+            else { return [] }
+            return grp.members.compactMap { mid in
+                client.workspace.agents.bots.first {
+                    $0.id == mid || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
+                }
+            }
+        }()
+
+        VStack(spacing: 0) {
+            HStack {
+                Text(task == nil ? "New recurring task" : "Edit recurring task")
+                    .type(20, .bold)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                BoardCloseButton(size: .sm, label: "Close") { dismiss() }
+            }
+            .padding(.top, 18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    LineField(label: "Name", text: $name)
+
+                    if !groupMembers.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            FieldLabel(text: "Assigned to")
+                            Flow(spacing: 6) {
+                                let allOn = assignees.isEmpty
+                                Button {
+                                    assignees.removeAll()
+                                } label: {
+                                    Text("Everyone")
+                                        .type(12.5, .medium)
+                                        .foregroundStyle(allOn ? Theme.panel : Theme.text2)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 28)
+                                        .background(
+                                            allOn ? Theme.text : Theme.chip,
+                                            in: .rect(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+
+                                ForEach(groupMembers) { bot in
+                                    let on = assignees.contains(bot.id)
+                                    Button {
+                                        if on { assignees.remove(bot.id) } else { assignees.insert(bot.id) }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            ChiefAvatar(avatar: bot.botAvatar, size: 16)
+                                            Text(bot.name)
+                                                .type(12.5, .medium)
+                                                .foregroundStyle(on ? Theme.text : Theme.text2)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 28)
+                                        .background(
+                                            on ? Theme.selected : Theme.chip,
+                                            in: .rect(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    AreaField(label: "Prompt", text: $prompt)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        FieldLabel(text: "Repeat")
+                        Flow(spacing: 6) {
+                            ForEach(presets, id: \.self) { item in
+                                let on = preset == item
+                                Button {
+                                    preset = item
+                                    switch item {
+                                    case .daily: days = [0, 1, 2, 3, 4, 5, 6]
+                                    case .weekdays: days = [0, 1, 2, 3, 4]
+                                    case .weekly: days = [0]
+                                    case .monthly: days = [1]
+                                    case .custom: break
+                                    }
+                                } label: {
+                                    Text(BotScheduleFormatter.presetTitle(item))
+                                        .type(12.5, .medium)
+                                        .foregroundStyle(on ? Theme.panel : Theme.text2)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 28)
+                                        .background(
+                                            on ? Theme.text : Theme.chip,
+                                            in: .rect(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if preset == .monthly {
+                        let curDom = max(1, min(28, days.min() ?? 1))
+                        ChoiceField(
+                            label: "Day of month",
+                            options: (1...28).map(String.init),
+                            selection: Binding(
+                                get: { String(curDom) },
+                                set: { days = [max(1, min(28, Int($0) ?? 1))] }
+                            ),
+                            leading: { _ in EmptyView() }
+                        )
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            FieldLabel(text: "Days")
+                            HStack(spacing: 6) {
+                                ForEach(0..<7, id: \.self) { idx in
+                                    let on = days.contains(idx)
+                                    Button {
+                                        if on { days.remove(idx) } else { days.insert(idx) }
+                                    } label: {
+                                        Text(BotScheduleFormatter.dayLetter(idx, lang: app.language))
+                                            .type(12.5, .medium)
+                                            .foregroundStyle(on ? Theme.text : Theme.text3)
+                                            .frame(width: 32, height: 30)
+                                            .background(
+                                                on ? Theme.selected : Theme.chip,
+                                                in: .rect(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        ChoiceField(
+                            label: "Time",
+                            options: (0..<24).map(String.init),
+                            selection: Binding(
+                                get: { String(hour) },
+                                set: { hour = Int($0) ?? 9 }
+                            ),
+                            displayName: { String(format: "%@:%02d", $0, minute) },
+                            leading: { _ in EmptyView() }
+                        )
+                        ChoiceField(
+                            label: "Timezone",
+                            options: ["CDMX", "America/New_York", "America/Los_Angeles", "Europe/Madrid", "UTC"],
+                            selection: $timezone,
+                            leading: { _ in EmptyView() }
+                        )
+                    }
+
+                    HStack {
+                        Text("Notify on finish")
+                            .type(14, .medium)
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        BoardSwitch(label: "Notify on finish", isOn: $notify)
+                    }
+
+                    HStack(spacing: 10) {
+                        if let id = task?.id {
+                            Button("Test now") {
+                                app.perform(.agents(.runScheduledTaskNow(id: id)), done: "Task started")
+                            }
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .medium))
+                        }
+                        Spacer()
+                        Button("Cancel") { dismiss() }
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .medium))
+                        Button(task == nil ? "Create task" : "Save changes", action: save)
+                            .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+                    }
+                    .padding(.top, 8)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 28)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(Board.backgroundFull)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
+    }
+
+    private func save() {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            app.notify("Give the task a name")
+            return
+        }
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPrompt.isEmpty else {
+            app.notify("Write the prompt the bot will run")
+            return
+        }
+        let resolvedTarget: Agents.TaskTarget =
+            switch target {
+            case .bot(let botId): .bot(botId: botId)
+            case .group(let groupId, _): .group(groupId: groupId, assignees: assignees.sorted())
+            }
+        let input = Agents.ScheduledTaskInput(
+            id: task?.id,
+            name: trimmedName,
+            prompt: trimmedPrompt,
+            target: resolvedTarget,
+            schedule: Agents.TaskSchedule(
+                preset: preset,
+                days: days.sorted(),
+                hour: hour,
+                minute: minute,
+                intervalHours: preset == .custom ? task?.schedule.intervalHours : nil,
+                windowStartHour: preset == .custom ? task?.schedule.windowStartHour : nil,
+                windowEndHour: preset == .custom ? task?.schedule.windowEndHour : nil,
+                timezone: timezone
+            ),
+            enabled: task?.enabled ?? true,
+            notify: notify
+        )
+        Task {
+            if await app.attempt(.agents(.upsertScheduledTask(input)), done: "Task saved") {
+                dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Task History Sheet
+
+struct TaskHistorySheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+    let taskId: String
+
+    @State private var editing: TaskEditorPresentation?
+
+    var body: some View {
+        if let task = client.workspace.agents.scheduledTasks.first(where: { $0.id == taskId }) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(task.name)
+                            .type(18, .bold)
+                            .foregroundStyle(Theme.text)
+                        Text(
+                            verbatim:
+                                "\(BotScheduleFormatter.summary(task.schedule, lang: app.language)) (\(task.schedule.timezone))"
+                        )
+                        .type(12.5)
+                        .foregroundStyle(Theme.text3)
+                    }
+                    Spacer()
+                    BoardCloseButton(size: .sm, label: "Close") { dismiss() }
+                }
+                .padding(.top, 18)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 10)
+
+                HStack {
+                    Text("Recent runs")
+                        .type(13, .semibold)
+                        .foregroundStyle(Theme.text2)
+                    Spacer()
+                    Button("Run now") {
+                        app.perform(.agents(.runScheduledTaskNow(id: task.id)), done: "Task started")
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+                    BoardSwitch(
+                        label: LocalizedStringKey(task.name),
+                        isOn: Binding(
+                            get: { task.enabled },
+                            set: { next in
+                                app.perform(
+                                    .agents(.setScheduledTaskEnabled(id: task.id, enabled: next)))
+                            }
+                        )
+                    )
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 8)
+
+                ScrollView {
+                    if task.runs.isEmpty {
+                        Text("No runs yet.")
+                            .type(14)
+                            .foregroundStyle(Theme.text3)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 36)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(task.runs.enumerated()), id: \.element.id) { idx, run in
+                                if idx > 0 { Hairline().padding(.horizontal, 18) }
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(
+                                        systemName: run.status == .failed
+                                            ? "exclamationmark.circle.fill"
+                                            : (run.status == .running
+                                                ? "clock.fill"
+                                                : "checkmark.circle.fill")
+                                    )
+                                    .foregroundStyle(
+                                        run.status == .failed
+                                            ? Theme.red
+                                            : (run.status == .running ? Theme.amber : Theme.green))
+                                    .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(run.excerpt)
+                                            .type(13.5)
+                                            .foregroundStyle(Theme.text)
+                                            .lineLimit(3)
+                                        Button("Open in chat") {
+                                            dismiss()
+                                            switch task.target {
+                                            case .bot(let botId): app.show(bot: botId)
+                                            case .group(let groupId, _): app.show(botGroup: groupId)
+                                            }
+                                        }
+                                        .type(12.5, .medium)
+                                        .foregroundStyle(Theme.blue)
+                                        .buttonStyle(.plain)
+                                    }
+                                    Spacer()
+                                    if let ms = run.durationMs {
+                                        Text(BotScheduleFormatter.duration(ms))
+                                            .mono(11.5)
+                                            .foregroundStyle(Theme.text3)
+                                    }
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                            }
+                        }
+                    }
+                }
+
+                Hairline()
+                HStack {
+                    Button("Delete") {
+                        app.perform(.agents(.removeScheduledTask(id: task.id)))
+                        dismiss()
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .danger, size: .medium))
+                    Spacer()
+                    Button("Edit task") {
+                        editing = TaskEditorPresentation(target: task.target, task: task)
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+                }
+                .padding(16)
+            }
+            .background(Board.backgroundFull)
+            .sheet(item: $editing) { item in
+                ScheduledTaskEditorSheet(target: item.target, task: item.task)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(24)
+            .presentationBackground(Board.backgroundFull)
+        }
+    }
+}
+
+// MARK: - Recurring Tasks Overview Sheet
+
+struct RecurringTasksOverviewSheet: View {
+    enum Filter: Hashable { case all, bots, groups }
+
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var filter: Filter = .all
+    @State private var query = ""
+    @State private var history: TaskHistoryPresentation?
+    @State private var newTask: TaskEditorPresentation?
+
+    var body: some View {
+        let state = client.workspace.agents
+        let tasks = state.scheduledTasks
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = tasks.filter { task in
+            let matchesKind: Bool =
+                switch filter {
+                case .all: true
+                case .bots:
+                    if case .bot = task.target { true } else { false }
+                case .groups:
+                    if case .group = task.target { true } else { false }
+                }
+            let targetMatches: Bool =
+                switch task.target {
+                case .bot(let botId):
+                    state.bots.first(where: { $0.id == botId })?.name
+                        .localizedCaseInsensitiveContains(q) ?? false
+                case .group(let groupId, _):
+                    state.botGroups.first(where: { $0.id == groupId })?.name
+                        .localizedCaseInsensitiveContains(q) ?? false
+                }
+            let matchesQuery =
+                q.isEmpty
+                || task.name.localizedCaseInsensitiveContains(q)
+                || task.prompt.localizedCaseInsensitiveContains(q)
+                || targetMatches
+            return matchesKind && matchesQuery
+        }
+
+        VStack(spacing: 0) {
+            HStack {
+                Text("Recurring tasks")
+                    .type(20, .bold)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                if let firstBot = state.bots.first {
+                    Button("New task") {
+                        newTask = TaskEditorPresentation(
+                            target: .bot(botId: firstBot.id), task: nil)
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                }
+                BoardCloseButton(size: .sm, label: "Close") { dismiss() }
+            }
+            .padding(.top, 18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+
+            BoardSegmentedControl(
+                label: "Filter tasks",
+                options: [Filter.all, Filter.bots, Filter.groups],
+                selection: filter,
+                title: { item in
+                    switch item {
+                    case .all: Text("All")
+                    case .bots: Text("Bots")
+                    case .groups: Text("Groups")
+                    }
+                },
+                onSelect: { filter = $0 }
+            )
+            .padding(.horizontal, 16)
+
+            SearchField(prompt: "Search tasks...", text: $query, size: .small)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+
+            ScrollView {
+                if filtered.isEmpty {
+                    Text("No recurring tasks yet.")
+                        .type(14)
+                        .foregroundStyle(Theme.text3)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, task in
+                            if idx > 0 { Hairline().padding(.horizontal, 16) }
+                            ScheduledTaskRow(task: task, onOpenHistory: {
+                                history = TaskHistoryPresentation(id: task.id)
+                            })
+                        }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(Board.backgroundFull)
+        .sheet(item: $history) { item in
+            TaskHistorySheet(taskId: item.id)
+        }
+        .sheet(item: $newTask) { item in
+            ScheduledTaskEditorSheet(target: item.target, task: item.task)
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
+    }
+}
+
+// MARK: - Formatting Helpers
+
+private enum BotScheduleFormatter {
+    static func shortTime(_ schedule: Agents.TaskSchedule) -> String {
+        String(format: "%d:%02d", schedule.hour, schedule.minute)
+    }
+
+    static func summary(_ schedule: Agents.TaskSchedule, lang: String) -> String {
+        let time = shortTime(schedule)
+        let es = lang == "es"
+        if let interval = schedule.intervalHours, interval > 0 {
+            return es ? "Cada \(interval) h" : "Every \(interval) h"
+        }
+        switch schedule.preset {
+        case .daily: return es ? "Diaria · \(time)" : "Daily · \(time)"
+        case .weekdays: return es ? "Lun–Vie · \(time)" : "Mon–Fri · \(time)"
+        case .weekly: return es ? "Semanal · \(time)" : "Weekly · \(time)"
+        case .monthly: return es ? "Mensual · \(time)" : "Monthly · \(time)"
+        case .custom: return es ? "Personalizada · \(time)" : "Custom · \(time)"
+        }
+    }
+
+    static func presetTitle(_ preset: Agents.SchedulePreset) -> LocalizedStringKey {
+        switch preset {
+        case .daily: "Daily"
+        case .weekdays: "Weekdays"
+        case .weekly: "Weekly"
+        case .monthly: "Monthly"
+        case .custom: "Custom"
+        }
+    }
+
+    static func dayLetter(_ idx: Int, lang: String) -> String {
+        let letters =
+            lang == "es"
+            ? ["L", "M", "X", "J", "V", "S", "D"]
+            : ["M", "T", "W", "T", "F", "S", "S"]
+        return letters[idx % letters.count]
+    }
+
+    static func duration(_ ms: UInt64) -> String {
+        let secs = ms / 1000
+        if secs < 60 { return "\(secs)s" }
+        return "\(secs / 60)m \(secs % 60)s"
+    }
+}

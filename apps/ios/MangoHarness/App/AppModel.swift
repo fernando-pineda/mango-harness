@@ -20,6 +20,13 @@ final class AppModel {
     enum AgentRoute: Hashable {
         case agent(String)
         case group(String)
+        case bot(String)
+        case botGroup(String)
+    }
+
+    enum AgentsTab: Hashable {
+        case bots
+        case deployed
     }
 
     private(set) var client: SyncClient?
@@ -30,6 +37,7 @@ final class AppModel {
     private(set) var failure: LocalizedStringResource?
     var pages: [Page] = []
     var sheet: Sheet?
+    var agentsTab: AgentsTab = .deployed
     var agentPath: [AgentRoute] = []
     var settingsPath: [SettingsPage] = []
     var browser: String?
@@ -213,7 +221,20 @@ final class AppModel {
     }
 
     func show(group: String) {
+        agentsTab = .deployed
         agentPath = [.group(group)]
+        sheet = .agents
+    }
+
+    func show(bot: String) {
+        agentsTab = .bots
+        agentPath = [.bot(bot)]
+        sheet = .agents
+    }
+
+    func show(botGroup: String) {
+        agentsTab = .bots
+        agentPath = [.botGroup(botGroup)]
         sheet = .agents
     }
 

@@ -21,7 +21,7 @@ pub fn demo_in(lang: Lang) -> WorkspaceState {
     settings.general.language = lang.code().into();
     WorkspaceState {
         chat: chat::demo(lang),
-        agents: agents::demo(),
+        agents: agents::demo(lang),
         providers: providers::demo(),
         learning: learning::demo(lang),
         connectors: connectors::demo(),

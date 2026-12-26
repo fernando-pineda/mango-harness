@@ -1,8 +1,10 @@
+use mh_i18n::Lang;
 use mh_protocol::UnixMs;
 use mh_protocol::agents::{
-    Agent, AgentAvatar, AgentMessage, AgentMessageSender, DiffLine, FileDiff, Gate, GateFact,
-    Group, GroupMessage, GroupSender, Inspector, LineKind, PullRequest, Shot, State, Status,
-    VisualEvidence,
+    Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotMemory, DiffLine, FileDiff,
+    Gate, GateFact, Group, GroupMessage, GroupSender, Inspector, LineKind, MemorySource,
+    PullRequest, RunStatus, SchedulePreset, ScheduledRunNotice, ScheduledTask, Shot, State, Status,
+    TaskRun, TaskSchedule, TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
 
@@ -21,9 +23,8 @@ const SOCKET_ANSWER: &str = "## Socket de recarga en vivo\n\n\
     ```sh\nnpm test -- socket\n```\n\n\
     Encontré algo más: `GET /../server.js` devuelve archivos fuera de `public/`. No lo toqué.";
 
-pub fn demo() -> State {
-    State {
-        agents: vec![
+pub fn demo(lang: Lang) -> State {
+    let mut agents = vec![
             Agent {
                 task: "Fix checkout button on 390px".into(),
                 output: "PR #482 · img".into(),
@@ -62,6 +63,7 @@ pub fn demo() -> State {
                         at: seconds_ago(198),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     },
                     AgentMessage {
                         id: "milo-2".into(),
@@ -70,6 +72,7 @@ pub fn demo() -> State {
                         at: seconds_ago(90),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     },
                 ],
                 inspector: note(
@@ -151,8 +154,8 @@ pub fn demo() -> State {
                 ),
                 ..agent("nico", "Nico", "#c4dd85", "kinal-web", "opencode", 62)
             },
-        ],
-        groups: vec![
+        ];
+    let mut groups = vec![
             Group {
                 id: "release-crew".into(),
                 name: "Release crew".into(),
@@ -160,6 +163,8 @@ pub fn demo() -> State {
                 chief: Some("reviewer".into()),
                 rules: "Coordinate pre-release reviews, visual evidence checks and merge readiness.".into(),
                 project: Some("kinal-web".into()),
+                is_bot_group: false,
+                notifications: true,
                 created_at: seconds_ago(3600),
                 updated_at: seconds_ago(120),
                 messages: vec![
@@ -170,6 +175,7 @@ pub fn demo() -> State {
                         at: seconds_ago(240),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     },
                     GroupMessage {
                         id: "rc-2".into(),
@@ -186,6 +192,7 @@ pub fn demo() -> State {
                         at: seconds_ago(180),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     },
                     GroupMessage {
                         id: "rc-3".into(),
@@ -202,6 +209,7 @@ pub fn demo() -> State {
                         at: seconds_ago(150),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     },
                     GroupMessage {
                         id: "rc-4".into(),
@@ -218,6 +226,7 @@ pub fn demo() -> State {
                         at: seconds_ago(120),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     },
                 ],
             },
@@ -228,6 +237,8 @@ pub fn demo() -> State {
                 chief: Some("test-runner".into()),
                 rules: "Keep iOS and Android builds green and verify mobile UI parity.".into(),
                 project: Some("mango-ios".into()),
+                is_bot_group: false,
+                notifications: true,
                 created_at: seconds_ago(7200),
                 updated_at: seconds_ago(1080),
                 messages: vec![GroupMessage {
@@ -245,9 +256,16 @@ pub fn demo() -> State {
                     at: seconds_ago(1080),
                     attachments: Vec::new(),
                     error: None,
+                    scheduled_run: None,
                 }],
             },
-        ],
+        ];
+    agents.extend(demo_bots(lang));
+    groups.extend(demo_bot_groups(lang));
+    State {
+        agents,
+        groups,
+        scheduled_tasks: demo_scheduled_tasks(lang),
     }
 }
 
@@ -280,6 +298,7 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         archived: false,
         recovered: false,
         messages: Vec::new(),
+        bot: None,
     }
 }
 
@@ -500,4 +519,978 @@ fn rls_gate() -> Gate {
         )],
         requested_at: NOW_MS,
     }
+}
+
+fn demo_bots(lang: Lang) -> Vec<Agent> {
+    let es = lang == Lang::Es;
+    let sol_msg_1 = if es {
+        "Ayer Sonata gastó **$217.87 MXN** y trajo **4 registros** (CPA $54.47). Se iniciaron 3 checkouts y ninguno se pagó; los tres expiraron. Hoy los ads van más rápido: $188.70 a las 15:30.\n\n- CPA 13% abajo del promedio de 7 días.\n- 6 cuentas nuevas hoy, 0 pedidos.\n- Frecuencia 1.71 en el anuncio de cumpleaños: fatiga creativa."
+    } else {
+        "Yesterday Sonata spent **$217.87 MXN** and brought **4 registrations** (CPA $54.47). Three checkouts were started and none were paid; all three expired. Today's ads are pacing faster: $188.70 by 15:30.\n\n- CPA 13% below the 7-day average.\n- 6 new accounts today, 0 orders.\n- Frequency 1.71 on the birthday ad: creative fatigue."
+    };
+    let owner_ask = if es {
+        "¿Hay algo que deba ver primero?"
+    } else {
+        "Anything I should look at first?"
+    };
+    let sol_answer = if es {
+        "Sí: el checkout. Con 6 registros hoy y 0 pagos, revisaría la preselección de $349 y el aviso vencido de OXXO antes de tocar presupuestos."
+    } else {
+        "Yes: checkout. With 6 signups today and 0 payments, I'd review the $349 preselection and the expired OXXO notice before touching budgets."
+    };
+    let sol_memories = if es {
+        vec![
+            BotMemory {
+                id: "sol-mem-1".into(),
+                text: "Sonata es la app de canciones personalizadas de Nougat; el sitio vive en sonata.bynougat.com.".into(),
+                source: MemorySource::Bot,
+                created_at: NOW_MS - 2 * 86_400_000,
+                updated_at: NOW_MS - 2 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-2".into(),
+                text: "La cuenta activa de Meta Ads es act_1852365662292955 (MXN, America/Merida); la otra cuenta está vacía.".into(),
+                source: MemorySource::Bot,
+                created_at: NOW_MS - 3 * 86_400_000,
+                updated_at: NOW_MS - 3 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-3".into(),
+                text: "El embudo de Sonata cobra en /s/credits; los packs son $149, $349 y $799 MXN.".into(),
+                source: MemorySource::Bot,
+                created_at: NOW_MS - 4 * 86_400_000,
+                updated_at: NOW_MS - 4 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-4".into(),
+                text: "El owner prefiere respuestas cortas, en español, sin jerga y con tablas cuando ayudan.".into(),
+                source: MemorySource::Owner,
+                created_at: NOW_MS - 6 * 86_400_000,
+                updated_at: NOW_MS - 6 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-5".into(),
+                text: "Los lunes a las 9:00 prepara el reporte semanal y déjalo como borrador si hay algo que enviar.".into(),
+                source: MemorySource::Owner,
+                created_at: NOW_MS - 7 * 86_400_000,
+                updated_at: NOW_MS - 7 * 86_400_000,
+            },
+        ]
+    } else {
+        vec![
+            BotMemory {
+                id: "sol-mem-1".into(),
+                text: "Sonata is Nougat's personalized song app; the site lives at sonata.bynougat.com.".into(),
+                source: MemorySource::Bot,
+                created_at: NOW_MS - 2 * 86_400_000,
+                updated_at: NOW_MS - 2 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-2".into(),
+                text: "The active Meta Ads account is act_1852365662292955 (MXN, America/Merida); the other account is empty.".into(),
+                source: MemorySource::Bot,
+                created_at: NOW_MS - 3 * 86_400_000,
+                updated_at: NOW_MS - 3 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-3".into(),
+                text: "Sonata's funnel charges in /s/credits; packs are $149, $349 and $799 MXN.".into(),
+                source: MemorySource::Bot,
+                created_at: NOW_MS - 4 * 86_400_000,
+                updated_at: NOW_MS - 4 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-4".into(),
+                text: "The owner prefers short answers, in Spanish, without jargon and with tables when they help.".into(),
+                source: MemorySource::Owner,
+                created_at: NOW_MS - 6 * 86_400_000,
+                updated_at: NOW_MS - 6 * 86_400_000,
+            },
+            BotMemory {
+                id: "sol-mem-5".into(),
+                text: "On Mondays at 9:00 prepare the weekly report and leave it as a draft if anything needs sending.".into(),
+                source: MemorySource::Owner,
+                created_at: NOW_MS - 7 * 86_400_000,
+                updated_at: NOW_MS - 7 * 86_400_000,
+            },
+        ]
+    };
+
+    vec![
+        Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "sonata".into(),
+            provider: "google".into(),
+            model: Some("gemini-3-pro".into()),
+            effort: Some("high".into()),
+            task: if es {
+                "Analista de crecimiento"
+            } else {
+                "Growth analyst"
+            }
+            .into(),
+            status: Status::Done,
+            started_at: NOW_MS - 7 * 86_400_000,
+            finished_at: Some(NOW_MS - 600_000),
+            progress: None,
+            output: String::new(),
+            answer: sol_answer.into(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: vec![
+                AgentMessage {
+                    id: "sol-rn-1".into(),
+                    sender: AgentMessageSender::Chief,
+                    text: String::new(),
+                    at: NOW_MS - 5_400_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: Some(ScheduledRunNotice {
+                        task_id: "task-sol-morning".into(),
+                        task_name: if es {
+                            "Resumen matutino"
+                        } else {
+                            "Morning recap"
+                        }
+                        .into(),
+                        run_id: "run-sol-1".into(),
+                        at: NOW_MS - 5_400_000,
+                        status: RunStatus::Done,
+                    }),
+                },
+                AgentMessage {
+                    id: "sol-m1".into(),
+                    sender: AgentMessageSender::Agent,
+                    text: sol_msg_1.into(),
+                    at: NOW_MS - 5_280_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+                AgentMessage {
+                    id: "sol-m2".into(),
+                    sender: AgentMessageSender::Owner,
+                    text: owner_ask.into(),
+                    at: NOW_MS - 5_160_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+                AgentMessage {
+                    id: "sol-m3".into(),
+                    sender: AgentMessageSender::Agent,
+                    text: sol_answer.into(),
+                    at: NOW_MS - 5_100_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+            ],
+            bot: Some(BotConfig {
+                role: if es {
+                    "Analista de crecimiento"
+                } else {
+                    "Growth analyst"
+                }
+                .into(),
+                soul: if es {
+                    "Directa, curiosa y breve. Explica con datos y sin rodeos; avisa primero lo que requiere acción y nunca inventa cifras."
+                } else {
+                    "Direct, curious and brief. Explains with data and without fluff; flags what needs action first and never invents numbers."
+                }
+                .into(),
+                instructions: String::new(),
+                expression: "neutral".into(),
+                notifications: true,
+                paused: false,
+                memories: sol_memories,
+            }),
+        },
+        Agent {
+            id: "bot-vera".into(),
+            name: "Vera".into(),
+            folder: "sonata".into(),
+            provider: "anthropic".into(),
+            model: Some("claude-haiku-4-5".into()),
+            effort: Some("medium".into()),
+            task: "Media buyer".into(),
+            status: Status::Done,
+            started_at: NOW_MS - 5 * 86_400_000,
+            finished_at: Some(NOW_MS - 3_600_000),
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "petal".into(),
+                color: "#d4ed95".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            bot: Some(BotConfig {
+                role: "Media buyer".into(),
+                soul: if es {
+                    "Analítica y enfocada en ROAS y CPA."
+                } else {
+                    "Analytical and focused on ROAS and CPA."
+                }
+                .into(),
+                instructions: String::new(),
+                expression: "focused".into(),
+                notifications: true,
+                paused: false,
+                memories: Vec::new(),
+            }),
+        },
+        Agent {
+            id: "bot-mateo".into(),
+            name: "Mateo".into(),
+            folder: "sonata".into(),
+            provider: "opencode".into(),
+            model: Some("deepseek/v4.1".into()),
+            effort: Some("high".into()),
+            task: if es {
+                "Guionista y creativos"
+            } else {
+                "Copy & creatives"
+            }
+            .into(),
+            status: Status::Running,
+            started_at: NOW_MS - 4 * 86_400_000,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "cloud".into(),
+                color: "#f8c48d".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: Some(ChiefActivity {
+                kind: ActivityKind::Editing,
+                target: Some(
+                    if es {
+                        "Escribiendo 3 hooks nuevos"
+                    } else {
+                        "Writing 3 new hooks"
+                    }
+                    .into(),
+                ),
+            }),
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            bot: Some(BotConfig {
+                role: if es {
+                    "Guionista y creativos"
+                } else {
+                    "Copy & creatives"
+                }
+                .into(),
+                soul: if es {
+                    "Creativo y directo; escribe hooks claros y probables."
+                } else {
+                    "Creative and direct; writes crisp, testable hooks."
+                }
+                .into(),
+                instructions: String::new(),
+                expression: "happy".into(),
+                notifications: true,
+                paused: false,
+                memories: Vec::new(),
+            }),
+        },
+        Agent {
+            id: "bot-luma".into(),
+            name: "Luma".into(),
+            folder: "mango-harness".into(),
+            provider: "google".into(),
+            model: Some("gemini-3-pro".into()),
+            effort: Some("high".into()),
+            task: if es { "PM de producto" } else { "Product PM" }.into(),
+            status: Status::Done,
+            started_at: NOW_MS - 3 * 86_400_000,
+            finished_at: Some(NOW_MS - 7_200_000),
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "star".into(),
+                color: "#a3e0df".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            bot: Some(BotConfig {
+                role: if es { "PM de producto" } else { "Product PM" }.into(),
+                soul: String::new(),
+                instructions: String::new(),
+                expression: "curious".into(),
+                notifications: true,
+                paused: false,
+                memories: Vec::new(),
+            }),
+        },
+        Agent {
+            id: "bot-kira".into(),
+            name: "Kira".into(),
+            folder: "lyddia".into(),
+            provider: "anthropic".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            effort: Some("medium".into()),
+            task: if es {
+                "Contenido orgánico"
+            } else {
+                "Organic content"
+            }
+            .into(),
+            status: Status::Done,
+            started_at: NOW_MS - 9 * 86_400_000,
+            finished_at: Some(NOW_MS - 86_400_000),
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "heart".into(),
+                color: "#f094d0".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            bot: Some(BotConfig {
+                role: if es {
+                    "Contenido orgánico"
+                } else {
+                    "Organic content"
+                }
+                .into(),
+                soul: String::new(),
+                instructions: String::new(),
+                expression: "calm".into(),
+                notifications: false,
+                paused: true,
+                memories: Vec::new(),
+            }),
+        },
+    ]
+}
+
+fn demo_bot_groups(lang: Lang) -> Vec<Group> {
+    let es = lang == Lang::Es;
+    vec![
+        Group {
+            id: "bot-group-growth".into(),
+            name: if es { "Crecimiento" } else { "Growth" }.into(),
+            members: vec![
+                "bot-sol".into(),
+                "bot-vera".into(),
+                "bot-mateo".into(),
+            ],
+            chief: Some("bot-sol".into()),
+            rules: if es {
+                "Cada quien responde solo si lo mencionan. Si no tiene nada que aportar, responde [NO_REPLY]. Respuestas cortas, en español y con datos verificados."
+            } else {
+                "Each bot replies only when mentioned. If it has nothing to add, it answers [NO_REPLY]. Short answers, in Spanish, with verified data."
+            }
+            .into(),
+            project: Some("sonata".into()),
+            is_bot_group: true,
+            notifications: true,
+            created_at: NOW_MS - 10 * 86_400_000,
+            updated_at: NOW_MS - 180_000,
+            messages: vec![
+                GroupMessage {
+                    id: "bg-rn-1".into(),
+                    sender: GroupSender::Chief,
+                    text: String::new(),
+                    at: NOW_MS - 5_400_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: Some(ScheduledRunNotice {
+                        task_id: "task-grp-pulse".into(),
+                        task_name: if es { "Pulso diario" } else { "Daily pulse" }.into(),
+                        run_id: "run-grp-1".into(),
+                        at: NOW_MS - 5_400_000,
+                        status: RunStatus::Done,
+                    }),
+                },
+                GroupMessage {
+                    id: "bg-m1".into(),
+                    sender: GroupSender::Agent {
+                        id: "bot-sol".into(),
+                        name: "Sol".into(),
+                        folder: "sonata".into(),
+                        avatar: AgentAvatar {
+                            shape: "flower".into(),
+                            color: "#b494f0".into(),
+                        },
+                    },
+                    text: if es {
+                        "Pulso de ayer: gasto $217.87, 4 registros, CPA $54.47. 0 pagos y 3 checkouts expirados. Hoy: 6 cuentas nuevas y 0 pedidos."
+                    } else {
+                        "Yesterday's pulse: spend $217.87, 4 signups, CPA $54.47. 0 payments and 3 expired checkouts. Today: 6 new accounts and 0 orders."
+                    }
+                    .into(),
+                    at: NOW_MS - 5_340_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+                GroupMessage {
+                    id: "bg-m2".into(),
+                    sender: GroupSender::Owner,
+                    text: if es {
+                        "@Vera ¿cómo viene el CPA del ad set de cumpleaños? @Mateo deja listos 3 hooks nuevos para mañana."
+                    } else {
+                        "@Vera how is the CPA on the birthday ad set? @Mateo get 3 new hooks ready for tomorrow."
+                    }
+                    .into(),
+                    at: NOW_MS - 5_220_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+                GroupMessage {
+                    id: "bg-m3".into(),
+                    sender: GroupSender::Agent {
+                        id: "bot-vera".into(),
+                        name: "Vera".into(),
+                        folder: "sonata".into(),
+                        avatar: AgentAvatar {
+                            shape: "petal".into(),
+                            color: "#d4ed95".into(),
+                        },
+                    },
+                    text: if es {
+                        "El CPA de cumpleaños viene en $47.18, 13% abajo del promedio. Mantendría el presupuesto igual hoy."
+                    } else {
+                        "Birthday CPA is $47.18, 13% below the average. I'd keep the budget as is today."
+                    }
+                    .into(),
+                    at: NOW_MS - 5_160_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+                GroupMessage {
+                    id: "bg-m4".into(),
+                    sender: GroupSender::Agent {
+                        id: "bot-mateo".into(),
+                        name: "Mateo".into(),
+                        folder: "sonata".into(),
+                        avatar: AgentAvatar {
+                            shape: "cloud".into(),
+                            color: "#f8c48d".into(),
+                        },
+                    },
+                    text: if es {
+                        "Listos los 3 hooks para mañana: «Este cumpleaños, regálale su propia canción» · «No es una tarjeta. Es su canción» · «Cuenta su historia y escúchala en 2 minutos»."
+                    } else {
+                        "3 hooks ready for tomorrow: \"This birthday, gift them their own song\" · \"Not a card. Their song.\" · \"Tell their story and hear it in 2 minutes.\""
+                    }
+                    .into(),
+                    at: NOW_MS - 5_100_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                },
+            ],
+        },
+        Group {
+            id: "bot-group-product".into(),
+            name: if es { "Producto" } else { "Product" }.into(),
+            members: vec!["bot-luma".into(), "bot-sol".into()],
+            chief: Some("bot-luma".into()),
+            rules: if es {
+                "Prioriza backlog y métricas de activación. Responde [NO_REPLY] si no hay novedades."
+            } else {
+                "Prioritize backlog and activation metrics. Reply [NO_REPLY] if nothing changed."
+            }
+            .into(),
+            project: Some("mango-harness".into()),
+            is_bot_group: true,
+            notifications: true,
+            created_at: NOW_MS - 8 * 86_400_000,
+            updated_at: NOW_MS - 14_400_000,
+            messages: Vec::new(),
+        },
+    ]
+}
+
+fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
+    let es = lang == Lang::Es;
+    vec![
+        ScheduledTask {
+            id: "task-sol-morning".into(),
+            name: if es { "Resumen matutino" } else { "Morning recap" }.into(),
+            prompt: if es {
+                "Revisa ayer en Meta Ads, Supabase y Stripe y resume gasto, registros, checkouts y pagos en 5 bullets."
+            } else {
+                "Review yesterday in Meta Ads, Supabase and Stripe and summarize spend, signups, checkouts and payments in 5 bullets."
+            }
+            .into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-sol".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekdays,
+                days: vec![0, 1, 2, 3, 4],
+                hour: 9,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 22 * 3_600_000),
+            last_run_at: Some(NOW_MS - 5_400_000),
+            runs: vec![
+                TaskRun {
+                    id: "run-sol-1".into(),
+                    started_at: NOW_MS - 5_400_000,
+                    finished_at: Some(NOW_MS - 5_328_000),
+                    duration_ms: Some(72_000),
+                    status: RunStatus::Done,
+                    excerpt: if es {
+                        "Gasto $217.87, 4 registros, CPA $54.47. 0 pagos, 3 checkouts expirados. 6 cuentas nuevas hoy."
+                    } else {
+                        "Spend $217.87, 4 signups, CPA $54.47. 0 payments, 3 expired checkouts. 6 new accounts today."
+                    }
+                    .into(),
+                    message_id: Some("sol-m1".into()),
+                },
+                TaskRun {
+                    id: "run-sol-2".into(),
+                    started_at: NOW_MS - 86_400_000 - 5_400_000,
+                    finished_at: Some(NOW_MS - 86_400_000 - 5_336_000),
+                    duration_ms: Some(64_000),
+                    status: RunStatus::Done,
+                    excerpt: if es {
+                        "Gasto $188.20, 5 registros, CPA $37.64. 0 pagos. Frecuencia 1.6 en el ad set de cumpleaños."
+                    } else {
+                        "Spend $188.20, 5 signups, CPA $37.64. 0 payments. Frequency 1.6 on the birthday ad set."
+                    }
+                    .into(),
+                    message_id: Some("sol-m1".into()),
+                },
+                TaskRun {
+                    id: "run-sol-3".into(),
+                    started_at: NOW_MS - 2 * 86_400_000 - 5_400_000,
+                    finished_at: Some(NOW_MS - 2 * 86_400_000 - 5_319_000),
+                    duration_ms: Some(81_000),
+                    status: RunStatus::Done,
+                    excerpt: if es {
+                        "Gasto $210.40, 4 registros, CPA $52.60. 1 checkout iniciado (expirado)."
+                    } else {
+                        "Spend $210.40, 4 signups, CPA $52.60. 1 checkout started (expired)."
+                    }
+                    .into(),
+                    message_id: Some("sol-m1".into()),
+                },
+                TaskRun {
+                    id: "run-sol-4".into(),
+                    started_at: NOW_MS - 3 * 86_400_000 - 5_400_000,
+                    finished_at: Some(NOW_MS - 3 * 86_400_000 - 5_342_000),
+                    duration_ms: Some(58_000),
+                    status: RunStatus::Failed,
+                    excerpt: if es {
+                        "No se pudo leer Stripe (timeout). Reintentado automáticamente a las 9:05."
+                    } else {
+                        "Stripe read failed (timeout). Retried automatically at 9:05."
+                    }
+                    .into(),
+                    message_id: None,
+                },
+                TaskRun {
+                    id: "run-sol-5".into(),
+                    started_at: NOW_MS - 4 * 86_400_000 - 5_400_000,
+                    finished_at: Some(NOW_MS - 4 * 86_400_000 - 5_331_000),
+                    duration_ms: Some(69_000),
+                    status: RunStatus::Done,
+                    excerpt: if es {
+                        "Gasto $150.02, 3 registros, CPA $50.01. Sin checkouts."
+                    } else {
+                        "Spend $150.02, 3 signups, CPA $50.01. No checkouts."
+                    }
+                    .into(),
+                    message_id: Some("sol-m1".into()),
+                },
+            ],
+            created_at: NOW_MS - 10 * 86_400_000,
+            updated_at: NOW_MS - 5_328_000,
+        },
+        ScheduledTask {
+            id: "task-sol-cpa".into(),
+            name: if es { "Alerta de CPA" } else { "CPA alert" }.into(),
+            prompt: if es {
+                "Compara el CPA de ayer contra el promedio de 7 días y avísame si sube más de 25%."
+            } else {
+                "Compare yesterday's CPA against the 7-day average and alert me if it rises more than 25%."
+            }
+            .into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-sol".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Custom,
+                days: vec![0, 1, 2, 3, 4, 5, 6],
+                hour: 8,
+                minute: 0,
+                interval_hours: Some(4),
+                window_start_hour: Some(8),
+                window_end_hour: Some(20),
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 4 * 3_600_000),
+            last_run_at: Some(NOW_MS - 1_800_000),
+            runs: vec![TaskRun {
+                id: "run-cpa-1".into(),
+                started_at: NOW_MS - 1_800_000,
+                finished_at: Some(NOW_MS - 1_762_000),
+                duration_ms: Some(38_000),
+                status: RunStatus::Done,
+                excerpt: if es {
+                    "CPA $54.47 (-13% vs promedio 7 días)."
+                } else {
+                    "CPA $54.47 (-13% vs 7-day average)."
+                }
+                .into(),
+                message_id: None,
+            }],
+            created_at: NOW_MS - 8 * 86_400_000,
+            updated_at: NOW_MS - 1_762_000,
+        },
+        ScheduledTask {
+            id: "task-sol-ads".into(),
+            name: if es { "Resumen de ads" } else { "Ads recap" }.into(),
+            prompt: if es {
+                "Resume el rendimiento de pauta del día por ad set y señala fatiga creativa."
+            } else {
+                "Summarize today's ad performance by ad set and flag creative fatigue."
+            }
+            .into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-sol".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Daily,
+                days: vec![0, 1, 2, 3, 4, 5, 6],
+                hour: 18,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 6 * 3_600_000),
+            last_run_at: Some(NOW_MS - 18 * 3_600_000),
+            runs: Vec::new(),
+            created_at: NOW_MS - 7 * 86_400_000,
+            updated_at: NOW_MS - 18 * 3_600_000,
+        },
+        ScheduledTask {
+            id: "task-sol-comments".into(),
+            name: if es {
+                "Revisar comentarios de pauta"
+            } else {
+                "Review ad comments"
+            }
+            .into(),
+            prompt: if es {
+                "Lee los comentarios nuevos de los anuncios y resume quejas o preguntas frecuentes."
+            } else {
+                "Read new comments on active ads and summarize complaints or frequent questions."
+            }
+            .into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-sol".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekly,
+                days: vec![4],
+                hour: 17,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: false,
+            notify: false,
+            next_run_at: None,
+            last_run_at: Some(NOW_MS - 3 * 86_400_000),
+            runs: Vec::new(),
+            created_at: NOW_MS - 9 * 86_400_000,
+            updated_at: NOW_MS - 2 * 86_400_000,
+        },
+        ScheduledTask {
+            id: "task-vera-cpa".into(),
+            name: if es {
+                "Revisar CPA de ayer"
+            } else {
+                "Review yesterday's CPA"
+            }
+            .into(),
+            prompt: if es {
+                "Audita el CPA por conjunto de anuncios y sugiere ajustes de presupuesto."
+            } else {
+                "Audit CPA by ad set and suggest budget adjustments."
+            }
+            .into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-vera".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Daily,
+                days: vec![0, 1, 2, 3, 4, 5, 6],
+                hour: 12,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 4_320_000),
+            last_run_at: Some(NOW_MS - 82_000_000),
+            runs: Vec::new(),
+            created_at: NOW_MS - 6 * 86_400_000,
+            updated_at: NOW_MS - 82_000_000,
+        },
+        ScheduledTask {
+            id: "task-mateo-hooks".into(),
+            name: if es { "3 hooks nuevos" } else { "3 new hooks" }.into(),
+            prompt: if es {
+                "Propón 3 hooks nuevos para los anuncios de cumpleaños y compártelos con Vera."
+            } else {
+                "Propose 3 new hooks for birthday ads and share them with Vera."
+            }
+            .into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-mateo".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekly,
+                days: vec![1],
+                hour: 10,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 24 * 3_600_000),
+            last_run_at: Some(NOW_MS - 5 * 86_400_000),
+            runs: Vec::new(),
+            created_at: NOW_MS - 5 * 86_400_000,
+            updated_at: NOW_MS - 5 * 86_400_000,
+        },
+        ScheduledTask {
+            id: "task-grp-pulse".into(),
+            name: if es { "Pulso diario" } else { "Daily pulse" }.into(),
+            prompt: if es {
+                "Revisa ayer y publica un pulso de 3 bullets: gasto, registros, checkouts y pagos."
+            } else {
+                "Review yesterday and post a 3-bullet pulse: spend, signups, checkouts and payments."
+            }
+            .into(),
+            target: TaskTarget::Group {
+                group_id: "bot-group-growth".into(),
+                assignees: vec!["bot-sol".into()],
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekdays,
+                days: vec![0, 1, 2, 3, 4],
+                hour: 9,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 23 * 3_600_000),
+            last_run_at: Some(NOW_MS - 5_400_000),
+            runs: vec![TaskRun {
+                id: "run-grp-1".into(),
+                started_at: NOW_MS - 5_400_000,
+                finished_at: Some(NOW_MS - 5_359_000),
+                duration_ms: Some(41_000),
+                status: RunStatus::Done,
+                excerpt: if es {
+                    "Gasto $217.87, 4 registros, CPA $54.47."
+                } else {
+                    "Spend $217.87, 4 signups, CPA $54.47."
+                }
+                .into(),
+                message_id: Some("bg-m1".into()),
+            }],
+            created_at: NOW_MS - 9 * 86_400_000,
+            updated_at: NOW_MS - 5_359_000,
+        },
+        ScheduledTask {
+            id: "task-grp-weekly".into(),
+            name: if es { "Reporte semanal" } else { "Weekly report" }.into(),
+            prompt: if es {
+                "Cada bot aporta su área (ads, creativos, producto) y Sol cierra el reporte semanal."
+            } else {
+                "Each bot contributes its area (ads, creatives, product) and Sol closes the weekly report."
+            }
+            .into(),
+            target: TaskTarget::Group {
+                group_id: "bot-group-growth".into(),
+                assignees: vec![],
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekly,
+                days: vec![0],
+                hour: 8,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 46 * 3_600_000),
+            last_run_at: Some(NOW_MS - 5 * 86_400_000),
+            runs: vec![TaskRun {
+                id: "run-grp-weekly-1".into(),
+                started_at: NOW_MS - 5 * 86_400_000,
+                finished_at: Some(NOW_MS - 5 * 86_400_000 + 190_000),
+                duration_ms: Some(190_000),
+                status: RunStatus::Done,
+                excerpt: if es {
+                    "Reporte semanal consolidado por Sol, Vera y Mateo."
+                } else {
+                    "Weekly report consolidated by Sol, Vera and Mateo."
+                }
+                .into(),
+                message_id: None,
+            }],
+            created_at: NOW_MS - 12 * 86_400_000,
+            updated_at: NOW_MS - 5 * 86_400_000,
+        },
+        ScheduledTask {
+            id: "task-grp-hooks".into(),
+            name: if es {
+                "Revisión de hooks"
+            } else {
+                "Hook review"
+            }
+            .into(),
+            prompt: if es {
+                "Mateo propone 3 hooks nuevos y Vera los prioriza por CTR histórico."
+            } else {
+                "Mateo proposes 3 new hooks and Vera ranks them by historical CTR."
+            }
+            .into(),
+            target: TaskTarget::Group {
+                group_id: "bot-group-growth".into(),
+                assignees: vec!["bot-mateo".into(), "bot-vera".into()],
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekly,
+                days: vec![2],
+                hour: 16,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: false,
+            notify: false,
+            next_run_at: None,
+            last_run_at: Some(NOW_MS - 3 * 86_400_000),
+            runs: Vec::new(),
+            created_at: NOW_MS - 11 * 86_400_000,
+            updated_at: NOW_MS - 3 * 86_400_000,
+        },
+        ScheduledTask {
+            id: "task-grp-product".into(),
+            name: if es {
+                "Revisión de backlog"
+            } else {
+                "Backlog review"
+            }
+            .into(),
+            prompt: if es {
+                "Revisa el backlog y resume prioridades para el siguiente sprint."
+            } else {
+                "Review the backlog and summarize priorities for the next sprint."
+            }
+            .into(),
+            target: TaskTarget::Group {
+                group_id: "bot-group-product".into(),
+                assignees: vec![],
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekly,
+                days: vec![4],
+                hour: 17,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(NOW_MS + 96 * 3_600_000),
+            last_run_at: Some(NOW_MS - 6 * 86_400_000),
+            runs: Vec::new(),
+            created_at: NOW_MS - 8 * 86_400_000,
+            updated_at: NOW_MS - 6 * 86_400_000,
+        },
+    ]
 }

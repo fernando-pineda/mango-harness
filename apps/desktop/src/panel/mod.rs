@@ -1,5 +1,6 @@
 pub(crate) mod actions;
 pub(crate) mod agent_cards;
+pub(crate) mod bots;
 mod browser;
 mod demo;
 pub(crate) mod drawer;
@@ -48,6 +49,7 @@ pub struct PanelState {
     pub(crate) demo_task_cards: HashMap<AgentId, Vec<agent_cards::AgentCard>>,
     pub(crate) agent_composers: HashMap<AgentId, TextEdit>,
     empty_composer: TextEdit,
+    pub(crate) bots: bots::BotsState,
     pub(crate) group_modal: group_modal::GroupModal,
     acting: Option<options::Acting>,
     expanded_groups: HashSet<GroupId>,
@@ -112,19 +114,35 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn joined_surface(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.tokens();
-    let active_drawer = drawer::agent(s);
-    let active_id = active_drawer.map(|a| a.id.as_str());
-    let base = rune::row()
-        .key("joined-surface")
-        .w_full()
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .radius(18.0)
-        .clip_rounded(18.0)
-        .fill(if active_id.is_some() { t.rail } else { t.sheet })
-        .children(active_drawer.map(|agent| drawer::joined_view(s, cx, agent)))
-        .child(list::render_pane_pub(s, cx, active_id));
+    let base = if s.panel.bots.tab == bots::PanelTab::Bots {
+        let joined_pane = bots::pane::view(s, cx);
+        let is_joined = joined_pane.is_some();
+        rune::row()
+            .key("joined-surface")
+            .w_full()
+            .h_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .radius(18.0)
+            .clip_rounded(18.0)
+            .fill(if is_joined { t.rail } else { t.sheet })
+            .children(joined_pane)
+            .child(bots::panel::bots_list_pane(s, cx, is_joined))
+    } else {
+        let active_drawer = drawer::agent(s);
+        let active_id = active_drawer.map(|a| a.id.as_str());
+        rune::row()
+            .key("joined-surface")
+            .w_full()
+            .h_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .radius(18.0)
+            .clip_rounded(18.0)
+            .fill(if active_id.is_some() { t.rail } else { t.sheet })
+            .children(active_drawer.map(|agent| drawer::joined_view(s, cx, agent)))
+            .child(list::render_pane_pub(s, cx, active_id))
+    };
     let surface = crate::ui::shadowed(base, &t.board.shadow_xs);
     behind_journeys(s, surface)
 }
@@ -142,7 +160,8 @@ pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .children(drawer_overlay)
         .children(browser::view(s, cx))
-        .children(group_modal::view(s, cx, &t));
+        .children(group_modal::view(s, cx, &t))
+        .child(bots::modals::overlays(s, cx, &t));
     behind_journeys(s, layers)
 }
 
@@ -249,6 +268,8 @@ pub mod scenes {
                     name: "Mango Harness".into(),
                     rules: String::new(),
                     project: Some("mango-harness".into()),
+                    is_bot_group: false,
+                    notifications: true,
                     members: vec![
                         "milo".into(),
                         "brisa".into(),
@@ -337,6 +358,7 @@ pub mod scenes {
                         at: mh_fixtures::NOW_MS - 120_000,
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     }];
                 } else if a.id == "tito" {
                     a.archived = false;
@@ -464,5 +486,105 @@ pub mod scenes {
         s.demo_fullscreen = Some(true);
         s.nav.drawer = Some(Drawer::Inspector("tito".into()));
         s.panel.collapsed_cards.insert("visual-notes-tito".into());
+    }
+
+    fn seed_bots_home(s: &mut AppState) {
+        seed_seamless_agents(s);
+        s.demo_fullscreen = Some(true);
+        s.nav.panel_open = true;
+        s.nav.drawer = None;
+        s.panel.bots.tab = super::bots::PanelTab::Bots;
+        s.panel.bots.close_joined();
+    }
+
+    pub fn bots_home(s: &mut AppState) {
+        seed_bots_home(s);
+    }
+
+    pub fn bot_chat(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.open_bot("bot-sol".into());
+        s.panel.bots.bot_tab = super::bots::BotViewTab::Chat;
+    }
+
+    pub fn bot_tasks(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.open_bot("bot-sol".into());
+        s.panel.bots.bot_tab = super::bots::BotViewTab::Scheduled;
+    }
+
+    pub fn bot_task_editor(s: &mut AppState) {
+        bot_tasks(s);
+        if let Some(task) = s
+            .client
+            .state()
+            .agents
+            .scheduled_tasks
+            .iter()
+            .find(|t| t.id == "task-sol-morning")
+            .cloned()
+        {
+            s.panel.bots.task_editor.open_edit(&task);
+            s.panel.bots.task_editor.editing_id = None;
+        }
+    }
+
+    pub fn bot_task_history(s: &mut AppState) {
+        bot_tasks(s);
+        s.panel.bots.task_history = Some("task-sol-morning".into());
+    }
+
+    pub fn bot_memory(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.open_bot("bot-sol".into());
+        s.panel.bots.bot_tab = super::bots::BotViewTab::Memory;
+    }
+
+    pub fn bot_edit(s: &mut AppState) {
+        seed_bots_home(s);
+        let sol = s
+            .client
+            .state()
+            .agents
+            .bots()
+            .find(|b| b.id == "bot-sol")
+            .cloned();
+        if let Some(sol) = sol {
+            super::bots::open_edit_bot_modal(s, &sol);
+            s.panel.bots.bot_editor.editing_id = None;
+        }
+    }
+
+    pub fn bot_group_chat(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.open_group("bot-group-growth".into());
+        s.panel.bots.group_tab = super::bots::BotGroupViewTab::Chat;
+        s.panel.bots.group_mention_open = true;
+    }
+
+    pub fn bot_group_edit(s: &mut AppState) {
+        seed_bots_home(s);
+        let group = s
+            .client
+            .state()
+            .agents
+            .bot_groups()
+            .find(|g| g.id == "bot-group-growth")
+            .cloned();
+        if let Some(group) = group {
+            s.panel.bots.group_editor.open_edit(&group);
+            s.panel.bots.group_editor.editing_id = None;
+        }
+    }
+
+    pub fn bot_group_tasks(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.open_group("bot-group-growth".into());
+        s.panel.bots.group_tab = super::bots::BotGroupViewTab::Scheduled;
+    }
+
+    pub fn tasks_overview(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.tasks_overview.open = true;
     }
 }
