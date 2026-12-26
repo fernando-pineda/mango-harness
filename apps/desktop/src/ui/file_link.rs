@@ -1,4 +1,56 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Pdf,
+}
+
+impl MediaKind {
+    pub fn from_extension(name_or_path: &str) -> Option<Self> {
+        let base = name_or_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(name_or_path);
+        let (_, ext) = base.rsplit_once('.')?;
+        match ext.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "heic" | "heif" => {
+                Some(Self::Image)
+            }
+            "mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi" => Some(Self::Video),
+            "mp3" | "m4a" | "wav" | "ogg" | "flac" | "aac" => Some(Self::Audio),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    pub fn classify(name_or_path: &str, mime: &str) -> Option<Self> {
+        let essence = mime
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if essence.starts_with("image/") && essence != "image/tiff" {
+            return Some(Self::Image);
+        }
+        if essence.starts_with("video/") {
+            return Some(Self::Video);
+        }
+        if essence.starts_with("audio/") {
+            return Some(Self::Audio);
+        }
+        if essence == "application/pdf" {
+            return Some(Self::Pdf);
+        }
+        Self::from_extension(name_or_path)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileTarget {
@@ -15,6 +67,14 @@ impl FileTarget {
             .next()
             .filter(|name| !name.is_empty())
             .unwrap_or(&self.path)
+    }
+
+    pub fn media_kind(&self) -> Option<MediaKind> {
+        MediaKind::from_extension(&self.path)
+    }
+
+    pub fn is_media(&self) -> bool {
+        self.media_kind().is_some()
     }
 
     pub fn line_badge(&self) -> Option<String> {
@@ -183,10 +243,438 @@ pub fn escape_markdown_label(label: &str) -> String {
     out
 }
 
-fn contains_file_scheme(bytes: &[u8]) -> bool {
+pub fn contains_file_scheme(bytes: &[u8]) -> bool {
     bytes
         .windows(7)
         .any(|w| w[0].eq_ignore_ascii_case(&b'f') && w.eq_ignore_ascii_case(b"file://"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineFileMedia {
+    pub target: FileTarget,
+    pub alt: Option<String>,
+    pub kind: Option<MediaKind>,
+}
+
+impl InlineFileMedia {
+    pub fn display_name(&self) -> &str {
+        self.alt
+            .as_deref()
+            .map(str::trim)
+            .filter(|alt| !alt.is_empty() && !alt.to_ascii_lowercase().starts_with("file://"))
+            .unwrap_or_else(|| self.target.file_name())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProsePart {
+    Markdown(String),
+    Media(Vec<InlineFileMedia>),
+}
+
+const PROSE_PARTS_CACHE_LIMIT: usize = 512;
+
+thread_local! {
+    static PROSE_PARTS_CACHE: RefCell<HashMap<String, Rc<[ProsePart]>>> =
+        RefCell::new(HashMap::new());
+}
+
+pub fn extract_prose_parts(source: &str) -> Rc<[ProsePart]> {
+    if source.is_empty() || !contains_file_scheme(source.as_bytes()) {
+        return Rc::from([ProsePart::Markdown(source.to_owned())]);
+    }
+    if let Some(hit) = PROSE_PARTS_CACHE.with(|cache| cache.borrow().get(source).cloned()) {
+        return hit;
+    }
+    let parts: Rc<[ProsePart]> = split_prose_parts(source).into();
+    PROSE_PARTS_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= PROSE_PARTS_CACHE_LIMIT {
+            map.clear();
+        }
+        map.insert(source.to_owned(), parts.clone());
+    });
+    parts
+}
+
+pub fn extract_file_media(source: &str) -> Vec<InlineFileMedia> {
+    if source.is_empty() || !contains_file_scheme(source.as_bytes()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for part in extract_prose_parts(source).iter() {
+        if let ProsePart::Media(items) = part {
+            out.extend(items.iter().cloned());
+        }
+    }
+    out
+}
+
+fn strip_up_to_3_spaces(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] == b' ' {
+        i += 1;
+        if i > 3 {
+            return None;
+        }
+    }
+    if bytes.get(i) == Some(&b'\t') {
+        return None;
+    }
+    Some(&line[i..])
+}
+
+fn fence_open(line: &str) -> Option<(char, usize)> {
+    let trimmed = strip_up_to_3_spaces(line)?;
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|c| *c == ch).count();
+    (count >= 3).then_some((ch, count))
+}
+
+fn fence_close(line: &str, open: (char, usize)) -> bool {
+    let Some(trimmed) = strip_up_to_3_spaces(line).map(str::trim_end) else {
+        return false;
+    };
+    trimmed.chars().count() >= open.1 && trimmed.chars().all(|c| c == open.0)
+}
+
+struct ParsedMdRef {
+    end: usize,
+    is_image: bool,
+    alt: String,
+    target: FileTarget,
+}
+
+fn parse_md_file_ref(line: &str, start: usize) -> Option<ParsedMdRef> {
+    let bytes = line.as_bytes();
+    let is_image = bytes.get(start) == Some(&b'!');
+    let bracket = if is_image { start + 1 } else { start };
+    if bytes.get(bracket) != Some(&b'[') {
+        return None;
+    }
+    let mut i = bracket + 1;
+    let mut depth = 0usize;
+    let label_end = loop {
+        if i >= bytes.len() {
+            return None;
+        }
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                if depth == 0 {
+                    break i;
+                }
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    };
+    if bytes.get(label_end + 1) != Some(&b'(') {
+        return None;
+    }
+    let mut url_start = label_end + 2;
+    while url_start < bytes.len() && bytes[url_start].is_ascii_whitespace() {
+        url_start += 1;
+    }
+    let angle = bytes.get(url_start) == Some(&b'<');
+    if angle {
+        url_start += 1;
+    }
+    let mut j = url_start;
+    let mut parens = 0usize;
+    let url_end = loop {
+        if j >= bytes.len() {
+            return None;
+        }
+        let b = bytes[j];
+        if angle {
+            if b == b'>' {
+                break j;
+            }
+            if b == b'\n' {
+                return None;
+            }
+            j += 1;
+        } else if b == b'(' {
+            parens += 1;
+            j += 1;
+        } else if b == b')' {
+            if parens == 0 {
+                break j;
+            }
+            parens -= 1;
+            j += 1;
+        } else if b.is_ascii_whitespace() {
+            break j;
+        } else {
+            j += 1;
+        }
+    };
+    let raw_url = &line[url_start..url_end];
+    let target = parse_file_url(raw_url)?;
+
+    let mut close = if angle { url_end + 1 } else { url_end };
+    while close < bytes.len() && bytes[close] != b')' {
+        if bytes[close] == b'\\' {
+            close += 2;
+            continue;
+        }
+        close += 1;
+    }
+    if bytes.get(close) != Some(&b')') {
+        return None;
+    }
+    let alt = line[bracket + 1..label_end].trim().to_owned();
+    Some(ParsedMdRef {
+        end: close + 1,
+        is_image,
+        alt,
+        target,
+    })
+}
+
+fn scan_line_media(line: &str, seen: &mut HashSet<String>) -> (String, Vec<InlineFileMedia>, bool) {
+    let bytes = line.as_bytes();
+    if !contains_file_scheme(bytes) {
+        return (line.to_owned(), Vec::new(), false);
+    }
+    let mut rewritten = String::with_capacity(line.len());
+    let mut media = Vec::new();
+    let mut has_non_image_content = false;
+    let mut i = 0usize;
+    let mut in_code = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            if in_code == 0 {
+                in_code = ticks;
+            } else if in_code == ticks {
+                in_code = 0;
+            }
+            rewritten.push_str(&line[i..i + ticks]);
+            has_non_image_content = true;
+            i += ticks;
+            continue;
+        }
+        if in_code > 0 {
+            let ch = line[i..].chars().next().unwrap();
+            rewritten.push(ch);
+            has_non_image_content = true;
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'!'
+            && bytes.get(i + 1) == Some(&b'[')
+            && let Some(parsed) = parse_md_file_ref(line, i)
+        {
+            let kind = parsed.target.media_kind();
+            let alt = (!parsed.alt.is_empty()).then_some(parsed.alt.clone());
+            let label = alt
+                .as_deref()
+                .filter(|a| !a.to_ascii_lowercase().starts_with("file://"))
+                .map(str::to_owned)
+                .unwrap_or_else(|| parsed.target.display_label());
+            if seen.insert(parsed.target.path.clone()) {
+                media.push(InlineFileMedia {
+                    target: parsed.target.clone(),
+                    alt,
+                    kind,
+                });
+            }
+            rewritten.push_str(&format!(
+                "[{}]({})",
+                escape_markdown_label(&label),
+                parsed.target.canonical_url()
+            ));
+            i = parsed.end;
+            continue;
+        }
+        if bytes[i] == b'['
+            && let Some(parsed) = parse_md_file_ref(line, i)
+        {
+            if let Some(kind) = parsed.target.media_kind()
+                && seen.insert(parsed.target.path.clone())
+            {
+                let alt = (!parsed.alt.is_empty()).then_some(parsed.alt.clone());
+                media.push(InlineFileMedia {
+                    target: parsed.target.clone(),
+                    alt,
+                    kind: Some(kind),
+                });
+            }
+            rewritten.push_str(&line[i..parsed.end]);
+            has_non_image_content = true;
+            i = parsed.end;
+            continue;
+        }
+        if bytes[i] == b'<'
+            && let Some(rel_end) = line[i + 1..].find('>')
+        {
+            let inner = &line[i + 1..i + 1 + rel_end];
+            if !inner.chars().any(char::is_whitespace)
+                && let Some(target) = parse_file_url(inner)
+            {
+                if let Some(kind) = target.media_kind()
+                    && seen.insert(target.path.clone())
+                {
+                    media.push(InlineFileMedia {
+                        target,
+                        alt: None,
+                        kind: Some(kind),
+                    });
+                }
+                rewritten.push_str(&line[i..i + 2 + rel_end]);
+                has_non_image_content = true;
+                i += 2 + rel_end;
+                continue;
+            }
+        }
+        if i + 8 <= bytes.len() && bytes[i..i + 7].eq_ignore_ascii_case(b"file://") {
+            let prev = line[..i].chars().next_back();
+            if !prev.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                let mut end = i + 7;
+                let mut parens = 0usize;
+                while end < bytes.len() {
+                    let Some(ch) = line[end..].chars().next() else {
+                        break;
+                    };
+                    if ch.is_whitespace()
+                        || matches!(ch, '<' | '>' | '"' | '\'' | '`' | '[' | ']' | '{' | '}')
+                    {
+                        break;
+                    }
+                    if ch == '(' {
+                        parens += 1;
+                    } else if ch == ')' {
+                        if parens == 0 {
+                            break;
+                        }
+                        parens -= 1;
+                    }
+                    end += ch.len_utf8();
+                }
+                while end > i + 7 {
+                    let Some(last) = line[i..end].chars().next_back() else {
+                        break;
+                    };
+                    if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '…' | '»') {
+                        end -= last.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(target) = parse_file_url(&line[i..end]) {
+                    if let Some(kind) = target.media_kind()
+                        && seen.insert(target.path.clone())
+                    {
+                        media.push(InlineFileMedia {
+                            target,
+                            alt: None,
+                            kind: Some(kind),
+                        });
+                    }
+                    rewritten.push_str(&line[i..end]);
+                    has_non_image_content = true;
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        if !ch.is_whitespace() {
+            has_non_image_content = true;
+        }
+        rewritten.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let standalone_images = !has_non_image_content && !media.is_empty();
+    (rewritten, media, standalone_images)
+}
+
+fn split_prose_parts(source: &str) -> Vec<ProsePart> {
+    let mut parts: Vec<ProsePart> = Vec::new();
+    let mut md_buf = String::new();
+    let mut pending_media: Vec<InlineFileMedia> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut fence: Option<(char, usize)> = None;
+
+    let flush_md = |parts: &mut Vec<ProsePart>, buf: &mut String| {
+        let trimmed = buf.trim_matches('\n');
+        if !trimmed.is_empty() {
+            parts.push(ProsePart::Markdown(trimmed.to_owned()));
+        }
+        buf.clear();
+    };
+    let flush_media = |parts: &mut Vec<ProsePart>, media: &mut Vec<InlineFileMedia>| {
+        if media.is_empty() {
+            return;
+        }
+        if let Some(ProsePart::Media(prev)) = parts.last_mut() {
+            prev.append(media);
+        } else {
+            parts.push(ProsePart::Media(std::mem::take(media)));
+        }
+    };
+
+    for line in source.split('\n') {
+        if let Some(open) = fence {
+            if !md_buf.is_empty() {
+                md_buf.push('\n');
+            }
+            md_buf.push_str(line);
+            if fence_close(line, open) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(open) = fence_open(line) {
+            fence = Some(open);
+            if !md_buf.is_empty() {
+                md_buf.push('\n');
+            }
+            md_buf.push_str(line);
+            continue;
+        }
+        if line.trim().is_empty() {
+            if !pending_media.is_empty() {
+                flush_md(&mut parts, &mut md_buf);
+                flush_media(&mut parts, &mut pending_media);
+            } else if !md_buf.is_empty() {
+                md_buf.push('\n');
+            }
+            continue;
+        }
+        let (rewritten, mut line_media, standalone_images) = scan_line_media(line, &mut seen_paths);
+        if standalone_images {
+            flush_md(&mut parts, &mut md_buf);
+            pending_media.append(&mut line_media);
+            flush_media(&mut parts, &mut pending_media);
+        } else {
+            if !md_buf.is_empty() {
+                md_buf.push('\n');
+            }
+            md_buf.push_str(&rewritten);
+            pending_media.append(&mut line_media);
+        }
+    }
+
+    flush_md(&mut parts, &mut md_buf);
+    flush_media(&mut parts, &mut pending_media);
+    if parts.is_empty() {
+        parts.push(ProsePart::Markdown(String::new()));
+    }
+    parts
 }
 
 pub fn find_bare_file_urls(input: &str) -> Vec<(Range<usize>, FileTarget)> {
@@ -334,5 +822,61 @@ mod tests {
         assert_eq!(found[0].1.display_label(), "a.rs:10-15");
         assert_eq!(&text[found[1].0.clone()], "file:///home/fer/b.rs");
         assert_eq!(found[1].1.display_label(), "b.rs");
+    }
+
+    #[test]
+    fn classifies_supported_media_extensions_and_mimes() {
+        for (name, expected) in [
+            ("contact-sheet.png", Some(MediaKind::Image)),
+            ("photo.JPG", Some(MediaKind::Image)),
+            ("anim.gif", Some(MediaKind::Image)),
+            ("logo.svg", Some(MediaKind::Image)),
+            ("hero.webp", Some(MediaKind::Image)),
+            ("demo.mp4", Some(MediaKind::Video)),
+            ("clip.webm", Some(MediaKind::Video)),
+            ("note.mp3", Some(MediaKind::Audio)),
+            ("voice.m4a", Some(MediaKind::Audio)),
+            ("sound.wav", Some(MediaKind::Audio)),
+            ("spec.pdf", Some(MediaKind::Pdf)),
+            ("main.rs", None),
+            ("archive.zip", None),
+        ] {
+            assert_eq!(MediaKind::from_extension(name), expected, "{name}");
+        }
+        assert_eq!(
+            MediaKind::classify("blob", "audio/mpeg"),
+            Some(MediaKind::Audio)
+        );
+        assert_eq!(
+            MediaKind::classify("blob", "application/pdf"),
+            Some(MediaKind::Pdf)
+        );
+    }
+
+    #[test]
+    fn extracts_inline_file_media_without_touching_code_or_web_images() {
+        let md = "Aquí va la hoja:\n![](file:///home/fernando/mockups/sheet.png)\nMira [demo.mp4](file:///home/fernando/demo.mp4) y `![](file:///home/fernando/ignored.png)`.\n\n![web](https://example.com/a.png)";
+        let parts = extract_prose_parts(md);
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[0], ProsePart::Markdown("Aquí va la hoja:".into()));
+        let ProsePart::Media(first_media) = &parts[1] else {
+            panic!("expected media: {:?}", parts[1]);
+        };
+        assert_eq!(first_media.len(), 1);
+        assert_eq!(
+            first_media[0].target.path,
+            "/home/fernando/mockups/sheet.png"
+        );
+        assert_eq!(first_media[0].kind, Some(MediaKind::Image));
+        let ProsePart::Media(second_media) = &parts[3] else {
+            panic!("expected media: {:?}", parts[3]);
+        };
+        assert_eq!(second_media.len(), 1);
+        assert_eq!(second_media[0].target.path, "/home/fernando/demo.mp4");
+        assert_eq!(second_media[0].kind, Some(MediaKind::Video));
+        assert_eq!(
+            parts[4],
+            ProsePart::Markdown("![web](https://example.com/a.png)".into())
+        );
     }
 }

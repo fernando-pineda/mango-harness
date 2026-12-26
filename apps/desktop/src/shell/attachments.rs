@@ -2,29 +2,40 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
+use std::time::Duration;
 
+use mh_client::{FsMediaInfo, fs_media_path, fs_preview_path};
 use mh_protocol::chat::{Attachment, AttachmentKind};
 use rune::{
     ClipboardContent, Color, Cursor, Cx, El, FileDialogFilesResult, FileDialogOptions, Icon, Image,
-    ImageError, ImageId, Key, KeyEvent, SurfaceFit, Tx, col, el, icon, row, text,
+    ImageError, ImageId, Key, KeyEvent, MediaSource as RuneMediaSource, MediaStream, Player,
+    PointerButton, SurfaceFit, Tx, col, el, icon, row, text,
 };
 
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{self, Button, ButtonKind, ButtonSize, CloseSize, icons, sans};
+use crate::ui::file_link::{
+    FileTarget, InlineFileMedia, MediaKind, contains_file_scheme, extract_file_media,
+};
+use crate::ui::{self, Button, ButtonKind, ButtonSize, CloseSize, icons, mono, sans};
 
 const MAX_UPLOAD_BYTES: u64 = 256 << 20;
 const DENSITY: f32 = 2.0;
 const SMALLEST_PX: f32 = 256.0;
 const WHOLE: u32 = 0;
 const TILE: f32 = 56.0;
-const MAX_CHAT_IMAGE_W: f32 = 320.0;
-const MAX_CHAT_IMAGE_H: f32 = 288.0;
-const VIDEO_CARD_W: f32 = 248.0;
-const VIDEO_CARD_H: f32 = 148.0;
+const MAX_CHAT_IMAGE_W: f32 = 360.0;
+const MAX_CHAT_IMAGE_H: f32 = 300.0;
+const VIDEO_CARD_W: f32 = 320.0;
+const VIDEO_CARD_H: f32 = 188.0;
+const AUDIO_CARD_W: f32 = 320.0;
+const PDF_CARD_W: f32 = 248.0;
+const PDF_PREVIEW_H: f32 = 176.0;
+const PLAYER_POLL_DURATION: Duration = Duration::from_millis(250);
 
 static PLUGIN_DOCUMENTS: Icon = Icon::svg(
     "attachment-documents",
@@ -55,6 +66,7 @@ static PLUGIN_VIDEOS: Icon = Icon::svg(
 pub enum TileKind {
     Image,
     Video,
+    Audio,
     Document,
     Spreadsheet,
     Presentation,
@@ -71,6 +83,9 @@ impl TileKind {
         if lower_mime.starts_with("video/") {
             return Self::Video;
         }
+        if lower_mime.starts_with("audio/") {
+            return Self::Audio;
+        }
         let ext = extension_of(name);
         if matches!(
             ext.as_str(),
@@ -83,6 +98,12 @@ impl TileKind {
             ".mp4" | ".mov" | ".webm" | ".m4v" | ".mkv" | ".avi"
         ) {
             return Self::Video;
+        }
+        if matches!(
+            ext.as_str(),
+            ".mp3" | ".m4a" | ".wav" | ".ogg" | ".flac" | ".aac"
+        ) {
+            return Self::Audio;
         }
         if matches!(
             ext.as_str(),
@@ -150,6 +171,138 @@ impl TileKind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaSource {
+    Attachment { id: String, path: String },
+    LocalFile { path: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaItem {
+    pub key: String,
+    pub name: String,
+    pub mime: String,
+    pub size: Option<u64>,
+    pub kind: Option<MediaKind>,
+    pub source: MediaSource,
+}
+
+impl MediaItem {
+    pub fn from_attachment(attachment: &Attachment) -> Self {
+        let kind = MediaKind::classify(&attachment.name, &attachment.mime);
+        Self {
+            key: format!("att:{}", attachment.id),
+            name: attachment.name.clone(),
+            mime: attachment.mime.clone(),
+            size: (attachment.size > 0).then_some(attachment.size),
+            kind,
+            source: MediaSource::Attachment {
+                id: attachment.id.clone(),
+                path: attachment.path.clone(),
+            },
+        }
+    }
+
+    pub fn from_file_media(file: &InlineFileMedia) -> Self {
+        let name = file.display_name().to_owned();
+        let mime = guess_mime(file.target.file_name()).to_owned();
+        Self {
+            key: format!("file:{}", file.target.path),
+            name,
+            mime,
+            size: None,
+            kind: file.kind,
+            source: MediaSource::LocalFile {
+                path: file.target.path.clone(),
+            },
+        }
+    }
+
+    pub fn from_file_target(target: &FileTarget) -> Self {
+        let mime = guess_mime(target.file_name()).to_owned();
+        Self {
+            key: format!("file:{}", target.path),
+            name: target.file_name().to_owned(),
+            mime,
+            size: None,
+            kind: target.media_kind(),
+            source: MediaSource::LocalFile {
+                path: target.path.clone(),
+            },
+        }
+    }
+
+    pub fn media_fetch_path(&self) -> String {
+        match &self.source {
+            MediaSource::Attachment { path, .. } => path.clone(),
+            MediaSource::LocalFile { path } => fs_media_path(path),
+        }
+    }
+
+    pub fn preview_fetch_path(&self, page: usize) -> String {
+        match (&self.source, self.kind) {
+            (MediaSource::Attachment { path, .. }, Some(MediaKind::Image)) => path.clone(),
+            (MediaSource::Attachment { path, .. }, Some(MediaKind::Video)) => {
+                format!("{path}/thumb")
+            }
+            (MediaSource::Attachment { path, .. }, Some(MediaKind::Pdf)) => {
+                let p = page.max(1);
+                if p == 1 {
+                    format!("{path}/thumb")
+                } else {
+                    format!("{path}/thumb?page={p}")
+                }
+            }
+            (MediaSource::Attachment { path, .. }, _) => path.clone(),
+            (MediaSource::LocalFile { path }, Some(MediaKind::Image)) => fs_media_path(path),
+            (MediaSource::LocalFile { path }, Some(MediaKind::Video | MediaKind::Pdf)) => {
+                fs_preview_path(path, page.max(1))
+            }
+            (MediaSource::LocalFile { path }, _) => fs_media_path(path),
+        }
+    }
+
+    pub fn local_file_path(&self) -> Option<&str> {
+        match &self.source {
+            MediaSource::LocalFile { path } => Some(path.as_str()),
+            MediaSource::Attachment { .. } => None,
+        }
+    }
+
+    pub fn safe_extension(&self) -> Option<String> {
+        let raw_name = match &self.source {
+            MediaSource::LocalFile { path } | MediaSource::Attachment { path, .. } => {
+                path.rsplit(['/', '\\']).next().unwrap_or(path)
+            }
+        };
+        let (_, ext) = raw_name.rsplit_once('.')?;
+        if ext.is_empty() || ext.len() > 8 || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        Some(ext.to_ascii_lowercase())
+    }
+
+    fn key_slug(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.key.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LightboxState {
+    pub item: MediaItem,
+    pub pdf_page: usize,
+    pub pdf_total_pages: Option<usize>,
+}
+
+struct ActivePlayer {
+    key: String,
+    kind: MediaKind,
+    player: Player,
+    tick_bucket: u64,
+}
+
 pub enum StageState {
     Uploading,
     Ready(Attachment),
@@ -186,14 +339,22 @@ enum WorkDone {
     Opened {
         result: Result<PathBuf, String>,
     },
+    MediaInfo {
+        path: String,
+        info: FsMediaInfo,
+    },
 }
 
 pub struct AttachmentsState {
     next_id: u64,
     staged: HashMap<ComposerTarget, Vec<StagedAttachment>>,
-    pub lightbox: Option<Attachment>,
+    pub lightbox: Option<LightboxState>,
     local_bytes: HashMap<String, Vec<u8>>,
     images: RefCell<HashMap<(String, u32), Held>>,
+    path_buckets: RefCell<HashMap<String, Vec<u32>>>,
+    media_info: HashMap<String, FsMediaInfo>,
+    active_player: Option<ActivePlayer>,
+    media_rev: u64,
     done_tx: Sender<WorkDone>,
     done_rx: Receiver<WorkDone>,
 }
@@ -207,6 +368,10 @@ impl Default for AttachmentsState {
             lightbox: None,
             local_bytes: HashMap::new(),
             images: RefCell::new(HashMap::new()),
+            path_buckets: RefCell::new(HashMap::new()),
+            media_info: HashMap::new(),
+            active_player: None,
+            media_rev: 0,
             done_tx,
             done_rx,
         }
@@ -242,9 +407,26 @@ impl AttachmentsState {
         self.local_bytes.insert(path.to_owned(), bytes);
     }
 
+    pub fn stage_demo_info(&mut self, info: FsMediaInfo) {
+        self.media_info.insert(info.path.clone(), info);
+    }
+
     #[cfg(test)]
     pub fn stage_demo_bytes(&mut self, path: &str, bytes: Vec<u8>) {
         self.stage_demo(path, bytes);
+    }
+
+    #[cfg(test)]
+    pub fn held_image_count(&self) -> usize {
+        self.images.borrow().len()
+    }
+
+    pub fn open_lightbox_demo(&mut self, item: MediaItem, pdf_total_pages: Option<usize>) {
+        self.lightbox = Some(LightboxState {
+            item,
+            pdf_page: 1,
+            pdf_total_pages,
+        });
     }
 
     pub fn restore(&mut self, target: ComposerTarget, attachments: Vec<Attachment>) {
@@ -267,6 +449,126 @@ impl AttachmentsState {
                 state: StageState::Ready(attachment),
             });
         }
+    }
+}
+
+pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writing: bool) -> u64 {
+    let visible_text = if writing {
+        text.rfind('\n').map_or("", |i| &text[..i])
+    } else {
+        text
+    };
+    let has_file_url = contains_file_scheme(visible_text.as_bytes());
+    if attachments.is_empty() && !has_file_url {
+        return 0;
+    }
+    let mut h = DefaultHasher::new();
+    let active = s.shell.attachments.active_player.as_ref();
+    let mut images = s.shell.attachments.images.borrow_mut();
+    let buckets = s.shell.attachments.path_buckets.borrow();
+    let mut hash_item = |h: &mut DefaultHasher, item: &MediaItem| {
+        item.key.hash(h);
+        if let Some(kind) = item.kind {
+            kind.hash(h);
+            if matches!(kind, MediaKind::Image | MediaKind::Video | MediaKind::Pdf) {
+                let preview = item.preview_fetch_path(1);
+                let mut found = false;
+                if let Some(sizes) = buckets.get(&preview) {
+                    for &px in sizes {
+                        if let Some(held) = images.get_mut(&(preview.clone(), px)) {
+                            // Keep images resident for visible memoized rows that skip render.
+                            held.drawn = true;
+                            found = true;
+                            held.image.is_ready().hash(h);
+                            held.image.error().is_some().hash(h);
+                            held.image.size().hash(h);
+                        }
+                    }
+                }
+                found.hash(h);
+            }
+        }
+        if let Some(info) = item
+            .local_file_path()
+            .and_then(|p| s.shell.attachments.media_info.get(p))
+        {
+            info.size.hash(h);
+            info.page_count.hash(h);
+        }
+        if let Some(ap) = active
+            && ap.key == item.key
+        {
+            true.hash(h);
+            ap.player.is_playing().hash(h);
+            ap.player.muted().hash(h);
+            ap.tick_bucket.hash(h);
+            ap.player.duration().map(|d| d.to_bits()).hash(h);
+            ap.player.natural_size().hash(h);
+        } else {
+            false.hash(h);
+        }
+    };
+    for attachment in attachments {
+        let item = MediaItem::from_attachment(attachment);
+        hash_item(&mut h, &item);
+    }
+    if has_file_url {
+        for fm in extract_file_media(visible_text) {
+            let item = MediaItem::from_file_media(&fm);
+            hash_item(&mut h, &item);
+        }
+    }
+    h.finish()
+}
+
+pub fn open_file_media(s: &mut AppState, target: FileTarget, tx: &mut Tx) {
+    let item = MediaItem::from_file_target(&target);
+    if item.kind.is_none() {
+        super::file_viewer::open(s, target, tx);
+        return;
+    }
+    open_lightbox(s, item);
+}
+
+pub fn open_lightbox(s: &mut AppState, item: MediaItem) {
+    let cached_pages = item
+        .local_file_path()
+        .and_then(|p| s.shell.attachments.media_info.get(p))
+        .and_then(|info| info.page_count);
+    let need_info = item.kind == Some(MediaKind::Pdf)
+        && cached_pages.is_none()
+        && item.local_file_path().is_some()
+        && s.client.endpoint().is_some();
+    let local_path_for_info = item.local_file_path().map(str::to_owned);
+    s.shell.attachments.lightbox = Some(LightboxState {
+        item: item.clone(),
+        pdf_page: 1,
+        pdf_total_pages: cached_pages,
+    });
+    if item.kind == Some(MediaKind::Video) || item.kind == Some(MediaKind::Audio) {
+        ensure_player_active(s, &item, false);
+    }
+    if need_info && let Some(path) = local_path_for_info {
+        let reader = s.client.media_info_reader(&path);
+        let done_tx = s.shell.attachments.done_tx.clone();
+        let waker = s.waker_clone();
+        thread::spawn(move || {
+            if let Ok(info) = reader() {
+                let _ = done_tx.send(WorkDone::MediaInfo { path, info });
+                if let Some(wake) = waker {
+                    wake();
+                }
+            }
+        });
+    }
+}
+
+pub fn close_lightbox(s: &mut AppState) {
+    if let Some(lb) = s.shell.attachments.lightbox.take()
+        && let Some(active) = &s.shell.attachments.active_player
+        && active.key == lb.item.key
+    {
+        active.player.pause();
     }
 }
 
@@ -494,24 +796,69 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                 }
                 Err(error) => s.notify_error(texts::failed(s.lang(), &error), tx),
             },
+            WorkDone::MediaInfo { path, info } => {
+                if let Some(lb) = &mut s.shell.attachments.lightbox
+                    && lb.item.local_file_path() == Some(path.as_str())
+                {
+                    lb.pdf_total_pages = info.page_count;
+                    if lb.item.size.is_none() && info.size > 0 {
+                        lb.item.size = Some(info.size);
+                    }
+                }
+                s.shell.attachments.media_info.insert(path, info);
+                s.shell.attachments.media_rev += 1;
+            }
         }
     }
-    let images_settled = s
-        .shell
-        .attachments
-        .images
-        .borrow()
-        .values()
-        .any(|held| !held.settled && held.image.is_ready());
-    changed || images_settled
+    let mut settled_any = false;
+    {
+        let mut images = s.shell.attachments.images.borrow_mut();
+        for held in images.values_mut() {
+            if !held.settled && (held.image.is_ready() || held.image.error().is_some()) {
+                held.settled = true;
+                settled_any = true;
+            }
+        }
+    }
+    if settled_any {
+        s.shell.attachments.media_rev += 1;
+        changed = true;
+    }
+    if let Some(active) = &mut s.shell.attachments.active_player
+        && active.player.is_playing()
+    {
+        let bucket = (active.player.time().max(0.0) * 4.0) as u64;
+        if bucket != active.tick_bucket {
+            active.tick_bucket = bucket;
+            s.shell.attachments.media_rev += 1;
+            changed = true;
+        }
+        tx.wake_after(PLAYER_POLL_DURATION);
+    }
+    changed
 }
 
 pub fn release_undrawn(s: &AppState) {
-    s.shell
-        .attachments
-        .images
-        .borrow_mut()
-        .retain(|_, held| std::mem::take(&mut held.drawn));
+    let mut images = s.shell.attachments.images.borrow_mut();
+    let mut evicted = Vec::new();
+    images.retain(|(path, px), held| {
+        let keep = std::mem::take(&mut held.drawn);
+        if !keep {
+            evicted.push((path.clone(), *px));
+        }
+        keep
+    });
+    if !evicted.is_empty() {
+        let mut buckets = s.shell.attachments.path_buckets.borrow_mut();
+        for (path, px) in evicted {
+            if let Some(list) = buckets.get_mut(&path) {
+                list.retain(|&p| p != px);
+                if list.is_empty() {
+                    buckets.remove(&path);
+                }
+            }
+        }
+    }
 }
 
 pub fn composer_strip(s: &AppState, t: &Tokens) -> Option<El> {
@@ -643,10 +990,13 @@ fn tile_glyph(
         TileKind::Presentation => Some(&PLUGIN_PRESENTATIONS),
         TileKind::Code => Some(&PLUGIN_CODEBLOCKS),
         TileKind::Video => Some(&PLUGIN_VIDEOS),
-        TileKind::Image | TileKind::File => None,
+        TileKind::Audio | TileKind::Image | TileKind::File => None,
     };
     let top_icon = match badge {
         Some(svg) => icon(svg, 24.0).pin(Some(3.0), Some(4.0), None, None),
+        None if item.kind == TileKind::Audio => icon(&icons::MUSIC, 20.0)
+            .color(b.foreground_icon_secondary)
+            .pin(Some(5.0), Some(6.0), None, None),
         None => icon(&icons::FILE, 20.0)
             .color(b.foreground_icon_secondary)
             .pin(Some(5.0), Some(6.0), None, None),
@@ -666,40 +1016,68 @@ fn tile_glyph(
 }
 
 pub fn chat_media(s: &AppState, t: &Tokens, attachments: &[Attachment], align_end: bool) -> El {
-    let mut wrap = row().max_w(540.0).flex_wrap().items_end().gap(8.0);
+    let items: Vec<MediaItem> = attachments.iter().map(MediaItem::from_attachment).collect();
+    render_media_strip(s, t, &items, 540.0, align_end)
+}
+
+pub fn chat_file_media(s: &AppState, t: &Tokens, files: &[InlineFileMedia], max_w: f32) -> El {
+    let items: Vec<MediaItem> = files.iter().map(MediaItem::from_file_media).collect();
+    render_media_strip(s, t, &items, max_w, false)
+}
+
+fn render_media_strip(
+    s: &AppState,
+    t: &Tokens,
+    items: &[MediaItem],
+    max_w: f32,
+    align_end: bool,
+) -> El {
+    let mut wrap = row().max_w(max_w).flex_wrap().items_end().gap(8.0);
     if align_end {
         wrap = wrap.justify_end();
     }
-    for attachment in attachments {
-        wrap = wrap.child(match attachment.kind {
-            AttachmentKind::Image => chat_image(s, t, attachment),
-            AttachmentKind::Video => chat_video(s, t, attachment),
-            AttachmentKind::File => file_chip(t, attachment),
-        });
+    for item in items {
+        wrap = wrap.child(render_media_item(s, t, item, max_w));
     }
     wrap
 }
 
-fn chat_image(s: &AppState, t: &Tokens, attachment: &Attachment) -> El {
-    let image = load(s, &attachment.path, MAX_CHAT_IMAGE_W.max(MAX_CHAT_IMAGE_H));
+fn render_media_item(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
+    match item.kind {
+        Some(MediaKind::Image) => inline_image(s, t, item, max_w),
+        Some(MediaKind::Video) => inline_video(s, t, item, max_w),
+        Some(MediaKind::Audio) => inline_audio(s, t, item, max_w),
+        Some(MediaKind::Pdf) => inline_pdf(s, t, item, max_w),
+        None => file_chip(t, item),
+    }
+}
+
+fn inline_image(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
+    let max_img_w = MAX_CHAT_IMAGE_W.min(max_w.max(120.0));
+    let fetch_path = item.preview_fetch_path(1);
+    let image = load(s, &fetch_path, max_img_w.max(MAX_CHAT_IMAGE_H));
     if image.error().is_some() {
-        return file_chip(t, attachment);
+        return file_chip(t, item);
     }
     let (width, height) = match image.size() {
         Some([w, h]) if w > 0 && h > 0 => {
-            let scale = (MAX_CHAT_IMAGE_W / w as f32)
+            let scale = (max_img_w / w as f32)
                 .min(MAX_CHAT_IMAGE_H / h as f32)
                 .min(1.0);
             ((w as f32 * scale).max(72.0), (h as f32 * scale).max(56.0))
         }
-        _ => (220.0, 150.0),
+        _ => (max_img_w.min(240.0), 156.0),
     };
-    let clicked = attachment.clone();
+    let clicked = item.clone();
+    let key = match &item.source {
+        MediaSource::Attachment { id, .. } => format!("chat-img-{id}"),
+        MediaSource::LocalFile { .. } => format!("chat-file-img-{}", item.key_slug()),
+    };
     let frame = el()
-        .key(format!("chat-img-{}", attachment.id))
+        .key(key)
         .role("button")
-        .label(attachment.name.clone())
-        .help(attachment.name.clone())
+        .label(item.name.clone())
+        .help(item.name.clone())
         .size(width, height)
         .radius(12.0)
         .clip_rounded(12.0)
@@ -708,7 +1086,7 @@ fn chat_image(s: &AppState, t: &Tokens, attachment: &Attachment) -> El {
         .focusable(true)
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
         .on_press(move |s: &mut AppState| {
-            s.shell.attachments.lightbox = Some(clicked.clone());
+            open_lightbox(s, clicked.clone());
         });
     if !image.is_ready() {
         return frame.child(ui::skeleton(t).size(width, height));
@@ -720,89 +1098,601 @@ fn chat_image(s: &AppState, t: &Tokens, attachment: &Attachment) -> El {
     )
 }
 
-fn chat_video(s: &AppState, t: &Tokens, attachment: &Attachment) -> El {
+fn inline_video(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
     let b = t.board;
-    let thumb_path = format!("{}/thumb", attachment.path);
-    let thumb = load(s, &thumb_path, VIDEO_CARD_W);
-    let clicked = attachment.clone();
-    let meta = format!(
-        "{} · {}",
-        attachment.name,
-        texts::format_size(attachment.size)
-    );
-    let mut card = el()
-        .key(format!("chat-video-{}", attachment.id))
+    let card_w = VIDEO_CARD_W.min(max_w.max(180.0));
+    let key = match &item.source {
+        MediaSource::Attachment { id, .. } => format!("chat-video-{id}"),
+        MediaSource::LocalFile { .. } => format!("chat-file-video-{}", item.key_slug()),
+    };
+    let active_player = s
+        .shell
+        .attachments
+        .active_player
+        .as_ref()
+        .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Video);
+
+    if let Some(active) = active_player {
+        let video_h = match active.player.natural_size() {
+            Some((nw, nh)) if nw > 0 && nh > 0 => {
+                (card_w * nh as f32 / nw as f32).clamp(120.0, 240.0).round()
+            }
+            _ => VIDEO_CARD_H,
+        };
+        let expand_item = item.clone();
+        return col()
+            .key(key)
+            .w(card_w)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .fill(Color::BLACK)
+            .border(1.0, b.separator_border)
+            .child(
+                el().size(card_w, video_h)
+                    .fill(Color::BLACK)
+                    .video(&active.player, SurfaceFit::Fit)
+                    .a11y_hidden(),
+            )
+            .child(player_controls_bar(
+                t,
+                &active.player,
+                item,
+                Some(expand_item),
+                true,
+            ));
+    }
+
+    let thumb_path = item.preview_fetch_path(1);
+    let thumb = load(s, &thumb_path, card_w);
+    let play_item = item.clone();
+    let expand_item = item.clone();
+    let meta = match item.size {
+        Some(size) => format!("{} · {}", item.name, texts::format_size(size)),
+        None => item.name.clone(),
+    };
+    let mut poster = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .role("button")
-        .label(meta.clone())
-        .help(texts::OPEN_ATTACHMENT.get(t.lang))
-        .size(VIDEO_CARD_W, VIDEO_CARD_H)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(b.background_tertiary_default)
-        .border(1.0, b.separator_border)
+        .label(meta)
+        .help(texts::PLAY_MEDIA.get(t.lang))
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| open_attachment(s, &clicked, tx));
+        .on_press(move |s: &mut AppState| toggle_play(s, &play_item));
     if thumb.is_ready() {
-        card = card.child(
+        poster = poster.child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .pixels_fit(thumb.pixels(), SurfaceFit::Fill)
                 .a11y_hidden(),
         );
     }
-    card.child(
+    poster = poster.child(
         el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(Color::BLACK.alpha(0.28))
             .center()
             .child(
-                el().size(40.0, 40.0)
-                    .radius(20.0)
-                    .fill(Color::BLACK.alpha(0.62))
+                el().size(42.0, 42.0)
+                    .radius(21.0)
+                    .fill(Color::BLACK.alpha(0.64))
                     .center()
                     .child(icon(&icons::PLAY_FILL, 18.0).color(Color::WHITE)),
             )
             .a11y_hidden(),
-    )
-    .child(
-        row()
-            .pin(Some(8.0), None, Some(8.0), Some(8.0))
-            .px(8.0)
-            .py(4.0)
-            .radius(8.0)
-            .fill(Color::BLACK.alpha(0.58))
-            .center_y()
-            .gap(6.0)
-            .child(
-                text(attachment.name.clone())
-                    .font(sans(11.0, 500.0, 15.0, 0.0))
-                    .color(Color::WHITE)
-                    .truncate()
-                    .shrink(),
-            )
-            .child(
-                text(texts::format_size(attachment.size))
-                    .font(sans(10.5, 400.0, 14.0, 0.0))
-                    .color(Color::WHITE.alpha(0.8)),
-            )
-            .a11y_hidden(),
-    )
+    );
+    el().key(key)
+        .size(card_w, VIDEO_CARD_H)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(b.background_tertiary_default)
+        .border(1.0, b.separator_border)
+        .child(poster)
+        .child(
+            row()
+                .pin(Some(8.0), None, Some(8.0), Some(8.0))
+                .px(8.0)
+                .py(5.0)
+                .radius(8.0)
+                .fill(Color::BLACK.alpha(0.62))
+                .center_y()
+                .justify_between()
+                .gap(6.0)
+                .child(
+                    row()
+                        .min_w(0.0)
+                        .shrink()
+                        .center_y()
+                        .gap(6.0)
+                        .child(
+                            text(texts::VIDEO_BADGE.get(t.lang))
+                                .font(mono(9.5, 600.0, 12.0, 0.04))
+                                .color(Color::WHITE.alpha(0.9))
+                                .px(4.0)
+                                .py(1.0)
+                                .radius(4.0)
+                                .fill(Color::WHITE.alpha(0.16)),
+                        )
+                        .child(
+                            text(item.name.clone())
+                                .font(sans(11.0, 500.0, 15.0, 0.0))
+                                .color(Color::WHITE)
+                                .truncate()
+                                .shrink(),
+                        ),
+                )
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .children(item.size.map(|size| {
+                            text(texts::format_size(size))
+                                .font(sans(10.5, 400.0, 14.0, 0.0))
+                                .color(Color::WHITE.alpha(0.8))
+                        }))
+                        .child(
+                            el().role("button")
+                                .label(texts::EXPAND_MEDIA.get(t.lang))
+                                .help(texts::EXPAND_MEDIA.get(t.lang))
+                                .size(22.0, 22.0)
+                                .radius(6.0)
+                                .center()
+                                .hover_fill(Color::WHITE.alpha(0.16))
+                                .cursor(Cursor::Pointer)
+                                .focusable(true)
+                                .focus_ring(2.0, 0.0, b.border_focus_ring)
+                                .child(icon(&icons::EXPAND, 12.0).color(Color::WHITE).a11y_hidden())
+                                .on_press(move |s: &mut AppState| {
+                                    open_lightbox(s, expand_item.clone());
+                                }),
+                        ),
+                ),
+        )
 }
 
-fn file_chip(t: &Tokens, attachment: &Attachment) -> El {
+fn inline_audio(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
+    audio_player_surface(s, t, item, max_w, true)
+}
+
+fn audio_player_surface(
+    s: &AppState,
+    t: &Tokens,
+    item: &MediaItem,
+    max_w: f32,
+    framed: bool,
+) -> El {
     let b = t.board;
-    let clicked = attachment.clone();
-    let label = if attachment.size > 0 {
-        format!(
-            "{} ({})",
-            attachment.name,
-            texts::format_size(attachment.size)
-        )
+    let card_w = if framed {
+        AUDIO_CARD_W.min(max_w.max(200.0))
     } else {
-        attachment.name.clone()
+        max_w.max(200.0)
+    };
+    let key = match &item.source {
+        MediaSource::Attachment { id, .. } => format!("chat-audio-{id}"),
+        MediaSource::LocalFile { .. } => format!("chat-file-audio-{}", item.key_slug()),
+    };
+    let active = s
+        .shell
+        .attachments
+        .active_player
+        .as_ref()
+        .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Audio);
+    let playing = active.is_some_and(|ap| ap.player.is_playing());
+    let (elapsed, duration) = active
+        .map(|ap| (ap.player.time(), ap.player.duration()))
+        .unwrap_or((0.0, None));
+    let fraction = duration
+        .filter(|&d| d > 0.0)
+        .map_or(0.0, |d| (elapsed / d).clamp(0.0, 1.0) as f32);
+    let time_label = match duration {
+        Some(d) if d > 0.0 => format!("{} / {}", format_duration(elapsed), format_duration(d)),
+        _ => item
+            .size
+            .map(texts::format_size)
+            .unwrap_or_else(|| texts::AUDIO_BADGE.get(t.lang).to_owned()),
+    };
+
+    let play_item = item.clone();
+    let seek_item = item.clone();
+    let open_item = item.clone();
+    let play_btn = el()
+        .key(format!("audio-toggle-{}", item.key_slug()))
+        .role("button")
+        .label(if playing {
+            texts::PAUSE_MEDIA.get(t.lang)
+        } else {
+            texts::PLAY_MEDIA.get(t.lang)
+        })
+        .size(34.0, 34.0)
+        .radius(17.0)
+        .fill(b.accent_500)
+        .hover_fill(b.accent_400)
+        .center()
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, b.border_focus_ring)
+        .child(
+            icon(
+                if playing {
+                    &icons::PAUSE_FILL
+                } else {
+                    &icons::PLAY_FILL
+                },
+                15.0,
+            )
+            .color(b.text_white)
+            .a11y_hidden(),
+        )
+        .on_press(move |s: &mut AppState| toggle_play(s, &play_item));
+
+    let progress = el()
+        .key(format!("audio-seek-{}", item.key_slug()))
+        .w_full()
+        .h(14.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .child(
+            el().w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(b.background_tertiary_default)
+                .child(el().w_frac(fraction).h(4.0).radius(2.0).fill(b.accent_500)),
+        )
+        .on_any_press(move |s: &mut AppState, button, p, _| {
+            if button == PointerButton::Primary {
+                let frac = (p.x / p.w.max(1.0)).clamp(0.0, 1.0) as f64;
+                seek_media(s, &seek_item, frac);
+            }
+        });
+
+    let open_btn = ui::icon_button(
+        t,
+        format!("audio-open-{}", item.key_slug()),
+        texts::OPEN_ATTACHMENT.get(t.lang),
+        &icons::EXTERNAL,
+        14.0,
+        28.0,
+    )
+    .on_press(move |s: &mut AppState, tx: &mut Tx| open_media_externally(s, &open_item, tx));
+
+    let mut surface = row()
+        .key(key)
+        .w(card_w)
+        .px(if framed { 10.0 } else { 2.0 })
+        .py(if framed { 9.0 } else { 6.0 })
+        .gap(10.0)
+        .center_y();
+    if framed {
+        surface = surface
+            .radius(12.0)
+            .fill(b.background_primary_default)
+            .border(1.0, b.separator_border);
+    }
+    surface
+        .child(play_btn)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .gap(6.0)
+                        .child(
+                            row()
+                                .min_w(0.0)
+                                .shrink()
+                                .center_y()
+                                .gap(5.0)
+                                .child(
+                                    icon(&icons::MUSIC, 13.0)
+                                        .color(b.foreground_icon_secondary)
+                                        .a11y_hidden(),
+                                )
+                                .child(
+                                    text(item.name.clone())
+                                        .font(ui::caption_1_medium())
+                                        .color(b.text_primary)
+                                        .truncate()
+                                        .shrink(),
+                                ),
+                        )
+                        .child(
+                            text(time_label)
+                                .font(mono(10.0, 400.0, 14.0, -0.02))
+                                .color(b.text_tertiary),
+                        ),
+                )
+                .child(progress),
+        )
+        .child(open_btn)
+}
+
+fn inline_pdf(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
+    let b = t.board;
+    let card_w = PDF_CARD_W.min(max_w.max(180.0));
+    let key = match &item.source {
+        MediaSource::Attachment { id, .. } => format!("chat-pdf-{id}"),
+        MediaSource::LocalFile { .. } => format!("chat-file-pdf-{}", item.key_slug()),
+    };
+    let preview_path = item.preview_fetch_path(1);
+    let preview = load(s, &preview_path, card_w.max(PDF_PREVIEW_H));
+    let info = item
+        .local_file_path()
+        .and_then(|p| s.shell.attachments.media_info.get(p));
+    let pages = info.and_then(|i| i.page_count);
+    let size = item.size.or_else(|| info.map(|i| i.size));
+    let meta_parts: Vec<String> = [
+        pages.map(|n| texts::pdf_pages_short(t.lang, n)),
+        size.filter(|&sz| sz > 0).map(texts::format_size),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let meta = meta_parts.join(" · ");
+
+    let clicked = item.clone();
+    let preview_area = if preview.is_ready() && preview.error().is_none() {
+        let preview_h = match preview.size() {
+            Some([w, h]) if w > 0 && h > 0 => {
+                (card_w * h as f32 / w as f32).clamp(120.0, 260.0).round()
+            }
+            _ => PDF_PREVIEW_H,
+        };
+        el().size(card_w, preview_h)
+            .fill(Color::WHITE)
+            .pixels_fit(preview.pixels(), SurfaceFit::Fit)
+            .a11y_hidden()
+    } else if preview.error().is_some() {
+        col()
+            .size(card_w, 108.0)
+            .fill(b.background_secondary_default)
+            .center()
+            .gap(6.0)
+            .child(icon(&icons::PDF, 26.0).color(t.red).a11y_hidden())
+            .child(
+                text(texts::EXPAND_MEDIA.get(t.lang))
+                    .font(ui::caption_1_regular())
+                    .color(b.text_tertiary)
+                    .a11y_hidden(),
+            )
+    } else {
+        ui::skeleton(t).size(card_w, PDF_PREVIEW_H)
+    };
+
+    col()
+        .key(key)
+        .role("button")
+        .label(format!("{} · {}", texts::PDF_BADGE.get(t.lang), item.name))
+        .help(texts::EXPAND_MEDIA.get(t.lang))
+        .w(card_w)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(b.background_primary_default)
+        .border(1.0, b.separator_border)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, b.border_focus_ring)
+        .on_press(move |s: &mut AppState| {
+            open_lightbox(s, clicked.clone());
+        })
+        .child(preview_area)
+        .child(
+            row()
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .center_y()
+                .justify_between()
+                .gap(8.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], b.separator_border)
+                .border_layout()
+                .child(
+                    row()
+                        .min_w(0.0)
+                        .shrink()
+                        .center_y()
+                        .gap(6.0)
+                        .child(
+                            text(texts::PDF_BADGE.get(t.lang))
+                                .font(mono(9.5, 600.0, 12.0, 0.04))
+                                .color(t.red)
+                                .px(5.0)
+                                .py(2.0)
+                                .radius(4.0)
+                                .fill(t.red.alpha(0.14)),
+                        )
+                        .child(
+                            col()
+                                .min_w(0.0)
+                                .shrink()
+                                .gap(1.0)
+                                .child(
+                                    text(item.name.clone())
+                                        .font(ui::caption_1_medium())
+                                        .color(b.text_primary)
+                                        .truncate()
+                                        .shrink(),
+                                )
+                                .children((!meta.is_empty()).then(|| {
+                                    text(meta)
+                                        .font(sans(10.5, 400.0, 14.0, 0.0))
+                                        .color(b.text_tertiary)
+                                        .truncate()
+                                })),
+                        ),
+                )
+                .child(
+                    icon(&icons::EXPAND, 13.0)
+                        .color(b.foreground_icon_secondary)
+                        .a11y_hidden(),
+                ),
+        )
+}
+
+fn player_controls_bar(
+    t: &Tokens,
+    player: &Player,
+    item: &MediaItem,
+    expand_item: Option<MediaItem>,
+    dark_surface: bool,
+) -> El {
+    let b = t.board;
+    let playing = player.is_playing();
+    let muted = player.muted();
+    let elapsed = player.time().max(0.0);
+    let duration = player.duration();
+    let fraction = duration
+        .filter(|&d| d > 0.0)
+        .map_or(0.0, |d| (elapsed / d).clamp(0.0, 1.0) as f32);
+    let time_text = match duration {
+        Some(d) if d > 0.0 => format!("{} / {}", format_duration(elapsed), format_duration(d)),
+        _ => format_duration(elapsed),
+    };
+    let fg = if dark_surface {
+        Color::WHITE
+    } else {
+        b.text_primary
+    };
+    let fg_muted = if dark_surface {
+        Color::WHITE.alpha(0.75)
+    } else {
+        b.text_tertiary
+    };
+    let track_bg = if dark_surface {
+        Color::WHITE.alpha(0.24)
+    } else {
+        b.background_tertiary_default
+    };
+
+    let toggle_item = item.clone();
+    let mute_item = item.clone();
+    let seek_item = item.clone();
+
+    let bar = row()
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .center_y()
+        .gap(8.0)
+        .fill(if dark_surface {
+            Color::BLACK.alpha(0.78)
+        } else {
+            b.background_secondary_default
+        })
+        .child(
+            el().role("button")
+                .label(if playing {
+                    texts::PAUSE_MEDIA.get(t.lang)
+                } else {
+                    texts::PLAY_MEDIA.get(t.lang)
+                })
+                .size(26.0, 26.0)
+                .radius(6.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover_fill(fg.alpha(0.14))
+                .child(
+                    icon(
+                        if playing {
+                            &icons::PAUSE_FILL
+                        } else {
+                            &icons::PLAY_FILL
+                        },
+                        14.0,
+                    )
+                    .color(fg)
+                    .a11y_hidden(),
+                )
+                .on_press(move |s: &mut AppState| toggle_play(s, &toggle_item)),
+        )
+        .child(
+            el().grow(1.0)
+                .min_w(48.0)
+                .h(16.0)
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .child(
+                    el().w_full()
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(track_bg)
+                        .child(el().w_frac(fraction).h(4.0).radius(2.0).fill(b.accent_500)),
+                )
+                .on_any_press(move |s: &mut AppState, button, p, _| {
+                    if button == PointerButton::Primary {
+                        let frac = (p.x / p.w.max(1.0)).clamp(0.0, 1.0) as f64;
+                        seek_media(s, &seek_item, frac);
+                    }
+                }),
+        )
+        .child(
+            text(time_text)
+                .font(mono(10.0, 400.0, 14.0, -0.02))
+                .color(fg_muted),
+        )
+        .child(
+            el().role("button")
+                .label(if muted {
+                    texts::UNMUTE_MEDIA.get(t.lang)
+                } else {
+                    texts::MUTE_MEDIA.get(t.lang)
+                })
+                .size(24.0, 24.0)
+                .radius(6.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover_fill(fg.alpha(0.14))
+                .child(
+                    icon(
+                        if muted {
+                            &icons::VOLUME_MUTE
+                        } else {
+                            &icons::VOLUME_UP
+                        },
+                        14.0,
+                    )
+                    .color(fg)
+                    .a11y_hidden(),
+                )
+                .on_press(move |s: &mut AppState| toggle_mute(s, &mute_item)),
+        );
+    match expand_item {
+        Some(target) => bar.child(
+            el().role("button")
+                .label(texts::EXPAND_MEDIA.get(t.lang))
+                .size(24.0, 24.0)
+                .radius(6.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover_fill(fg.alpha(0.14))
+                .child(icon(&icons::EXPAND, 13.0).color(fg).a11y_hidden())
+                .on_press(move |s: &mut AppState| open_lightbox(s, target.clone())),
+        ),
+        None => bar,
+    }
+}
+
+fn file_chip(t: &Tokens, item: &MediaItem) -> El {
+    let b = t.board;
+    let clicked = item.clone();
+    let key = match &item.source {
+        MediaSource::Attachment { id, .. } => format!("chat-file-{id}"),
+        MediaSource::LocalFile { .. } => format!("chat-file-fallback-{}", item.key_slug()),
+    };
+    let label = match item.size {
+        Some(size) if size > 0 => format!("{} ({})", item.name, texts::format_size(size)),
+        _ => item.name.clone(),
+    };
+    let glyph = match TileKind::classify(&item.name, &item.mime) {
+        TileKind::Audio => &icons::MUSIC,
+        TileKind::Code => &icons::CODE_SLASH,
+        TileKind::Document if item.name.to_ascii_lowercase().ends_with(".pdf") => &icons::PDF,
+        _ => &icons::NAV_RULES,
     };
     row()
-        .key(format!("chat-file-{}", attachment.id))
+        .key(key)
         .role("button")
         .label(label)
         .help(texts::OPEN_ATTACHMENT.get(t.lang))
@@ -818,26 +1708,22 @@ fn file_chip(t: &Tokens, attachment: &Attachment) -> El {
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 0.0, b.border_focus_ring)
+        .child(icon(glyph, 14.0).color(b.text_secondary).a11y_hidden())
         .child(
-            icon(&icons::NAV_RULES, 14.0)
-                .color(b.text_secondary)
-                .a11y_hidden(),
-        )
-        .child(
-            text(attachment.name.clone())
+            text(item.name.clone())
                 .font(ui::caption_1_medium())
                 .color(b.text_primary)
                 .truncate()
                 .shrink()
                 .a11y_hidden(),
         )
-        .children((attachment.size > 0).then(|| {
-            text(texts::format_size(attachment.size))
+        .children(item.size.filter(|&sz| sz > 0).map(|size| {
+            text(texts::format_size(size))
                 .font(ui::caption_1_regular())
                 .color(b.text_tertiary)
                 .a11y_hidden()
         }))
-        .on_press(move |s: &mut AppState, tx: &mut Tx| open_attachment(s, &clicked, tx))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| open_media_or_viewer(s, &clicked, tx))
 }
 
 pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
@@ -845,32 +1731,194 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
     const MODAL_PAD: f32 = 16.0;
     const MODAL_GAP: f32 = 12.0;
     const HEADER_H: f32 = 32.0;
-    const MAX_IMAGE_W: f32 = 1120.0;
-    const MAX_IMAGE_H: f32 = 760.0;
-    const MIN_MODAL_W: f32 = 320.0;
+    const MAX_MEDIA_W: f32 = 1120.0;
+    const MAX_MEDIA_H: f32 = 760.0;
+    const MIN_MODAL_W: f32 = 360.0;
 
-    let attachment = s.shell.attachments.lightbox.as_ref()?;
+    let lb = s.shell.attachments.lightbox.as_ref()?;
+    let item = &lb.item;
     let b = t.board;
-    let image = hold(s, &attachment.path, WHOLE);
     let (win_w, win_h) = cx.window_size();
-    let max_modal_w = (win_w - VIEWPORT_MARGIN * 2.0).max(240.0);
-    let max_modal_h = (win_h - VIEWPORT_MARGIN * 2.0).max(200.0);
+    let max_modal_w = (win_w - VIEWPORT_MARGIN * 2.0).max(280.0);
+    let max_modal_h = (win_h - VIEWPORT_MARGIN * 2.0).max(220.0);
     let chrome_w = MODAL_PAD * 2.0 + 2.0;
-    let chrome_h = MODAL_PAD * 2.0 + HEADER_H + MODAL_GAP + 2.0;
-    let max_img_w = (max_modal_w - chrome_w).clamp(160.0, MAX_IMAGE_W);
-    let max_img_h = (max_modal_h - chrome_h).clamp(120.0, MAX_IMAGE_H);
-    let (img_w, img_h) = match image.size() {
-        Some([w, h]) if w > 0 && h > 0 => {
-            let (w, h) = (w as f32, h as f32);
-            let scale = (max_img_w / w).min(max_img_h / h).min(1.0);
-            ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
-        }
-        _ => (max_img_w.min(640.0), max_img_h.min(420.0)),
+    let footer_h = if item.kind == Some(MediaKind::Pdf) {
+        44.0
+    } else {
+        0.0
     };
-    let modal_w = (img_w + chrome_w)
+    let chrome_h = MODAL_PAD * 2.0 + HEADER_H + MODAL_GAP + footer_h + 2.0;
+    let max_body_w = (max_modal_w - chrome_w).clamp(180.0, MAX_MEDIA_W);
+    let max_body_h = (max_modal_h - chrome_h).clamp(140.0, MAX_MEDIA_H);
+
+    let (body, content_w) = match item.kind {
+        Some(MediaKind::Video) => {
+            let active = s
+                .shell
+                .attachments
+                .active_player
+                .as_ref()
+                .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Video);
+            let (vw, vh) = match active.and_then(|ap| ap.player.natural_size()) {
+                Some((w, h)) if w > 0 && h > 0 => {
+                    let (w, h) = (w as f32, h as f32);
+                    let scale = (max_body_w / w).min((max_body_h - 44.0) / h).min(1.0);
+                    (
+                        (w * scale).round().max(240.0),
+                        (h * scale).round().max(160.0),
+                    )
+                }
+                _ => (max_body_w.min(820.0), (max_body_h - 44.0).min(460.0)),
+            };
+            let surface = if let Some(ap) = active {
+                col()
+                    .key("lightbox-preview")
+                    .w(vw)
+                    .radius(12.0)
+                    .clip_rounded(12.0)
+                    .fill(Color::BLACK)
+                    .child(
+                        el().size(vw, vh)
+                            .fill(Color::BLACK)
+                            .video(&ap.player, SurfaceFit::Fit)
+                            .a11y_hidden(),
+                    )
+                    .child(player_controls_bar(t, &ap.player, item, None, true))
+            } else {
+                let thumb = hold(s, &item.preview_fetch_path(1), WHOLE);
+                let play_item = item.clone();
+                let mut box_el = el()
+                    .key("lightbox-preview")
+                    .size(vw, vh)
+                    .radius(12.0)
+                    .clip_rounded(12.0)
+                    .fill(Color::BLACK)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut AppState| toggle_play(s, &play_item));
+                if thumb.is_ready() {
+                    box_el = box_el.child(
+                        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .pixels_fit(thumb.pixels(), SurfaceFit::Fit)
+                            .a11y_hidden(),
+                    );
+                }
+                box_el.child(
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .center()
+                        .child(
+                            el().size(56.0, 56.0)
+                                .radius(28.0)
+                                .fill(Color::BLACK.alpha(0.65))
+                                .center()
+                                .child(icon(&icons::PLAY_FILL, 24.0).color(Color::WHITE)),
+                        ),
+                )
+            };
+            (surface, vw)
+        }
+        Some(MediaKind::Audio) => {
+            let card_w = max_body_w.min(480.0);
+            (
+                el().key("lightbox-preview")
+                    .w(card_w)
+                    .child(audio_player_surface(s, t, item, card_w, false)),
+                card_w,
+            )
+        }
+        Some(MediaKind::Pdf) => {
+            let page_path = item.preview_fetch_path(lb.pdf_page);
+            let image = hold(s, &page_path, WHOLE);
+            let (img_w, img_h) = match image.size() {
+                Some([w, h]) if w > 0 && h > 0 => {
+                    let (w, h) = (w as f32, h as f32);
+                    let scale = (max_body_w / w).min(max_body_h / h).min(1.0);
+                    (
+                        (w * scale).round().max(180.0),
+                        (h * scale).round().max(180.0),
+                    )
+                }
+                _ => (max_body_w.min(640.0), max_body_h.min(540.0)),
+            };
+            let preview = if image.error().is_some() {
+                col()
+                    .key("lightbox-preview")
+                    .size(img_w, img_h.min(260.0))
+                    .radius(12.0)
+                    .fill(b.background_secondary_default)
+                    .center()
+                    .gap(8.0)
+                    .child(icon(&icons::PDF, 32.0).color(t.red).a11y_hidden())
+                    .child(
+                        text(texts::MEDIA_UNAVAILABLE.get(t.lang))
+                            .font(ui::body_2_regular())
+                            .color(b.text_secondary),
+                    )
+            } else if !image.is_ready() {
+                ui::skeleton(t)
+                    .key("lightbox-preview")
+                    .size(img_w, img_h)
+                    .radius(12.0)
+            } else {
+                el().key("lightbox-preview")
+                    .size(img_w, img_h)
+                    .radius(12.0)
+                    .clip_rounded(12.0)
+                    .fill(Color::WHITE)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                    .a11y_hidden()
+            };
+            (preview, img_w)
+        }
+        _ => {
+            let image = hold(s, &item.preview_fetch_path(1), WHOLE);
+            let (img_w, img_h) = match image.size() {
+                Some([w, h]) if w > 0 && h > 0 => {
+                    let (w, h) = (w as f32, h as f32);
+                    let scale = (max_body_w / w).min(max_body_h / h).min(1.0);
+                    ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
+                }
+                _ => (max_body_w.min(640.0), max_body_h.min(420.0)),
+            };
+            let preview = if image.error().is_some() {
+                col()
+                    .key("lightbox-preview")
+                    .size(img_w, img_h.min(260.0))
+                    .radius(12.0)
+                    .fill(b.background_secondary_default)
+                    .center()
+                    .gap(8.0)
+                    .child(
+                        icon(&icons::FILE, 28.0)
+                            .color(b.foreground_icon_tertiary)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(texts::MEDIA_UNAVAILABLE.get(t.lang))
+                            .font(ui::body_2_regular())
+                            .color(b.text_secondary),
+                    )
+            } else if !image.is_ready() {
+                ui::skeleton(t)
+                    .key("lightbox-preview")
+                    .size(img_w, img_h)
+                    .radius(12.0)
+            } else {
+                el().key("lightbox-preview")
+                    .size(img_w, img_h)
+                    .radius(12.0)
+                    .clip_rounded(12.0)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                    .a11y_hidden()
+            };
+            (preview, img_w)
+        }
+    };
+
+    let modal_w = (content_w + chrome_w)
         .max(MIN_MODAL_W.min(max_modal_w))
         .min(max_modal_w);
-    let opened = attachment.clone();
+    let opened = item.clone();
+    let copy_path_val = item.local_file_path().map(str::to_owned);
     let header = row()
         .w_full()
         .h(HEADER_H)
@@ -883,23 +1931,47 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
                 .shrink()
                 .center_y()
                 .gap(8.0)
+                .children((item.kind == Some(MediaKind::Pdf)).then(|| {
+                    text(texts::PDF_BADGE.get(t.lang))
+                        .font(mono(10.0, 600.0, 14.0, 0.04))
+                        .color(t.red)
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(4.0)
+                        .fill(t.red.alpha(0.14))
+                }))
                 .child(
-                    text(attachment.name.clone())
+                    text(item.name.clone())
                         .font(ui::body_medium())
                         .color(b.text_primary)
                         .truncate()
                         .shrink(),
                 )
-                .child(
-                    text(texts::format_size(attachment.size))
+                .children(item.size.filter(|&sz| sz > 0).map(|size| {
+                    text(texts::format_size(size))
                         .font(ui::caption_1_regular())
-                        .color(b.text_tertiary),
-                ),
+                        .color(b.text_tertiary)
+                })),
         )
         .child(
             row()
                 .center_y()
                 .gap(8.0)
+                .children(copy_path_val.map(|p| {
+                    Button::new("lightbox-copy-path", texts::COPY_PATH.get(t.lang))
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Small)
+                        .leading_icon(&icons::COPY)
+                        .build(t)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            tx.copy_then(p.clone(), |s: &mut AppState, result, tx| {
+                                if let Err(rune::CopyError::Failed(error)) = result {
+                                    s.notify_error(texts::failed(s.lang(), &error), tx);
+                                }
+                            });
+                            s.notify(texts::PATH_COPIED.get(s.lang()), tx);
+                        })
+                }))
                 .child(
                     Button::new("lightbox-open", texts::OPEN_ATTACHMENT.get(t.lang))
                         .kind(ButtonKind::Secondary)
@@ -907,31 +1979,58 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
                         .leading_icon(&icons::EXTERNAL)
                         .build(t)
                         .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            open_attachment(s, &opened, tx);
+                            open_media_externally(s, &opened, tx);
                         }),
                 )
                 .child(
                     ui::close_button(t, "lightbox-close", texts::CLOSE.get(t.lang), CloseSize::Sm)
-                        .on_press(|s: &mut AppState| s.shell.attachments.lightbox = None),
+                        .on_press(close_lightbox),
                 ),
         );
-    let preview = if !image.is_ready() {
-        ui::skeleton(t)
-            .key("lightbox-preview")
-            .size(img_w, img_h)
-            .radius(12.0)
-    } else {
-        el().key("lightbox-preview")
-            .size(img_w, img_h)
-            .radius(12.0)
-            .clip_rounded(12.0)
-            .pixels_fit(image.pixels(), SurfaceFit::Fit)
-            .a11y_hidden()
-    };
+
+    let pdf_footer = (item.kind == Some(MediaKind::Pdf)).then(|| {
+        let can_prev = lb.pdf_page > 1;
+        let can_next = lb.pdf_total_pages.is_none_or(|total| lb.pdf_page < total);
+        row()
+            .key("lightbox-pdf-nav")
+            .w_full()
+            .h(32.0)
+            .center_y()
+            .justify_center()
+            .gap(12.0)
+            .child(
+                Button::new("lightbox-pdf-prev", texts::PREVIOUS_PAGE.get(t.lang))
+                    .kind(ButtonKind::Secondary)
+                    .size(ButtonSize::Xs)
+                    .leading_icon(&icons::BACK)
+                    .disabled(!can_prev)
+                    .build(t)
+                    .on_press(|s: &mut AppState| step_pdf_page(s, -1)),
+            )
+            .child(
+                text(texts::pdf_page_label(
+                    t.lang,
+                    lb.pdf_page,
+                    lb.pdf_total_pages,
+                ))
+                .font(ui::caption_1_medium())
+                .color(b.text_secondary),
+            )
+            .child(
+                Button::new("lightbox-pdf-next", texts::NEXT_PAGE.get(t.lang))
+                    .kind(ButtonKind::Secondary)
+                    .size(ButtonSize::Xs)
+                    .trailing_icon(&icons::CHEVRON_RIGHT)
+                    .disabled(!can_next)
+                    .build(t)
+                    .on_press(|s: &mut AppState| step_pdf_page(s, 1)),
+            )
+    });
+
     let modal = ui::shadowed(col(), &b.shadow_xs)
         .key("attachment-lightbox")
         .role("dialog")
-        .label(attachment.name.clone())
+        .label(item.name.clone())
         .w(modal_w)
         .max_w(max_modal_w)
         .max_h(max_modal_h)
@@ -940,42 +2039,238 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
         .radius(16.0)
         .fill(b.background_primary_default)
         .border(1.0, b.separator_border)
-        .modal(true, |s: &mut AppState| {
-            s.shell.attachments.lightbox = None;
-        })
-        .on_escape(|s: &mut AppState, _| s.shell.attachments.lightbox = None)
+        .modal(true, close_lightbox)
+        .on_escape(|s: &mut AppState, _| close_lightbox(s))
         .focusable(true)
-        .on_key(|s: &mut AppState, event: &KeyEvent, _| {
-            if event.key == Key::Escape {
-                s.shell.attachments.lightbox = None;
-                return true;
+        .on_key(|s: &mut AppState, event: &KeyEvent, _| match event.key {
+            Key::Escape => {
+                close_lightbox(s);
+                true
             }
-            false
+            Key::Left
+                if s.shell
+                    .attachments
+                    .lightbox
+                    .as_ref()
+                    .is_some_and(|l| l.item.kind == Some(MediaKind::Pdf)) =>
+            {
+                step_pdf_page(s, -1);
+                true
+            }
+            Key::Right
+                if s.shell
+                    .attachments
+                    .lightbox
+                    .as_ref()
+                    .is_some_and(|l| l.item.kind == Some(MediaKind::Pdf)) =>
+            {
+                step_pdf_page(s, 1);
+                true
+            }
+            _ => false,
         })
         .child(header)
-        .child(el().w_full().center().child(preview));
+        .child(el().w_full().center().child(body))
+        .children(pdf_footer);
     Some(
         el().key("lightbox-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .paint_order(1)
-            .child(
-                ui::modal_backdrop("lightbox-scrim")
-                    .on_press(|s: &mut AppState| s.shell.attachments.lightbox = None),
-            )
+            .child(ui::modal_backdrop("lightbox-scrim").on_press(close_lightbox))
             .child(modal),
     )
 }
 
-fn open_attachment(s: &mut AppState, attachment: &Attachment, tx: &mut Tx) {
-    let dest = cache_path(attachment);
-    if dest.is_file() {
+fn step_pdf_page(s: &mut AppState, delta: isize) {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return;
+    };
+    let next = (lb.pdf_page as isize + delta).max(1) as usize;
+    lb.pdf_page = match lb.pdf_total_pages {
+        Some(total) => next.min(total.max(1)),
+        None => next,
+    };
+}
+
+fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Option<Player> {
+    let is_video = kind == MediaKind::Video;
+    let player = if let Some((url, auth)) = s.client.media_request(&item.media_fetch_path()) {
+        let req = Player::request(url).header("authorization", auth);
+        if is_video { req.video() } else { req.audio() }
+    } else if let Some(bytes) = s
+        .shell
+        .attachments
+        .local_bytes
+        .get(&item.media_fetch_path())
+        .or_else(|| {
+            item.local_file_path()
+                .and_then(|p| s.shell.attachments.local_bytes.get(p))
+        })
+    {
+        let ext = item.safe_extension().unwrap_or_default();
+        let stream = MediaStream::from_bytes(Arc::from(bytes.as_slice()), item.mime.clone(), ext);
+        if is_video {
+            Player::stream(stream)
+        } else {
+            Player::audio_stream(stream)
+        }
+    } else {
+        let path = item.local_file_path()?;
+        let p = canonical_offline_allowed(s, path)?;
+        if is_video {
+            Player::file(p)
+        } else {
+            Player::audio(RuneMediaSource::File(p))
+        }
+    };
+    if let Some(waker) = s.waker_clone() {
+        player.set_waker(waker);
+    }
+    if is_video {
+        player.set_muted(false);
+    }
+    Some(player)
+}
+
+fn ensure_player_active(s: &mut AppState, item: &MediaItem, autoplay: bool) {
+    let Some(kind @ (MediaKind::Video | MediaKind::Audio)) = item.kind else {
+        return;
+    };
+    if let Some(active) = &s.shell.attachments.active_player
+        && active.key == item.key
+    {
+        if autoplay {
+            active.player.play();
+        }
+        return;
+    }
+    if let Some(prev) = s.shell.attachments.active_player.take() {
+        prev.player.pause();
+    }
+    if let Some(player) = build_player(s, item, kind) {
+        if autoplay {
+            player.play();
+        }
+        s.shell.attachments.active_player = Some(ActivePlayer {
+            key: item.key.clone(),
+            kind,
+            player,
+            tick_bucket: 0,
+        });
+        s.shell.attachments.media_rev += 1;
+    }
+}
+
+fn toggle_play(s: &mut AppState, item: &MediaItem) {
+    if let Some(active) = &s.shell.attachments.active_player
+        && active.key == item.key
+    {
+        if active.player.is_playing() {
+            active.player.pause();
+        } else {
+            active.player.play();
+        }
+        s.shell.attachments.media_rev += 1;
+        return;
+    }
+    ensure_player_active(s, item, true);
+}
+
+fn toggle_mute(s: &mut AppState, item: &MediaItem) {
+    if let Some(active) = &s.shell.attachments.active_player
+        && active.key == item.key
+    {
+        active.player.set_muted(!active.player.muted());
+        s.shell.attachments.media_rev += 1;
+    }
+}
+
+fn seek_media(s: &mut AppState, item: &MediaItem, fraction: f64) {
+    ensure_player_active(s, item, false);
+    if let Some(active) = &mut s.shell.attachments.active_player
+        && active.key == item.key
+        && let Some(duration) = active.player.duration()
+        && duration > 0.0
+    {
+        let target = (duration * fraction).max(0.0);
+        active.player.seek(target);
+        active.tick_bucket = (target * 4.0) as u64;
+        s.shell.attachments.media_rev += 1;
+    }
+}
+
+fn canonical_offline_allowed(s: &AppState, raw: &str) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(raw).ok()?;
+    if !canon.is_file() {
+        return None;
+    }
+    let mut roots = Vec::new();
+    if let Some(home) = std::env::home_dir()
+        && let Ok(c) = std::fs::canonicalize(home)
+    {
+        roots.push(c);
+    }
+    for project in &s.client.state().settings.projects {
+        if let Ok(c) = std::fs::canonicalize(&project.path) {
+            roots.push(c);
+        }
+    }
+    if let Ok(c) = std::fs::canonicalize(std::env::temp_dir().join("mango-harness-attachments")) {
+        roots.push(c);
+    }
+    roots
+        .iter()
+        .any(|root| canon.starts_with(root))
+        .then_some(canon)
+}
+
+fn open_media_or_viewer(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
+    if let MediaSource::LocalFile { path } = &item.source
+        && item.kind.is_none()
+    {
+        super::file_viewer::open(
+            s,
+            FileTarget {
+                path: path.clone(),
+                line_start: None,
+                line_end: None,
+            },
+            tx,
+        );
+        return;
+    }
+    open_media_externally(s, item, tx);
+}
+
+fn open_media_externally(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
+    if s.client.endpoint().is_none()
+        && let MediaSource::LocalFile { path } = &item.source
+        && let Some(local) = canonical_offline_allowed(s, path)
+    {
+        if let Err(error) = tx.open_path(local) {
+            s.notify_error(texts::failed(s.lang(), &error.to_string()), tx);
+        }
+        return;
+    }
+    let dest = cache_path(item);
+    if matches!(item.source, MediaSource::Attachment { .. }) && dest.is_file() {
         if let Err(error) = tx.open_path(dest) {
             s.notify_error(texts::failed(s.lang(), &error.to_string()), tx);
         }
         return;
     }
-    if let Some(bytes) = s.shell.attachments.local_bytes.get(&attachment.path) {
+    let fetch_path = item.media_fetch_path();
+    if let Some(bytes) = s
+        .shell
+        .attachments
+        .local_bytes
+        .get(&fetch_path)
+        .or_else(|| {
+            item.local_file_path()
+                .and_then(|p| s.shell.attachments.local_bytes.get(p))
+        })
+    {
         if let Err(error) = write_cached(&dest, bytes) {
             s.notify_error(texts::failed(s.lang(), &error.to_string()), tx);
         } else if let Err(error) = tx.open_path(dest) {
@@ -983,7 +2278,7 @@ fn open_attachment(s: &mut AppState, attachment: &Attachment, tx: &mut Tx) {
         }
         return;
     }
-    let fetcher = s.client.fetcher(&attachment.path);
+    let fetcher = s.client.fetcher(&fetch_path);
     let done_tx = s.shell.attachments.done_tx.clone();
     let waker = s.waker_clone();
     thread::spawn(move || {
@@ -1000,16 +2295,23 @@ fn open_attachment(s: &mut AppState, attachment: &Attachment, tx: &mut Tx) {
     });
 }
 
-fn cache_path(attachment: &Attachment) -> PathBuf {
-    let safe_id: String = attachment
-        .id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .collect();
-    let file_name = if safe_id.is_empty() {
-        "attachment".to_owned()
-    } else {
-        safe_id
+fn cache_path(item: &MediaItem) -> PathBuf {
+    let file_name = match &item.source {
+        MediaSource::Attachment { id, .. } => {
+            let safe_id: String = id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            if safe_id.is_empty() {
+                "attachment".to_owned()
+            } else {
+                safe_id
+            }
+        }
+        MediaSource::LocalFile { .. } => match item.safe_extension() {
+            Some(ext) => format!("media-{}.{ext}", item.key_slug()),
+            None => format!("media-{}", item.key_slug()),
+        },
     };
     std::env::temp_dir()
         .join("mango-harness-attachments")
@@ -1021,6 +2323,13 @@ fn write_cached(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(dest, bytes)
+}
+
+fn format_duration(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let mins = total / 60;
+    let secs = total % 60;
+    format!("{mins}:{secs:02}")
 }
 
 fn image_id(path: &str) -> ImageId {
@@ -1042,20 +2351,51 @@ fn load(s: &AppState, path: &str, longest_side: f32) -> Image {
 
 fn hold(s: &AppState, path: &str, pixels: u32) -> Image {
     let mut images = s.shell.attachments.images.borrow_mut();
-    let held = images
-        .entry((path.to_string(), pixels))
-        .or_insert_with(|| Held {
-            image: open_image(s, path, pixels),
-            drawn: true,
-            settled: false,
-        });
+    let key = (path.to_string(), pixels);
+    let inserted = !images.contains_key(&key);
+    let held = images.entry(key).or_insert_with(|| Held {
+        image: open_image(s, path, pixels),
+        drawn: true,
+        settled: false,
+    });
+    if inserted {
+        let mut buckets = s.shell.attachments.path_buckets.borrow_mut();
+        let list = buckets.entry(path.to_string()).or_default();
+        if !list.contains(&pixels) {
+            list.push(pixels);
+        }
+    }
     held.drawn = true;
-    held.settled = held.image.is_ready();
+    held.settled = held.image.is_ready() || held.image.error().is_some();
     held.image.clone()
 }
 
-fn open_image(s: &AppState, path: &str, pixels: u32) -> Image {
+fn demo_bytes_for<'a>(s: &'a AppState, path: &str) -> Option<&'a Vec<u8>> {
     if let Some(bytes) = s.shell.attachments.local_bytes.get(path) {
+        return Some(bytes);
+    }
+    // Support staging demo bytes by raw local file path as well as encoded daemon query path.
+    if let Some(query) = path
+        .strip_prefix("/v1/fs/media?")
+        .or_else(|| path.strip_prefix("/v1/fs/preview?"))
+    {
+        for pair in query.split('&') {
+            if let Some(raw) = pair.strip_prefix("path=")
+                && let Ok(decoded) = url::form_urlencoded::parse(format!("p={raw}").as_bytes())
+                    .next()
+                    .map(|(_, v)| v.into_owned())
+                    .ok_or(())
+                && let Some(bytes) = s.shell.attachments.local_bytes.get(&decoded)
+            {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+fn open_image(s: &AppState, path: &str, pixels: u32) -> Image {
+    if let Some(bytes) = demo_bytes_for(s, path) {
         let image = s.images.load(bytes.clone());
         image.wait().ok();
         return image;
@@ -1112,6 +2452,8 @@ fn guess_mime(name: &str) -> &'static str {
         ".wav" => "audio/wav",
         ".m4a" => "audio/mp4",
         ".ogg" => "audio/ogg",
+        ".flac" => "audio/flac",
+        ".aac" => "audio/aac",
         ".zip" => "application/zip",
         _ => "application/octet-stream",
     }

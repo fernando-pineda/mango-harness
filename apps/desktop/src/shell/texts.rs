@@ -76,6 +76,43 @@ pub const ATTACHMENT_TOO_LARGE: Text = Text::new(
 );
 pub const OPEN_ATTACHMENT: Text = Text::new("Open", "Abrir");
 pub const ATTACHMENT_FALLBACK: Text = Text::new("Attachment", "Archivo adjunto");
+pub const PLAY_MEDIA: Text = Text::new("Play", "Reproducir");
+pub const PAUSE_MEDIA: Text = Text::new("Pause", "Pausar");
+pub const MUTE_MEDIA: Text = Text::new("Mute", "Silenciar");
+pub const UNMUTE_MEDIA: Text = Text::new("Unmute", "Activar sonido");
+pub const EXPAND_MEDIA: Text = Text::new("Open viewer", "Abrir visor");
+pub const PDF_BADGE: Text = Text::new("PDF", "PDF");
+pub const AUDIO_BADGE: Text = Text::new("Audio", "Audio");
+pub const VIDEO_BADGE: Text = Text::new("Video", "Video");
+pub const PREVIOUS_PAGE: Text = Text::new("Previous page", "Página anterior");
+pub const NEXT_PAGE: Text = Text::new("Next page", "Página siguiente");
+pub const MEDIA_UNAVAILABLE: Text = Text::new("Preview unavailable", "Vista previa no disponible");
+pub const MEDIA_TOO_LARGE: Text = Text::new(
+    "This media file exceeds the preview size limit.",
+    "Este archivo multimedia supera el límite de vista previa.",
+);
+pub const MEDIA_UNSUPPORTED: Text = Text::new(
+    "Unsupported media format.",
+    "Formato multimedia no soportado.",
+);
+
+pub fn pdf_page_label(lang: Lang, page: usize, total: Option<usize>) -> String {
+    match (lang, total) {
+        (En, Some(total)) => format!("Page {page} of {total}"),
+        (En, None) => format!("Page {page}"),
+        (Es, Some(total)) => format!("Página {page} de {total}"),
+        (Es, None) => format!("Página {page}"),
+    }
+}
+
+pub fn pdf_pages_short(lang: Lang, count: usize) -> String {
+    match (lang, count) {
+        (En, 1) => "1 page".into(),
+        (En, n) => format!("{n} pages"),
+        (Es, 1) => "1 página".into(),
+        (Es, n) => format!("{n} páginas"),
+    }
+}
 pub const PROVIDER_AND_EFFORT: Text = Text::new("Provider and effort", "Proveedor y esfuerzo");
 pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
 pub const MODEL: Text = Text::new("Models", "Modelos");
@@ -489,6 +526,11 @@ pub fn cmd_agent_status(lang: Lang, status: mh_protocol::agents::Status) -> &'st
 pub const DEMO_FILE_LINKS_MSG: Text = Text::new(
     "Updated [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) and [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) to parse local links.\n\n- Inline range: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Bare path fallback: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Literal in code span stays untouched: `[tree.rs](file:///home/fernando/tree.rs)`",
     "Actualicé [file_link.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60) y [markdown.rs](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/markdown.rs) para renderizar links locales.\n\n- Rango en línea: [file_link.rs#L44-L60](file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/file_link.rs#L44-L60)\n- Enlace sin etiqueta: file:///home/fernando/Documents/personal/mango-harness/apps/desktop/src/ui/syntax.rs#L12\n- Código literal intacto: `[tree.rs](file:///home/fernando/tree.rs)`",
+);
+
+pub const DEMO_INLINE_MEDIA_MSG: Text = Text::new(
+    "Here are the creative previews and review assets:\n\n![](file:///home/demo/mockups/contact-sheet-all-8-creatives.png) ![](file:///home/demo/specs/launch-brief.pdf)\n\nWalkthrough clip: [checkout-walkthrough.mp4](file:///home/demo/recordings/checkout-walkthrough.mp4)\n\nAudio note: file:///home/demo/notes/stakeholder-feedback.mp3",
+    "Aquí tienes las vistas previas y archivos de revisión:\n\n![](file:///home/demo/mockups/contact-sheet-all-8-creatives.png) ![](file:///home/demo/specs/launch-brief.pdf)\n\nVideo del flujo: [checkout-walkthrough.mp4](file:///home/demo/recordings/checkout-walkthrough.mp4)\n\nNota de audio: file:///home/demo/notes/stakeholder-feedback.mp3",
 );
 
 pub const WATCHERS: Text = Text::new("Watchers", "Watchers");

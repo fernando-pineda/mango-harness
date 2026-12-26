@@ -26,6 +26,10 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", ops::run_daemon(verb, me.as_deref())?);
             return Ok(());
         }
+        Verb::Media(args::MediaVerb::Inspect { path }) => {
+            println!("{}", ops::run_media_inspect(&path, me.as_deref())?);
+            return Ok(());
+        }
         other => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
             let mut link = Link::open().await?;

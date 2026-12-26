@@ -1226,6 +1226,14 @@ fn chat_renders_image_video_and_file_attachments_and_opens_lightbox() {
                     path: "/v1/chat/attachments/vid1.mp4".into(),
                 },
                 mh_protocol::chat::Attachment {
+                    id: "aud1.mp3".into(),
+                    kind: mh_protocol::chat::AttachmentKind::File,
+                    name: "voice-note.mp3".into(),
+                    mime: "audio/mpeg".into(),
+                    size: 420_000,
+                    path: "/v1/chat/attachments/aud1.mp3".into(),
+                },
+                mh_protocol::chat::Attachment {
                     id: "doc1.pdf".into(),
                     kind: mh_protocol::chat::AttachmentKind::File,
                     name: "report.pdf".into(),
@@ -1233,12 +1241,22 @@ fn chat_renders_image_video_and_file_attachments_and_opens_lightbox() {
                     size: 12_400,
                     path: "/v1/chat/attachments/doc1.pdf".into(),
                 },
+                mh_protocol::chat::Attachment {
+                    id: "pkg1.zip".into(),
+                    kind: mh_protocol::chat::AttachmentKind::File,
+                    name: "bundle.zip".into(),
+                    mime: "application/zip".into(),
+                    size: 8_400,
+                    path: "/v1/chat/attachments/pkg1.zip".into(),
+                },
             ];
         });
     });
     assert!(shown(&rt, "chat-img-img1.png"));
     assert!(shown(&rt, "chat-video-vid1.mp4"));
-    assert!(shown(&rt, "chat-file-doc1.pdf"));
+    assert!(shown(&rt, "chat-audio-aud1.mp3"));
+    assert!(shown(&rt, "chat-pdf-doc1.pdf"));
+    assert!(shown(&rt, "chat-file-pkg1.zip"));
 
     rt.click("chat-img-img1.png");
     rt.frame(FRAME);
@@ -1278,14 +1296,17 @@ fn attachment_lightbox_fits_and_centers_in_compact_viewport() {
         .shell
         .attachments
         .stage_demo_bytes("/v1/chat/attachments/big.png", png.to_vec());
-    state.shell.attachments.lightbox = Some(mh_protocol::chat::Attachment {
-        id: "big.png".into(),
-        kind: mh_protocol::chat::AttachmentKind::Image,
-        name: "tall-screen.png".into(),
-        mime: "image/png".into(),
-        size: png.len() as u64,
-        path: "/v1/chat/attachments/big.png".into(),
-    });
+    state.shell.attachments.open_lightbox_demo(
+        super::attachments::MediaItem::from_attachment(&mh_protocol::chat::Attachment {
+            id: "big.png".into(),
+            kind: mh_protocol::chat::AttachmentKind::Image,
+            name: "tall-screen.png".into(),
+            mime: "image/png".into(),
+            size: png.len() as u64,
+            path: "/v1/chat/attachments/big.png".into(),
+        }),
+        None,
+    );
     let mut rt = crate::app_with(state).headless_runtime((980.0, 620.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.1);
@@ -1491,4 +1512,149 @@ fn slash_commands_follow_the_provider_of_agent_and_group_composers() {
     press(&mut rt, Key::Text("/".into()));
     assert!(shown(&rt, "picker"));
     assert!(shown(&rt, "pick-cmd-compact"));
+}
+
+#[test]
+fn inline_file_media_renders_image_video_audio_pdf_and_lightbox_navigation() {
+    let png = include_bytes!("../panel/assets/checkout-after.png");
+    let thumb = include_bytes!("../panel/assets/checkout-thumb.png");
+    let pdf_page = include_bytes!("../panel/assets/onboarding.png");
+    let img_path = "/home/demo/mockups/contact-sheet-all-8-creatives.png";
+    let vid_path = "/home/demo/recordings/walkthrough.mp4";
+    let aud_path = "/home/demo/audio/feedback.mp3";
+    let pdf_path = "/home/demo/docs/launch-brief.pdf";
+    let zip_path = "/home/demo/docs/export.zip";
+
+    let mut rt = demo(|s| {
+        s.shell.attachments.stage_demo(img_path, png.to_vec());
+        s.shell.attachments.stage_demo(vid_path, thumb.to_vec());
+        s.shell.attachments.stage_demo(pdf_path, pdf_page.to_vec());
+        s.shell.attachments.stage_demo_info(mh_client::FsMediaInfo {
+            path: pdf_path.into(),
+            name: "launch-brief.pdf".into(),
+            kind: Some("pdf".into()),
+            mime: "application/pdf".into(),
+            size: 512_000,
+            previewable: true,
+            page_count: Some(3),
+        });
+        s.edit_offline(|w| {
+            let msg = w.chat.messages.iter_mut().find(|m| m.id == "m6").unwrap();
+            msg.text = format!(
+                "Assets ready:\n![](file://{img_path})\nClip: [walkthrough.mp4](file://{vid_path})\nVoice: file://{aud_path}\nSpec:\n![](file://{pdf_path})\nArchive:\n![](file://{zip_path})"
+            );
+        });
+    });
+
+    // Never leak raw file:// URLs into visible text.
+    for el in rt.elements() {
+        if let Some(t) = el.text.as_deref() {
+            assert!(!t.contains("file://"), "leaked raw file:// in {t:?}");
+        }
+    }
+
+    // Inline cards exist for image, video, audio, pdf, and unsupported fallback.
+    assert!(rt.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-img-"))
+    }));
+    assert!(rt.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-video-"))
+    }));
+    assert!(rt.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-audio-"))
+    }));
+    let pdf_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| e.key.filter(|k| k.starts_with("chat-file-pdf-")))
+        .expect("pdf card key");
+    assert!(rt.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-fallback-"))
+    }));
+
+    // Clicking the PDF card opens the PDF lightbox with page navigation.
+    rt.click(&pdf_key);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "attachment-lightbox"));
+    assert!(shown(&rt, "lightbox-pdf-nav"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Page 1 of 3"))
+    );
+
+    rt.click("lightbox-pdf-next");
+    rt.frame(FRAME);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Page 2 of 3"))
+    );
+
+    press(&mut rt, Key::Left);
+    rt.frame(FRAME);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Page 1 of 3"))
+    );
+
+    press(&mut rt, Key::Escape);
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "attachment-lightbox"));
+}
+
+#[test]
+fn media_safe_extension_ignores_malicious_alt_text_and_memoized_images_stay_resident() {
+    let target = crate::ui::file_link::FileTarget {
+        path: "/home/demo/mockups/shot.png".into(),
+        line_start: None,
+        line_end: None,
+    };
+    let fm = crate::ui::file_link::InlineFileMedia {
+        target,
+        alt: Some("../../evil.sh".into()),
+        kind: Some(crate::ui::file_link::MediaKind::Image),
+    };
+    let item = super::attachments::MediaItem::from_file_media(&fm);
+    assert_eq!(item.safe_extension().as_deref(), Some("png"));
+
+    let no_ext =
+        super::attachments::MediaItem::from_file_media(&crate::ui::file_link::InlineFileMedia {
+            target: crate::ui::file_link::FileTarget {
+                path: "/home/demo/mockups/README".into(),
+                line_start: None,
+                line_end: None,
+            },
+            alt: Some("trick.exe".into()),
+            kind: None,
+        });
+    assert_eq!(no_ext.safe_extension(), None);
+
+    // Visible memoized rows keep their loaded images resident across frames after release_undrawn.
+    let png = include_bytes!("../panel/assets/checkout-after.png");
+    let img_path = "/home/demo/mockups/resident.png";
+    let mut rt = demo(|s| {
+        s.shell.attachments.stage_demo(img_path, png.to_vec());
+        s.edit_offline(|w| {
+            let msg = w.chat.messages.iter_mut().find(|m| m.id == "m6").unwrap();
+            msg.text = format!("![](file://{img_path})");
+        });
+    });
+    assert!(rt.state.shell.attachments.held_image_count() >= 1);
+    for _ in 0..4 {
+        rt.frame(FRAME);
+        assert!(
+            rt.state.shell.attachments.held_image_count() >= 1,
+            "visible memoized image was evicted across frame boundary"
+        );
+    }
 }

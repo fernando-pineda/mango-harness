@@ -217,11 +217,13 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
     let t = s.tokens();
     let now = s.now_ms(cx);
-    attachments::lightbox(s, cx, &t)
+    let out = attachments::lightbox(s, cx, &t)
         .into_iter()
         .chain(file_viewer::view(s, cx, &t))
         .chain(command_palette::overlay(s, now))
-        .collect()
+        .collect();
+    attachments::release_undrawn(s);
+    out
 }
 
 pub fn open(s: &mut AppState, folder: &Path, tx: &mut Tx) {
@@ -461,12 +463,17 @@ pub mod scenes {
     pub fn chat_attachments(s: &mut AppState) {
         let png = include_bytes!("../panel/assets/rls.png");
         let thumb = include_bytes!("../panel/assets/checkout-thumb.png");
+        let pdf_preview = include_bytes!("../panel/assets/onboarding.png");
         s.shell
             .attachments
             .stage_demo("/v1/chat/attachments/demo-shot.png", png.to_vec());
         s.shell
             .attachments
             .stage_demo("/v1/chat/attachments/demo-clip.mp4/thumb", thumb.to_vec());
+        s.shell.attachments.stage_demo(
+            "/v1/chat/attachments/demo-spec.pdf/thumb",
+            pdf_preview.to_vec(),
+        );
         s.edit_offline(|state| {
             state.chat.messages[4].attachments = vec![
                 mh_protocol::chat::Attachment {
@@ -484,6 +491,14 @@ pub mod scenes {
                     mime: "video/mp4".into(),
                     size: 4_820_000,
                     path: "/v1/chat/attachments/demo-clip.mp4".into(),
+                },
+                mh_protocol::chat::Attachment {
+                    id: "demo-voice.mp3".into(),
+                    kind: mh_protocol::chat::AttachmentKind::File,
+                    name: "review-notes.mp3".into(),
+                    mime: "audio/mpeg".into(),
+                    size: 1_240_000,
+                    path: "/v1/chat/attachments/demo-voice.mp3".into(),
                 },
                 mh_protocol::chat::Attachment {
                     id: "demo-spec.pdf".into(),
@@ -509,5 +524,53 @@ pub mod scenes {
             b"pub struct Demo;".to_vec(),
         );
         s.keep_awake.set_demo_active(true);
+    }
+
+    pub fn chat_inline_media(s: &mut AppState) {
+        let sheet = include_bytes!("../panel/assets/rls.png");
+        let thumb = include_bytes!("../panel/assets/checkout-thumb.png");
+        let pdf_page = include_bytes!("../panel/assets/onboarding.png");
+        let sheet_path = "/home/demo/mockups/contact-sheet-all-8-creatives.png";
+        let video_path = "/home/demo/recordings/checkout-walkthrough.mp4";
+        let pdf_path = "/home/demo/specs/launch-brief.pdf";
+        s.shell.attachments.stage_demo(sheet_path, sheet.to_vec());
+        s.shell.attachments.stage_demo(video_path, thumb.to_vec());
+        s.shell.attachments.stage_demo(pdf_path, pdf_page.to_vec());
+        s.shell.attachments.stage_demo_info(mh_client::FsMediaInfo {
+            path: pdf_path.into(),
+            name: "launch-brief.pdf".into(),
+            kind: Some("pdf".into()),
+            mime: "application/pdf".into(),
+            size: 642_000,
+            previewable: true,
+            page_count: Some(4),
+        });
+        let body = super::texts::DEMO_INLINE_MEDIA_MSG.get(s.lang()).to_owned();
+        s.edit_offline(|state| {
+            if let Some(last) = state
+                .chat
+                .messages
+                .iter_mut()
+                .rfind(|m| m.role == mh_protocol::chat::Role::Chief)
+            {
+                last.text = body;
+            }
+        });
+    }
+
+    pub fn media_lightbox_pdf(s: &mut AppState) {
+        chat_inline_media(s);
+        let pdf_path = "/home/demo/specs/launch-brief.pdf";
+        let item = super::attachments::MediaItem {
+            key: format!("file:{pdf_path}"),
+            name: "launch-brief.pdf".into(),
+            mime: "application/pdf".into(),
+            size: Some(642_000),
+            kind: Some(crate::ui::MediaKind::Pdf),
+            source: super::attachments::MediaSource::LocalFile {
+                path: pdf_path.into(),
+            },
+        };
+        s.shell.attachments.open_lightbox_demo(item, Some(4));
     }
 }

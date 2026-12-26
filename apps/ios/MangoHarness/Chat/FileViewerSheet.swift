@@ -1,3 +1,4 @@
+import AVKit
 import HarnessPresentation
 import HarnessSync
 import SwiftUI
@@ -13,6 +14,10 @@ struct FileViewerSheet: View {
     private enum Status {
         case loading
         case loaded(FsReadFile)
+        case mediaImage
+        case mediaAudio
+        case mediaVideo(AVPlayer)
+        case mediaPdf(URL)
         case failed(FsReadError)
     }
 
@@ -58,6 +63,26 @@ struct FileViewerSheet: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Loading file")
+            case .mediaImage:
+                RemoteImage(
+                    path: SyncClient.fsMediaPath(for: target.path), detail: 2048, contentMode: .fit
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+            case .mediaVideo(let player):
+                VideoPlayer(player: player)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onDisappear { player.pause() }
+            case .mediaAudio:
+                VStack {
+                    InlineAudioCard(
+                        item: ChatMediaItem(
+                            fileMedia: InlineFileMedia(target: target, kind: .audio)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .mediaPdf(let url):
+                PDFKitRepresentable(url: url)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed(let error):
                 VStack(spacing: 8) {
                     Text(errorMessage(error))
@@ -148,6 +173,42 @@ struct FileViewerSheet: View {
 
     private func load() async {
         status = .loading
+        if let kind = target.mediaKind {
+            switch kind {
+            case .image where !target.fileName.lowercased().hasSuffix(".svg"):
+                status = .mediaImage
+                return
+            case .image:
+                break
+            case .audio:
+                status = .mediaAudio
+                return
+            case .video:
+                guard client.link == .online else {
+                    status = .failed(.offline)
+                    return
+                }
+                if let player = InlineMediaStripView.streamingPlayer(
+                    client: client, path: SyncClient.fsMediaPath(for: target.path))
+                {
+                    status = .mediaVideo(player)
+                } else {
+                    status = .failed(.invalidPath)
+                }
+                return
+            case .pdf:
+                do {
+                    let url = try await client.downloadRemoteMedia(
+                        path: target.path, fileName: target.fileName)
+                    status = .mediaPdf(url)
+                } catch let error as FsReadError {
+                    status = .failed(error)
+                } catch {
+                    status = .failed(.unreadable(error.localizedDescription))
+                }
+                return
+            }
+        }
         do {
             let file = try await client.readRemoteFile(path: target.path)
             status = .loaded(file)
@@ -167,6 +228,8 @@ struct FileViewerSheet: View {
         case .isDirectory: "This path is a directory."
         case .notAFile: "This path is not a regular file."
         case .invalidPath: "Invalid file path."
+        case .unsupportedMedia: "Unsupported media format."
+        case .tooLarge: "This media file exceeds the preview size limit."
         case .unreadable: "Could not read this file."
         }
     }

@@ -27,6 +27,7 @@ public enum Markdown {
         case quote([Block])
         case rule
         case table(align: [Alignment], head: [[Run]], rows: [[[Run]]])
+        case media([InlineFileMedia])
     }
 
     private struct PendingItem {
@@ -75,6 +76,8 @@ public enum Markdown {
                     cells.map { $0.map(\.text).joined() }.joined(separator: "\t")
                 }
                 return [row(head)] + rows.map(row)
+            case .media(let items):
+                return items.map(\.displayName)
             }
         }
     }
@@ -207,11 +210,147 @@ public enum Markdown {
                 i = list.next
                 continue
             }
+            if let standalone = standaloneFileImages(in: line, isArriving: isArriving && i == lines.count - 1) {
+                if case .media(var prev) = blocks.last {
+                    for item in standalone where !prev.contains(where: { $0.target.path == item.target.path }) {
+                        prev.append(item)
+                    }
+                    blocks[blocks.count - 1] = .media(prev)
+                } else {
+                    blocks.append(.media(standalone))
+                }
+                i += 1
+                continue
+            }
             let parsed = parseParagraph(lines, at: i, isArriving: isArriving)
             blocks.append(contentsOf: parsed.blocks)
             i = parsed.next
         }
-        return blocks
+        return appendInlineMediaBlocks(blocks)
+    }
+
+    private static func standaloneFileImages(in line: String, isArriving: Bool) -> [InlineFileMedia]? {
+        guard !isArriving else { return nil }
+        if line.hasPrefix("    ") || line.hasPrefix("\t") { return nil }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("!["), trimmed.lowercased().contains("file://") else { return nil }
+        let chars = Array(trimmed)
+        var cursor = 0
+        var items: [InlineFileMedia] = []
+        while cursor < chars.count {
+            while cursor < chars.count, chars[cursor].isWhitespace { cursor += 1 }
+            guard cursor < chars.count else { break }
+            guard chars[cursor] == "!", cursor + 1 < chars.count, chars[cursor + 1] == "[" else {
+                return nil
+            }
+            guard let ref = parseFileImageAt(chars, start: cursor) else { return nil }
+            if !items.contains(where: { $0.target.path == ref.media.target.path }) {
+                items.append(ref.media)
+            }
+            cursor = ref.end
+        }
+        return items.isEmpty ? nil : items
+    }
+
+    private static func parseFileImageAt(
+        _ chars: [Character], start: Int
+    ) -> (media: InlineFileMedia, end: Int)? {
+        guard start + 1 < chars.count, chars[start] == "!", chars[start + 1] == "[" else {
+            return nil
+        }
+        var i = start + 2
+        var depth = 0
+        var bracketEnd: Int?
+        while i < chars.count {
+            if chars[i] == "\\" {
+                i += 2
+                continue
+            }
+            if chars[i] == "[" { depth += 1 }
+            else if chars[i] == "]" {
+                if depth == 0 {
+                    bracketEnd = i
+                    break
+                }
+                depth -= 1
+            }
+            i += 1
+        }
+        guard let bracket = bracketEnd, bracket + 1 < chars.count, chars[bracket + 1] == "(" else {
+            return nil
+        }
+        var j = bracket + 2
+        var parens = 0
+        var closeEnd: Int?
+        while j < chars.count {
+            if chars[j] == "(" { parens += 1 }
+            else if chars[j] == ")" {
+                if parens == 0 {
+                    closeEnd = j
+                    break
+                }
+                parens -= 1
+            }
+            j += 1
+        }
+        guard let close = closeEnd else { return nil }
+        let rawInner = String(chars[(bracket + 2)..<close])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let unwrapped = extractMarkdownTarget(rawInner)
+        guard let target = FileTarget.parse(unwrapped) else { return nil }
+        let altRaw = String(chars[(start + 2)..<bracket]).trimmingCharacters(in: .whitespaces)
+        let alt = altRaw.isEmpty ? nil : altRaw
+        return (InlineFileMedia(target: target, alt: alt, kind: target.mediaKind), close + 1)
+    }
+
+    private static func appendInlineMediaBlocks(_ blocks: [Block]) -> [Block] {
+        var seen: Set<String> = []
+        collectSeenMedia(blocks, into: &seen)
+        return appendInlineMediaBlocks(blocks, seen: &seen)
+    }
+
+    private static func collectSeenMedia(_ blocks: [Block], into seen: inout Set<String>) {
+        for block in blocks {
+            switch block {
+            case .media(let items):
+                for item in items { seen.insert(item.target.path) }
+            case .quote(let inner):
+                collectSeenMedia(inner, into: &seen)
+            default:
+                break
+            }
+        }
+    }
+
+    private static func appendInlineMediaBlocks(
+        _ blocks: [Block], seen: inout Set<String>
+    ) -> [Block] {
+        var out: [Block] = []
+        for block in blocks {
+            if case .quote(let inner) = block {
+                out.append(.quote(appendInlineMediaBlocks(inner, seen: &seen)))
+                continue
+            }
+            out.append(block)
+            let runs: [Run] =
+                switch block {
+                case .paragraph(let r), .heading(let r), .item(_, _, let r), .task(_, _, let r): r
+                default: []
+                }
+            var attached: [InlineFileMedia] = []
+            for run in runs {
+                guard let link = run.style.link, let target = FileTarget.parse(link),
+                    let kind = target.mediaKind, !seen.contains(target.path)
+                else { continue }
+                seen.insert(target.path)
+                let alt = run.text == target.displayLabel ? nil : run.text
+                attached.append(InlineFileMedia(target: target, alt: alt, kind: kind))
+            }
+            if !attached.isEmpty {
+                out.append(.media(attached))
+            }
+        }
+        return out
     }
 
     private static func parseParagraph(
@@ -241,6 +380,7 @@ public enum Markdown {
                 para.append(header)
             }
             if fenceOpen(next) != nil || isQuoteLine(next) || headingText(next) != nil { break }
+            if standaloneFileImages(in: next, isArriving: false) != nil { break }
             if isRuleLine(next) {
                 if isSetextUnderline(next), !para.isEmpty {
                     para.append(next)
@@ -600,11 +740,23 @@ private struct RunReader {
     private func piece(
         at index: Int, in range: Range<Int>, _ style: Markdown.Style
     ) -> (runs: [Markdown.Run], end: Int)? {
-        guard "`*_[h~w<fF".contains(text[index]) else { return nil }
+        guard "`*_[h~w<fF!".contains(text[index]) else { return nil }
         let isUnfinished = isOpen && range.upperBound == text.count
         let start = index + length(at: index, in: range)
         var style = style
         switch text[index] {
+        case "!" where style.link == nil:
+            guard index + 1 < range.upperBound, text[index + 1] == "[",
+                let imgLink = linkAllowingEmptyLabel(at: index + 1, in: range),
+                let url = imgLink.url,
+                let fileTarget = FileTarget.parse(url)
+            else { return nil }
+            style.link = url
+            let rawAlt = String(text[imgLink.label]).trimmingCharacters(in: .whitespaces)
+            let label =
+                (!rawAlt.isEmpty && !rawAlt.lowercased().hasPrefix("file://"))
+                ? rawAlt : fileTarget.displayLabel
+            return ([.init(text: label, style: style)], imgLink.end)
         case "`":
             style.isCode = true
             if let end = codeEnd(from: start, start - index, in: range) {
@@ -809,15 +961,34 @@ private struct RunReader {
             bracket > index + 1, bracket + 1 < range.upperBound, text[bracket + 1] == "(",
             let end = pair("(", ")", at: bracket + 1, in: range)
         else { return nil }
-        let target = String(text[(bracket + 2)..<end]).split(whereSeparator: \.isWhitespace).first
-        if let rawTarget = target.map(String.init), let fileTarget = FileTarget.parse(rawTarget),
+        let rawInner = String(text[(bracket + 2)..<end])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = extractMarkdownTarget(rawInner)
+        if !target.isEmpty, let fileTarget = FileTarget.parse(target),
             let fileURL = URL(string: fileTarget.canonicalURL)
         {
             return ((index + 1)..<bracket, fileURL, end + 1)
         }
-        let url = target.flatMap { URL(string: String($0)) }
+        let url = target.isEmpty ? nil : URL(string: target)
         let isSafe = ["http", "https", "mailto"].contains(url?.scheme?.lowercased())
         return ((index + 1)..<bracket, isSafe ? url : nil, end + 1)
+    }
+
+    private func linkAllowingEmptyLabel(
+        at index: Int, in range: Range<Int>
+    ) -> (label: Range<Int>, url: URL?, end: Int)? {
+        guard index < range.upperBound, text[index] == "[",
+            let bracket = pair("[", "]", at: index, in: range),
+            bracket + 1 < range.upperBound, text[bracket + 1] == "(",
+            let end = pair("(", ")", at: bracket + 1, in: range)
+        else { return nil }
+        let rawInner = String(text[(bracket + 2)..<end])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let unwrapped = extractMarkdownTarget(rawInner)
+        guard !unwrapped.isEmpty, let fileTarget = FileTarget.parse(unwrapped),
+            let fileURL = URL(string: fileTarget.canonicalURL)
+        else { return nil }
+        return ((index + 1)..<bracket, fileURL, end + 1)
     }
 
     private func pair(
@@ -895,4 +1066,11 @@ extension String {
 
 private func dropIndent(_ line: String, _ width: Int) -> String {
     line.droppingIndent(width)
+}
+
+private func extractMarkdownTarget(_ raw: String) -> String {
+    if raw.hasPrefix("<"), let close = raw.dropFirst().firstIndex(of: ">") {
+        return String(raw[raw.index(after: raw.startIndex)..<close])
+    }
+    return raw.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
 }

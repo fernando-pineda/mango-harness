@@ -333,3 +333,44 @@ fn a_loose_agent_sharing_a_group_recipe_stays_outside_the_group() {
     assert!(!ui.shows("group-expand-release-crew"));
     assert!(!ui.shows("group-agents-release-crew"));
 }
+
+#[test]
+fn group_chat_renders_inline_file_media_and_audio_attachments() {
+    let png = include_bytes!("../assets/rls.png");
+    let img_path = "/home/demo/mockups/group-sheet.png";
+    let ui = Harness::new(|s| {
+        s.shell.attachments.stage_demo(img_path, png.to_vec());
+        s.edit_offline(|state| {
+            let group = state
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "release-crew")
+                .unwrap();
+            group.messages.push(mh_protocol::agents::GroupMessage {
+                id: "gm-media".into(),
+                sender: mh_protocol::agents::GroupSender::Chief,
+                text: format!("Creative sheet:\n![](file://{img_path})"),
+                at: 1,
+                attachments: vec![mh_protocol::chat::Attachment {
+                    id: "g-audio.mp3".into(),
+                    kind: mh_protocol::chat::AttachmentKind::File,
+                    name: "sync-recap.mp3".into(),
+                    mime: "audio/mpeg".into(),
+                    size: 120_000,
+                    path: "/v1/chat/attachments/g-audio.mp3".into(),
+                }],
+                error: None,
+            });
+        });
+        s.nav.active_chat = crate::app::ActiveChat::Group("release-crew".into());
+    });
+    let texts = shown_texts(&ui);
+    assert!(!texts.iter().any(|t| t.contains("file://")));
+    assert!(ui.shows("chat-audio-g-audio.mp3"));
+    assert!(ui.0.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-img-"))
+    }));
+}

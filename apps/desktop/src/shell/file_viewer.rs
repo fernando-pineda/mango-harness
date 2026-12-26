@@ -391,6 +391,8 @@ fn error_message(t: &Tokens, error: &FsReadError) -> String {
             texts::FILE_IS_DIRECTORY.get(t.lang).to_owned()
         }
         FsReadError::InvalidPath => texts::FILE_INVALID_PATH.get(t.lang).to_owned(),
+        FsReadError::UnsupportedMedia => texts::MEDIA_UNSUPPORTED.get(t.lang).to_owned(),
+        FsReadError::TooLarge => texts::MEDIA_TOO_LARGE.get(t.lang).to_owned(),
         FsReadError::Unreadable(detail) => texts::file_unreadable(t.lang, detail),
     }
 }

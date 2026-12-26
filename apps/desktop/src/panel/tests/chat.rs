@@ -586,3 +586,45 @@ fn composer_drafts_and_attachments_stay_isolated_per_chat() {
         1
     );
 }
+
+#[test]
+fn agent_drawer_renders_inline_file_media_without_raw_file_urls() {
+    let png = include_bytes!("../assets/checkout-after.png");
+    let img_path = "/home/demo/mockups/agent-preview.png";
+    let pdf_path = "/home/demo/specs/agent-spec.pdf";
+    let mut ui = opened_any("milo");
+    ui.update(|s| {
+        s.shell.attachments.stage_demo(img_path, png.to_vec());
+        s.shell.attachments.stage_demo(pdf_path, png.to_vec());
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.messages.push(message(
+                "m-media",
+                AgentMessageSender::Agent,
+                &format!("Preview ready:\n![](file://{img_path})\nSpec: file://{pdf_path}"),
+            ));
+        });
+    });
+    assert!(!drawn_text(&ui).contains("file://"));
+    // Completed line renders inline even while the agent is still streaming.
+    assert!(ui.0.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-img-"))
+    }));
+    // Unfinished trailing file:// line waits until the turn finishes.
+    assert!(!ui.0.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-pdf-"))
+    }));
+
+    // Once the agent finishes streaming, the trailing PDF reference renders inline too.
+    replace(&mut ui, "milo", |milo| milo.status = Status::Done);
+    assert!(!drawn_text(&ui).contains("file://"));
+    assert!(ui.0.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-file-pdf-"))
+    }));
+}

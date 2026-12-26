@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use mh_client::local_daemon::{self, BootstrapOutcome, DaemonStatus, Mode};
-use mh_client::{Config, Endpoint};
+use mh_client::{Config, Endpoint, FsMediaInfo, fs_media_info_path};
 use mh_protocol::envelope::ClientKind;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
@@ -134,6 +134,56 @@ pub fn run_daemon(verb: DaemonVerb, me: Option<&str>) -> anyhow::Result<String> 
             ))
         }
     }
+}
+
+pub fn run_media_inspect(raw_path: &str, me: Option<&str>) -> anyhow::Result<String> {
+    if me.is_some_and(|agent| agent != "chief") {
+        bail!("only the owner and the Chief can inspect media files");
+    }
+    let path = normalize_media_path(raw_path);
+    let endpoint = Config::load(ClientKind::Cli)?.endpoint;
+    let body = request_get(&endpoint, &fs_media_info_path(&path))?;
+    let info: FsMediaInfo =
+        serde_json::from_str(body.trim()).context("invalid media info response")?;
+    Ok(format_media_info(&info))
+}
+
+fn normalize_media_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("file://localhost/")
+        .or_else(|| trimmed.strip_prefix("FILE://localhost/"))
+    {
+        let clean = rest.split(['#', '?']).next().unwrap_or(rest);
+        let decoded = percent_encoding::percent_decode_str(clean).decode_utf8_lossy();
+        return format!("/{decoded}");
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("file://")
+        .or_else(|| trimmed.strip_prefix("FILE://"))
+    {
+        let clean = rest.split(['#', '?']).next().unwrap_or(rest);
+        return percent_encoding::percent_decode_str(clean)
+            .decode_utf8_lossy()
+            .into_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn format_media_info(info: &FsMediaInfo) -> String {
+    let kind = info.kind.as_deref().unwrap_or("other");
+    let mut lines = vec![
+        format!("path: {}", info.path),
+        format!("name: {}", info.name),
+        format!("kind: {kind}"),
+        format!("mime: {}", info.mime),
+        format!("size: {} bytes", info.size),
+        format!("previewable: {}", info.previewable),
+    ];
+    if let Some(pages) = info.page_count {
+        lines.push(format!("pages: {pages}"));
+    }
+    lines.join("\n")
 }
 
 fn format_daemon_status(status: &DaemonStatus) -> String {
@@ -421,5 +471,30 @@ mod tests {
         );
         assert!(remote_rendered.contains("token: missing"));
         assert!(remote_rendered.contains("status: stopped"));
+    }
+
+    #[test]
+    fn normalizes_file_urls_and_formats_media_info() {
+        assert_eq!(
+            normalize_media_path("file:///home/user/My%20Shot.png#L1"),
+            "/home/user/My Shot.png"
+        );
+        assert_eq!(
+            normalize_media_path("file://localhost/tmp/brief.pdf"),
+            "/tmp/brief.pdf"
+        );
+        assert_eq!(normalize_media_path("/tmp/clip.mp4"), "/tmp/clip.mp4");
+        let rendered = format_media_info(&FsMediaInfo {
+            path: "/tmp/brief.pdf".into(),
+            name: "brief.pdf".into(),
+            kind: Some("pdf".into()),
+            mime: "application/pdf".into(),
+            size: 1024,
+            previewable: true,
+            page_count: Some(3),
+        });
+        assert!(rendered.contains("kind: pdf"));
+        assert!(rendered.contains("pages: 3"));
+        assert!(rendered.contains("previewable: true"));
     }
 }

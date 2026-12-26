@@ -15,7 +15,10 @@ use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
-pub use fs::{FsReadError, FsReadFile};
+pub use fs::{
+    FsMediaInfo, FsReadError, FsReadFile, fs_media_info_path, fs_media_path, fs_preview_path,
+    percent_encode_query,
+};
 use outbox::{Outbox, Shelf, waits_forever};
 pub use texts::Problem;
 use update::Outdated;
@@ -167,6 +170,24 @@ impl Client {
         let endpoint = self.endpoint().cloned();
         let path = path.to_owned();
         move || fs::read_from(endpoint, path)
+    }
+
+    pub fn media_info_reader(
+        &self,
+        path: &str,
+    ) -> impl FnOnce() -> Result<FsMediaInfo, FsReadError> + Send + 'static + use<> {
+        let endpoint = self.endpoint().cloned();
+        let path = path.to_owned();
+        move || fs::media_info_from(endpoint, path)
+    }
+
+    pub fn media_request(&self, daemon_path: &str) -> Option<(String, String)> {
+        self.endpoint().map(|endpoint| {
+            (
+                endpoint.url(daemon_path),
+                format!("Bearer {}", endpoint.token),
+            )
+        })
     }
 
     pub fn fetcher(

@@ -288,17 +288,19 @@ impl Chat<'_> {
             AgentMessageSender::Owner => {
                 let media = (!line.attachments.is_empty())
                     .then(|| attachments::chat_media(s, t, line.attachments, true));
-                let bubble = row()
-                    .max_w(self.content_w * 0.82)
-                    .pt(11.0)
-                    .px(15.0)
-                    .pb(12.0)
-                    .corners([16.0, 16.0, 5.0, 16.0])
-                    .fill(t.bubble)
-                    .child(mentions::render_owner_text(s, t, line.text));
+                let bubble = (!line.text.is_empty() || line.attachments.is_empty()).then(|| {
+                    row()
+                        .max_w(self.content_w * 0.82)
+                        .pt(11.0)
+                        .px(15.0)
+                        .pb(12.0)
+                        .corners([16.0, 16.0, 5.0, 16.0])
+                        .fill(t.bubble)
+                        .child(mentions::render_owner_text(s, t, line.text))
+                });
                 item.items_end()
                     .pb(gap)
-                    .child(col().items_end().gap(6.0).children(media).child(bubble))
+                    .child(col().items_end().gap(6.0).children(media).children(bubble))
                     .children(failure(t, id, line.error, self.content_w))
                     .child(actions_slot(shown, || self.actions(id)))
             }
@@ -644,6 +646,7 @@ fn row_hash(
         a.path.hash(&mut h);
         std::mem::discriminant(&a.kind).hash(&mut h);
     }
+    attachments::media_row_hash(s, line.attachments, line.text, writing).hash(&mut h);
     has_next.hash(&mut h);
     writing.hash(&mut h);
     s.panel.agent_message_active(line.id).hash(&mut h);

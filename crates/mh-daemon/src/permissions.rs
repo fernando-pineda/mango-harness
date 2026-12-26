@@ -49,6 +49,7 @@ fn may_open(agent: &str, method: &Method, path: &str) -> bool {
             | ["", "v1", "who"]
             | ["", "v1", "machines"]
             | ["", "v1", "fs", "list"] => true,
+            ["", "v1", "fs", "media", "info"] => method == Method::GET,
             ["", "v1", "journeys"] | ["", "v1", "journeys", _] | ["", "v1", "journeys", _, _] => {
                 matches!(
                     *method,

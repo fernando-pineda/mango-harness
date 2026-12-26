@@ -8,6 +8,7 @@ struct RemoteImage: View {
     let path: String
     var refresh: Duration?
     var detail: Int?
+    var contentMode: ContentMode = .fill
     var onLoad: (CGSize) -> Void = { _ in }
     @State private var image: CGImage?
     @State private var isBroken = false
@@ -17,7 +18,11 @@ struct RemoteImage: View {
         Color.clear
             .overlay {
                 if let image {
-                    Image(decorative: image, scale: scale).resizable().scaledToFill()
+                    if contentMode == .fit {
+                        Image(decorative: image, scale: scale).resizable().scaledToFit()
+                    } else {
+                        Image(decorative: image, scale: scale).resizable().scaledToFill()
+                    }
                 } else if isBroken {
                     Text("No image").type(12).foregroundStyle(Theme.muted)
                 }

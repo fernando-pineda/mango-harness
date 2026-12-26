@@ -478,6 +478,52 @@ fn is_rich_inline(line: &str) -> bool {
 }
 
 pub fn render_prose(s: &AppState, t: &Tokens, body: &str, writing: bool, max_w: f32) -> El {
+    use crate::ui::file_link::{ProsePart, contains_file_scheme, extract_prose_parts};
+
+    if !contains_file_scheme(body.as_bytes()) {
+        return render_prose_chunk(s, t, body, writing, max_w);
+    }
+
+    // While streaming, only extract inline media from completed lines so partial
+    // `file://` paths never trigger premature fetches.
+    let (completed, trailing) = if writing {
+        match body.rfind('\n') {
+            Some(at) => (&body[..=at], Some(&body[at + 1..])),
+            None => return render_prose_chunk(s, t, body, true, max_w),
+        }
+    } else {
+        (body, None)
+    };
+
+    let parts = extract_prose_parts(completed);
+    let has_media = parts.iter().any(|p| matches!(p, ProsePart::Media(_)));
+    if !has_media {
+        return render_prose_chunk(s, t, body, writing, max_w);
+    }
+
+    let mut stack = col().w_full().max_w(max_w).gap(8.0);
+    let last_idx = parts.len().saturating_sub(1);
+    for (idx, part) in parts.iter().enumerate() {
+        match part {
+            ProsePart::Markdown(chunk) => {
+                let is_tail = trailing.is_none() && idx == last_idx;
+                stack = stack.child(render_prose_chunk(s, t, chunk, writing && is_tail, max_w));
+            }
+            ProsePart::Media(items) if !items.is_empty() => {
+                stack = stack.child(super::attachments::chat_file_media(s, t, items, max_w));
+            }
+            ProsePart::Media(_) => {}
+        }
+    }
+    if let Some(tail) = trailing
+        && !tail.is_empty()
+    {
+        stack = stack.child(render_prose_chunk(s, t, tail, true, max_w));
+    }
+    el().w_full().max_w(max_w).child(stack)
+}
+
+fn render_prose_chunk(s: &AppState, t: &Tokens, body: &str, writing: bool, max_w: f32) -> El {
     let targets = s.mentions.targets(s.client.state());
     let body_segments = s.mentions.segments(&targets, body);
     if !has_mention(&body_segments) {

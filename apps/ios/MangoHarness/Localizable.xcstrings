@@ -1465,6 +1465,16 @@
         }
       }
     },
+    "Audio" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio"
+          }
+        }
+      }
+    },
     "Authorize" : {
       "localizations" : {
         "es" : {
@@ -4475,6 +4485,26 @@
         }
       }
     },
+    "PDF" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF"
+          }
+        }
+      }
+    },
+    "PDF · %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF · %@"
+          }
+        }
+      }
+    },
     "PR #%@ approved" : {
       "localizations" : {
         "es" : {
@@ -4531,6 +4561,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ruta"
+          }
+        }
+      }
+    },
+    "Pause" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pausar"
           }
         }
       }
@@ -4641,6 +4681,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Planning"
+          }
+        }
+      }
+    },
+    "Play" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reproducir"
           }
         }
       }
@@ -5985,6 +6035,16 @@
         }
       }
     },
+    "This media file exceeds the preview size limit." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este archivo multimedia supera el límite de vista previa."
+          }
+        }
+      }
+    },
     "This path is a directory." : {
       "localizations" : {
         "es" : {
@@ -6125,6 +6185,16 @@
         }
       }
     },
+    "Unsupported media format." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formato multimedia no soportado."
+          }
+        }
+      }
+    },
     "Updates the client and the daemon together · no notifications · no version mismatch" : {
       "localizations" : {
         "es" : {
@@ -6181,6 +6251,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usando navegador"
+          }
+        }
+      }
+    },
+    "Video" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video"
           }
         }
       }

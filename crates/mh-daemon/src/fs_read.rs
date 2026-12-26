@@ -1,22 +1,69 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mh_core::Hub;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::process::Command;
+use tower_http::services::ServeFile;
 
 use crate::App;
 
 pub const MAX_READ_BYTES: usize = 512 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_SVG_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_AUDIO_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
 const BINARY_SAMPLE_BYTES: usize = 8192;
+const MAGIC_SAMPLE_BYTES: usize = 4096;
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+const PDFINFO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PDF_PAGE: usize = 500;
+const MAX_PREVIEW_CACHE_FILES: usize = 128;
+const PDF_PAGES_HEADER: &str = "x-pdf-pages";
+static TMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Deserialize)]
 pub struct FsReadQuery {
     pub path: String,
+}
+
+#[derive(Deserialize)]
+pub struct FsPreviewQuery {
+    pub path: String,
+    #[serde(default)]
+    pub page: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Pdf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsMediaInfo {
+    pub path: String,
+    pub name: String,
+    pub kind: Option<MediaKind>,
+    pub mime: String,
+    pub size: u64,
+    pub previewable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +92,8 @@ pub enum FsReadError {
     PermissionDenied,
     IsDirectory,
     NotAFile,
+    UnsupportedMedia,
+    TooLarge(u64),
     Unreadable(String),
 }
 
@@ -76,6 +125,16 @@ impl FsReadError {
                 StatusCode::BAD_REQUEST,
                 "not_a_file",
                 "path is not a regular file".to_owned(),
+            ),
+            Self::UnsupportedMedia => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media",
+                "file type is not a supported media format".to_owned(),
+            ),
+            Self::TooLarge(limit) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                format!("file exceeds the media size limit of {limit} bytes"),
             ),
             Self::Unreadable(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "unreadable", msg.clone()),
         }
@@ -166,11 +225,18 @@ fn decode_utf8_prefix(bytes: &[u8], truncated: bool) -> Option<String> {
     }
 }
 
-pub fn read_file_within(
+struct ResolvedFile {
+    canonical: PathBuf,
+    path_str: String,
+    name: String,
+    size: u64,
+    mtime_ns: u128,
+}
+
+fn resolve_allowed_file(
     raw_path: &str,
     allowed_roots: &[PathBuf],
-    max_bytes: usize,
-) -> Result<FsReadResponse, FsReadError> {
+) -> Result<ResolvedFile, FsReadError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err(FsReadError::InvalidPath("path is empty or invalid".into()));
@@ -204,6 +270,11 @@ pub fn read_file_within(
     }
 
     let size = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
     let name = canonical
         .file_name()
         .and_then(|n| n.to_str())
@@ -211,7 +282,533 @@ pub fn read_file_within(
         .unwrap_or_else(|| canonical.display().to_string());
     let path_str = canonical.display().to_string();
 
-    let file = std::fs::File::open(&canonical).map_err(|error| match error.kind() {
+    Ok(ResolvedFile {
+        canonical,
+        path_str,
+        name,
+        size,
+        mtime_ns,
+    })
+}
+
+pub fn classify_media_extension(path: &Path) -> Option<(MediaKind, &'static str)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some((MediaKind::Image, "image/png")),
+        "jpg" | "jpeg" => Some((MediaKind::Image, "image/jpeg")),
+        "webp" => Some((MediaKind::Image, "image/webp")),
+        "gif" => Some((MediaKind::Image, "image/gif")),
+        "svg" => Some((MediaKind::Image, "image/svg+xml")),
+        "avif" => Some((MediaKind::Image, "image/avif")),
+        "heic" => Some((MediaKind::Image, "image/heic")),
+        "heif" => Some((MediaKind::Image, "image/heif")),
+        "mp4" => Some((MediaKind::Video, "video/mp4")),
+        "webm" => Some((MediaKind::Video, "video/webm")),
+        "mov" => Some((MediaKind::Video, "video/quicktime")),
+        "m4v" => Some((MediaKind::Video, "video/x-m4v")),
+        "mkv" => Some((MediaKind::Video, "video/x-matroska")),
+        "avi" => Some((MediaKind::Video, "video/x-msvideo")),
+        "mp3" => Some((MediaKind::Audio, "audio/mpeg")),
+        "m4a" => Some((MediaKind::Audio, "audio/mp4")),
+        "wav" => Some((MediaKind::Audio, "audio/wav")),
+        "ogg" => Some((MediaKind::Audio, "audio/ogg")),
+        "flac" => Some((MediaKind::Audio, "audio/flac")),
+        "aac" => Some((MediaKind::Audio, "audio/aac")),
+        "pdf" => Some((MediaKind::Pdf, "application/pdf")),
+        _ => None,
+    }
+}
+
+pub fn media_size_limit(kind: MediaKind, mime: &str) -> u64 {
+    match kind {
+        MediaKind::Image if mime == "image/svg+xml" => MAX_SVG_BYTES,
+        MediaKind::Image => MAX_IMAGE_BYTES,
+        MediaKind::Pdf => MAX_PDF_BYTES,
+        MediaKind::Audio => MAX_AUDIO_BYTES,
+        MediaKind::Video => MAX_VIDEO_BYTES,
+    }
+}
+
+pub fn validate_media_magic(mime: &str, head: &[u8]) -> bool {
+    if head.is_empty() {
+        return false;
+    }
+    match mime {
+        "image/png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => head.len() >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff,
+        "image/gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
+        "image/webp" => head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP",
+        "image/svg+xml" => {
+            let valid_utf8 = match std::str::from_utf8(head) {
+                Ok(text) => text,
+                Err(err) if err.error_len().is_none() => {
+                    std::str::from_utf8(&head[..err.valid_up_to()]).unwrap_or("")
+                }
+                Err(_) => return false,
+            };
+            looks_like_svg_root(valid_utf8)
+        }
+        "image/avif" | "image/heic" | "image/heif" => head.len() >= 8 && &head[4..8] == b"ftyp",
+        "video/mp4" | "video/quicktime" | "video/x-m4v" | "audio/mp4" => {
+            head.len() >= 8
+                && matches!(
+                    &head[4..8],
+                    b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip" | b"pnot"
+                )
+        }
+        "video/webm" | "video/x-matroska" => head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "video/x-msvideo" => head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"AVI ",
+        "audio/wav" => head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE",
+        "audio/ogg" => head.starts_with(b"OggS"),
+        "audio/flac" => head.starts_with(b"fLaC"),
+        "audio/mpeg" => {
+            head.starts_with(b"ID3")
+                || (head.len() >= 2 && head[0] == 0xff && (head[1] & 0xe0) == 0xe0)
+        }
+        "audio/aac" => {
+            head.starts_with(b"ID3")
+                || (head.len() >= 2 && head[0] == 0xff && (head[1] & 0xf0) == 0xf0)
+        }
+        "application/pdf" => {
+            let prefix = &head[..head.len().min(1024)];
+            prefix
+                .windows(6)
+                .any(|w| &w[..5] == b"%PDF-" && w[5].is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+fn looks_like_svg_root(input: &str) -> bool {
+    let mut rest = input.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if rest.starts_with("<?") {
+            let Some(end) = rest.find("?>") else {
+                return false;
+            };
+            rest = rest[end + 2..].trim_start();
+        } else if rest.starts_with("<!--") {
+            let Some(end) = rest.find("-->") else {
+                return false;
+            };
+            rest = rest[end + 3..].trim_start();
+        } else if rest
+            .get(..9)
+            .is_some_and(|head| head.eq_ignore_ascii_case("<!doctype"))
+        {
+            let Some(end) = rest.find('>') else {
+                return false;
+            };
+            if !rest[..end].to_ascii_lowercase().contains("svg") {
+                return false;
+            }
+            rest = rest[end + 1..].trim_start();
+        } else {
+            break;
+        }
+    }
+    rest.get(..4)
+        .is_some_and(|head| head.eq_ignore_ascii_case("<svg"))
+        && rest
+            .as_bytes()
+            .get(4)
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>' || b == b'/')
+}
+
+struct ValidatedMedia {
+    file: ResolvedFile,
+    kind: MediaKind,
+    mime: &'static str,
+}
+
+fn read_head(path: &Path) -> Result<Vec<u8>, FsReadError> {
+    let file = std::fs::File::open(path).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => FsReadError::NotFound,
+        ErrorKind::PermissionDenied => FsReadError::PermissionDenied,
+        _ => FsReadError::Unreadable(error.to_string()),
+    })?;
+    let mut head = Vec::new();
+    file.take(MAGIC_SAMPLE_BYTES as u64)
+        .read_to_end(&mut head)
+        .map_err(|error| match error.kind() {
+            ErrorKind::PermissionDenied => FsReadError::PermissionDenied,
+            _ => FsReadError::Unreadable(error.to_string()),
+        })?;
+    Ok(head)
+}
+
+fn resolve_media_within(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<ValidatedMedia, FsReadError> {
+    resolve_media_within_limit(raw_path, allowed_roots, None)
+}
+
+fn resolve_media_within_limit(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+    max_override: Option<u64>,
+) -> Result<ValidatedMedia, FsReadError> {
+    let file = resolve_allowed_file(raw_path, allowed_roots)?;
+    let Some((kind, mime)) = classify_media_extension(&file.canonical) else {
+        return Err(FsReadError::UnsupportedMedia);
+    };
+    let limit = max_override.unwrap_or_else(|| media_size_limit(kind, mime));
+    if file.size > limit {
+        return Err(FsReadError::TooLarge(limit));
+    }
+    let head = read_head(&file.canonical)?;
+    if !validate_media_magic(mime, &head) {
+        return Err(FsReadError::UnsupportedMedia);
+    }
+    Ok(ValidatedMedia { file, kind, mime })
+}
+
+pub fn inspect_media_within(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<FsMediaInfo, FsReadError> {
+    let file = resolve_allowed_file(raw_path, allowed_roots)?;
+    let Some((kind, mime)) = classify_media_extension(&file.canonical) else {
+        return Ok(FsMediaInfo {
+            path: file.path_str,
+            name: file.name,
+            kind: None,
+            mime: "application/octet-stream".to_owned(),
+            size: file.size,
+            previewable: false,
+            page_count: None,
+        });
+    };
+    let limit = media_size_limit(kind, mime);
+    let head = read_head(&file.canonical)?;
+    let valid = file.size <= limit && validate_media_magic(mime, &head);
+    let page_count = if valid && kind == MediaKind::Pdf {
+        pdf_page_count_heuristic(&file.canonical)
+    } else {
+        None
+    };
+    Ok(FsMediaInfo {
+        path: file.path_str,
+        name: file.name,
+        kind: valid.then_some(kind),
+        mime: if valid {
+            mime.to_owned()
+        } else {
+            "application/octet-stream".to_owned()
+        },
+        size: file.size,
+        previewable: valid,
+        page_count,
+    })
+}
+
+async fn pdf_page_count(path: &Path) -> Option<usize> {
+    let mut cmd = Command::new("pdfinfo");
+    cmd.arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if let Ok(Ok(output)) = tokio::time::timeout(PDFINFO_TIMEOUT, cmd.output()).await
+        && output.status.success()
+        && let Ok(text) = std::str::from_utf8(&output.stdout)
+    {
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Pages:")
+                && let Ok(pages) = rest.trim().parse::<usize>()
+                && pages > 0
+            {
+                return Some(pages);
+            }
+        }
+    }
+    let path_owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || pdf_page_count_heuristic(&path_owned))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn pdf_page_count_heuristic(path: &Path) -> Option<usize> {
+    // Lightweight fallback: scan for /Type /Page (excluding /Type /Pages) in files <= 8 MiB.
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let count = count_pdf_page_objects(&bytes);
+    (count > 0).then_some(count)
+}
+
+fn count_pdf_page_objects(bytes: &[u8]) -> usize {
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + 10 <= bytes.len() {
+        if &bytes[i..i + 5] == b"/Type" {
+            let mut j = i + 5;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j + 5 <= bytes.len() && &bytes[j..j + 5] == b"/Page" {
+                let next = bytes.get(j + 5).copied();
+                if !matches!(next, Some(b's' | b'S' | b'L' | b'M'))
+                    && !next.is_some_and(|b| b.is_ascii_alphabetic())
+                {
+                    count += 1;
+                }
+                i = j + 5;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+fn preview_cache_key(file: &ResolvedFile, tag: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(file.path_str.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(file.size.to_le_bytes());
+    hasher.update(file.mtime_ns.to_le_bytes());
+    hasher.update(tag.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+async fn run_cmd_with_timeout(program: &str, args: &[&str]) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(PREVIEW_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| format!("{program} timed out"))?
+        .map_err(|error| format!("cannot run {program}: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("{program} failed: {}", stderr.trim()))
+    }
+}
+
+fn prune_preview_cache(cache_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u128)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            Some((path, modified))
+        })
+        .collect();
+    if files.len() <= MAX_PREVIEW_CACHE_FILES {
+        return;
+    }
+    files.sort_by_key(|(_, ts)| *ts);
+    let drop_count = files.len() - MAX_PREVIEW_CACHE_FILES;
+    for (path, _) in files.into_iter().take(drop_count) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+async fn render_video_poster(cache_dir: &Path, file: &ResolvedFile) -> Result<PathBuf, String> {
+    let dest = cache_dir.join(format!("{}.jpg", preview_cache_key(file, "video")));
+    if dest.is_file() {
+        return Ok(dest);
+    }
+    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let nonce = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = cache_dir.join(format!(
+        "{}.{}.{nonce}.tmp.jpg",
+        preview_cache_key(file, "video"),
+        std::process::id()
+    ));
+    let input = file.canonical.to_string_lossy();
+    let output = tmp.to_string_lossy();
+    let mut last_err = "ffmpeg produced no frame".to_owned();
+    for start in ["00:00:00.5", "0"] {
+        let args = [
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "file",
+            "-ss",
+            start,
+            "-i",
+            &input,
+            "-vframes",
+            "1",
+            "-vf",
+            "scale='min(640,iw)':-2",
+            &output,
+        ];
+        match run_cmd_with_timeout("ffmpeg", &args).await {
+            Ok(()) if std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0) => {
+                let _ = std::fs::rename(&tmp, &dest);
+                if dest.is_file() {
+                    prune_preview_cache(cache_dir);
+                    return Ok(dest);
+                }
+            }
+            Ok(()) => {}
+            Err(error) => last_err = error,
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err)
+}
+
+async fn render_pdf_page(
+    cache_dir: &Path,
+    file: &ResolvedFile,
+    page: usize,
+) -> Result<PathBuf, String> {
+    let page = page.clamp(1, MAX_PDF_PAGE);
+    let key = preview_cache_key(file, &format!("pdf-p{page}"));
+    let dest = cache_dir.join(format!("{key}.png"));
+    if dest.is_file() {
+        return Ok(dest);
+    }
+    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let nonce = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let prefix = cache_dir.join(format!("{key}.{}.{nonce}.tmp", std::process::id()));
+    let made = cache_dir.join(format!("{key}.{}.{nonce}.tmp.png", std::process::id()));
+    let input = file.canonical.to_string_lossy();
+    let prefix_str = prefix.to_string_lossy();
+    let page_str = page.to_string();
+    let pdftoppm_args = [
+        "-png",
+        "-r",
+        "144",
+        "-scale-to",
+        "1280",
+        "-f",
+        &page_str,
+        "-l",
+        &page_str,
+        "-singlefile",
+        &input,
+        &prefix_str,
+    ];
+    if run_cmd_with_timeout("pdftoppm", &pdftoppm_args)
+        .await
+        .is_ok()
+        && std::fs::metadata(&made).is_ok_and(|m| m.len() > 0)
+    {
+        let _ = std::fs::rename(&made, &dest);
+        if dest.is_file() {
+            prune_preview_cache(cache_dir);
+            return Ok(dest);
+        }
+    }
+    let _ = std::fs::remove_file(&made);
+
+    // Fallback to Ghostscript (`gs`) with bounded dimensions if `pdftoppm` is unavailable.
+    let out_arg = format!("-sOutputFile={}", made.display());
+    let first_arg = format!("-dFirstPage={page}");
+    let last_arg = format!("-dLastPage={page}");
+    let gs_args = [
+        "-q",
+        "-dNOPAUSE",
+        "-dBATCH",
+        "-dSAFER",
+        "-sDEVICE=png16m",
+        "-dPDFFitPage",
+        "-g1280x1280",
+        &first_arg,
+        &last_arg,
+        &out_arg,
+        &input,
+    ];
+    match run_cmd_with_timeout("gs", &gs_args).await {
+        Ok(()) if std::fs::metadata(&made).is_ok_and(|m| m.len() > 0) => {
+            let _ = std::fs::rename(&made, &dest);
+            if dest.is_file() {
+                prune_preview_cache(cache_dir);
+                return Ok(dest);
+            }
+            Err("could not persist rendered PDF preview".to_owned())
+        }
+        Ok(()) => {
+            let _ = std::fs::remove_file(&made);
+            Err("PDF renderer produced no output".to_owned())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&made);
+            Err(error)
+        }
+    }
+}
+
+async fn serve_file_with_headers(
+    path: &Path,
+    mime: &str,
+    cache_control: &'static str,
+    pdf_pages: Option<usize>,
+    request: Request,
+) -> Response {
+    match ServeFile::new(path).try_call(request).await {
+        Ok(mut response) => {
+            let headers = response.headers_mut();
+            if let Ok(ct) = HeaderValue::from_str(mime) {
+                headers.insert(header::CONTENT_TYPE, ct);
+            }
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(cache_control),
+            );
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox"),
+            );
+            if let Some(pages) = pdf_pages
+                && let Ok(val) = HeaderValue::from_str(&pages.to_string())
+            {
+                headers.insert(PDF_PAGES_HEADER, val);
+            }
+            response.map(Body::new).into_response()
+        }
+        Err(error) => FsReadError::Unreadable(error.to_string()).into_response(),
+    }
+}
+
+pub fn read_file_within(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+    max_bytes: usize,
+) -> Result<FsReadResponse, FsReadError> {
+    let resolved = resolve_allowed_file(raw_path, allowed_roots)?;
+    let size = resolved.size;
+    let name = resolved.name;
+    let path_str = resolved.path_str;
+
+    let file = std::fs::File::open(&resolved.canonical).map_err(|error| match error.kind() {
         ErrorKind::NotFound => FsReadError::NotFound,
         ErrorKind::PermissionDenied => FsReadError::PermissionDenied,
         _ => FsReadError::Unreadable(error.to_string()),
@@ -285,6 +882,115 @@ pub async fn read_file(State(app): State<Arc<App>>, Query(query): Query<FsReadQu
         tokio::task::spawn_blocking(move || read_file_within(&path, &roots, MAX_READ_BYTES)).await;
     match result {
         Ok(Ok(file)) => Json(file).into_response(),
+        Ok(Err(error)) => error.into_response(),
+        Err(error) => FsReadError::Unreadable(error.to_string()).into_response(),
+    }
+}
+
+pub async fn serve_media(
+    State(app): State<Arc<App>>,
+    Query(query): Query<FsReadQuery>,
+    request: Request,
+) -> Response {
+    let roots = collect_allowed_roots(&app);
+    let path = query.path;
+    let resolved = tokio::task::spawn_blocking(move || resolve_media_within(&path, &roots)).await;
+    match resolved {
+        Ok(Ok(media)) => {
+            serve_file_with_headers(
+                &media.file.canonical,
+                media.mime,
+                "private, max-age=60",
+                None,
+                request,
+            )
+            .await
+        }
+        Ok(Err(error)) => error.into_response(),
+        Err(error) => FsReadError::Unreadable(error.to_string()).into_response(),
+    }
+}
+
+pub async fn serve_preview(
+    State(app): State<Arc<App>>,
+    Query(query): Query<FsPreviewQuery>,
+    request: Request,
+) -> Response {
+    let roots = collect_allowed_roots(&app);
+    let path = query.path;
+    let page = query.page.unwrap_or(1).clamp(1, MAX_PDF_PAGE);
+    let resolved = tokio::task::spawn_blocking(move || resolve_media_within(&path, &roots)).await;
+    let media = match resolved {
+        Ok(Ok(media)) => media,
+        Ok(Err(error)) => return error.into_response(),
+        Err(error) => return FsReadError::Unreadable(error.to_string()).into_response(),
+    };
+    let cache_dir = app.data_dir.join("media-cache");
+    match media.kind {
+        MediaKind::Image => {
+            serve_file_with_headers(
+                &media.file.canonical,
+                media.mime,
+                "private, max-age=60",
+                None,
+                request,
+            )
+            .await
+        }
+        MediaKind::Video => match render_video_poster(&cache_dir, &media.file).await {
+            Ok(poster) => {
+                serve_file_with_headers(
+                    &poster,
+                    "image/jpeg",
+                    "private, max-age=3600",
+                    None,
+                    request,
+                )
+                .await
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, path = media.file.path_str, "video preview failed");
+                FsReadError::Unreadable(reason).into_response()
+            }
+        },
+        MediaKind::Pdf => {
+            let pages = pdf_page_count(&media.file.canonical).await;
+            let clamped_page = pages.map_or(page, |total| page.min(total).max(1));
+            match render_pdf_page(&cache_dir, &media.file, clamped_page).await {
+                Ok(rendered) => {
+                    serve_file_with_headers(
+                        &rendered,
+                        "image/png",
+                        "private, max-age=3600",
+                        pages,
+                        request,
+                    )
+                    .await
+                }
+                Err(reason) => {
+                    tracing::warn!(%reason, path = media.file.path_str, "pdf preview failed");
+                    FsReadError::Unreadable(reason).into_response()
+                }
+            }
+        }
+        MediaKind::Audio => FsReadError::UnsupportedMedia.into_response(),
+    }
+}
+
+pub async fn media_info(State(app): State<Arc<App>>, Query(query): Query<FsReadQuery>) -> Response {
+    let roots = collect_allowed_roots(&app);
+    let path = query.path;
+    let result = tokio::task::spawn_blocking(move || inspect_media_within(&path, &roots)).await;
+    match result {
+        Ok(Ok(mut info)) => {
+            if info.previewable && info.kind == Some(MediaKind::Pdf) {
+                let p = PathBuf::from(&info.path);
+                if let Some(pages) = pdf_page_count(&p).await {
+                    info.page_count = Some(pages);
+                }
+            }
+            Json(info).into_response()
+        }
         Ok(Err(error)) => error.into_response(),
         Err(error) => FsReadError::Unreadable(error.to_string()).into_response(),
     }
@@ -468,5 +1174,203 @@ mod tests {
         let parsed: FsReadResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed.name, "hello.rs");
         assert_eq!(parsed.content, "pub fn hi() {}\n");
+    }
+
+    #[test]
+    fn media_validation_enforces_allowlist_and_magic_bytes() {
+        let dir = tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+
+        let png = root.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let resolved =
+            resolve_media_within(png.to_str().unwrap(), std::slice::from_ref(&root)).unwrap();
+        assert_eq!(resolved.kind, MediaKind::Image);
+        assert_eq!(resolved.mime, "image/png");
+
+        let svg = root.join("icon.svg");
+        std::fs::write(&svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+        let resolved =
+            resolve_media_within(svg.to_str().unwrap(), std::slice::from_ref(&root)).unwrap();
+        assert_eq!(resolved.kind, MediaKind::Image);
+        assert_eq!(resolved.mime, "image/svg+xml");
+
+        let pdf = root.join("brief.pdf");
+        std::fs::write(
+            &pdf,
+            b"%PDF-1.4\n1 0 obj<</Type /Page>>endobj\n2 0 obj<</Type /Page>>endobj\n",
+        )
+        .unwrap();
+        let info =
+            inspect_media_within(pdf.to_str().unwrap(), std::slice::from_ref(&root)).unwrap();
+        assert_eq!(info.kind, Some(MediaKind::Pdf));
+        assert!(info.previewable);
+        assert_eq!(info.page_count, Some(2));
+
+        // Spoofed secret file renamed to .png or .svg must be rejected.
+        let fake_png = root.join("secrets.png");
+        std::fs::write(&fake_png, "AWS_SECRET_ACCESS_KEY=supersecret\n").unwrap();
+        assert!(matches!(
+            resolve_media_within(fake_png.to_str().unwrap(), std::slice::from_ref(&root)),
+            Err(FsReadError::UnsupportedMedia)
+        ));
+
+        let fake_svg = root.join("secrets.svg");
+        std::fs::write(
+            &fake_svg,
+            "API_KEY=secret\n# comment mentioning <svg> tag\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            resolve_media_within(fake_svg.to_str().unwrap(), std::slice::from_ref(&root)),
+            Err(FsReadError::UnsupportedMedia)
+        ));
+
+        let xml_svg = root.join("banner.svg");
+        std::fs::write(
+            &xml_svg,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- ok --><svg viewBox=\"0 0 10 10\"/>",
+        )
+        .unwrap();
+        assert!(
+            resolve_media_within(xml_svg.to_str().unwrap(), std::slice::from_ref(&root)).is_ok()
+        );
+
+        // Size limit override returns 413 TooLarge.
+        assert!(matches!(
+            resolve_media_within_limit(png.to_str().unwrap(), std::slice::from_ref(&root), Some(4)),
+            Err(FsReadError::TooLarge(4))
+        ));
+
+        // Symlink escaping allowed root must be rejected on media endpoint.
+        let outside = tempdir().unwrap();
+        let outside_png = outside.path().join("outside.png");
+        std::fs::write(&outside_png, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let escape_png = root.join("escape.png");
+        symlink(&outside_png, &escape_png).unwrap();
+        assert_eq!(
+            resolve_media_within(escape_png.to_str().unwrap(), std::slice::from_ref(&root)).err(),
+            Some(FsReadError::OutsideAllowed)
+        );
+
+        // Plain .env / .rs is not allowed on media endpoint.
+        let env_file = root.join(".env");
+        std::fs::write(&env_file, "TOKEN=abc\n").unwrap();
+        assert!(matches!(
+            resolve_media_within(env_file.to_str().unwrap(), std::slice::from_ref(&root)),
+            Err(FsReadError::UnsupportedMedia)
+        ));
+    }
+
+    #[tokio::test]
+    async fn media_endpoints_stream_with_range_and_enforce_permissions() {
+        let dir = tempdir().unwrap();
+        let app = App::for_test(dir.path());
+        let mp4 = dir.path().join("demo.mp4");
+        let payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom0123456789abcdef";
+        std::fs::write(&mp4, payload).unwrap();
+        let encoded: String = form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", mp4.to_str().unwrap())
+            .finish();
+        let media_uri = format!("/v1/fs/media?{encoded}");
+        let preview_uri = format!("/v1/fs/preview?{encoded}");
+        let info_uri = format!("/v1/fs/media/info?{encoded}");
+
+        let make_router = || {
+            let feed = dir.path().join("feed");
+            crate::router(&app, &feed)
+        };
+
+        // Deployed agent is blocked from /v1/fs/media, /v1/fs/preview, and /v1/fs/media/info.
+        let agent_token = app.hub.issue_agent_token("builder-1").unwrap();
+        for uri in [&media_uri, &preview_uri, &info_uri] {
+            let req = Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+                .body(Body::empty())
+                .unwrap();
+            let resp = make_router().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+
+        // Chief can inspect metadata via /v1/fs/media/info, but not /v1/fs/media or /v1/fs/preview.
+        let chief_token = app.hub.issue_agent_token("chief").unwrap();
+        let chief_info_req = Request::builder()
+            .uri(&info_uri)
+            .header(header::AUTHORIZATION, format!("Bearer {chief_token}"))
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(chief_info_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let info: FsMediaInfo = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(info.kind, Some(MediaKind::Video));
+        assert_eq!(info.mime, "video/mp4");
+        assert!(info.previewable);
+
+        for uri in [&media_uri, &preview_uri] {
+            let chief_req = Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {chief_token}"))
+                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+                .body(Body::empty())
+                .unwrap();
+            let resp = make_router().oneshot(chief_req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+
+        // Owner receives HTTP 206 Partial Content for Range requests with security headers.
+        let range_req = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::RANGE, "bytes=0-11")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(range_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            "sandbox"
+        );
+        let chunk = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&chunk[..], &payload[..12]);
+
+        // Real PDF preview endpoint renders page 1 to PNG and reports X-Pdf-Pages.
+        let pdf = dir.path().join("sample.pdf");
+        let minimal_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000054 00000 n \n0000000105 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n171\n%%EOF\n";
+        std::fs::write(&pdf, minimal_pdf).unwrap();
+        let pdf_encoded: String = form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", pdf.to_str().unwrap())
+            .finish();
+        let preview_req = Request::builder()
+            .uri(format!("/v1/fs/preview?{pdf_encoded}&page=1"))
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(preview_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/png"
+        );
+        assert_eq!(resp.headers().get(PDF_PAGES_HEADER).unwrap(), "1");
+        let png = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }
