@@ -82,6 +82,12 @@ pub(crate) fn because(kept: ProviderError) -> impl FnOnce(std::io::Error) -> Pro
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     NoAgent,
+    NoBot,
+    EmptyBotName,
+    BotPaused,
+    NoTask,
+    EmptyTaskName,
+    EmptyMemory,
     NoGroup,
     EmptyGroupName,
     ChiefNotMember,

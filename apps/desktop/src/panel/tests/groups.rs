@@ -88,6 +88,7 @@ fn the_group_modal_requires_a_group_chief_to_create_a_group() {
             members,
             chief,
             project,
+            ..
         }),
     ] = ui.sent()
     else {
@@ -361,6 +362,7 @@ fn group_chat_renders_inline_file_media_and_audio_attachments() {
                     path: "/v1/chat/attachments/g-audio.mp3".into(),
                 }],
                 error: None,
+                scheduled_run: None,
             });
         });
         s.nav.active_chat = crate::app::ActiveChat::Group("release-crew".into());

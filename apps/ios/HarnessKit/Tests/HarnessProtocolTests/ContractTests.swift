@@ -133,6 +133,51 @@ struct ContractTests {
                     project: "mango-harness", members: ["reviewer", "builder"], chief: "reviewer")),
             .agents(.removeGroup(id: "release-crew")),
             .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR")),
+            .agents(
+                .upsertBot(
+                    .init(
+                        name: "Sol", role: "Growth analyst", folder: "sonata", provider: "google",
+                        model: "gemini-3-pro", effort: "high", shape: "flower", color: "#b494f0",
+                        expression: "neutral", soul: "Direct and concise.", instructions: "",
+                        notifications: true))),
+            .agents(.setBotPaused(id: "bot-sol", paused: true)),
+            .agents(.setBotNotifications(id: "bot-sol", notifications: false)),
+            .agents(.setBotPinned(id: "bot-sol", pinned: true)),
+            .agents(.setGroupPinned(id: "bot-group-growth", pinned: true)),
+            .agents(
+                .setBotProvider(
+                    id: "bot-sol", provider: "google", model: "gemini-3-pro", effort: "high")),
+            .agents(
+                .upsertBotMemory(
+                    bot: "bot-sol", id: nil, text: "Remember Sonata funnel", source: .owner)),
+            .agents(.removeBotMemory(bot: "bot-sol", id: "bm-1")),
+            .agents(
+                .upsertScheduledTask(
+                    .init(
+                        name: "Morning recap", prompt: "Summarize yesterday.",
+                        target: .bot(botId: "bot-sol"),
+                        schedule: .init(
+                            preset: .weekdays, days: [0, 1, 2, 3, 4], hour: 9, minute: 0,
+                            timezone: "America/Mexico_City"),
+                        enabled: true, notify: true))),
+            .agents(.setScheduledTaskEnabled(id: "task-morning", enabled: false)),
+            .agents(.runScheduledTaskNow(id: "task-morning")),
+            .agents(.removeScheduledTask(id: "task-morning")),
+            .agents(
+                .upsertGroup(
+                    id: "bot-group-growth", name: "Growth", rules: "Only mentioned bots reply.",
+                    project: "sonata", members: ["bot-sol"], chief: "bot-sol",
+                    isBotGroup: true, notifications: false)),
+            .agents(
+                .upsertScheduledTask(
+                    .init(
+                        name: "Daily pulse", prompt: "Post daily growth pulse.",
+                        target: .group(groupId: "bot-group-growth", assignees: ["bot-sol"]),
+                        schedule: .init(
+                            preset: .weekdays, days: [0, 1, 2, 3, 4], hour: 9, minute: 0,
+                            timezone: "America/Mexico_City"),
+                        enabled: true, notify: true))),
+            .agents(.removeBot(id: "bot-sol")),
             .providers(.refreshUsage),
             .learning(
                 .add(

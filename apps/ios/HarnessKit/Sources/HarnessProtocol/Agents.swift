@@ -121,6 +121,221 @@ public enum Agents {
         case owner, chief, agent
     }
 
+    public enum MemorySource: String, Model, DefaultValue {
+        case bot, owner
+        public static let defaultValue = Self.bot
+    }
+
+    public struct BotMemory: Model, Identifiable {
+        @Default public var id: String
+        @Default public var text: String
+        @Default public var source: MemorySource
+        @Default public var createdAt: Int
+        @Default public var updatedAt: Int
+    }
+
+    public struct BotConfig: Model {
+        @Default public var role: String
+        @Default public var soul: String
+        @Default public var instructions: String
+        @Default public var expression: String
+        @DefaultTrue public var notifications: Bool
+        @Default public var paused: Bool
+        @Default public var pinned: Bool
+        @Default public var memories: [BotMemory]
+    }
+
+    public enum RunStatus: String, Model, DefaultValue {
+        case running, done, failed
+        public static let defaultValue = Self.running
+    }
+
+    public struct ScheduledRunNotice: Model {
+        @Default public var taskId: String
+        @Default public var taskName: String
+        @Default public var runId: String
+        @Default public var at: Int
+        @Default public var status: RunStatus
+    }
+
+    public enum SchedulePreset: String, Model, DefaultValue {
+        case daily, weekdays, weekly, monthly, custom
+        public static let defaultValue = Self.daily
+    }
+
+    public struct TaskSchedule: Model, DefaultValue {
+        @Default public var preset: SchedulePreset
+        @Default public var days: [Int]
+        @Default public var hour: Int
+        @Default public var minute: Int
+        public var intervalHours: Int?
+        public var windowStartHour: Int?
+        public var windowEndHour: Int?
+        @Default public var timezone: String
+
+        public static let defaultValue = TaskSchedule()
+
+        public init(
+            preset: SchedulePreset = .daily,
+            days: [Int] = [0, 1, 2, 3, 4],
+            hour: Int = 9,
+            minute: Int = 0,
+            intervalHours: Int? = nil,
+            windowStartHour: Int? = nil,
+            windowEndHour: Int? = nil,
+            timezone: String = "America/Mexico_City"
+        ) {
+            self.preset = preset
+            self.days = days
+            self.hour = hour
+            self.minute = minute
+            self.intervalHours = intervalHours
+            self.windowStartHour = windowStartHour
+            self.windowEndHour = windowEndHour
+            self.timezone = timezone
+        }
+    }
+
+    public enum TaskTarget: Model {
+        case bot(botId: String)
+        case group(groupId: String, assignees: [String] = [])
+
+        private enum Key: CodingKey {
+            case kind, botId, groupId, assignees
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            switch try container.decode(String.self, forKey: .kind) {
+            case "bot":
+                self = .bot(botId: try container.decode(String.self, forKey: .botId))
+            case "group":
+                self = .group(
+                    groupId: try container.decode(String.self, forKey: .groupId),
+                    assignees: try container.decodeIfPresent([String].self, forKey: .assignees) ?? [])
+            case let kind:
+                throw UnknownVariant(name: kind)
+            }
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: Key.self)
+            switch self {
+            case .bot(let botId):
+                try container.encode("bot", forKey: .kind)
+                try container.encode(botId, forKey: .botId)
+            case .group(let groupId, let assignees):
+                try container.encode("group", forKey: .kind)
+                try container.encode(groupId, forKey: .groupId)
+                if !assignees.isEmpty {
+                    try container.encode(assignees, forKey: .assignees)
+                }
+            }
+        }
+    }
+
+    public struct TaskRun: Model, Identifiable {
+        @Default public var id: String
+        @Default public var startedAt: Int
+        public var finishedAt: Int?
+        public var durationMs: UInt64?
+        @Default public var status: RunStatus
+        @Default public var excerpt: String
+        public var messageId: String?
+    }
+
+    public struct ScheduledTask: Model, Identifiable {
+        public var id: String
+        @Default public var name: String
+        @Default public var prompt: String
+        public var target: TaskTarget
+        @Default public var schedule: TaskSchedule
+        @DefaultTrue public var enabled: Bool
+        @DefaultTrue public var notify: Bool
+        public var nextRunAt: Int?
+        public var lastRunAt: Int?
+        @Default public var runs: [TaskRun]
+        @Default public var createdAt: Int
+        @Default public var updatedAt: Int
+    }
+
+    public struct BotInput: Encodable, Sendable {
+        public var id: String?
+        public var name: String
+        public var role: String
+        public var folder: String
+        public var provider: String
+        public var model: String?
+        public var effort: String?
+        public var shape: String
+        public var color: String
+        public var expression: String
+        public var soul: String
+        public var instructions: String
+        public var notifications: Bool
+        public var paused: Bool?
+
+        public init(
+            id: String? = nil,
+            name: String,
+            role: String = "",
+            folder: String,
+            provider: String,
+            model: String? = nil,
+            effort: String? = nil,
+            shape: String = "flower",
+            color: String = "#b494f0",
+            expression: String = "neutral",
+            soul: String = "",
+            instructions: String = "",
+            notifications: Bool = true,
+            paused: Bool? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.role = role
+            self.folder = folder
+            self.provider = provider
+            self.model = model
+            self.effort = effort
+            self.shape = shape
+            self.color = color
+            self.expression = expression
+            self.soul = soul
+            self.instructions = instructions
+            self.notifications = notifications
+            self.paused = paused
+        }
+    }
+
+    public struct ScheduledTaskInput: Encodable, Sendable {
+        public var id: String?
+        public var name: String
+        public var prompt: String
+        public var target: TaskTarget
+        public var schedule: TaskSchedule
+        public var enabled: Bool
+        public var notify: Bool
+
+        public init(
+            id: String? = nil,
+            name: String,
+            prompt: String,
+            target: TaskTarget,
+            schedule: TaskSchedule = TaskSchedule(),
+            enabled: Bool = true,
+            notify: Bool = true
+        ) {
+            self.id = id
+            self.name = name
+            self.prompt = prompt
+            self.target = target
+            self.schedule = schedule
+            self.enabled = enabled
+            self.notify = notify
+        }
+    }
+
     public struct Message: Model, Identifiable {
         public var id: String
         public var sender: MessageSender
@@ -128,6 +343,7 @@ public enum Agents {
         @Default public var at: Int
         @Default public var attachments: [Chat.Attachment]
         public var error: String?
+        public var scheduledRun: ScheduledRunNotice?
     }
 
     public enum GroupSender: Model {
@@ -176,6 +392,7 @@ public enum Agents {
         @Default public var at: Int
         @Default public var attachments: [Chat.Attachment]
         public var error: String?
+        public var scheduledRun: ScheduledRunNotice?
     }
 
     public struct Group: Model, Identifiable {
@@ -185,6 +402,9 @@ public enum Agents {
         public var project: String?
         @Default public var members: [String]
         public var chief: String?
+        @Default public var isBotGroup: Bool
+        @DefaultTrue public var notifications: Bool
+        @Default public var pinned: Bool
         @Default public var createdAt: Int
         @Default public var updatedAt: Int
         @Default public var messages: [GroupMessage]
@@ -233,8 +453,19 @@ public enum Agents {
         @Default public var messages: [Message]
         @Default public var archived: Bool
         @Default public var recovered: Bool
+        public var bot: BotConfig?
 
         public var isActiveInPanel: Bool { !archived || recovered }
+        public var isBot: Bool { bot != nil }
+        public var isBotPaused: Bool { bot?.paused ?? false }
+        public var isBotPinned: Bool { bot?.pinned ?? false }
+
+        public var botAvatar: Settings.Avatar {
+            let expr = bot?.expression.isEmpty == false ? (bot?.expression ?? "neutral") : "neutral"
+            let shape = avatar.shape.isEmpty ? "flower" : avatar.shape
+            let color = avatar.color.isEmpty ? "#b494f0" : avatar.color
+            return Settings.Avatar(expression: expr, shape: shape, color: color)
+        }
 
         public var gateID: String? {
             guard case .gate(let gate) = inspector else { return nil }
@@ -257,10 +488,38 @@ public enum Agents {
     public struct State: Model, DefaultValue {
         @Default public var agents: [Agent]
         @Default public var groups: [Group]
+        @Default public var scheduledTasks: [ScheduledTask]
 
         public static let defaultValue = State()
 
-        public var topLevel: [Agent] { agents.filter { $0.parent == nil } }
+        public var topLevel: [Agent] { agents.filter { $0.parent == nil && !$0.isBot } }
+        public var bots: [Agent] { agents.filter { $0.isBot } }
+        public var botGroups: [Group] { groups.filter { $0.isBotGroup } }
+        public var deployedGroups: [Group] { groups.filter { !$0.isBotGroup } }
+
+        public func tasksForBot(_ botId: String) -> [ScheduledTask] {
+            scheduledTasks.filter {
+                if case .bot(let id) = $0.target { id == botId } else { false }
+            }
+        }
+
+        public func tasksForGroup(_ groupId: String) -> [ScheduledTask] {
+            scheduledTasks.filter {
+                if case .group(let id, _) = $0.target { id == groupId } else { false }
+            }
+        }
+
+        public func nextTaskForBot(_ botId: String) -> ScheduledTask? {
+            tasksForBot(botId)
+                .filter { $0.enabled }
+                .min { ($0.nextRunAt ?? Int.max) < ($1.nextRunAt ?? Int.max) }
+        }
+
+        public func nextTaskForGroup(_ groupId: String) -> ScheduledTask? {
+            tasksForGroup(groupId)
+                .filter { $0.enabled }
+                .min { ($0.nextRunAt ?? Int.max) < ($1.nextRunAt ?? Int.max) }
+        }
 
         public func subagents(of parent: String) -> [Agent] {
             agents.filter { $0.parent == parent && $0.id != parent }
@@ -343,9 +602,22 @@ public enum Agents {
         case resume(agent: String, text: String? = nil)
         case upsertGroup(
             id: String?, name: String, rules: String? = nil, project: String? = nil,
-            members: [String], chief: String?)
+            members: [String], chief: String?, isBotGroup: Bool = false, notifications: Bool? = nil)
         case removeGroup(id: String)
         case sendGroupMessage(group: String, text: String, attachments: [Chat.Attachment] = [])
+        case upsertBot(BotInput)
+        case removeBot(id: String)
+        case setBotPaused(id: String, paused: Bool)
+        case setBotNotifications(id: String, notifications: Bool)
+        case setBotPinned(id: String, pinned: Bool)
+        case setGroupPinned(id: String, pinned: Bool)
+        case setBotProvider(id: String, provider: String, model: String? = nil, effort: String? = nil)
+        case upsertBotMemory(bot: String, id: String? = nil, text: String, source: MemorySource? = nil)
+        case removeBotMemory(bot: String, id: String)
+        case upsertScheduledTask(ScheduledTaskInput)
+        case removeScheduledTask(id: String)
+        case setScheduledTaskEnabled(id: String, enabled: Bool)
+        case runScheduledTaskNow(id: String)
 
         public func encode(to encoder: any Encoder) throws {
             try wire.encode(to: encoder)
@@ -371,18 +643,55 @@ public enum Agents {
             case .dismiss(let agent): TaggedCommand("dismiss", ["agent": agent])
             case .resume(let agent, let text):
                 TaggedCommand("resume", ["agent": agent, "text": text])
-            case .upsertGroup(let id, let name, let rules, let project, let members, let chief):
-                TaggedCommand(
-                    "upsert_group",
-                    [
-                        "id": id, "name": name, "rules": rules, "project": project,
-                        "members": members, "chief": chief,
-                    ])
+            case .upsertGroup(
+                let id, let name, let rules, let project, let members, let chief,
+                let isBotGroup, let notifications):
+                var fields: [String: any Encodable] = [
+                    "id": id, "name": name, "rules": rules, "project": project,
+                    "members": members, "chief": chief,
+                ]
+                if isBotGroup {
+                    fields["is_bot_group"] = true
+                }
+                if let notifications {
+                    fields["notifications"] = notifications
+                }
+                return TaggedCommand("upsert_group", fields)
             case .removeGroup(let id): TaggedCommand("remove_group", ["id": id])
             case .sendGroupMessage(let group, let text, let attachments):
                 TaggedCommand(
                     "send_group_message",
                     ["group": group, "text": text, "attachments": attachments])
+            case .upsertBot(let input):
+                TaggedCommand("upsert_bot", value: input)
+            case .removeBot(let id):
+                TaggedCommand("remove_bot", ["id": id])
+            case .setBotPaused(let id, let paused):
+                TaggedCommand("set_bot_paused", ["id": id, "paused": paused])
+            case .setBotNotifications(let id, let notifications):
+                TaggedCommand("set_bot_notifications", ["id": id, "notifications": notifications])
+            case .setBotPinned(let id, let pinned):
+                TaggedCommand("set_bot_pinned", ["id": id, "pinned": pinned])
+            case .setGroupPinned(let id, let pinned):
+                TaggedCommand("set_group_pinned", ["id": id, "pinned": pinned])
+            case .setBotProvider(let id, let provider, let model, let effort):
+                TaggedCommand(
+                    "set_bot_provider",
+                    ["id": id, "provider": provider, "model": model, "effort": effort])
+            case .upsertBotMemory(let bot, let id, let text, let source):
+                TaggedCommand(
+                    "upsert_bot_memory",
+                    ["bot": bot, "id": id, "text": text, "source": source])
+            case .removeBotMemory(let bot, let id):
+                TaggedCommand("remove_bot_memory", ["bot": bot, "id": id])
+            case .upsertScheduledTask(let input):
+                TaggedCommand("upsert_scheduled_task", value: input)
+            case .removeScheduledTask(let id):
+                TaggedCommand("remove_scheduled_task", ["id": id])
+            case .setScheduledTaskEnabled(let id, let enabled):
+                TaggedCommand("set_scheduled_task_enabled", ["id": id, "enabled": enabled])
+            case .runScheduledTaskNow(let id):
+                TaggedCommand("run_scheduled_task_now", ["id": id])
             }
         }
     }
@@ -432,6 +741,8 @@ public enum Agents {
         case groupRemoved(id: String)
         case groupMessageUpserted(GroupMessageUpdate)
         case groupTextAppended(GroupTextDelta)
+        case scheduledTaskUpserted(ScheduledTask)
+        case scheduledTaskRemoved(id: String)
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
@@ -446,6 +757,8 @@ public enum Agents {
             case "group_removed": self = .groupRemoved(id: try tagged.field("id"))
             case "group_message_upserted": self = .groupMessageUpserted(try tagged.data())
             case "group_text_appended": self = .groupTextAppended(try tagged.data())
+            case "scheduled_task_upserted": self = .scheduledTaskUpserted(try tagged.data())
+            case "scheduled_task_removed": self = .scheduledTaskRemoved(id: try tagged.field("id"))
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -501,6 +814,10 @@ extension Agents.State {
             groups.update(delta.group) {
                 $0.messages.update(delta.id) { $0.text += delta.text }
             }
+        case .scheduledTaskUpserted(let task):
+            scheduledTasks.upsert(task)
+        case .scheduledTaskRemoved(let id):
+            scheduledTasks.remove(id)
         }
     }
 }

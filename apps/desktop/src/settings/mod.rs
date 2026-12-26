@@ -8,7 +8,7 @@ use crate::ui::{MODAL_RADIUS, icons, modal, modal_backdrop, modal_rail, rail_ite
 
 mod agents;
 mod brands;
-mod chief;
+pub(crate) mod chief;
 mod credentials;
 mod drafts;
 mod general;

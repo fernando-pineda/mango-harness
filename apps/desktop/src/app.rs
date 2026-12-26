@@ -455,7 +455,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(page) = s.gallery.page {
         return ui::gallery::view(s, &t, page);
     }
-    let has_joined_drawer = s.nav.panel_open && panel::drawer::agent(s).is_some();
+    let has_joined_drawer =
+        s.nav.panel_open && (panel::drawer::agent(s).is_some() || panel::bots::has_joined_pane(s));
     let mut chief_col = col()
         .key("chief-column")
         .grow(if has_joined_drawer { 34.0 } else { 64.0 })
@@ -479,8 +480,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                         let path = e.path();
                         path.split('/').any(|k| k == "chief-column")
                     });
-                    if inside_chief && s.nav.drawer.is_some() {
-                        panel::actions::close_drawer(s, tx);
+                    if inside_chief {
+                        if s.nav.drawer.is_some() {
+                            panel::actions::close_drawer(s, tx);
+                        }
+                        if s.panel.bots.joined.is_some() {
+                            s.panel.bots.close_joined();
+                        }
                     }
                 },
             );
@@ -904,6 +910,9 @@ mod tests {
                 chief: Some("a1".into()),
                 rules: String::new(),
                 project: None,
+                is_bot_group: false,
+                notifications: true,
+                pinned: false,
                 created_at: 0,
                 updated_at: 0,
                 messages: Vec::new(),
@@ -936,6 +945,7 @@ mod tests {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
+                bot: None,
             });
         });
 

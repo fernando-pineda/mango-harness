@@ -1,3 +1,4 @@
+mod bots;
 mod chat;
 mod groups;
 mod options;

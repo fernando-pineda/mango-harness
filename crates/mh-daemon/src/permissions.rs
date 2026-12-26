@@ -147,6 +147,7 @@ fn refusal_to_deployed(
         Command::SendGroupMessage { group, .. } => {
             return (!group_chief_of(state, sender, group)).then_some(GROUP_CHIEF);
         }
+        Command::UpsertBotMemory { bot, .. } | Command::RemoveBotMemory { bot, .. } => bot,
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
         | Command::RequestChangesAudio { .. }
@@ -155,7 +156,18 @@ fn refusal_to_deployed(
         | Command::Resume { .. }
         | Command::Dismiss { .. }
         | Command::UpsertGroup { .. }
-        | Command::RemoveGroup { .. } => return Some(DECISION),
+        | Command::RemoveGroup { .. }
+        | Command::UpsertBot(_)
+        | Command::RemoveBot { .. }
+        | Command::SetBotPaused { .. }
+        | Command::SetBotNotifications { .. }
+        | Command::SetBotPinned { .. }
+        | Command::SetGroupPinned { .. }
+        | Command::SetBotProvider { .. }
+        | Command::UpsertScheduledTask(_)
+        | Command::RemoveScheduledTask { .. }
+        | Command::SetScheduledTaskEnabled { .. }
+        | Command::RunScheduledTaskNow { .. } => return Some(DECISION),
         Command::Report { agent, .. } | Command::AttachPr { agent } => agent,
         Command::OpenGate(request) => &request.agent,
         Command::AttachEvidence(request) => &request.agent,
@@ -555,6 +567,9 @@ mod tests {
             chief: Some("architect".into()),
             rules: String::new(),
             project: None,
+            is_bot_group: false,
+            notifications: true,
+            pinned: false,
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
@@ -588,6 +603,7 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            bot: None,
         };
         state.agents.agents.push(deployed.clone());
         deployed.id = "builder-1".into();
@@ -690,5 +706,32 @@ mod tests {
                 "POST {path}"
             );
         }
+    }
+
+    #[test]
+    fn bot_memory_and_admin_permissions_are_scoped_correctly() {
+        let own_add = to_agents(agents::Command::UpsertBotMemory {
+            bot: "bot-sol".into(),
+            id: None,
+            text: "Remember funnel".into(),
+            source: None,
+        });
+        let own_rm = to_agents(agents::Command::RemoveBotMemory {
+            bot: "bot-sol".into(),
+            id: "bm-1".into(),
+        });
+        let admin_cmd = to_agents(agents::Command::SetBotPaused {
+            id: "bot-sol".into(),
+            paused: true,
+        });
+
+        assert!(refusal(&Sender::Owner, &own_add).is_none());
+        assert!(refusal(&agent(CHIEF), &own_add).is_none());
+        assert!(refusal(&agent(CHIEF), &admin_cmd).is_none());
+        assert!(refusal(&agent("bot-sol"), &own_add).is_none());
+        assert!(refusal(&agent("bot-sol"), &own_rm).is_none());
+        assert!(refusal(&agent("bot-vera"), &own_add).is_some());
+        assert!(refusal(&agent("bot-vera"), &own_rm).is_some());
+        assert!(refusal(&agent("bot-sol"), &admin_cmd).is_some());
     }
 }

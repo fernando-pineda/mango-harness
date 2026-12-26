@@ -10,8 +10,9 @@ use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, Command, Event, Gate,
-    Group, GroupMessage, GroupSender, Inspector, PullRequest, Shot, ShotFile, Status,
+    AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotMemory,
+    Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource, PullRequest,
+    RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun, TaskTarget,
     VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
@@ -21,9 +22,12 @@ use tokio::sync::{Notify, watch};
 
 use crate::acp::Response as AcpResponse;
 use crate::chief::Voice;
-use crate::context::{Speaker, agent_system_with_group, collapse, first_words, truncate};
+use crate::context::{
+    Speaker, agent_system_with_group, bot_system, collapse, first_words, truncate,
+};
 use crate::conversation::{Conversation, Input, Need, Reattached, Turn};
 use crate::error::{ProviderError, Refusal, failed};
+use crate::scheduler::{compute_next_run_at, is_no_reply, parse_bot_mentions};
 use crate::session::{End, Step, SubagentState};
 use crate::texts;
 use crate::thread::{TurnProgress, write_atomic};
@@ -38,6 +42,34 @@ const TITLE_CHARS: usize = 80;
 pub(crate) struct Agents {
     live: Mutex<HashMap<AgentId, Handle>>,
     naming: Mutex<()>,
+    schedule_wake: Arc<Notify>,
+    group_turns: Mutex<HashMap<String, GroupTurnBatch>>,
+    task_runs: Mutex<HashMap<String, TaskRunAggregate>>,
+}
+
+#[derive(Clone, Debug)]
+struct TaskRunAggregate {
+    pending: HashSet<AgentId>,
+    any_failed: bool,
+    excerpts: Vec<String>,
+    first_message_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct GroupTurnBatch {
+    group_id: String,
+    supervisor_id: AgentId,
+    original_prompt: String,
+    pending: HashSet<AgentId>,
+    replies: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct TaskRunContext {
+    task_id: String,
+    run_id: String,
+    notice_id: String,
+    group_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -60,6 +92,10 @@ struct Note {
     gate: Option<String>,
     #[serde(default)]
     group: Option<String>,
+    #[serde(default)]
+    group_batch: Option<String>,
+    #[serde(default)]
+    task_run: Option<TaskRunContext>,
     #[serde(default)]
     steer: bool,
     #[serde(skip)]
@@ -96,6 +132,8 @@ impl Note {
             attachments: Vec::new(),
             gate: None,
             group: None,
+            group_batch: None,
+            task_run: None,
             steer: false,
             taken: false,
         }
@@ -281,6 +319,9 @@ impl Runtime {
             .flat_map(|a| [a.avatar.shape.clone(), a.name.to_lowercase()])
             .collect();
         for mut agent in known {
+            if agent.is_bot() {
+                continue;
+            }
             if !AGENT_SHAPES.contains(&agent.avatar.shape.as_str()) {
                 agent.avatar = names::avatar(&agent.name, &shapes, random());
                 shapes.insert(agent.avatar.shape.clone());
@@ -687,6 +728,8 @@ impl Runtime {
                 chief,
                 rules,
                 project,
+                is_bot_group,
+                notifications,
             } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
@@ -695,7 +738,7 @@ impl Runtime {
                 let now = now_ms();
                 let existing = id.as_deref().and_then(|gid| self.find_group(gid).ok());
                 let chief = match chief {
-                    Some(chief) => {
+                    Some(chief) if !chief.trim().is_empty() => {
                         let member = members
                             .iter()
                             .any(|m| m.eq_ignore_ascii_case(chief.as_str()));
@@ -704,6 +747,7 @@ impl Runtime {
                         }
                         Some(chief)
                     }
+                    Some(_) => None,
                     None => existing
                         .as_ref()
                         .and_then(|group| group.chief.clone())
@@ -732,6 +776,12 @@ impl Runtime {
                         g.name = name;
                         g.members = members;
                         g.chief = chief;
+                        if is_bot_group {
+                            g.is_bot_group = true;
+                        }
+                        if let Some(n) = notifications {
+                            g.notifications = n;
+                        }
                         if let Some(rules_text) = rules_text {
                             g.rules = rules_text;
                         }
@@ -752,6 +802,9 @@ impl Runtime {
                             chief,
                             rules: rules_text.unwrap_or_default(),
                             project: resolved_project.flatten(),
+                            is_bot_group,
+                            notifications: notifications.unwrap_or(true),
+                            pinned: false,
                             created_at: now,
                             updated_at: now,
                             messages: Vec::new(),
@@ -763,7 +816,15 @@ impl Runtime {
             }
             Command::RemoveGroup { id } => {
                 let group = self.find_group(&id)?;
+                let tasks = self.host.ctx.hub.snapshot().agents.scheduled_tasks;
+                for task in tasks {
+                    if matches!(&task.target, TaskTarget::Group { group_id, .. } if group_id == &group.id)
+                    {
+                        self.emit_agent(Event::ScheduledTaskRemoved { id: task.id });
+                    }
+                }
                 self.emit_agent(Event::GroupRemoved { id: group.id });
+                self.agents.schedule_wake.notify_one();
                 Ok(())
             }
             Command::SendGroupMessage {
@@ -781,6 +842,7 @@ impl Runtime {
                 };
                 if let Sender::Agent(id) = &sender
                     && id.as_str() != CHIEF
+                    && !group.is_bot_group
                     && !sender_agent.as_ref().is_some_and(|agent| {
                         agent.group.as_deref() == Some(group.id.as_str())
                             && group.matches_chief(agent)
@@ -807,11 +869,16 @@ impl Runtime {
                     at: now_ms(),
                     attachments: attachments.clone(),
                     error: None,
+                    scheduled_run: None,
                 };
                 self.emit_agent(Event::GroupMessageUpserted {
                     group: group.id.clone(),
                     message: Box::new(msg),
                 });
+                if group.is_bot_group {
+                    self.route_bot_group_message(&group, &sender, text, attachments)?;
+                    return Ok(());
+                }
                 let sender_is_chief = sender_agent.as_ref().is_some_and(|agent| {
                     agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
                 });
@@ -874,6 +941,242 @@ impl Runtime {
                         }
                     }
                 }
+                Ok(())
+            }
+            Command::UpsertBot(input) => self.upsert_bot(*input).await,
+            Command::RemoveBot { id } => {
+                let bot = self.find_bot(&id)?;
+                let snapshot = self.host.ctx.hub.snapshot().agents;
+                for mut task in snapshot.scheduled_tasks {
+                    match &mut task.target {
+                        TaskTarget::Bot { bot_id } if bot_id == &bot.id => {
+                            self.emit_agent(Event::ScheduledTaskRemoved { id: task.id });
+                        }
+                        TaskTarget::Group { assignees, .. }
+                            if assignees.iter().any(|a| a == &bot.id) =>
+                        {
+                            assignees.retain(|a| a != &bot.id);
+                            task.updated_at = now_ms();
+                            self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
+                        }
+                        _ => {}
+                    }
+                }
+                for mut group in snapshot.groups {
+                    let had_member = group.members.iter().any(|m| m == &bot.id);
+                    let had_chief = group.chief.as_deref() == Some(bot.id.as_str());
+                    if had_member || had_chief {
+                        group.members.retain(|m| m != &bot.id);
+                        if had_chief {
+                            group.chief = None;
+                        }
+                        group.updated_at = now_ms();
+                        self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                    }
+                }
+                self.dismiss(&mut lock(&self.agents.live), &bot);
+                self.agents.schedule_wake.notify_one();
+                Ok(())
+            }
+            Command::SetBotPaused { id, paused } => {
+                let mut bot = self.find_bot(&id)?;
+                if let Some(cfg) = bot.bot.as_mut() {
+                    cfg.paused = paused;
+                }
+                if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.paused = paused;
+                        }
+                    });
+                } else {
+                    self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+                }
+                self.agents.schedule_wake.notify_one();
+                Ok(())
+            }
+            Command::SetBotNotifications { id, notifications } => {
+                let mut bot = self.find_bot(&id)?;
+                if let Some(cfg) = bot.bot.as_mut() {
+                    cfg.notifications = notifications;
+                }
+                if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.notifications = notifications;
+                        }
+                    });
+                } else {
+                    self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+                }
+                Ok(())
+            }
+            Command::SetBotPinned { id, pinned } => {
+                let mut bot = self.find_bot(&id)?;
+                if let Some(cfg) = bot.bot.as_mut() {
+                    cfg.pinned = pinned;
+                }
+                if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.pinned = pinned;
+                        }
+                    });
+                } else {
+                    self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+                }
+                Ok(())
+            }
+            Command::SetGroupPinned { id, pinned } => {
+                let mut group = self.find_group(&id)?;
+                group.pinned = pinned;
+                group.updated_at = now_ms();
+                self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                Ok(())
+            }
+            Command::SetBotProvider {
+                id,
+                provider,
+                model,
+                effort,
+            } => {
+                let mut bot = self.find_bot(&id)?;
+                let provider = mh_protocol::providers::canonical_id(&provider).to_owned();
+                let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+                let provider_changed =
+                    provider != mh_protocol::providers::canonical_id(&bot.provider);
+                let effort = effort
+                    .map(|e| e.trim().to_owned())
+                    .filter(|e| !e.is_empty())
+                    .or_else(|| {
+                        if provider_changed {
+                            self.host
+                                .ctx
+                                .hub
+                                .snapshot()
+                                .settings
+                                .providers
+                                .iter()
+                                .find(|p| mh_protocol::providers::canonical_id(&p.id) == provider)
+                                .map(|p| p.default_effort.trim().to_owned())
+                                .filter(|e| !e.is_empty())
+                        } else {
+                            None
+                        }
+                    });
+                bot.provider = provider.clone();
+                bot.model = model.clone();
+                bot.effort = effort.clone();
+                if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        desk.agent.provider = provider.clone();
+                        desk.agent.model = model.clone();
+                        desk.agent.effort = effort.clone();
+                        desk.papers.model = model.clone().unwrap_or_default();
+                        desk.papers.effort = effort.clone().unwrap_or_default();
+                    });
+                } else {
+                    if let Ok(mut papers) = self.papers(&bot) {
+                        papers.model = model.unwrap_or_default();
+                        papers.effort = effort.unwrap_or_default();
+                        let file = papers_file(&self.host.ctx.data_dir, &bot.id);
+                        if let Ok(bytes) = serde_json::to_vec_pretty(&papers) {
+                            let _ = write_atomic(&file, &bytes);
+                        }
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+                }
+                Ok(())
+            }
+            Command::UpsertBotMemory {
+                bot,
+                id,
+                text,
+                source,
+            } => {
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    return Err(Refusal::EmptyMemory);
+                }
+                let mut agent = self.find_bot(&bot)?;
+                let now = now_ms();
+                let resolved_source = match &sender {
+                    Sender::Agent(_) => MemorySource::Bot,
+                    Sender::Owner => source.unwrap_or(MemorySource::Owner),
+                };
+                let apply_mem = |cfg: &mut BotConfig| {
+                    if let Some(existing_id) = id.as_deref()
+                        && let Some(item) = cfg.memories.iter_mut().find(|m| m.id == existing_id)
+                    {
+                        item.text = text.clone();
+                        item.updated_at = now;
+                        return;
+                    }
+                    cfg.memories.insert(
+                        0,
+                        BotMemory {
+                            id: id
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| unique("bm")),
+                            text: text.clone(),
+                            source: resolved_source,
+                            created_at: now,
+                            updated_at: now,
+                        },
+                    );
+                };
+                if let Some(handle) = lock(&self.agents.live).get(&agent.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            apply_mem(cfg);
+                        }
+                    });
+                } else {
+                    if let Some(cfg) = agent.bot.as_mut() {
+                        apply_mem(cfg);
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+                }
+                Ok(())
+            }
+            Command::RemoveBotMemory { bot, id } => {
+                let mut agent = self.find_bot(&bot)?;
+                if let Some(handle) = lock(&self.agents.live).get(&agent.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.memories.retain(|m| m.id != id);
+                        }
+                    });
+                } else {
+                    if let Some(cfg) = agent.bot.as_mut() {
+                        cfg.memories.retain(|m| m.id != id);
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+                }
+                Ok(())
+            }
+            Command::UpsertScheduledTask(input) => self.upsert_scheduled_task(*input),
+            Command::RemoveScheduledTask { id } => {
+                let task = self.find_task(&id)?;
+                self.emit_agent(Event::ScheduledTaskRemoved { id: task.id });
+                self.agents.schedule_wake.notify_one();
+                Ok(())
+            }
+            Command::SetScheduledTaskEnabled { id, enabled } => {
+                let mut task = self.find_task(&id)?;
+                let now = now_ms();
+                task.enabled = enabled;
+                task.next_run_at = enabled
+                    .then(|| compute_next_run_at(&task.schedule, now))
+                    .flatten();
+                task.updated_at = now;
+                self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
+                self.agents.schedule_wake.notify_one();
+                Ok(())
+            }
+            Command::RunScheduledTaskNow { id } => {
+                self.execute_scheduled_task(&id, true)?;
                 Ok(())
             }
         }
@@ -969,6 +1272,7 @@ impl Runtime {
             at: now_ms(),
             attachments: task.attachments.clone(),
             error: None,
+            scheduled_run: None,
         };
         let mut task = task;
         task.group = group.clone();
@@ -1007,6 +1311,7 @@ impl Runtime {
                 archived: false,
                 recovered: false,
                 messages: vec![initial_msg],
+                bot: None,
             },
         )?;
         if by_chief {
@@ -1125,7 +1430,28 @@ impl Runtime {
         if let Some(handle) = live.get(&agent.id) {
             return Ok(handle.clone());
         }
-        let papers = self.papers(&agent)?;
+        let papers = match self.papers(&agent) {
+            Ok(p) => p,
+            Err(_) if agent.is_bot() => {
+                let settings = self.host.settings();
+                let repo = mh_protocol::agents::find_project(&settings.projects, &agent.folder)
+                    .map(|p| under_home(&p.path))
+                    .unwrap_or_else(|| PathBuf::from(&agent.folder));
+                Papers {
+                    repo: repo.clone(),
+                    worktree: Some(repo),
+                    model: agent.model.clone().unwrap_or_default(),
+                    effort: agent.effort.clone().unwrap_or_default(),
+                    instructions: agent
+                        .bot
+                        .as_ref()
+                        .map(|b| b.instructions.clone())
+                        .unwrap_or_default(),
+                    ..Papers::default()
+                }
+            }
+            Err(err) => return Err(err),
+        };
         let resumed = working(&agent);
         let conversation = Conversation::open(self.host.clone(), &agent.id).map_err(failed)?;
         Ok(self.hire(live, self.desk(agent, papers), conversation, resumed))
@@ -1163,18 +1489,38 @@ impl Runtime {
         attachments: Vec<Attachment>,
         group: Option<String>,
     ) -> Result<(), Refusal> {
+        self.deliver_note_with_meta(handle, sender, text, attachments, group, None, None, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_note_with_meta(
+        &self,
+        handle: &Handle,
+        sender: &Sender,
+        text: String,
+        attachments: Vec<Attachment>,
+        group: Option<String>,
+        group_batch: Option<String>,
+        task_run: Option<TaskRunContext>,
+        record_user_msg: bool,
+    ) -> Result<(), Refusal> {
         let mut desk = lock(&handle.desk);
         if desk.dismissed {
             return Err(Refusal::NoAgent);
+        }
+        if desk.agent.is_bot_paused() && task_run.is_none() {
+            return Err(Refusal::BotPaused);
         }
         let should_steer = working(&desk.agent) && desk.papers.gate.is_none();
         let note = Note {
             attachments: attachments.clone(),
             group,
+            group_batch,
+            task_run,
             steer: true,
             ..Note::new(sender, text.clone())
         };
-        let msg = AgentMessage {
+        let msg = record_user_msg.then(|| AgentMessage {
             id: note.id.clone(),
             sender: match sender {
                 Sender::Owner => AgentMessageSender::Owner,
@@ -1184,18 +1530,23 @@ impl Runtime {
             at: now_ms(),
             attachments,
             error: None,
-        };
+            scheduled_run: None,
+        });
         let agent_id = desk.agent.id.clone();
-        desk.agent.messages.push(msg.clone());
+        if let Some(m) = &msg {
+            desk.agent.messages.push(m.clone());
+        }
         let res = self.hand_over(handle, &mut desk, note, false);
         if res.is_ok() {
             if should_steer {
                 handle.steer.send_modify(|epoch| *epoch += 1);
             }
-            self.emit_agent(Event::AgentMessageUpserted {
-                agent: agent_id,
-                message: Box::new(msg),
-            });
+            if let Some(m) = msg {
+                self.emit_agent(Event::AgentMessageUpserted {
+                    agent: agent_id,
+                    message: Box::new(m),
+                });
+            }
         }
         res
     }
@@ -1221,6 +1572,7 @@ impl Runtime {
             at: now_ms(),
             attachments: Vec::new(),
             error: None,
+            scheduled_run: None,
         };
         let agent_id = desk.agent.id.clone();
         desk.agent.messages.push(msg.clone());
@@ -1514,15 +1866,17 @@ impl Runtime {
     }
 }
 
+struct TurnPlan {
+    asked: Option<Input>,
+    heard: Vec<String>,
+    reply_group: Option<String>,
+    group_batch: Option<String>,
+    task_run: Option<TaskRunContext>,
+}
+
 enum Next {
-    Turn {
-        asked: Option<Input>,
-        heard: Vec<String>,
-        reply_group: Option<String>,
-    },
-    Rest {
-        checks: bool,
-    },
+    Turn(Box<TurnPlan>),
+    Rest { checks: bool },
 }
 
 struct Worker {
@@ -1549,7 +1903,7 @@ impl Worker {
                 }
             }
             Reattached::Background => {
-                self.turn(None, Vec::new(), None).await;
+                self.turn(None, Vec::new(), None, None, None).await;
                 if detach.is_cancelled() {
                     return;
                 }
@@ -1580,12 +1934,16 @@ impl Worker {
                 return;
             }
             match next {
-                Next::Turn {
-                    asked,
-                    heard,
-                    reply_group,
-                } => {
-                    self.turn(asked, heard, reply_group).await;
+                Next::Turn(plan) => {
+                    let TurnPlan {
+                        asked,
+                        heard,
+                        reply_group,
+                        group_batch,
+                        task_run,
+                    } = *plan;
+                    self.turn(asked, heard, reply_group, group_batch, task_run)
+                        .await;
                     if detach.is_cancelled() {
                         return;
                     }
@@ -1636,18 +1994,22 @@ impl Worker {
                 self.wake.notify_one();
             }
             self.steer.borrow_and_update();
-            return Some(Next::Turn {
+            return Some(Next::Turn(Box::new(TurnPlan {
                 asked: Some(Input::Continue),
                 heard: Vec::new(),
                 reply_group: None,
-            });
+                group_batch: None,
+                task_run: None,
+            })));
         }
         let waiting = desk.papers.deliverable();
         if !waiting.is_empty() {
             let first_steer = waiting[0].steer && waiting[0].gate.is_none();
             let speaker = waiting[0].speaker;
             let reply_group = waiting[0].group.clone();
-            let take_count = if first_steer {
+            let group_batch = waiting[0].group_batch.clone();
+            let task_run = waiting[0].task_run.clone();
+            let take_count = if first_steer && task_run.is_none() && group_batch.is_none() {
                 waiting
                     .iter()
                     .take_while(|n| {
@@ -1655,6 +2017,8 @@ impl Worker {
                             && n.gate.is_none()
                             && n.speaker == speaker
                             && n.group == reply_group
+                            && n.group_batch.is_none()
+                            && n.task_run.is_none()
                     })
                     .count()
                     .max(1)
@@ -1681,7 +2045,7 @@ impl Worker {
                 attachments.extend(note.attachments.clone());
             }
             let id = ids.last().cloned().unwrap_or_default();
-            return Some(Next::Turn {
+            return Some(Next::Turn(Box::new(TurnPlan {
                 asked: Some(Input::Say {
                     id,
                     speaker,
@@ -1690,7 +2054,9 @@ impl Worker {
                 }),
                 heard: ids,
                 reply_group,
-            });
+                group_batch,
+                task_run,
+            })));
         }
         if self.conversation.at_work() {
             if desk.agent.status == Status::Done {
@@ -1699,11 +2065,13 @@ impl Worker {
                 self.runtime.show(&mut desk);
             }
             self.steer.borrow_and_update();
-            return Some(Next::Turn {
+            return Some(Next::Turn(Box::new(TurnPlan {
                 asked: None,
                 heard: Vec::new(),
                 reply_group: None,
-            });
+                group_batch: None,
+                task_run: None,
+            })));
         }
         Some(Next::Rest {
             checks: desk.papers.checks_pending,
@@ -1715,6 +2083,19 @@ impl Worker {
             let desk = lock(&self.desk);
             (desk.agent.clone(), desk.papers.repo.clone())
         };
+        if agent.is_bot() {
+            let cwd = if repo.is_dir() {
+                repo
+            } else {
+                self.runtime.host.ctx.data_dir.clone()
+            };
+            self.runtime.update(&self.desk, |desk| {
+                desk.papers.worktree = Some(cwd);
+                desk.papers.base.clear();
+                desk.papers.upstream = None;
+            });
+            return Ok(());
+        }
         let host = &self.runtime.host;
         let path = host
             .ctx
@@ -1771,12 +2152,23 @@ impl Worker {
             .iter()
             .find(|project: &&Project| project.id == agent.folder);
         let group = snapshot.agents.agent_group(agent);
-        let system = agent_system_with_group(
-            project,
-            &desk.papers.instructions,
-            group.map(|g| g.name.as_str()),
-            group.map(|g| g.rules.as_str()),
-        );
+        let system = if let Some(bot_cfg) = &agent.bot {
+            bot_system(
+                agent,
+                bot_cfg,
+                project,
+                &snapshot.learning,
+                group.map(|g| g.name.as_str()),
+                group.map(|g| g.rules.as_str()),
+            )
+        } else {
+            agent_system_with_group(
+                project,
+                &desk.papers.instructions,
+                group.map(|g| g.name.as_str()),
+                group.map(|g| g.rules.as_str()),
+            )
+        };
         let cwd = desk
             .papers
             .worktree
@@ -1796,6 +2188,8 @@ impl Worker {
         asked: Option<Input>,
         heard: Vec<String>,
         reply_group: Option<String>,
+        group_batch: Option<String>,
+        task_run: Option<TaskRunContext>,
     ) {
         let result = match asked {
             None => self.run(None, &heard, reply_group.as_deref()).await,
@@ -1807,7 +2201,8 @@ impl Worker {
                 Err(error) => self.conversation.keep(input).and(Err(error)),
             },
         };
-        self.finish_worker_turn(result, heard, reply_group).await;
+        self.finish_worker_turn(result, heard, reply_group, group_batch, task_run)
+            .await;
     }
 
     async fn resume_turn(&mut self, prompt: Option<(u64, AcpResponse)>, progress: TurnProgress) {
@@ -1816,7 +2211,8 @@ impl Worker {
         let result = self
             .resume_run(prompt, progress, &heard, reply_group.as_deref())
             .await;
-        self.finish_worker_turn(result, heard, reply_group).await;
+        self.finish_worker_turn(result, heard, reply_group, None, None)
+            .await;
     }
 
     async fn finish_worker_turn(
@@ -1824,6 +2220,8 @@ impl Worker {
         result: Result<Turn, ProviderError>,
         heard: Vec<String>,
         reply_group: Option<String>,
+        group_batch: Option<String>,
+        task_run: Option<TaskRunContext>,
     ) {
         if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
             return;
@@ -1840,85 +2238,142 @@ impl Worker {
         if done {
             self.look_for_pr().await;
         }
-        let mut desk = lock(&self.desk);
-        desk.papers.settle(|note| heard.contains(&note.id));
-        let agent_id = desk.agent.id.clone();
-        desk.agent.activity = None;
-        self.runtime.emit_agent(Event::AgentActivity {
-            id: agent_id.clone(),
-            activity: None,
-        });
-        if self.stop.has_changed().unwrap_or(true) {
-            return;
-        }
-        match result {
-            Ok(_) if open || interrupted_for_steer => {
-                if !desk.papers.pending.is_empty() {
-                    desk.agent.status = Status::Running;
-                    desk.agent.archived = false;
+        let (agent_id, agent_name, posted_text, posted_msg_id, run_error) = {
+            let mut desk = lock(&self.desk);
+            desk.papers.settle(|note| heard.contains(&note.id));
+            let agent_id = desk.agent.id.clone();
+            let agent_name = desk.agent.name.clone();
+            desk.agent.activity = None;
+            self.runtime.emit_agent(Event::AgentActivity {
+                id: agent_id.clone(),
+                activity: None,
+            });
+            if self.stop.has_changed().unwrap_or(true) {
+                drop(desk);
+                if let Some(batch_id) = group_batch.as_deref() {
+                    self.runtime
+                        .complete_group_batch_turn(batch_id, &agent_id, &agent_name, "");
                 }
-                self.runtime.show(&mut desk);
+                if let Some(ctx) = task_run.as_ref() {
+                    self.runtime
+                        .complete_task_run(ctx, &agent_id, false, "Stopped", None);
+                }
+                return;
             }
-            Ok(turn) => {
-                let trimmed = turn.text.trim().to_owned();
-                if !trimmed.is_empty() {
-                    let already_logged = desk.agent.messages.last().is_some_and(|m| {
-                        m.sender == AgentMessageSender::Agent && m.text.trim() == trimmed
+            match result {
+                Ok(_) if open || interrupted_for_steer => {
+                    if !desk.papers.pending.is_empty() {
+                        desk.agent.status = Status::Running;
+                        desk.agent.archived = false;
+                    }
+                    self.runtime.show(&mut desk);
+                    drop(desk);
+                    if let Some(batch_id) = group_batch.as_deref() {
+                        self.runtime.complete_group_batch_turn(
+                            batch_id,
+                            &agent_id,
+                            &agent_name,
+                            "",
+                        );
+                    }
+                    if let Some(ctx) = task_run.as_ref() {
+                        self.runtime
+                            .complete_task_run(ctx, &agent_id, false, "Interrupted", None);
+                    }
+                    return;
+                }
+                Ok(turn) => {
+                    let trimmed = turn.text.trim().to_owned();
+                    let suppressed = reply_group.is_some() && is_no_reply(&trimmed);
+                    let mut posted_msg_id = None;
+                    if !trimmed.is_empty() && !suppressed {
+                        let already_logged = desk.agent.messages.last().is_some_and(|m| {
+                            m.sender == AgentMessageSender::Agent && m.text.trim() == trimmed
+                        });
+                        if !already_logged {
+                            let msg = AgentMessage {
+                                id: unique("am"),
+                                sender: AgentMessageSender::Agent,
+                                text: trimmed.clone(),
+                                at: now_ms(),
+                                attachments: Vec::new(),
+                                error: None,
+                                scheduled_run: None,
+                            };
+                            posted_msg_id = Some(msg.id.clone());
+                            desk.agent.messages.push(msg.clone());
+                            self.runtime.emit_agent(Event::AgentMessageUpserted {
+                                agent: agent_id.clone(),
+                                message: Box::new(msg),
+                            });
+                        } else {
+                            posted_msg_id = desk.agent.messages.last().map(|m| m.id.clone());
+                        }
+                        if let Some(group_id) = reply_group.as_ref() {
+                            let gmsg = GroupMessage {
+                                id: unique("gm"),
+                                sender: GroupSender::Agent {
+                                    id: desk.agent.id.clone(),
+                                    name: desk.agent.name.clone(),
+                                    folder: desk.agent.folder.clone(),
+                                    avatar: desk.agent.avatar.clone(),
+                                },
+                                text: trimmed.clone(),
+                                at: now_ms(),
+                                attachments: Vec::new(),
+                                error: None,
+                                scheduled_run: None,
+                            };
+                            posted_msg_id = Some(gmsg.id.clone());
+                            self.runtime.emit_agent(Event::GroupMessageUpserted {
+                                group: group_id.clone(),
+                                message: Box::new(gmsg),
+                            });
+                        }
+                    }
+                    self.runtime.settle(&mut desk, Status::Done, &turn.text);
+                    (
+                        agent_id,
+                        agent_name,
+                        if suppressed { String::new() } else { trimmed },
+                        posted_msg_id,
+                        None,
+                    )
+                }
+                Err(error) => {
+                    let note = error.say(self.runtime.host.ctx.hub.lang());
+                    let msg = AgentMessage {
+                        id: unique("am"),
+                        sender: AgentMessageSender::Agent,
+                        text: String::new(),
+                        at: now_ms(),
+                        attachments: Vec::new(),
+                        error: Some(note.clone()),
+                        scheduled_run: None,
+                    };
+                    let mid = msg.id.clone();
+                    desk.agent.messages.push(msg.clone());
+                    self.runtime.emit_agent(Event::AgentMessageUpserted {
+                        agent: agent_id.clone(),
+                        message: Box::new(msg),
                     });
-                    if !already_logged {
-                        let msg = AgentMessage {
-                            id: unique("am"),
-                            sender: AgentMessageSender::Agent,
-                            text: trimmed.clone(),
-                            at: now_ms(),
-                            attachments: Vec::new(),
-                            error: None,
-                        };
-                        desk.agent.messages.push(msg.clone());
-                        self.runtime.emit_agent(Event::AgentMessageUpserted {
-                            agent: agent_id.clone(),
-                            message: Box::new(msg),
-                        });
-                    }
-                    if let Some(group_id) = reply_group {
-                        let gmsg = GroupMessage {
-                            id: unique("gm"),
-                            sender: GroupSender::Agent {
-                                id: desk.agent.id.clone(),
-                                name: desk.agent.name.clone(),
-                                folder: desk.agent.folder.clone(),
-                                avatar: desk.agent.avatar.clone(),
-                            },
-                            text: trimmed,
-                            at: now_ms(),
-                            attachments: Vec::new(),
-                            error: None,
-                        };
-                        self.runtime.emit_agent(Event::GroupMessageUpserted {
-                            group: group_id,
-                            message: Box::new(gmsg),
-                        });
-                    }
+                    self.runtime.settle(&mut desk, Status::Failed, &note);
+                    (agent_id, agent_name, String::new(), Some(mid), Some(note))
                 }
-                self.runtime.settle(&mut desk, Status::Done, &turn.text);
             }
-            Err(error) => {
-                let note = error.say(self.runtime.host.ctx.hub.lang());
-                let msg = AgentMessage {
-                    id: unique("am"),
-                    sender: AgentMessageSender::Agent,
-                    text: String::new(),
-                    at: now_ms(),
-                    attachments: Vec::new(),
-                    error: Some(note.clone()),
-                };
-                desk.agent.messages.push(msg.clone());
-                self.runtime.emit_agent(Event::AgentMessageUpserted {
-                    agent: agent_id,
-                    message: Box::new(msg),
-                });
-                self.runtime.settle(&mut desk, Status::Failed, &note);
-            }
+        };
+        if let Some(ctx) = task_run {
+            self.runtime.complete_task_run(
+                &ctx,
+                &agent_id,
+                run_error.is_none(),
+                run_error.as_deref().unwrap_or(&posted_text),
+                posted_msg_id,
+            );
+        }
+        if let Some(batch_id) = group_batch {
+            self.runtime
+                .complete_group_batch_turn(&batch_id, &agent_id, &agent_name, &posted_text);
         }
     }
 
@@ -2018,6 +2473,7 @@ impl Worker {
                         at: now_ms(),
                         attachments: Vec::new(),
                         error: None,
+                        scheduled_run: None,
                     };
                     lock(&desk).agent.messages.push(msg.clone());
                     runtime.emit_agent(Event::AgentMessageUpserted {
@@ -2220,6 +2676,7 @@ impl Runtime {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
+                bot: None,
                 ..desk.agent.clone()
             };
             self.emit_agent(Event::AgentUpserted(Box::new(child.clone())));
@@ -2253,6 +2710,799 @@ impl Runtime {
         };
         if self.still_shown(&desk, child) {
             self.emit_agent(Event::AgentUpserted(Box::new(child.clone())));
+        }
+    }
+
+    fn find_bot(&self, wanted: &str) -> Result<Agent, Refusal> {
+        let agents = self.known_agents();
+        agents
+            .iter()
+            .find(|a| a.is_bot() && a.id == wanted)
+            .or_else(|| {
+                agents
+                    .iter()
+                    .find(|a| a.is_bot() && a.name.eq_ignore_ascii_case(wanted))
+            })
+            .cloned()
+            .ok_or(Refusal::NoBot)
+    }
+
+    fn find_task(&self, wanted: &str) -> Result<ScheduledTask, Refusal> {
+        let tasks = self.host.ctx.hub.snapshot().agents.scheduled_tasks;
+        tasks
+            .iter()
+            .find(|t| t.id == wanted)
+            .or_else(|| tasks.iter().find(|t| t.name.eq_ignore_ascii_case(wanted)))
+            .cloned()
+            .ok_or(Refusal::NoTask)
+    }
+
+    async fn upsert_bot(
+        self: &Arc<Self>,
+        input: mh_protocol::agents::BotInput,
+    ) -> Result<(), Refusal> {
+        let name = input.name.trim().to_owned();
+        if name.is_empty() {
+            return Err(Refusal::EmptyBotName);
+        }
+        let settings = self.host.settings();
+        let folder_id = if input.folder.trim().is_empty() {
+            settings
+                .projects
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_default()
+        } else if let Ok(proj) = routing::resolve(&settings.projects, &input.folder) {
+            proj.id.clone()
+        } else {
+            input.folder.trim().trim_start_matches('#').to_owned()
+        };
+        let repo = mh_protocol::agents::find_project(&settings.projects, &folder_id)
+            .map(|p| under_home(&p.path))
+            .unwrap_or_else(|| self.host.ctx.data_dir.clone());
+        let provider = if input.provider.trim().is_empty() {
+            self.host.default_provider()
+        } else {
+            mh_protocol::providers::canonical_id(&input.provider).to_owned()
+        };
+        let model = input
+            .model
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                let d = self.host.default_model(&provider);
+                (!d.is_empty()).then_some(d)
+            });
+        let effort = input
+            .effort
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty())
+            .or_else(|| {
+                let d = self.host.default_effort(&provider);
+                (!d.is_empty()).then_some(d)
+            });
+        let shape = if input.shape.trim().is_empty() {
+            "flower".to_owned()
+        } else {
+            input.shape.trim().to_owned()
+        };
+        let color = if input.color.trim().is_empty() {
+            "#b494f0".to_owned()
+        } else {
+            input.color.trim().to_owned()
+        };
+        let expression = if input.expression.trim().is_empty() {
+            "neutral".to_owned()
+        } else {
+            input.expression.trim().to_owned()
+        };
+        let role = input.role.trim().to_owned();
+        let soul = input.soul.trim().to_owned();
+        let instructions = input.instructions.trim().to_owned();
+
+        let requested_id = input.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(id) = requested_id {
+            let collides_non_bot = self
+                .host
+                .ctx
+                .hub
+                .snapshot()
+                .agents
+                .agents
+                .iter()
+                .any(|a| a.id == id && !a.is_bot())
+                || lock(&self.agents.live)
+                    .get(id)
+                    .is_some_and(|h| !lock(&h.desk).agent.is_bot());
+            if collides_non_bot {
+                return Err(Refusal::NoBot);
+            }
+        }
+        let existing = requested_id.and_then(|id| self.find_bot(id).ok());
+
+        if let Some(mut bot) = existing {
+            let prev = bot.bot.clone().unwrap_or_default();
+            let cfg = BotConfig {
+                role,
+                soul,
+                instructions: instructions.clone(),
+                expression,
+                notifications: input.notifications,
+                paused: input.paused.unwrap_or(prev.paused),
+                pinned: prev.pinned,
+                memories: prev.memories,
+            };
+            bot.name = name;
+            bot.folder = folder_id;
+            bot.provider = provider;
+            bot.model = model.clone();
+            bot.effort = effort.clone();
+            bot.avatar = AgentAvatar { shape, color };
+            bot.bot = Some(cfg.clone());
+            if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
+                self.update(&handle.desk, |desk| {
+                    desk.agent.name = bot.name.clone();
+                    desk.agent.folder = bot.folder.clone();
+                    desk.agent.provider = bot.provider.clone();
+                    desk.agent.model = bot.model.clone();
+                    desk.agent.effort = bot.effort.clone();
+                    desk.agent.avatar = bot.avatar.clone();
+                    desk.agent.bot = Some(cfg.clone());
+                    desk.papers.repo = repo.clone();
+                    desk.papers.worktree = Some(repo.clone());
+                    desk.papers.model = model.clone().unwrap_or_default();
+                    desk.papers.effort = effort.clone().unwrap_or_default();
+                    desk.papers.instructions = instructions.clone();
+                });
+            } else {
+                let mut papers = self.papers(&bot).unwrap_or_default();
+                papers.repo = repo.clone();
+                papers.worktree = Some(repo);
+                papers.model = model.unwrap_or_default();
+                papers.effort = effort.unwrap_or_default();
+                papers.instructions = instructions;
+                let file = papers_file(&self.host.ctx.data_dir, &bot.id);
+                if let Ok(bytes) = serde_json::to_vec_pretty(&papers) {
+                    let _ = write_atomic(&file, &bytes);
+                }
+                self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+            }
+            return Ok(());
+        }
+
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| unique(&names::slug(&name, 24)));
+        let now = now_ms();
+        let cfg = BotConfig {
+            role: role.clone(),
+            soul,
+            instructions: instructions.clone(),
+            expression,
+            notifications: input.notifications,
+            paused: input.paused.unwrap_or(false),
+            pinned: false,
+            memories: Vec::new(),
+        };
+        let bot = Agent {
+            id: id.clone(),
+            name,
+            folder: folder_id,
+            provider,
+            model: model.clone(),
+            effort: effort.clone(),
+            task: role,
+            status: Status::Done,
+            started_at: now,
+            finished_at: Some(now),
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar { shape, color },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            bot: Some(cfg),
+        };
+        let papers = Papers {
+            repo: repo.clone(),
+            worktree: Some(repo),
+            model: model.unwrap_or_default(),
+            effort: effort.unwrap_or_default(),
+            instructions,
+            ..Papers::default()
+        };
+        let file = papers_file(&self.host.ctx.data_dir, &id);
+        let bytes = serde_json::to_vec_pretty(&papers).map_err(failed)?;
+        write_atomic(&file, &bytes).map_err(failed)?;
+        self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+        Ok(())
+    }
+
+    fn upsert_scheduled_task(
+        &self,
+        input: mh_protocol::agents::ScheduledTaskInput,
+    ) -> Result<(), Refusal> {
+        let name = input.name.trim().to_owned();
+        if name.is_empty() {
+            return Err(Refusal::EmptyTaskName);
+        }
+        let prompt = input.prompt.trim().to_owned();
+        if prompt.is_empty() {
+            return Err(Refusal::EmptyTask);
+        }
+        match &input.target {
+            TaskTarget::Bot { bot_id } => {
+                let _ = self.find_bot(bot_id)?;
+            }
+            TaskTarget::Group { group_id, .. } => {
+                let _ = self.find_group(group_id)?;
+            }
+        }
+        let now = now_ms();
+        let existing = input
+            .id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|id| self.find_task(id).ok());
+        let next_run_at = input
+            .enabled
+            .then(|| compute_next_run_at(&input.schedule, now))
+            .flatten();
+        let task = match existing {
+            Some(mut prev) => {
+                prev.name = name;
+                prev.prompt = prompt;
+                prev.target = input.target;
+                prev.schedule = input.schedule;
+                prev.enabled = input.enabled;
+                prev.notify = input.notify;
+                prev.next_run_at = next_run_at;
+                prev.updated_at = now;
+                prev
+            }
+            None => ScheduledTask {
+                id: input
+                    .id
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| unique(&names::slug(&name, 24))),
+                name,
+                prompt,
+                target: input.target,
+                schedule: input.schedule,
+                enabled: input.enabled,
+                notify: input.notify,
+                next_run_at,
+                last_run_at: None,
+                runs: Vec::new(),
+                created_at: now,
+                updated_at: now,
+            },
+        };
+        self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
+        self.agents.schedule_wake.notify_one();
+        Ok(())
+    }
+
+    fn group_member_bots(&self, group: &Group) -> Vec<Agent> {
+        let bots: Vec<Agent> = self
+            .known_agents()
+            .into_iter()
+            .filter(|a| a.is_bot())
+            .collect();
+        group
+            .members
+            .iter()
+            .filter_map(|mid| {
+                bots.iter()
+                    .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
+                    .cloned()
+            })
+            .collect()
+    }
+
+    fn route_bot_group_message(
+        self: &Arc<Self>,
+        group: &Group,
+        sender: &Sender,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Result<(), Refusal> {
+        let members = self.group_member_bots(group);
+        if members.is_empty() {
+            return Ok(());
+        }
+        let mentioned = parse_bot_mentions(&text, &members);
+        let supervisor = group.chief.as_deref().and_then(|cid| {
+            members
+                .iter()
+                .find(|b| b.id == cid || b.name.eq_ignore_ascii_case(cid))
+                .cloned()
+        });
+        let targets: Vec<Agent> = if !mentioned.is_empty() {
+            mentioned
+        } else if let Some(sup) = &supervisor {
+            vec![sup.clone()]
+        } else {
+            members.clone()
+        };
+        let active_targets: Vec<Agent> =
+            targets.into_iter().filter(|b| !b.is_bot_paused()).collect();
+        if active_targets.is_empty() {
+            return Ok(());
+        }
+
+        let need_supervisor_followup = supervisor.as_ref().is_some_and(|sup| {
+            !sup.is_bot_paused() && !active_targets.iter().any(|t| t.id == sup.id)
+        });
+        let batch_id = need_supervisor_followup.then(|| {
+            let id = unique("gb");
+            let sup_id = supervisor.as_ref().unwrap().id.clone();
+            let pending: HashSet<AgentId> = active_targets.iter().map(|t| t.id.clone()).collect();
+            lock(&self.agents.group_turns).insert(
+                id.clone(),
+                GroupTurnBatch {
+                    group_id: group.id.clone(),
+                    supervisor_id: sup_id,
+                    original_prompt: text.clone(),
+                    pending,
+                    replies: Vec::new(),
+                },
+            );
+            id
+        });
+
+        let rules_block = if group.rules.trim().is_empty() {
+            "If you have nothing to add, reply with literally [NO_REPLY].".to_owned()
+        } else {
+            format!(
+                "{}\nIf you have nothing to add, reply with literally [NO_REPLY].",
+                group.rules.trim()
+            )
+        };
+        let prompt_text = format!(
+            "[Bot group: {}]\n[Group rules: {}]\n{}",
+            group.name, rules_block, text
+        );
+
+        for bot in active_targets {
+            let delivered = match self.handle(&bot.id) {
+                Ok(handle) => self
+                    .deliver_note_with_meta(
+                        &handle,
+                        sender,
+                        prompt_text.clone(),
+                        attachments.clone(),
+                        Some(group.id.clone()),
+                        batch_id.clone(),
+                        None,
+                        false,
+                    )
+                    .is_ok(),
+                Err(_) => false,
+            };
+            if !delivered && let Some(bid) = batch_id.as_deref() {
+                self.complete_group_batch_turn(bid, &bot.id, &bot.name, "");
+            }
+        }
+        Ok(())
+    }
+
+    fn complete_group_batch_turn(
+        self: &Arc<Self>,
+        batch_id: &str,
+        bot_id: &str,
+        bot_name: &str,
+        reply: &str,
+    ) {
+        let ready = {
+            let mut turns = lock(&self.agents.group_turns);
+            let Some(batch) = turns.get_mut(batch_id) else {
+                return;
+            };
+            batch.pending.remove(bot_id);
+            if !reply.trim().is_empty() {
+                batch
+                    .replies
+                    .push((bot_name.to_owned(), reply.trim().to_owned()));
+            }
+            if batch.pending.is_empty() {
+                turns.remove(batch_id)
+            } else {
+                None
+            }
+        };
+        let Some(batch) = ready else {
+            return;
+        };
+        let Ok(group) = self.find_group(&batch.group_id) else {
+            return;
+        };
+        let Ok(handle) = self.handle(&batch.supervisor_id) else {
+            return;
+        };
+        let summary_lines: Vec<String> = batch
+            .replies
+            .iter()
+            .map(|(name, text)| format!("- {name}: {text}"))
+            .collect();
+        let sup_prompt = format!(
+            "[Bot group: {} · Supervisor closing]\nOriginal message: {}\nMember replies:\n{}\n\nClose or synthesize briefly. If no closing is needed, reply [NO_REPLY].",
+            group.name,
+            batch.original_prompt,
+            if summary_lines.is_empty() {
+                "(no replies)".to_owned()
+            } else {
+                summary_lines.join("\n")
+            }
+        );
+        let _ = self.deliver_note_with_meta(
+            &handle,
+            &Sender::Owner,
+            sup_prompt,
+            Vec::new(),
+            Some(group.id),
+            None,
+            None,
+            false,
+        );
+    }
+
+    fn execute_scheduled_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        manual: bool,
+    ) -> Result<(), Refusal> {
+        let mut task = self.find_task(task_id)?;
+        let now = now_ms();
+        let advance_schedule = |this: &Arc<Self>, task: &mut ScheduledTask| {
+            if !manual && task.enabled {
+                task.next_run_at = compute_next_run_at(&task.schedule, now);
+                task.updated_at = now;
+                this.emit_agent(Event::ScheduledTaskUpserted(Box::new(task.clone())));
+            }
+        };
+
+        let run_id = unique("run");
+        let notice_id = unique("rn");
+        let notice = ScheduledRunNotice {
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            run_id: run_id.clone(),
+            at: now,
+            status: RunStatus::Running,
+        };
+
+        match task.target.clone() {
+            TaskTarget::Bot { bot_id } => {
+                let bot = match self.find_bot(&bot_id) {
+                    Ok(bot) => bot,
+                    Err(err) => {
+                        advance_schedule(self, &mut task);
+                        return Err(err);
+                    }
+                };
+                if bot.is_bot_paused() && !manual {
+                    advance_schedule(self, &mut task);
+                    return Ok(());
+                }
+                let handle = match self.handle(&bot.id) {
+                    Ok(h) => h,
+                    Err(err) => {
+                        advance_schedule(self, &mut task);
+                        return Err(err);
+                    }
+                };
+
+                task.last_run_at = Some(now);
+                if !manual && task.enabled {
+                    task.next_run_at = compute_next_run_at(&task.schedule, now);
+                }
+                task.runs.insert(
+                    0,
+                    TaskRun {
+                        id: run_id.clone(),
+                        started_at: now,
+                        finished_at: None,
+                        duration_ms: None,
+                        status: RunStatus::Running,
+                        excerpt: String::new(),
+                        message_id: None,
+                    },
+                );
+                task.runs.truncate(50);
+                task.updated_at = now;
+                self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task.clone())));
+
+                let notice_msg = AgentMessage {
+                    id: notice_id.clone(),
+                    sender: AgentMessageSender::Chief,
+                    text: String::new(),
+                    at: now,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: Some(notice),
+                };
+                {
+                    let mut desk = lock(&handle.desk);
+                    desk.agent.messages.push(notice_msg.clone());
+                }
+                self.emit_agent(Event::AgentMessageUpserted {
+                    agent: bot.id.clone(),
+                    message: Box::new(notice_msg),
+                });
+                let ctx = TaskRunContext {
+                    task_id: task.id.clone(),
+                    run_id,
+                    notice_id,
+                    group_id: None,
+                };
+                let prompt = format!("[Scheduled task: {}]\n{}", task.name, task.prompt);
+                if let Err(err) = self.deliver_note_with_meta(
+                    &handle,
+                    &Sender::Owner,
+                    prompt,
+                    Vec::new(),
+                    None,
+                    None,
+                    Some(ctx.clone()),
+                    false,
+                ) {
+                    self.complete_task_run(&ctx, &bot.id, false, "Delivery failed", None);
+                    return Err(err);
+                }
+            }
+            TaskTarget::Group {
+                group_id,
+                assignees,
+            } => {
+                let group = match self.find_group(&group_id) {
+                    Ok(g) => g,
+                    Err(err) => {
+                        advance_schedule(self, &mut task);
+                        return Err(err);
+                    }
+                };
+                let members = self.group_member_bots(&group);
+                let targets: Vec<Agent> = if assignees.is_empty() {
+                    members
+                } else {
+                    members
+                        .into_iter()
+                        .filter(|b| {
+                            assignees
+                                .iter()
+                                .any(|a| a == &b.id || a.eq_ignore_ascii_case(&b.name))
+                        })
+                        .collect()
+                };
+                let active: Vec<Agent> = targets
+                    .into_iter()
+                    .filter(|b| !b.is_bot_paused() || manual)
+                    .collect();
+                if active.is_empty() {
+                    advance_schedule(self, &mut task);
+                    if manual {
+                        return Err(Refusal::BotPaused);
+                    }
+                    return Ok(());
+                }
+
+                let pending: HashSet<AgentId> = active.iter().map(|b| b.id.clone()).collect();
+                lock(&self.agents.task_runs).insert(
+                    run_id.clone(),
+                    TaskRunAggregate {
+                        pending,
+                        any_failed: false,
+                        excerpts: Vec::new(),
+                        first_message_id: None,
+                    },
+                );
+
+                task.last_run_at = Some(now);
+                if !manual && task.enabled {
+                    task.next_run_at = compute_next_run_at(&task.schedule, now);
+                }
+                task.runs.insert(
+                    0,
+                    TaskRun {
+                        id: run_id.clone(),
+                        started_at: now,
+                        finished_at: None,
+                        duration_ms: None,
+                        status: RunStatus::Running,
+                        excerpt: String::new(),
+                        message_id: None,
+                    },
+                );
+                task.runs.truncate(50);
+                task.updated_at = now;
+                self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task.clone())));
+
+                let notice_msg = GroupMessage {
+                    id: notice_id.clone(),
+                    sender: GroupSender::Chief,
+                    text: String::new(),
+                    at: now,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: Some(notice),
+                };
+                self.emit_agent(Event::GroupMessageUpserted {
+                    group: group.id.clone(),
+                    message: Box::new(notice_msg),
+                });
+                let prompt = format!(
+                    "[Group scheduled task: {} · Group: {}]\n{}",
+                    task.name, group.name, task.prompt
+                );
+                for bot in active {
+                    let ctx = TaskRunContext {
+                        task_id: task.id.clone(),
+                        run_id: run_id.clone(),
+                        notice_id: notice_id.clone(),
+                        group_id: Some(group.id.clone()),
+                    };
+                    let delivered = match self.handle(&bot.id) {
+                        Ok(handle) => self
+                            .deliver_note_with_meta(
+                                &handle,
+                                &Sender::Owner,
+                                prompt.clone(),
+                                Vec::new(),
+                                Some(group.id.clone()),
+                                None,
+                                Some(ctx.clone()),
+                                false,
+                            )
+                            .is_ok(),
+                        Err(_) => false,
+                    };
+                    if !delivered {
+                        self.complete_task_run(&ctx, &bot.id, false, "Delivery failed", None);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn complete_task_run(
+        &self,
+        ctx: &TaskRunContext,
+        agent_id: &str,
+        ok: bool,
+        excerpt_raw: &str,
+        message_id: Option<String>,
+    ) {
+        let cleaned_input = collapse(excerpt_raw);
+        let (final_ok, final_excerpt, final_msg_id) = {
+            let mut runs = lock(&self.agents.task_runs);
+            if let Some(agg) = runs.get_mut(&ctx.run_id) {
+                agg.pending.remove(agent_id);
+                if !ok {
+                    agg.any_failed = true;
+                }
+                if !cleaned_input.is_empty() {
+                    agg.excerpts.push(cleaned_input.clone());
+                }
+                if agg.first_message_id.is_none() && message_id.is_some() {
+                    agg.first_message_id = message_id.clone();
+                }
+                if !agg.pending.is_empty() {
+                    return;
+                }
+                let done = runs.remove(&ctx.run_id).unwrap();
+                (
+                    !done.any_failed,
+                    done.excerpts.join(" · "),
+                    done.first_message_id,
+                )
+            } else {
+                (ok, cleaned_input, message_id)
+            }
+        };
+        let now = now_ms();
+        let status = if final_ok {
+            RunStatus::Done
+        } else {
+            RunStatus::Failed
+        };
+        if let Ok(mut task) = self.find_task(&ctx.task_id) {
+            if let Some(run) = task.runs.iter_mut().find(|r| r.id == ctx.run_id) {
+                run.finished_at = Some(now);
+                run.duration_ms = Some((now - run.started_at).max(0) as u64);
+                run.status = status;
+                if !final_excerpt.is_empty() {
+                    run.excerpt = truncate(&final_excerpt, 240);
+                }
+                if final_msg_id.is_some() {
+                    run.message_id = final_msg_id;
+                }
+            }
+            task.updated_at = now;
+            self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
+        }
+        if let Some(group_id) = &ctx.group_id {
+            if let Ok(group) = self.find_group(group_id)
+                && let Some(mut msg) = group.messages.into_iter().find(|m| m.id == ctx.notice_id)
+            {
+                if let Some(n) = msg.scheduled_run.as_mut() {
+                    n.status = status;
+                }
+                self.emit_agent(Event::GroupMessageUpserted {
+                    group: group_id.clone(),
+                    message: Box::new(msg),
+                });
+            }
+        } else if let Some(handle) = lock(&self.agents.live).get(agent_id).cloned() {
+            let updated = {
+                let mut desk = lock(&handle.desk);
+                desk.agent
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.id == ctx.notice_id)
+                    .map(|m| {
+                        if let Some(n) = m.scheduled_run.as_mut() {
+                            n.status = status;
+                        }
+                        m.clone()
+                    })
+            };
+            if let Some(msg) = updated {
+                self.emit_agent(Event::AgentMessageUpserted {
+                    agent: agent_id.to_owned(),
+                    message: Box::new(msg),
+                });
+            }
+        }
+    }
+
+    pub(crate) async fn run_scheduler(self: Arc<Self>) {
+        let detach = self.host.detach_signal();
+        let wake = self.agents.schedule_wake.clone();
+        loop {
+            let now = now_ms();
+            let snapshot = self.host.ctx.hub.snapshot().agents;
+            let mut due_ids = Vec::new();
+            let mut earliest: Option<i64> = None;
+            for task in &snapshot.scheduled_tasks {
+                if !task.enabled {
+                    continue;
+                }
+                let next = task
+                    .next_run_at
+                    .or_else(|| compute_next_run_at(&task.schedule, now));
+                if let Some(ts) = next {
+                    if ts <= now {
+                        due_ids.push(task.id.clone());
+                    } else {
+                        earliest = Some(earliest.map_or(ts, |e| e.min(ts)));
+                    }
+                }
+            }
+            for id in due_ids {
+                if let Err(err) = self.execute_scheduled_task(&id, false) {
+                    tracing::warn!(?err, task = id, "scheduled task did not trigger");
+                }
+            }
+            let sleep_ms = earliest
+                .map(|ts| (ts - now_ms()).clamp(250, 30_000) as u64)
+                .unwrap_or(30_000);
+            tokio::select! {
+                biased;
+                () = detach.cancelled() => return,
+                () = wake.notified() => {}
+                () = tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)) => {}
+            }
         }
     }
 }
@@ -2319,6 +3569,7 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            bot: None,
         }
     }
 

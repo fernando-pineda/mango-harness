@@ -368,6 +368,8 @@ fn group(id: &str, members: &[&str], chief: Option<&str>) -> Command {
         chief: chief.map(str::to_owned),
         rules: None,
         project: None,
+        is_bot_group: false,
+        notifications: None,
     }
 }
 
@@ -694,6 +696,8 @@ async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
         chief: None,
         rules: None,
         project: None,
+        is_bot_group: false,
+        notifications: None,
     };
     world.agents(old_client).await.unwrap();
     assert_eq!(chief(&world.state()).as_deref(), Some("builder"));
@@ -704,6 +708,8 @@ async fn saving_groups_checks_the_chief_and_keeps_it_for_old_clients() {
         chief: None,
         rules: None,
         project: None,
+        is_bot_group: false,
+        notifications: None,
     };
     world.agents(removed).await.unwrap();
     assert_eq!(chief(&world.state()), None);
@@ -755,6 +761,8 @@ async fn group_spawns_isolated_session_in_selected_project_without_capturing_loo
             chief: Some("builder".to_owned()),
             rules: Some("Stay in medstone.".to_owned()),
             project: Some("medstone".to_owned()),
+            is_bot_group: false,
+            notifications: None,
         })
         .await
         .unwrap();
@@ -2164,4 +2172,309 @@ async fn synthetic_and_real_subagent_updates_never_duplicate_children() {
             ("SameId", Status::Done),
         ]
     );
+}
+
+#[tokio::test]
+async fn bot_lifecycle_memory_and_scheduled_task_execution() {
+    let world = World::new("resume").await;
+
+    world
+        .agents(Command::UpsertBot(Box::new(
+            mh_protocol::agents::BotInput {
+                id: Some("bot-sol".into()),
+                name: "Sol".into(),
+                role: "Growth analyst".into(),
+                folder: "shield".into(),
+                provider: "anthropic".into(),
+                model: Some("claude-sonnet-4.5".into()),
+                effort: Some("high".into()),
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+                expression: "neutral".into(),
+                soul: "Concise and analytical.".into(),
+                instructions: "Track metrics.".into(),
+                notifications: true,
+                paused: None,
+            },
+        )))
+        .await
+        .unwrap();
+
+    let state = world.state();
+    assert_eq!(state.agents.bots().count(), 1);
+    assert_eq!(state.agents.top_level().count(), 0);
+
+    // Add & update memory
+    world
+        .agents(Command::UpsertBotMemory {
+            bot: "bot-sol".into(),
+            id: Some("mem-1".into()),
+            text: "Exclude QA signups.".into(),
+            source: Some(mh_protocol::agents::MemorySource::Owner),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        world
+            .state()
+            .agents
+            .bots()
+            .next()
+            .unwrap()
+            .bot
+            .as_ref()
+            .unwrap()
+            .memories
+            .len(),
+        1
+    );
+
+    // Direct message to bot runs persistent session in place
+    world
+        .agents(Command::SendMessage {
+            agent: "bot-sol".into(),
+            text: "!say Metrics look steady.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+    world
+        .until("bot reply", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-sol")?;
+            bot.messages
+                .iter()
+                .any(|m| {
+                    m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                        && m.text.contains("Metrics look steady.")
+                })
+                .then_some(())
+        })
+        .await;
+
+    // Create & run scheduled task now
+    world
+        .agents(Command::UpsertScheduledTask(Box::new(
+            mh_protocol::agents::ScheduledTaskInput {
+                id: Some("task-sol-daily".into()),
+                name: "Morning recap".into(),
+                prompt: "!say Daily funnel up 12%.".into(),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-sol".into(),
+                },
+                schedule: mh_protocol::agents::TaskSchedule::default(),
+                enabled: true,
+                notify: true,
+            },
+        )))
+        .await
+        .unwrap();
+    world
+        .agents(Command::RunScheduledTaskNow {
+            id: "task-sol-daily".into(),
+        })
+        .await
+        .unwrap();
+    world
+        .until(
+            "scheduled task completes with notice and run record",
+            |state| {
+                let task = state
+                    .agents
+                    .scheduled_tasks
+                    .iter()
+                    .find(|t| t.id == "task-sol-daily")?;
+                let run = task.runs.first()?;
+                (run.status == mh_protocol::agents::RunStatus::Done
+                    && run.excerpt.contains("Daily funnel up 12%."))
+                .then_some(())
+            },
+        )
+        .await;
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-sol")
+        .unwrap()
+        .clone();
+    assert!(
+        bot.messages.iter().any(|m| m.scheduled_run.is_some()),
+        "scheduled run notice should appear in bot chat"
+    );
+
+    // Pause bot -> direct messages refused
+    world
+        .agents(Command::SetBotPaused {
+            id: "bot-sol".into(),
+            paused: true,
+        })
+        .await
+        .unwrap();
+    assert!(
+        world
+            .agents(Command::SendMessage {
+                agent: "bot-sol".into(),
+                text: "Hello?".into(),
+                attachments: Vec::new(),
+            })
+            .await
+            .is_err()
+    );
+
+    // Remove memory & task & bot
+    world
+        .agents(Command::RemoveBotMemory {
+            bot: "bot-sol".into(),
+            id: "mem-1".into(),
+        })
+        .await
+        .unwrap();
+    world
+        .agents(Command::RemoveScheduledTask {
+            id: "task-sol-daily".into(),
+        })
+        .await
+        .unwrap();
+    world
+        .agents(Command::RemoveBot {
+            id: "bot-sol".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(world.state().agents.bots().count(), 0);
+}
+
+#[tokio::test]
+async fn bot_group_mentions_no_reply_and_supervisor_wake() {
+    let world = World::new("resume").await;
+
+    for (id, name) in [("bot-sol", "Sol"), ("bot-vera", "Vera")] {
+        world
+            .agents(Command::UpsertBot(Box::new(
+                mh_protocol::agents::BotInput {
+                    id: Some(id.into()),
+                    name: name.into(),
+                    role: "Analyst".into(),
+                    folder: "shield".into(),
+                    provider: "anthropic".into(),
+                    model: None,
+                    effort: None,
+                    shape: "flower".into(),
+                    color: "#b494f0".into(),
+                    expression: "neutral".into(),
+                    soul: String::new(),
+                    instructions: String::new(),
+                    notifications: true,
+                    paused: None,
+                },
+            )))
+            .await
+            .unwrap();
+    }
+
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("growth".into()),
+            name: "Growth".into(),
+            members: vec!["bot-sol".into(), "bot-vera".into()],
+            chief: Some("bot-vera".into()),
+            rules: Some("Only mentioned bots reply.".into()),
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+
+    // Mention only @Sol; Sol replies and then supervisor Vera wakes once.
+    world
+        .agents(group_send("growth", "@Sol\n!say Sol report ready."))
+        .await
+        .unwrap();
+
+    world
+        .until("Sol replied and supervisor Vera woke once", |state| {
+            let grp = state.agents.bot_groups().find(|g| g.id == "growth")?;
+            let sol_replied = grp.messages.iter().any(|m| {
+                matches!(
+                    &m.sender,
+                    mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-sol"
+                ) && m.text.contains("Sol report ready.")
+            });
+            let vera_woke = grp.messages.iter().any(|m| {
+                matches!(
+                    &m.sender,
+                    mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-vera"
+                )
+            });
+            (sol_replied && vera_woke).then_some(())
+        })
+        .await;
+
+    // Mention @Sol with [NO_REPLY] followed by a normal reply to deterministically ensure
+    // the [NO_REPLY] turn completed and was suppressed from group chat.
+    let before = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "growth")
+        .unwrap()
+        .messages
+        .len();
+    world
+        .agents(group_send("growth", "@Sol\n!say [NO_REPLY]"))
+        .await
+        .unwrap();
+    world
+        .agents(group_send(
+            "growth",
+            "@Sol\n!say Follow-up after silent turn.",
+        ))
+        .await
+        .unwrap();
+    world
+        .until("Follow-up reply posted after silent turn", |state| {
+            let grp = state.agents.bot_groups().find(|g| g.id == "growth")?;
+            grp.messages[before..]
+                .iter()
+                .any(|m| {
+                    matches!(
+                        &m.sender,
+                        mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-sol"
+                    ) && m.text.contains("Follow-up after silent turn.")
+                })
+                .then_some(())
+        })
+        .await;
+    let grp = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "growth")
+        .unwrap()
+        .clone();
+    assert!(
+        !grp.messages[before..].iter().any(|m| {
+            !matches!(m.sender, mh_protocol::agents::GroupSender::Owner)
+                && m.text.contains("[NO_REPLY]")
+        }),
+        "[NO_REPLY] must be suppressed from group chat"
+    );
+
+    // Removing a bot strips it from bot group members and supervisor
+    world
+        .agents(Command::RemoveBot {
+            id: "bot-vera".into(),
+        })
+        .await
+        .unwrap();
+    let updated_grp = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "growth")
+        .unwrap()
+        .clone();
+    assert!(!updated_grp.members.contains(&"bot-vera".to_owned()));
+    assert_eq!(updated_grp.chief, None);
 }

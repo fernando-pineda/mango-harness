@@ -18,6 +18,20 @@ pub const PROVIDER_FAILED: Text = Text::new(
 pub fn refusal(refusal: &Refusal) -> Text {
     match refusal {
         Refusal::NoAgent => Text::new("that agent no longer exists", "ese agente ya no existe"),
+        Refusal::NoBot => Text::new("that bot no longer exists", "ese bot ya no existe"),
+        Refusal::EmptyBotName => Text::new("the bot name is empty", "falta el nombre del bot"),
+        Refusal::BotPaused => Text::new("that bot is paused", "ese bot está pausado"),
+        Refusal::NoTask => Text::new(
+            "that scheduled task no longer exists",
+            "esa tarea programada ya no existe",
+        ),
+        Refusal::EmptyTaskName => {
+            Text::new("the task name is empty", "falta el nombre de la tarea")
+        }
+        Refusal::EmptyMemory => Text::new(
+            "the memory text is empty",
+            "el texto del recuerdo está vacío",
+        ),
         Refusal::NoGroup => Text::new("that group does not exist", "ese grupo no existe"),
         Refusal::EmptyGroupName => {
             Text::new("the group name is empty", "falta el nombre del grupo")
@@ -375,8 +389,14 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 36] = [
+    const REFUSALS: [Refusal; 42] = [
         Refusal::NoAgent,
+        Refusal::NoBot,
+        Refusal::EmptyBotName,
+        Refusal::BotPaused,
+        Refusal::NoTask,
+        Refusal::EmptyTaskName,
+        Refusal::EmptyMemory,
         Refusal::NoGroup,
         Refusal::EmptyGroupName,
         Refusal::ChiefNotMember,

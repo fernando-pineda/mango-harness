@@ -86,6 +86,18 @@ pub const SCENES: &[Scene] = scenes! {
     "seamless-sidebar-states" => panel::scenes::seamless_sidebar_states,
     "seamless-chief-no-task-list" => panel::scenes::seamless_chief_no_task_list,
     "seamless-agent-completed" => panel::scenes::seamless_agent_completed,
+    "bots-home" => panel::scenes::bots_home,
+    "bots-add-menu" => panel::scenes::bots_add_menu,
+    "bot-chat" => panel::scenes::bot_chat,
+    "bot-tasks" => panel::scenes::bot_tasks,
+    "bot-task-editor" => panel::scenes::bot_task_editor,
+    "bot-task-history" => panel::scenes::bot_task_history,
+    "bot-memory" => panel::scenes::bot_memory,
+    "bot-edit" => panel::scenes::bot_edit,
+    "bot-group-chat" => panel::scenes::bot_group_chat,
+    "bot-group-edit" => panel::scenes::bot_group_edit,
+    "bot-group-tasks" => panel::scenes::bot_group_tasks,
+    "tasks-overview" => panel::scenes::tasks_overview,
 };
 
 #[cfg(test)]

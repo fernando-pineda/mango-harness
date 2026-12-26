@@ -90,6 +90,95 @@ pub(crate) fn agent_system_with_group(
     join(&[&base, &group_block, AGENT_PLAN_GUIDANCE])
 }
 
+pub(crate) fn bot_system(
+    bot: &mh_protocol::agents::Agent,
+    config: &mh_protocol::agents::BotConfig,
+    project: Option<&Project>,
+    learning: &mh_protocol::learning::State,
+    group_name: Option<&str>,
+    group_rules: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let header = if config.role.trim().is_empty() {
+        format!("You are {}, a persistent assistant.", bot.name)
+    } else {
+        format!(
+            "You are {} ({}), a persistent assistant.",
+            bot.name,
+            config.role.trim()
+        )
+    };
+    parts.push(header);
+    if !config.soul.trim().is_empty() {
+        parts.push(format!("# Soul\n\n{}", config.soul.trim()));
+    }
+    if !config.instructions.trim().is_empty() {
+        parts.push(format!("# Instructions\n\n{}", config.instructions.trim()));
+    }
+    if !config.memories.is_empty() {
+        let lines: Vec<String> = config
+            .memories
+            .iter()
+            .map(|m| format!("- {}", m.text.trim()))
+            .collect();
+        parts.push(format!("# Memory\n\n{}", lines.join("\n")));
+    }
+    if let Some(proj) = project {
+        if !proj.instructions.trim().is_empty() {
+            parts.push(format!(
+                "# Project #{}\n\n{}",
+                proj.id,
+                proj.instructions.trim()
+            ));
+        }
+        let proj_memories: Vec<String> = learning
+            .entries
+            .iter()
+            .filter(|e| {
+                e.store == mh_protocol::learning::Store::Memorias
+                    && e.folder.eq_ignore_ascii_case(&proj.id)
+            })
+            .map(|e| format!("- {}", e.text.trim()))
+            .collect();
+        if !proj_memories.is_empty() {
+            parts.push(format!(
+                "# Project #{} memory\n\n{}",
+                proj.id,
+                proj_memories.join("\n")
+            ));
+        }
+        let proj_wiki: Vec<String> = learning
+            .entries
+            .iter()
+            .filter(|e| {
+                e.store == mh_protocol::learning::Store::Wiki
+                    && e.folder.eq_ignore_ascii_case(&proj.id)
+            })
+            .map(|e| format!("- {}", e.text.trim()))
+            .collect();
+        if !proj_wiki.is_empty() {
+            parts.push(format!(
+                "# Project #{} wiki\n\n{}",
+                proj.id,
+                proj_wiki.join("\n")
+            ));
+        }
+    }
+    if let Some(name) = group_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let rules = group_rules.map(str::trim).unwrap_or("");
+        if rules.is_empty() {
+            parts.push(format!("# Group: {name}"));
+        } else {
+            parts.push(format!("# Group: {name}\n\n{rules}"));
+        }
+    }
+    parts.push(format!(
+        "To remember durable facts across sessions, run `mh bot memory add {} \"<fact>\"`.",
+        bot.id
+    ));
+    parts.join("\n\n")
+}
+
 fn skill_text(path: &str) -> Result<String, ProviderError> {
     if path.trim().is_empty() {
         return Ok(SKILL.to_owned());

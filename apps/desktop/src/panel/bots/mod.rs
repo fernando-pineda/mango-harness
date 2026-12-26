@@ -1,0 +1,413 @@
+pub(crate) mod modals;
+pub(crate) mod pane;
+pub(crate) mod panel;
+pub(crate) mod texts;
+
+use std::collections::{HashMap, HashSet};
+
+use mh_protocol::agents::{Agent, Group, SchedulePreset, ScheduledTask, TaskSchedule, TaskTarget};
+use mh_protocol::settings::Avatar;
+use mh_protocol::{AgentId, GroupId};
+use rune::TextEdit;
+
+use crate::app::AppState;
+use crate::settings::chief;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanelTab {
+    Bots,
+    #[default]
+    Deployed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BotViewTab {
+    #[default]
+    Chat,
+    Scheduled,
+    Memory,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BotGroupViewTab {
+    #[default]
+    Chat,
+    Scheduled,
+    Rules,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinedSelection {
+    Bot(AgentId),
+    BotGroup(GroupId),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverviewFilter {
+    #[default]
+    All,
+    Bots,
+    Groups,
+}
+
+#[derive(Default)]
+pub struct BotEditorState {
+    pub open: bool,
+    pub editing_id: Option<AgentId>,
+    pub name: TextEdit,
+    pub role: TextEdit,
+    pub avatar: Avatar,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub soul: TextEdit,
+    pub instructions: TextEdit,
+    pub folder: String,
+    pub notifications: bool,
+    pub provider_open: bool,
+    pub model_query: TextEdit,
+    pub folder_open: bool,
+}
+
+impl BotEditorState {
+    pub fn open_new(&mut self, provider: &str, model: &str, effort: &str, folder: &str) {
+        self.open = true;
+        self.editing_id = None;
+        self.name = TextEdit::default();
+        self.role = TextEdit::default();
+        self.avatar = Avatar {
+            expression: "neutral".into(),
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+        };
+        self.provider = if provider.is_empty() {
+            "google".into()
+        } else {
+            provider.into()
+        };
+        self.model = model.into();
+        self.effort = if effort.is_empty() {
+            "high".into()
+        } else {
+            effort.into()
+        };
+        self.soul = TextEdit::default();
+        self.instructions = TextEdit::default();
+        self.folder = folder.into();
+        self.notifications = true;
+        self.provider_open = false;
+        self.model_query = TextEdit::default();
+        self.folder_open = false;
+    }
+
+    pub fn open_edit(&mut self, bot: &Agent) {
+        self.open = true;
+        self.editing_id = Some(bot.id.clone());
+        self.name = TextEdit::new(bot.name.clone());
+        let cfg = bot.bot.clone().unwrap_or_default();
+        self.role = TextEdit::new(cfg.role);
+        self.avatar = bot.bot_avatar();
+        self.provider = bot.provider.clone();
+        self.model = bot.model.clone().unwrap_or_default();
+        self.effort = bot.effort.clone().unwrap_or_default();
+        self.soul = TextEdit::new(cfg.soul);
+        self.instructions = TextEdit::new(cfg.instructions);
+        self.folder = bot.folder.clone();
+        self.notifications = cfg.notifications;
+        self.provider_open = false;
+        self.model_query = TextEdit::default();
+        self.folder_open = false;
+    }
+
+    pub fn close(&mut self) -> bool {
+        let was = self.open;
+        self.open = false;
+        self.editing_id = None;
+        self.provider_open = false;
+        self.folder_open = false;
+        was
+    }
+}
+
+#[derive(Default)]
+pub struct BotGroupEditorState {
+    pub open: bool,
+    pub editing_id: Option<GroupId>,
+    pub name: TextEdit,
+    pub folder: String,
+    pub folder_open: bool,
+    pub members: HashSet<AgentId>,
+    pub rules: TextEdit,
+    pub supervisor: Option<AgentId>,
+    pub supervisor_open: bool,
+    pub notifications: bool,
+}
+
+impl BotGroupEditorState {
+    pub fn open_new(&mut self, default_folder: &str) {
+        self.open = true;
+        self.editing_id = None;
+        self.name = TextEdit::default();
+        self.folder = default_folder.into();
+        self.folder_open = false;
+        self.members.clear();
+        self.rules = TextEdit::default();
+        self.supervisor = None;
+        self.supervisor_open = false;
+        self.notifications = true;
+    }
+
+    pub fn open_edit(&mut self, group: &Group) {
+        self.open = true;
+        self.editing_id = Some(group.id.clone());
+        self.name = TextEdit::new(group.name.clone());
+        self.folder = group.project.clone().unwrap_or_default();
+        self.folder_open = false;
+        self.members = group.members.iter().cloned().collect();
+        self.rules = TextEdit::new(group.rules.clone());
+        self.supervisor = group.chief.clone();
+        self.supervisor_open = false;
+        self.notifications = group.notifications;
+    }
+
+    pub fn close(&mut self) -> bool {
+        let was = self.open;
+        self.open = false;
+        self.editing_id = None;
+        self.folder_open = false;
+        self.supervisor_open = false;
+        was
+    }
+}
+
+#[derive(Default)]
+pub struct TaskEditorState {
+    pub open: bool,
+    pub editing_id: Option<String>,
+    pub target: Option<TaskTarget>,
+    pub name: TextEdit,
+    pub prompt: TextEdit,
+    pub preset: SchedulePreset,
+    pub days: HashSet<u8>,
+    pub hour: u8,
+    pub minute: u8,
+    pub time_open: bool,
+    pub dom_open: bool,
+    pub timezone: String,
+    pub timezone_open: bool,
+    pub interval_hours: Option<u8>,
+    pub window_start_hour: Option<u8>,
+    pub window_end_hour: Option<u8>,
+    pub assignees: HashSet<AgentId>,
+    pub enabled: bool,
+    pub notify: bool,
+}
+
+impl TaskEditorState {
+    pub fn open_new(&mut self, target: TaskTarget) {
+        self.open = true;
+        self.editing_id = None;
+        self.target = Some(target);
+        self.name = TextEdit::default();
+        self.prompt = TextEdit::default();
+        self.preset = SchedulePreset::Weekdays;
+        self.days = [0, 1, 2, 3, 4].into_iter().collect();
+        self.hour = 9;
+        self.minute = 0;
+        self.time_open = false;
+        self.dom_open = false;
+        self.timezone = texts::DEFAULT_TIMEZONE.into();
+        self.timezone_open = false;
+        self.interval_hours = None;
+        self.window_start_hour = None;
+        self.window_end_hour = None;
+        self.assignees.clear();
+        self.enabled = true;
+        self.notify = true;
+    }
+
+    pub fn open_edit(&mut self, task: &ScheduledTask) {
+        self.open = true;
+        self.editing_id = Some(task.id.clone());
+        self.target = Some(task.target.clone());
+        self.name = TextEdit::new(task.name.clone());
+        self.prompt = TextEdit::new(task.prompt.clone());
+        self.preset = task.schedule.preset;
+        self.days = task.schedule.days.iter().copied().collect();
+        self.hour = task.schedule.hour;
+        self.minute = task.schedule.minute;
+        self.time_open = false;
+        self.dom_open = false;
+        self.timezone = if task.schedule.timezone.is_empty() {
+            texts::DEFAULT_TIMEZONE.into()
+        } else {
+            task.schedule.timezone.clone()
+        };
+        self.timezone_open = false;
+        self.interval_hours = task.schedule.interval_hours;
+        self.window_start_hour = task.schedule.window_start_hour;
+        self.window_end_hour = task.schedule.window_end_hour;
+        self.assignees = match &task.target {
+            TaskTarget::Group { assignees, .. } => assignees.iter().cloned().collect(),
+            TaskTarget::Bot { .. } => HashSet::new(),
+        };
+        self.enabled = task.enabled;
+        self.notify = task.notify;
+    }
+
+    pub fn close(&mut self) -> bool {
+        let was = self.open;
+        self.open = false;
+        self.editing_id = None;
+        self.time_open = false;
+        self.timezone_open = false;
+        was
+    }
+
+    pub fn schedule(&self) -> TaskSchedule {
+        let mut days: Vec<u8> = self.days.iter().copied().collect();
+        days.sort();
+        TaskSchedule {
+            preset: self.preset,
+            days,
+            hour: self.hour,
+            minute: self.minute,
+            interval_hours: self.interval_hours,
+            window_start_hour: self.window_start_hour,
+            window_end_hour: self.window_end_hour,
+            timezone: self.timezone.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct TasksOverviewState {
+    pub open: bool,
+    pub filter: OverviewFilter,
+    pub search: TextEdit,
+}
+
+#[derive(Default)]
+pub struct BotsState {
+    pub tab: PanelTab,
+    pub joined: Option<JoinedSelection>,
+    pub bot_tab: BotViewTab,
+    pub group_tab: BotGroupViewTab,
+    pub bot_composers: HashMap<AgentId, TextEdit>,
+    pub group_composers: HashMap<GroupId, TextEdit>,
+    empty_edit: TextEdit,
+    pub memory_input: TextEdit,
+    pub editing_memory: Option<(String, TextEdit)>,
+    pub header_provider_open: bool,
+    pub header_model_query: TextEdit,
+    pub header_more_open: bool,
+    pub add_menu_open: bool,
+    pub group_mention_open: bool,
+    pub group_mention_index: usize,
+    pub group_rules_draft: Option<(GroupId, TextEdit)>,
+    pub bot_editor: BotEditorState,
+    pub group_editor: BotGroupEditorState,
+    pub task_editor: TaskEditorState,
+    pub task_history: Option<String>,
+    pub tasks_overview: TasksOverviewState,
+}
+
+impl BotsState {
+    pub fn bot_composer(&self, id: &str) -> &TextEdit {
+        self.bot_composers.get(id).unwrap_or(&self.empty_edit)
+    }
+
+    pub fn bot_composer_mut(&mut self, id: &str) -> &mut TextEdit {
+        self.bot_composers.entry(id.to_owned()).or_default()
+    }
+
+    pub fn group_composer(&self, id: &str) -> &TextEdit {
+        self.group_composers.get(id).unwrap_or(&self.empty_edit)
+    }
+
+    pub fn group_composer_mut(&mut self, id: &str) -> &mut TextEdit {
+        self.group_composers.entry(id.to_owned()).or_default()
+    }
+
+    pub fn close_joined(&mut self) {
+        self.joined = None;
+        self.header_provider_open = false;
+        self.header_more_open = false;
+        self.add_menu_open = false;
+        self.group_mention_open = false;
+        self.editing_memory = None;
+    }
+
+    pub fn open_bot(&mut self, id: AgentId) {
+        self.tab = PanelTab::Bots;
+        self.joined = Some(JoinedSelection::Bot(id));
+        self.bot_tab = BotViewTab::Chat;
+        self.header_provider_open = false;
+        self.header_more_open = false;
+        self.add_menu_open = false;
+        self.editing_memory = None;
+    }
+
+    pub fn open_group(&mut self, id: GroupId) {
+        self.tab = PanelTab::Bots;
+        self.joined = Some(JoinedSelection::BotGroup(id));
+        self.group_tab = BotGroupViewTab::Chat;
+        self.header_more_open = false;
+        self.add_menu_open = false;
+        self.group_mention_open = false;
+    }
+}
+
+pub fn has_joined_pane(s: &AppState) -> bool {
+    if !s.nav.panel_open || s.panel.bots.tab != PanelTab::Bots {
+        return false;
+    }
+    match &s.panel.bots.joined {
+        Some(JoinedSelection::Bot(id)) => s.client.state().agents.bots().any(|b| b.id == *id),
+        Some(JoinedSelection::BotGroup(id)) => {
+            s.client.state().agents.bot_groups().any(|g| g.id == *id)
+        }
+        None => false,
+    }
+}
+
+pub fn open_new_bot_modal(s: &mut AppState) {
+    let settings = &s.client.state().settings;
+    let provider = crate::ui::canonical_provider_id(&settings.chief.provider).to_owned();
+    let model = settings
+        .providers
+        .iter()
+        .find(|p| crate::ui::canonical_provider_id(&p.id) == provider)
+        .map(|p| p.default_model.clone())
+        .unwrap_or_default();
+    let effort = settings.chief.effort.clone();
+    let folder = settings
+        .projects
+        .first()
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| "sonata".into());
+    s.panel
+        .bots
+        .bot_editor
+        .open_new(&provider, &model, &effort, &folder);
+    let av = s.panel.bots.bot_editor.avatar.clone();
+    chief::sync_avatar_state(s, &av);
+}
+
+pub fn open_edit_bot_modal(s: &mut AppState, bot: &Agent) {
+    s.panel.bots.bot_editor.open_edit(bot);
+    let av = s.panel.bots.bot_editor.avatar.clone();
+    chief::sync_avatar_state(s, &av);
+}
+
+pub fn open_new_group_modal(s: &mut AppState) {
+    let folder = s
+        .client
+        .state()
+        .settings
+        .projects
+        .first()
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| "sonata".into());
+    s.panel.bots.group_editor.open_new(&folder);
+}

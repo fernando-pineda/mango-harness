@@ -51,7 +51,13 @@ pub enum Verb {
     /// Manage saved reusable agents in Settings
     #[command(subcommand)]
     Agent(AgentVerb),
-    /// Manage persistent groups of deployed agents and group chat
+    /// Manage persistent bots and their memories
+    #[command(subcommand)]
+    Bot(BotVerb),
+    /// Manage recurring tasks for bots and bot groups
+    #[command(subcommand, alias = "tasks")]
+    Task(TaskVerb),
+    /// Manage persistent groups of deployed agents and bot groups
     #[command(subcommand)]
     Group(GroupVerb),
     /// Manage project folders in Settings
@@ -186,31 +192,219 @@ pub enum AgentVerb {
     Remove { id: String },
 }
 
+#[derive(Debug, Args)]
+pub struct SaveBotArgs {
+    /// Display name (e.g. Sol)
+    pub name: String,
+    /// Optional existing bot id to update
+    #[arg(long)]
+    pub id: Option<String>,
+    /// Short role description (e.g. "Growth analyst")
+    #[arg(long)]
+    pub role: Option<String>,
+    /// Project folder (e.g. "#sonata")
+    #[arg(long)]
+    pub project: String,
+    /// Provider id (anthropic, openai, google, opencode, zcode)
+    #[arg(long)]
+    pub provider: String,
+    /// Optional model id
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Optional effort level
+    #[arg(long)]
+    pub effort: Option<String>,
+    /// Avatar shape (flower, slender, pocket, petal, star, heart, cloud, diamond, shield)
+    #[arg(long)]
+    pub shape: Option<String>,
+    /// Avatar color hex or preset
+    #[arg(long)]
+    pub color: Option<String>,
+    /// Avatar expression (neutral, happy, thinking, ...)
+    #[arg(long)]
+    pub expression: Option<String>,
+    /// Bot soul (character and tone)
+    #[arg(long)]
+    pub soul: Option<String>,
+    /// Extra instructions for this bot
+    #[arg(long)]
+    pub instructions: Option<String>,
+    /// Notify owner when tasks finish or bot replies in groups
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub notifications: Option<bool>,
+    /// Whether the bot is paused
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotMemoryVerb {
+    /// List a bot's saved memories
+    List { bot: String },
+    /// Add or update a memory for a bot
+    Add {
+        bot: String,
+        text: String,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Remove a memory from a bot
+    Remove { bot: String, id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotVerb {
+    /// List persistent bots
+    List,
+    /// Create or update a persistent bot
+    Save(Box<SaveBotArgs>),
+    /// Pause a bot and its recurring runs
+    Pause { bot: String },
+    /// Resume a paused bot
+    Resume { bot: String },
+    /// Pin a bot to the top of the Bots list
+    Pin { bot: String },
+    /// Unpin a bot from the top of the Bots list
+    Unpin { bot: String },
+    /// Toggle notifications for a bot
+    Notifications {
+        bot: String,
+        /// on / off / true / false
+        state: String,
+    },
+    /// Change a bot's live provider, model, or effort
+    Provider {
+        bot: String,
+        provider: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    /// Send a chat message to a bot
+    Send { bot: String, text: String },
+    /// Read messages from a bot's persistent chat
+    Messages { bot: String },
+    /// Manage a bot's persistent memory entries
+    #[command(subcommand)]
+    Memory(BotMemoryVerb),
+    /// Remove a persistent bot
+    Remove { bot: String },
+}
+
+#[derive(Debug, Args)]
+pub struct SaveTaskArgs {
+    /// Task name (e.g. "Morning recap")
+    pub name: String,
+    /// Optional existing task id to update
+    #[arg(long)]
+    pub id: Option<String>,
+    /// Instruction prompt sent when the task runs
+    #[arg(long)]
+    pub prompt: String,
+    /// Target bot id or name
+    #[arg(long, conflicts_with = "group")]
+    pub bot: Option<String>,
+    /// Target bot group id or name
+    #[arg(long, conflicts_with = "bot")]
+    pub group: Option<String>,
+    /// Assignee bot ids or names for a group task (empty means everyone)
+    #[arg(long = "assignee")]
+    pub assignees: Vec<String>,
+    /// Schedule preset: daily, weekdays, weekly, monthly, custom
+    #[arg(long, default_value = "daily")]
+    pub preset: String,
+    /// Comma-separated weekday indices (0=Mon..6=Sun)
+    #[arg(long)]
+    pub days: Option<String>,
+    /// Hour (0-23)
+    #[arg(long, default_value_t = 9)]
+    pub hour: u8,
+    /// Minute (0-59)
+    #[arg(long, default_value_t = 0)]
+    pub minute: u8,
+    /// Interval in hours for custom repeating tasks (e.g. 4)
+    #[arg(long = "interval-hours")]
+    pub interval_hours: Option<u8>,
+    /// Window start hour (0-23) for interval tasks
+    #[arg(long = "window-start")]
+    pub window_start: Option<u8>,
+    /// Window end hour (0-23) for interval tasks
+    #[arg(long = "window-end")]
+    pub window_end: Option<u8>,
+    /// Time zone (e.g. America/Mexico_City or CDMX)
+    #[arg(long, default_value = "America/Mexico_City")]
+    pub timezone: String,
+    /// Whether the task is enabled
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub enabled: Option<bool>,
+    /// Notify owner when the task finishes
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub notify: Option<bool>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TaskVerb {
+    /// List recurring tasks across bots and groups
+    List {
+        /// Filter by bot id/name
+        #[arg(long)]
+        bot: Option<String>,
+        /// Filter by group id/name
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// Create or update a recurring task
+    Save(Box<SaveTaskArgs>),
+    /// Enable or pause a recurring task
+    Toggle { id: String, state: String },
+    /// Enable a paused recurring task
+    Enable { id: String },
+    /// Pause an active recurring task
+    Disable { id: String },
+    /// Trigger a recurring task immediately
+    Run { id: String },
+    /// Show recent execution history for a recurring task
+    History { id: String },
+    /// Remove a recurring task
+    Remove { id: String },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum GroupVerb {
-    /// List persistent agent groups
+    /// List persistent agent groups and bot groups
     List,
-    /// Create or update a persistent group
+    /// Create or update a persistent group or bot group
     Save {
         name: String,
         /// Optional existing group id to update
         #[arg(long)]
         id: Option<String>,
-        /// Group Chief id or name (required for a new group)
+        /// Group Chief (or optional Supervisor for bot groups) id or name
         #[arg(long)]
         chief: Option<String>,
-        /// Member agent ids or names (repeat for multiple)
+        /// Member agent or bot ids/names (repeat for multiple)
         #[arg(long = "member")]
         members: Vec<String>,
         /// Group rules or instructions shared with every member
         #[arg(long)]
         rules: Option<String>,
-        /// Project folder id or name for this group (for example '#medstone')
+        /// Project folder id or name for this group (for example '#sonata')
         #[arg(long)]
         project: Option<String>,
+        /// Mark this group as a Bot Group
+        #[arg(long = "bot-group")]
+        bot_group: bool,
+        /// Notify owner when bots reply in this group
+        #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+        notifications: Option<bool>,
     },
     /// Remove a persistent group
     Remove { id: String },
+    /// Pin a group to the top of the Bots list
+    Pin { group: String },
+    /// Unpin a group from the top of the Bots list
+    Unpin { group: String },
     /// Send a message to a group (delivered to members even while working)
     Send { group: String, text: String },
     /// Read messages in a group chat

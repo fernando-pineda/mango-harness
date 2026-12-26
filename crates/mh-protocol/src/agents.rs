@@ -148,6 +148,207 @@ pub enum AgentMessageSender {
     Agent,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySource {
+    #[default]
+    Bot,
+    Owner,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotMemory {
+    pub id: String,
+    pub text: String,
+    pub source: MemorySource,
+    pub created_at: UnixMs,
+    pub updated_at: UnixMs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotConfig {
+    pub role: String,
+    pub soul: String,
+    pub instructions: String,
+    pub expression: String,
+    pub notifications: bool,
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<BotMemory>,
+}
+
+impl Default for BotConfig {
+    fn default() -> Self {
+        Self {
+            role: String::new(),
+            soul: String::new(),
+            instructions: String::new(),
+            expression: "neutral".to_owned(),
+            notifications: true,
+            paused: false,
+            pinned: false,
+            memories: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    #[default]
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduledRunNotice {
+    pub task_id: String,
+    pub task_name: String,
+    pub run_id: String,
+    pub at: UnixMs,
+    pub status: RunStatus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchedulePreset {
+    #[default]
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskSchedule {
+    pub preset: SchedulePreset,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<u8>,
+    pub hour: u8,
+    pub minute: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_hours: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_start_hour: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_end_hour: Option<u8>,
+    pub timezone: String,
+}
+
+impl Default for TaskSchedule {
+    fn default() -> Self {
+        Self {
+            preset: SchedulePreset::Daily,
+            days: vec![0, 1, 2, 3, 4],
+            hour: 9,
+            minute: 0,
+            interval_hours: None,
+            window_start_hour: None,
+            window_end_hour: None,
+            timezone: "America/Mexico_City".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskTarget {
+    Bot {
+        bot_id: AgentId,
+    },
+    Group {
+        group_id: GroupId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        assignees: Vec<AgentId>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskRun {
+    pub id: String,
+    pub started_at: UnixMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<UnixMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub status: RunStatus,
+    pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<MessageId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub target: TaskTarget,
+    #[serde(default)]
+    pub schedule: TaskSchedule,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<UnixMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<UnixMs>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<TaskRun>,
+    #[serde(default)]
+    pub created_at: UnixMs,
+    #[serde(default)]
+    pub updated_at: UnixMs,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<AgentId>,
+    pub name: String,
+    pub role: String,
+    pub folder: ProjectId,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub shape: String,
+    pub color: String,
+    pub expression: String,
+    pub soul: String,
+    pub instructions: String,
+    #[serde(default = "default_true")]
+    pub notifications: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledTaskInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub prompt: String,
+    pub target: TaskTarget,
+    #[serde(default)]
+    pub schedule: TaskSchedule,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMessage {
     pub id: MessageId,
@@ -158,6 +359,8 @@ pub struct AgentMessage {
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_run: Option<ScheduledRunNotice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +386,8 @@ pub struct GroupMessage {
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_run: Option<ScheduledRunNotice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +402,12 @@ pub struct Group {
     pub rules: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_bot_group: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notifications: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,
     #[serde(default)]
@@ -277,10 +488,20 @@ pub struct Agent {
     pub recovered: bool,
     #[serde(default)]
     pub messages: Vec<AgentMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotConfig>,
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Agent {
@@ -294,6 +515,40 @@ impl Agent {
     pub fn is_active_in_panel(&self) -> bool {
         !self.archived || self.recovered
     }
+
+    pub fn is_bot(&self) -> bool {
+        self.bot.is_some()
+    }
+
+    pub fn is_bot_paused(&self) -> bool {
+        self.bot.as_ref().is_some_and(|bot| bot.paused)
+    }
+
+    pub fn is_bot_pinned(&self) -> bool {
+        self.bot.as_ref().is_some_and(|bot| bot.pinned)
+    }
+
+    pub fn bot_avatar(&self) -> crate::settings::Avatar {
+        let expression = self
+            .bot
+            .as_ref()
+            .map(|b| b.expression.as_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("neutral");
+        crate::settings::Avatar {
+            expression: expression.to_owned(),
+            shape: if self.avatar.shape.is_empty() {
+                "flower".to_owned()
+            } else {
+                self.avatar.shape.clone()
+            },
+            color: if self.avatar.color.is_empty() {
+                "#b494f0".to_owned()
+            } else {
+                self.avatar.color.clone()
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,11 +556,61 @@ pub struct State {
     pub agents: Vec<Agent>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheduled_tasks: Vec<ScheduledTask>,
 }
 
 impl State {
     pub fn top_level(&self) -> impl Iterator<Item = &Agent> {
-        self.agents.iter().filter(|a| a.parent.is_none())
+        self.agents
+            .iter()
+            .filter(|a| a.parent.is_none() && !a.is_bot())
+    }
+
+    pub fn bots(&self) -> impl Iterator<Item = &Agent> {
+        self.agents.iter().filter(|a| a.is_bot())
+    }
+
+    pub fn bot_groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().filter(|g| g.is_bot_group)
+    }
+
+    pub fn deployed_groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().filter(|g| !g.is_bot_group)
+    }
+
+    pub fn tasks_for_bot<'a>(&'a self, bot_id: &'a str) -> impl Iterator<Item = &'a ScheduledTask> {
+        self.scheduled_tasks
+            .iter()
+            .filter(move |t| matches!(&t.target, TaskTarget::Bot { bot_id: id } if id == bot_id))
+    }
+
+    pub fn tasks_for_group<'a>(
+        &'a self,
+        group_id: &'a str,
+    ) -> impl Iterator<Item = &'a ScheduledTask> {
+        self.scheduled_tasks.iter().filter(
+            move |t| matches!(&t.target, TaskTarget::Group { group_id: id, .. } if id == group_id),
+        )
+    }
+
+    pub fn next_task_for_bot(&self, bot_id: &str) -> Option<&ScheduledTask> {
+        self.scheduled_tasks
+            .iter()
+            .filter(|t| {
+                t.enabled && matches!(&t.target, TaskTarget::Bot { bot_id: id } if id == bot_id)
+            })
+            .min_by_key(|t| t.next_run_at.unwrap_or(i64::MAX))
+    }
+
+    pub fn next_task_for_group(&self, group_id: &str) -> Option<&ScheduledTask> {
+        self.scheduled_tasks
+            .iter()
+            .filter(|t| {
+                t.enabled
+                    && matches!(&t.target, TaskTarget::Group { group_id: id, .. } if id == group_id)
+            })
+            .min_by_key(|t| t.next_run_at.unwrap_or(i64::MAX))
     }
 
     pub fn subagents<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a Agent> {
@@ -466,6 +771,15 @@ impl State {
                     m.text.push_str(text);
                 }
             }
+            Event::ScheduledTaskUpserted(task) => {
+                match self.scheduled_tasks.iter_mut().find(|t| t.id == task.id) {
+                    Some(existing) => *existing = (**task).clone(),
+                    None => self.scheduled_tasks.push((**task).clone()),
+                }
+            }
+            Event::ScheduledTaskRemoved { id } => {
+                self.scheduled_tasks.retain(|t| &t.id != id);
+            }
         }
     }
 }
@@ -568,6 +882,10 @@ pub enum Command {
         rules: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        is_bot_group: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notifications: Option<bool>,
     },
     RemoveGroup {
         id: GroupId,
@@ -577,6 +895,57 @@ pub enum Command {
         text: String,
         #[serde(default)]
         attachments: Vec<Attachment>,
+    },
+    UpsertBot(Box<BotInput>),
+    RemoveBot {
+        id: AgentId,
+    },
+    SetBotPaused {
+        id: AgentId,
+        paused: bool,
+    },
+    SetBotNotifications {
+        id: AgentId,
+        notifications: bool,
+    },
+    SetBotPinned {
+        id: AgentId,
+        pinned: bool,
+    },
+    SetGroupPinned {
+        id: GroupId,
+        pinned: bool,
+    },
+    SetBotProvider {
+        id: AgentId,
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
+    UpsertBotMemory {
+        bot: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<MemorySource>,
+    },
+    RemoveBotMemory {
+        bot: AgentId,
+        id: String,
+    },
+    UpsertScheduledTask(Box<ScheduledTaskInput>),
+    RemoveScheduledTask {
+        id: String,
+    },
+    SetScheduledTaskEnabled {
+        id: String,
+        enabled: bool,
+    },
+    RunScheduledTaskNow {
+        id: String,
     },
 }
 
@@ -619,6 +988,10 @@ pub enum Event {
         id: MessageId,
         text: String,
     },
+    ScheduledTaskUpserted(Box<ScheduledTask>),
+    ScheduledTaskRemoved {
+        id: String,
+    },
 }
 
 #[cfg(test)]
@@ -654,6 +1027,7 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            bot: None,
         }))
     }
 
@@ -776,6 +1150,8 @@ mod tests {
                 chief: None,
                 rules: None,
                 project: None,
+                is_bot_group: false,
+                notifications: None,
             }
         );
         let wire = serde_json::to_value(Command::UpsertGroup {
@@ -785,6 +1161,8 @@ mod tests {
             chief: Some("builder".to_owned()),
             rules: Some("Keep PRs small.".to_owned()),
             project: Some("medstone".to_owned()),
+            is_bot_group: false,
+            notifications: None,
         })
         .unwrap();
         assert_eq!(wire["data"]["chief"], "builder");
@@ -802,6 +1180,9 @@ mod tests {
             chief: Some("architect".to_owned()),
             rules: String::new(),
             project: Some("medstone".to_owned()),
+            is_bot_group: false,
+            notifications: true,
+            pinned: false,
             created_at: 1,
             updated_at: 2,
             messages: Vec::new(),
@@ -904,5 +1285,89 @@ mod tests {
         assert!(restored.plan.is_empty());
         let minimal_step: PlanStep = serde_json::from_str(r#"{"title":"Check"}"#).unwrap();
         assert_eq!(minimal_step.status, PlanStepStatus::Pending);
+    }
+
+    #[test]
+    fn bots_bot_groups_and_scheduled_tasks_preserve_006_compat_and_reduce() {
+        let mut state = State::default();
+        let mut bot = match agent("sol", None) {
+            Event::AgentUpserted(a) => *a,
+            _ => unreachable!(),
+        };
+        bot.bot = Some(BotConfig {
+            role: "Growth analyst".into(),
+            soul: "Direct and concise.".into(),
+            instructions: String::new(),
+            expression: "neutral".into(),
+            notifications: true,
+            paused: false,
+            pinned: true,
+            memories: vec![BotMemory {
+                id: "mem-1".into(),
+                text: "Sonata lives at sonata.bynougat.com.".into(),
+                source: MemorySource::Bot,
+                created_at: 100,
+                updated_at: 100,
+            }],
+        });
+        state.apply(&Event::AgentUpserted(Box::new(bot)));
+        assert_eq!(state.bots().count(), 1);
+        assert_eq!(state.top_level().count(), 0);
+
+        let task = ScheduledTask {
+            id: "task-1".into(),
+            name: "Morning recap".into(),
+            prompt: "Summarize yesterday.".into(),
+            target: TaskTarget::Bot {
+                bot_id: "sol".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Weekdays,
+                days: vec![0, 1, 2, 3, 4],
+                hour: 9,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "America/Mexico_City".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: Some(200),
+            last_run_at: Some(100),
+            runs: vec![TaskRun {
+                id: "run-1".into(),
+                started_at: 100,
+                finished_at: Some(150),
+                duration_ms: Some(50),
+                status: RunStatus::Done,
+                excerpt: "All green.".into(),
+                message_id: Some("m1".into()),
+            }],
+            created_at: 50,
+            updated_at: 150,
+        };
+        state.apply(&Event::ScheduledTaskUpserted(Box::new(task.clone())));
+        assert_eq!(state.tasks_for_bot("sol").count(), 1);
+        assert_eq!(
+            state.next_task_for_bot("sol").map(|t| t.id.as_str()),
+            Some("task-1")
+        );
+
+        let old_state_json = r#"{"agents":[],"groups":[]}"#;
+        let parsed: State = serde_json::from_str(old_state_json).unwrap();
+        assert!(parsed.scheduled_tasks.is_empty());
+
+        let old_group_json = r#"{
+            "id":"g1","name":"Legacy","members":[],"created_at":1,"updated_at":2,"messages":[]
+        }"#;
+        let parsed_group: Group = serde_json::from_str(old_group_json).unwrap();
+        assert!(!parsed_group.is_bot_group);
+        assert!(parsed_group.notifications);
+
+        state.apply(&Event::ScheduledTaskRemoved {
+            id: "task-1".into(),
+        });
+        assert!(state.scheduled_tasks.is_empty());
     }
 }

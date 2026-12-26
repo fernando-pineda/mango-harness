@@ -1130,6 +1130,7 @@ fn a_route_chip_opens_its_agent() {
                 messages: Vec::new(),
                 archived: false,
                 recovered: false,
+                bot: None,
             }];
         });
     });
