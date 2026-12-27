@@ -268,6 +268,8 @@ pub fn demo(lang: Lang) -> State {
         agents,
         groups,
         scheduled_tasks: demo_scheduled_tasks(lang),
+        pinned_bots_order: Vec::new(),
+        unpinned_bots_order: Vec::new(),
     }
 }
 

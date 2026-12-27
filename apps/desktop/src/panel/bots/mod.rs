@@ -5,7 +5,9 @@ pub(crate) mod texts;
 
 use std::collections::HashSet;
 
-use mh_protocol::agents::{Agent, Group, SchedulePreset, ScheduledTask, TaskSchedule, TaskTarget};
+use mh_protocol::agents::{
+    Agent, BotListItem, Group, SchedulePreset, ScheduledTask, TaskSchedule, TaskTarget,
+};
 use mh_protocol::settings::Avatar;
 use mh_protocol::{AgentId, GroupId};
 use rune::TextEdit;
@@ -308,6 +310,31 @@ pub struct TasksOverviewState {
     pub search: TextEdit,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotDragItem {
+    TopGroup { id: GroupId, pinned: bool },
+    LooseBot { id: AgentId, pinned: bool },
+    GroupBot { bot_id: AgentId, group_id: GroupId },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotDropHint {
+    TopBefore { item: BotListItem, pinned: bool },
+    TopAfter { item: BotListItem, pinned: bool },
+    IntoGroup { group_id: GroupId },
+    GroupMemberBefore { group_id: GroupId, bot_id: AgentId },
+    GroupMemberAfter { group_id: GroupId, bot_id: AgentId },
+    LeaveGroupToLoose,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingLeaveGroup {
+    pub bot_id: AgentId,
+    pub group_id: GroupId,
+    pub target_group: Option<GroupId>,
+    pub target_position: Option<usize>,
+}
+
 #[derive(Default)]
 pub struct BotsState {
     pub tab: PanelTab,
@@ -321,6 +348,11 @@ pub struct BotsState {
     pub header_more_open: bool,
     pub add_menu_open: bool,
     pub group_rules_draft: Option<(GroupId, TextEdit)>,
+    pub collapsed_bot_groups: HashSet<GroupId>,
+    pub joined_source_group: Option<GroupId>,
+    pub active_drag: Option<BotDragItem>,
+    pub drop_hint: Option<BotDropHint>,
+    pub pending_leave: Option<PendingLeaveGroup>,
     pub bot_editor: BotEditorState,
     pub group_editor: BotGroupEditorState,
     pub task_editor: TaskEditorState,
@@ -331,6 +363,7 @@ pub struct BotsState {
 impl BotsState {
     pub fn close_joined(&mut self) {
         self.joined = None;
+        self.joined_source_group = None;
         self.header_provider_open = false;
         self.header_more_open = false;
         self.add_menu_open = false;
@@ -338,8 +371,13 @@ impl BotsState {
     }
 
     pub fn open_bot(&mut self, id: AgentId) {
+        self.open_bot_from_group(id, None);
+    }
+
+    pub fn open_bot_from_group(&mut self, id: AgentId, group_id: Option<GroupId>) {
         self.tab = PanelTab::Bots;
         self.joined = Some(JoinedSelection::Bot(id));
+        self.joined_source_group = group_id;
         self.bot_tab = BotViewTab::Chat;
         self.header_provider_open = false;
         self.header_more_open = false;
@@ -350,6 +388,7 @@ impl BotsState {
     pub fn open_group(&mut self, id: GroupId) {
         self.tab = PanelTab::Bots;
         self.joined = Some(JoinedSelection::BotGroup(id));
+        self.joined_source_group = None;
         self.group_tab = BotGroupViewTab::Chat;
         self.header_more_open = false;
         self.add_menu_open = false;

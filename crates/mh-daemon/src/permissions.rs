@@ -164,6 +164,10 @@ fn refusal_to_deployed(
         | Command::SetBotNotifications { .. }
         | Command::SetBotPinned { .. }
         | Command::SetGroupPinned { .. }
+        | Command::ReorderBots { .. }
+        | Command::AssignBotToGroup { .. }
+        | Command::RemoveBotFromGroup { .. }
+        | Command::ReorderGroupMembers { .. }
         | Command::SetBotProvider { .. }
         | Command::UpsertScheduledTask(_)
         | Command::RemoveScheduledTask { .. }

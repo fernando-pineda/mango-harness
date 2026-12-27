@@ -1,11 +1,11 @@
 use mh_protocol::Command;
-use mh_protocol::agents::Command as AgentCommand;
+use mh_protocol::agents::{BotListItem, Command as AgentCommand};
 
-use super::super::bots::{BotGroupViewTab, BotViewTab, PanelTab};
+use super::super::bots::{BotGroupViewTab, BotViewTab, PanelTab, panel as bots_panel};
 use super::super::testing::Harness;
 
 #[test]
-fn segmented_switch_toggles_bots_and_deployed_and_opens_bot_tabs() {
+fn segmented_switch_toggles_bots_and_deployed_and_shows_nested_groups_and_next_tasks() {
     let mut ui = Harness::new(|_| ());
     assert_eq!(ui.state().panel.bots.tab, PanelTab::Deployed);
     assert!(ui.shows("panel-tab-bots"));
@@ -13,12 +13,32 @@ fn segmented_switch_toggles_bots_and_deployed_and_opens_bot_tabs() {
 
     ui.click("panel-tab-bots");
     assert_eq!(ui.state().panel.bots.tab, PanelTab::Bots);
-    assert!(ui.shows("bot-row-bot-sol"));
+    // Grouped bots are nested under their groups, NEVER loose top-level rows!
+    assert!(!ui.shows("bot-row-bot-sol"));
+    assert!(!ui.shows("bot-row-bot-vera"));
+    assert!(!ui.shows("bot-row-bot-mateo"));
+    assert!(!ui.shows("bot-row-bot-luma"));
+    assert!(ui.shows("group-bot-row-bot-group-growth-bot-sol"));
+    assert!(ui.shows("group-bot-row-bot-group-growth-bot-vera"));
+    assert!(ui.shows("group-bot-row-bot-group-growth-bot-mateo"));
+    assert!(ui.shows("group-bot-row-bot-group-product-bot-luma"));
+    // Loose bot (not in any group) appears at top level
+    assert!(ui.shows("bot-row-bot-kira"));
     assert!(ui.shows("bot-group-row-bot-group-growth"));
+    assert!(ui.shows("bot-group-row-bot-group-product"));
     assert!(ui.shows("bots-add-btn"));
-    assert!(!ui.shows("bots-groups-head"));
-    assert!(!ui.shows("bots-section-head"));
-    assert!(!ui.shows("bots-panel-footer"));
+
+    // Next scheduled task shows under bots that have one (bot task or group task), and NOT for bots without any
+    assert!(ui.shows("group-bot-next-task-bot-group-growth-bot-sol"));
+    assert!(ui.shows("group-bot-next-task-bot-group-growth-bot-vera"));
+    assert!(ui.shows("group-bot-next-task-bot-group-product-bot-luma"));
+    assert!(!ui.shows("bot-next-task-bot-kira"));
+
+    // Collapsing a group hides its nested bots; expanding restores them
+    ui.click("bot-group-toggle-bot-group-growth");
+    assert!(!ui.shows("group-bot-row-bot-group-growth-bot-sol"));
+    ui.click("bot-group-toggle-bot-group-growth");
+    assert!(ui.shows("group-bot-row-bot-group-growth-bot-sol"));
 
     // Pressing icon-only + button opens Add Bot / Add Group menu
     ui.click("bots-add-btn");
@@ -28,12 +48,12 @@ fn segmented_switch_toggles_bots_and_deployed_and_opens_bot_tabs() {
     ui.click("bots-add-btn");
     assert!(!ui.shows("bots-add-menu"));
 
-    // Pinning a bot and a group emits SetBotPinned / SetGroupPinned without opening the row
-    ui.click("bot-pin-bot-vera");
+    // Pinning a loose bot and a group emits SetBotPinned / SetGroupPinned without opening the row
+    ui.click("bot-pin-bot-kira");
     assert!(ui.state().panel.bots.joined.is_none());
     assert!(ui.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Agents(AgentCommand::SetBotPinned { id, pinned: true }) if id == "bot-vera"
+        Command::Agents(AgentCommand::SetBotPinned { id, pinned: true }) if id == "bot-kira"
     )));
     ui.click("bot-group-pin-bot-group-product");
     assert!(ui.state().panel.bots.joined.is_none());
@@ -42,8 +62,8 @@ fn segmented_switch_toggles_bots_and_deployed_and_opens_bot_tabs() {
         Command::Agents(AgentCommand::SetGroupPinned { id, pinned: true }) if id == "bot-group-product"
     )));
 
-    // Open Sol -> Chat / Scheduled / Memory
-    ui.click("bot-row-bot-sol");
+    // Open Sol from nested group row -> Chat / Scheduled / Memory
+    ui.click("group-bot-row-bot-group-growth-bot-sol");
     assert!(ui.shows("bot-joined-pane"));
     assert!(ui.shows("bot-head-provider"));
     assert!(ui.shows("agent-chat-composer"));
@@ -89,7 +109,6 @@ fn bot_editor_reuses_avatar_creator_and_single_provider_picker() {
     assert!(ui.shows("bot-edit-name"));
     assert!(ui.shows("bot-edit-soul"));
     assert!(ui.shows("bot-edit-instructions"));
-    // Avatar creator shape/color controls from chief::avatar_creator
     assert!(ui.shows("bot-shape-flower"));
 
     ui.update(|s| {
@@ -106,7 +125,7 @@ fn bot_editor_reuses_avatar_creator_and_single_provider_picker() {
 }
 
 #[test]
-fn bot_group_chat_mentions_tasks_and_overview_work() {
+fn bot_group_chat_omits_top_member_chips_and_keeps_mentions_tasks_and_overview() {
     let mut ui = Harness::new(|s| {
         s.panel.bots.tab = PanelTab::Bots;
         s.panel.bots.open_group("bot-group-growth".into());
@@ -114,6 +133,7 @@ fn bot_group_chat_mentions_tasks_and_overview_work() {
     assert!(ui.shows("bot-group-joined-pane"));
     // Member pills strip is removed from bot group chat
     assert!(!ui.shows("group-member-chip-bot-sol"));
+    assert!(!ui.shows("group-member-chip-bot-vera"));
     assert!(ui.shows("group-composer-input"));
     assert!(ui.shows("group-composer-add"));
     assert!(ui.shows("group-composer-mic"));
@@ -152,6 +172,185 @@ fn bot_group_chat_mentions_tasks_and_overview_work() {
     ui.click("ov-filter-all");
     ui.click("ov-close");
     assert!(!ui.shows("tasks-overview-modal"));
+}
+
+#[test]
+fn leave_group_dialog_confirms_for_bot_with_role_and_skips_for_bot_without_role() {
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+    });
+
+    // Sol in Growth is Supervisor and has an assigned scheduled task -> dialog MUST open
+    ui.update(|s| {
+        bots_panel::request_leave_or_move(
+            s,
+            "bot-sol".into(),
+            "bot-group-growth".into(),
+            None,
+            None,
+        );
+    });
+    assert!(ui.shows("bot-leave-confirm-modal"));
+    assert!(
+        !ui.sent()
+            .iter()
+            .any(|c| matches!(c, Command::Agents(AgentCommand::RemoveBotFromGroup { .. }))),
+        "must not leave before user confirms"
+    );
+
+    // Cancel keeps the bot in the group
+    ui.click("bot-leave-cancel");
+    assert!(!ui.shows("bot-leave-confirm-modal"));
+    assert!(
+        !ui.sent()
+            .iter()
+            .any(|c| matches!(c, Command::Agents(AgentCommand::RemoveBotFromGroup { .. }))),
+        "cancel must not send RemoveBotFromGroup"
+    );
+
+    // Confirm executes RemoveBotFromGroup
+    ui.update(|s| {
+        bots_panel::request_leave_or_move(
+            s,
+            "bot-sol".into(),
+            "bot-group-growth".into(),
+            None,
+            None,
+        );
+    });
+    assert!(ui.shows("bot-leave-confirm-modal"));
+    ui.click("bot-leave-confirm");
+    assert!(!ui.shows("bot-leave-confirm-modal"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+            if bot == "bot-sol" && group == "bot-group-growth"
+    )));
+
+    // Sol in Product has NO role (Luma is supervisor, no task assigned specifically to Sol) -> leaves immediately WITHOUT dialog!
+    ui.update(|s| {
+        bots_panel::request_leave_or_move(
+            s,
+            "bot-sol".into(),
+            "bot-group-product".into(),
+            None,
+            None,
+        );
+    });
+    assert!(!ui.shows("bot-leave-confirm-modal"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+            if bot == "bot-sol" && group == "bot-group-product"
+    )));
+}
+
+#[test]
+fn reorder_helpers_respect_pinned_boundary_and_member_order() {
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+    });
+
+    // Unpinned items in demo: bot-group-product, bot-kira -> move bot-kira before bot-group-product
+    ui.update(|s| {
+        bots_panel::reorder_top_item(
+            s,
+            false,
+            &BotListItem::Bot {
+                id: "bot-kira".into(),
+            },
+            &BotListItem::Group {
+                id: "bot-group-product".into(),
+            },
+            false,
+        );
+    });
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::ReorderBots { pinned: false, items })
+            if *items == vec![
+                BotListItem::Bot { id: "bot-kira".into() },
+                BotListItem::Group { id: "bot-group-product".into() },
+            ]
+    )));
+
+    // Attempting to cross pinned/unpinned boundary emits nothing
+    let before = ui.sent().len();
+    ui.update(|s| {
+        bots_panel::reorder_top_item(
+            s,
+            true,
+            &BotListItem::Bot {
+                id: "bot-kira".into(),
+            },
+            &BotListItem::Group {
+                id: "bot-group-growth".into(),
+            },
+            false,
+        );
+    });
+    assert_eq!(ui.sent().len(), before);
+
+    // Reorder members inside bot-group-growth: move bot-mateo before bot-sol
+    ui.update(|s| {
+        bots_panel::reorder_group_member(s, "bot-group-growth", "bot-mateo", "bot-sol", false);
+    });
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::ReorderGroupMembers { group, members })
+            if group == "bot-group-growth"
+                && *members == vec!["bot-mateo".to_owned(), "bot-sol".to_owned(), "bot-vera".to_owned()]
+    )));
+}
+
+fn rect_of(ui: &Harness, key: &str) -> [f32; 4] {
+    ui.0.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+        .rect
+}
+
+#[test]
+fn drag_nested_bot_onto_own_group_does_not_leave_while_drop_on_leave_zone_prompts() {
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+    });
+    let sol_rect = rect_of(&ui, "group-bot-row-bot-group-growth-bot-sol");
+    let group_rect = rect_of(&ui, "bot-group-row-bot-group-growth");
+    let sx = sol_rect[0] + sol_rect[2] * 0.5;
+    let sy = sol_rect[1] + sol_rect[3] * 0.5;
+    let gx = group_rect[0] + group_rect[2] * 0.5;
+    let gy = group_rect[1] + group_rect[3] * 0.5;
+
+    // Drag Sol onto its own group header -> must NOT leave or open confirmation dialog
+    ui.0.pointer_down(sx, sy);
+    ui.0.pointer_move(sx, sy - 10.0);
+    ui.0.frame(0.5);
+    ui.0.pointer_move(gx, gy);
+    ui.0.frame(0.5);
+    ui.0.pointer_up(gx, gy);
+    ui.0.frame(1.0);
+    assert!(!ui.shows("bot-leave-confirm-modal"));
+    assert!(
+        !ui.sent()
+            .iter()
+            .any(|c| matches!(c, Command::Agents(AgentCommand::RemoveBotFromGroup { .. })))
+    );
+
+    // Drag Sol onto the explicit leave drop zone -> opens confirmation dialog
+    ui.0.pointer_down(sx, sy);
+    ui.0.pointer_move(sx, sy + 14.0);
+    ui.0.frame(0.5);
+    assert!(ui.shows("bots-leave-drop-zone"));
+    let zone = rect_of(&ui, "bots-leave-drop-zone");
+    let zx = zone[0] + zone[2] * 0.5;
+    let zy = zone[1] + zone[3] * 0.5;
+    ui.0.pointer_move(zx, zy);
+    ui.0.frame(0.5);
+    ui.0.pointer_up(zx, zy);
+    ui.0.frame(1.0);
+    assert!(ui.shows("bot-leave-confirm-modal"));
 }
 
 #[test]

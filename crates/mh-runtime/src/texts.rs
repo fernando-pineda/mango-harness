@@ -41,6 +41,14 @@ pub fn refusal(refusal: &Refusal) -> Text {
             "el texto del recuerdo está vacío",
         ),
         Refusal::NoGroup => Text::new("that group does not exist", "ese grupo no existe"),
+        Refusal::NotBotGroup => Text::new(
+            "that group is not a bot group",
+            "ese grupo no es un grupo de bots",
+        ),
+        Refusal::CrossSectionReorder => Text::new(
+            "pinned and unpinned items cannot be reordered across sections",
+            "los elementos fijados y no fijados no pueden reordenarse entre secciones",
+        ),
         Refusal::EmptyGroupName => {
             Text::new("the group name is empty", "falta el nombre del grupo")
         }
@@ -408,6 +416,8 @@ mod tests {
         Refusal::InvalidWeekday,
         Refusal::EmptyMemory,
         Refusal::NoGroup,
+        Refusal::NotBotGroup,
+        Refusal::CrossSectionReorder,
         Refusal::EmptyGroupName,
         Refusal::ChiefNotMember,
         Refusal::NotGroupChief,

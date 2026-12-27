@@ -2563,3 +2563,353 @@ async fn bot_group_mentions_no_reply_and_supervisor_wake() {
     assert!(!updated_grp.members.contains(&"bot-vera".to_owned()));
     assert_eq!(updated_grp.chief, None);
 }
+
+#[tokio::test]
+async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent() {
+    use mh_protocol::agents::{
+        BotInput, BotListItem, SchedulePreset, ScheduledTaskInput, TaskSchedule, TaskTarget,
+    };
+
+    let world = World::new("resume").await;
+    let mk_bot = |id: &str, name: &str| {
+        Command::UpsertBot(Box::new(BotInput {
+            id: Some(id.into()),
+            name: name.into(),
+            role: "Helper".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+            expression: "neutral".into(),
+            soul: String::new(),
+            instructions: String::new(),
+            notifications: true,
+            paused: Some(false),
+        }))
+    };
+    for (id, name) in [
+        ("bot-a", "Alpha"),
+        ("bot-b", "Beta"),
+        ("bot-c", "Gamma"),
+        ("bot-d", "Delta"),
+    ] {
+        world.agents(mk_bot(id, name)).await.unwrap();
+    }
+
+    // Create two bot groups: grp-1 (pinned) and grp-2 (unpinned)
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("grp-1".into()),
+            name: "Group One".into(),
+            members: vec!["bot-a".into(), "bot-b".into()],
+            chief: Some("bot-a".into()),
+            rules: None,
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+    world
+        .agents(Command::SetGroupPinned {
+            id: "grp-1".into(),
+            pinned: true,
+        })
+        .await
+        .unwrap();
+    world
+        .agents(Command::SetBotPinned {
+            id: "bot-c".into(),
+            pinned: true,
+        })
+        .await
+        .unwrap();
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("grp-2".into()),
+            name: "Group Two".into(),
+            members: Vec::new(),
+            chief: None,
+            rules: None,
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+
+    // Reorder within pinned: bot-c before grp-1
+    world
+        .agents(Command::ReorderBots {
+            pinned: true,
+            items: vec![
+                BotListItem::Bot { id: "bot-c".into() },
+                BotListItem::Group { id: "grp-1".into() },
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        world.state().agents.ordered_bot_items(true),
+        vec![
+            BotListItem::Bot { id: "bot-c".into() },
+            BotListItem::Group { id: "grp-1".into() },
+        ]
+    );
+
+    // Reordering across pinned/unpinned MUST fail
+    let cross = world
+        .agents(Command::ReorderBots {
+            pinned: false,
+            items: vec![
+                BotListItem::Bot { id: "bot-c".into() },
+                BotListItem::Bot { id: "bot-d".into() },
+            ],
+        })
+        .await;
+    assert!(cross.is_err(), "cross-section reorder must be refused");
+
+    // Reorder within unpinned: bot-d before grp-2 -> pinned stays intact
+    world
+        .agents(Command::ReorderBots {
+            pinned: false,
+            items: vec![
+                BotListItem::Bot { id: "bot-d".into() },
+                BotListItem::Group { id: "grp-2".into() },
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        world.state().agents.ordered_bot_items(false),
+        vec![
+            BotListItem::Bot { id: "bot-d".into() },
+            BotListItem::Group { id: "grp-2".into() },
+        ]
+    );
+    assert_eq!(
+        world.state().agents.ordered_bot_items(true),
+        vec![
+            BotListItem::Bot { id: "bot-c".into() },
+            BotListItem::Group { id: "grp-1".into() },
+        ]
+    );
+
+    // Assign loose bot-d into grp-1 at position 0, then reorder members
+    world
+        .agents(Command::AssignBotToGroup {
+            bot: "bot-d".into(),
+            group: "grp-1".into(),
+            position: Some(0),
+        })
+        .await
+        .unwrap();
+    let grp1 = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "grp-1")
+        .unwrap()
+        .clone();
+    assert_eq!(grp1.members, ["bot-d", "bot-a", "bot-b"]);
+
+    world
+        .agents(Command::ReorderGroupMembers {
+            group: "grp-1".into(),
+            members: vec!["bot-b".into(), "bot-a".into(), "bot-d".into()],
+        })
+        .await
+        .unwrap();
+    let grp1 = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "grp-1")
+        .unwrap()
+        .clone();
+    assert_eq!(grp1.members, ["bot-b", "bot-a", "bot-d"]);
+
+    // Add a sole-assignee task for bot-a and a shared task for [bot-a, bot-b]
+    let schedule = TaskSchedule {
+        preset: SchedulePreset::Daily,
+        days: vec![0, 1, 2, 3, 4, 5, 6],
+        hour: 9,
+        minute: 0,
+        interval_hours: None,
+        window_start_hour: None,
+        window_end_hour: None,
+        timezone: "CDMX".into(),
+    };
+    world
+        .agents(Command::UpsertScheduledTask(Box::new(ScheduledTaskInput {
+            id: Some("task-sole".into()),
+            name: "Alpha recap".into(),
+            prompt: "Recap".into(),
+            target: TaskTarget::Group {
+                group_id: "grp-1".into(),
+                assignees: vec!["bot-a".into()],
+            },
+            schedule: schedule.clone(),
+            enabled: true,
+            notify: true,
+        })))
+        .await
+        .unwrap();
+    world
+        .agents(Command::UpsertScheduledTask(Box::new(ScheduledTaskInput {
+            id: Some("task-shared".into()),
+            name: "Pair sync".into(),
+            prompt: "Sync".into(),
+            target: TaskTarget::Group {
+                group_id: "grp-1".into(),
+                assignees: vec!["bot-a".into(), "bot-b".into()],
+            },
+            schedule,
+            enabled: true,
+            notify: true,
+        })))
+        .await
+        .unwrap();
+
+    // Remove bot-a (Supervisor + sole assignee + shared assignee) -> state stays consistent
+    world
+        .agents(Command::RemoveBotFromGroup {
+            bot: "bot-a".into(),
+            group: "grp-1".into(),
+        })
+        .await
+        .unwrap();
+    let state = world.state();
+    let grp1 = state.agents.bot_groups().find(|g| g.id == "grp-1").unwrap();
+    assert_eq!(grp1.members, ["bot-b", "bot-d"]);
+    assert_eq!(grp1.chief, None);
+    let sole = state
+        .agents
+        .scheduled_tasks
+        .iter()
+        .find(|t| t.id == "task-sole")
+        .unwrap();
+    assert!(
+        !sole.enabled,
+        "sole-assignee task must pause when bot leaves"
+    );
+    assert_eq!(sole.next_run_at, None);
+    assert!(matches!(
+        &sole.target,
+        TaskTarget::Group { assignees, .. } if assignees.is_empty()
+    ));
+    let shared = state
+        .agents
+        .scheduled_tasks
+        .iter()
+        .find(|t| t.id == "task-shared")
+        .unwrap();
+    assert!(
+        shared.enabled,
+        "shared task stays enabled for remaining assignee"
+    );
+    assert!(matches!(
+        &shared.target,
+        TaskTarget::Group { assignees, .. } if assignees == &["bot-b"]
+    ));
+
+    // Assigning bot-d already pruned it from unpinned_bots_order
+    assert!(
+        !state
+            .agents
+            .unpinned_bots_order
+            .contains(&BotListItem::Bot { id: "bot-d".into() })
+    );
+
+    // Unpinning bot-c prunes it from pinned_bots_order
+    world
+        .agents(Command::SetBotPinned {
+            id: "bot-c".into(),
+            pinned: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !world
+            .state()
+            .agents
+            .pinned_bots_order
+            .contains(&BotListItem::Bot { id: "bot-c".into() })
+    );
+
+    // Group-wide task pauses when last member leaves
+    world
+        .agents(Command::AssignBotToGroup {
+            bot: "bot-c".into(),
+            group: "grp-2".into(),
+            position: None,
+        })
+        .await
+        .unwrap();
+    let grp2_sched = TaskSchedule {
+        preset: SchedulePreset::Daily,
+        days: vec![0, 1, 2, 3, 4, 5, 6],
+        hour: 10,
+        minute: 0,
+        interval_hours: None,
+        window_start_hour: None,
+        window_end_hour: None,
+        timezone: "CDMX".into(),
+    };
+    world
+        .agents(Command::UpsertScheduledTask(Box::new(ScheduledTaskInput {
+            id: Some("task-grp2-all".into()),
+            name: "All hands".into(),
+            prompt: "Check in".into(),
+            target: TaskTarget::Group {
+                group_id: "grp-2".into(),
+                assignees: Vec::new(),
+            },
+            schedule: grp2_sched,
+            enabled: true,
+            notify: true,
+        })))
+        .await
+        .unwrap();
+    world
+        .agents(Command::RemoveBotFromGroup {
+            bot: "bot-c".into(),
+            group: "grp-2".into(),
+        })
+        .await
+        .unwrap();
+    let grp2_task = world
+        .state()
+        .agents
+        .scheduled_tasks
+        .iter()
+        .find(|t| t.id == "task-grp2-all")
+        .unwrap()
+        .clone();
+    assert!(
+        !grp2_task.enabled,
+        "last-member removal must pause group-wide task"
+    );
+    assert_eq!(grp2_task.next_run_at, None);
+
+    // RemoveBot also pauses sole-assignee tasks cleanly (bot-b is sole remaining assignee of task-shared)
+    world
+        .agents(Command::RemoveBot { id: "bot-b".into() })
+        .await
+        .unwrap();
+    let after_del = world
+        .state()
+        .agents
+        .scheduled_tasks
+        .iter()
+        .find(|t| t.id == "task-shared")
+        .unwrap()
+        .clone();
+    assert!(
+        !after_del.enabled,
+        "RemoveBot must pause a task when its sole remaining assignee is deleted"
+    );
+    assert_eq!(after_del.next_run_at, None);
+}

@@ -23,26 +23,37 @@ private struct TaskHistoryPresentation: Identifiable {
     let id: String
 }
 
-// MARK: - Bots Panel List
+private struct PendingLeaveBotGroup: Identifiable, Equatable {
+    let id = UUID()
+    let botId: String
+    let groupId: String
+    let targetGroupId: String?
+    let targetPosition: Int?
+}
 
-private enum MixedBotEntry: Identifiable {
-    case group(Agents.Group)
-    case bot(Agents.Agent)
+private enum BotDragPayload: Codable {
+    case topGroup(id: String, pinned: Bool)
+    case looseBot(id: String, pinned: Bool)
+    case groupBot(botId: String, groupId: String)
 
-    var id: String {
-        switch self {
-        case .group(let g): "group-\(g.id)"
-        case .bot(let b): "bot-\(b.id)"
-        }
+    private static let prefix = "mh-bot-drag:"
+
+    var encoded: String {
+        guard let data = try? JSONEncoder().encode(self),
+            let json = String(data: data, encoding: .utf8)
+        else { return "" }
+        return Self.prefix + json
     }
 
-    var isPinned: Bool {
-        switch self {
-        case .group(let g): g.pinned
-        case .bot(let b): b.isBotPinned
-        }
+    static func decode(_ raw: String) -> BotDragPayload? {
+        guard raw.hasPrefix(Self.prefix) else { return nil }
+        let json = String(raw.dropFirst(Self.prefix.count))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(BotDragPayload.self, from: data)
     }
 }
+
+// MARK: - Bots Panel List
 
 struct BotsPanelList: View {
     @Environment(AppModel.self) private var app
@@ -51,21 +62,22 @@ struct BotsPanelList: View {
     @State private var query = ""
     @State private var botEditor: BotEditorPresentation?
     @State private var groupEditor: BotGroupEditorPresentation?
+    @State private var collapsedGroups: Set<String> = []
+    @State private var pendingLeave: PendingLeaveBotGroup?
+    @State private var dropHighlightGroupId: String?
+    @State private var dropHighlightLeave = false
+
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
 
     var body: some View {
         let state = client.workspace.agents
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let groups = state.botGroups.filter { group in
-            q.isEmpty || group.name.localizedCaseInsensitiveContains(q)
-        }
-        let bots = state.bots.filter { bot in
-            q.isEmpty
-                || bot.name.localizedCaseInsensitiveContains(q)
-                || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
-        }
-        let combined: [MixedBotEntry] =
-            (groups.map(MixedBotEntry.group) + bots.map(MixedBotEntry.bot))
-            .sorted { lhs, rhs in lhs.isPinned && !rhs.isPinned }
+        let pinnedItems = filteredItems(state.orderedBotItems(pinned: true), state: state, query: q)
+        let unpinnedItems = filteredItems(state.orderedBotItems(pinned: false), state: state, query: q)
+        let isEmpty = pinnedItems.isEmpty && unpinnedItems.isEmpty
 
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -94,7 +106,7 @@ struct BotsPanelList: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
 
-            if combined.isEmpty {
+            if isEmpty {
                 if !q.isEmpty {
                     VStack(spacing: 8) {
                         Text("No matches")
@@ -127,18 +139,14 @@ struct BotsPanelList: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(combined.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { Hairline().padding(.horizontal, 16) }
-                            switch item {
-                            case .group(let group):
-                                BotGroupRow(group: group) {
-                                    groupEditor = BotGroupEditorPresentation(group: group)
-                                }
-                            case .bot(let bot):
-                                BotRow(bot: bot) {
-                                    botEditor = BotEditorPresentation(bot: bot)
-                                }
-                            }
+                        sectionRows(pinnedItems, pinned: true, state: state)
+                        if !pinnedItems.isEmpty && !unpinnedItems.isEmpty {
+                            Hairline().padding(.horizontal, 16).padding(.vertical, 4)
+                        }
+                        sectionRows(unpinnedItems, pinned: false, state: state)
+
+                        if !state.botGroups.isEmpty {
+                            leaveDropFooter
                         }
                     }
                     .padding(.bottom, 12)
@@ -153,32 +161,441 @@ struct BotsPanelList: View {
         .sheet(item: $groupEditor) { item in
             BotGroupEditorSheet(group: item.group)
         }
+        .alert(
+            leaveAlertTitle,
+            isPresented: Binding(
+                get: { pendingLeave != nil },
+                set: { if !$0 { pendingLeave = nil } }
+            ),
+            presenting: pendingLeave
+        ) { item in
+            Button("Cancel", role: .cancel) {
+                pendingLeave = nil
+            }
+            Button(item.targetGroupId != nil ? "Move bot" : "Remove from group", role: .destructive) {
+                executeLeaveOrMove(item)
+                pendingLeave = nil
+            }
+        } message: { item in
+            Text(verbatim: leaveAlertMessage(for: item))
+        }
+    }
+
+    private var leaveDropFooter: some View {
+        Text("Drop here to remove from group")
+            .type(12, .medium)
+            .foregroundStyle(dropHighlightLeave ? Board.accent500 : Theme.text3)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(dropHighlightLeave ? Board.accent500.opacity(0.10) : .clear)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(
+                                dropHighlightLeave ? Board.accent500 : Board.separatorBorder,
+                                style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                            )
+                    )
+            )
+            .opacity(dropHighlightLeave ? 1.0 : 0.55)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .contentShape(.rect)
+            .dropDestination(for: String.self) { items, _ in
+                guard let raw = items.first,
+                    case .groupBot(let botId, let groupId) = BotDragPayload.decode(raw)
+                else { return false }
+                requestLeaveOrMove(
+                    botId: botId, groupId: groupId, targetGroupId: nil, targetPosition: nil)
+                return true
+            } isTargeted: { targeted in
+                dropHighlightLeave = targeted
+            }
+    }
+
+    @ViewBuilder
+    private func sectionRows(
+        _ items: [Agents.BotListItem], pinned: Bool, state: Agents.State
+    ) -> some View {
+        ForEach(Array(items.enumerated()), id: \.element) { index, item in
+            if index > 0 { Hairline().padding(.horizontal, 16) }
+            switch item {
+            case .group(let groupId):
+                if let group = state.botGroups.first(where: { $0.id == groupId }) {
+                    let expanded = !collapsedGroups.contains(group.id)
+                    let members = state.groupMemberBots(group)
+                    BotGroupRow(
+                        group: group,
+                        members: members,
+                        expanded: expanded,
+                        canMoveUp: index > 0,
+                        canMoveDown: index + 1 < items.count,
+                        isDropHighlighted: dropHighlightGroupId == group.id,
+                        onToggleExpand: {
+                            if collapsedGroups.remove(group.id) == nil {
+                                collapsedGroups.insert(group.id)
+                            }
+                        },
+                        onEdit: { groupEditor = BotGroupEditorPresentation(group: group) },
+                        onMoveUp: { moveTopItem(item, pinned: pinned, delta: -1) },
+                        onMoveDown: { moveTopItem(item, pinned: pinned, delta: 1) },
+                        onDropPayload: { payload in
+                            handleDropOnGroup(payload: payload, group: group)
+                        },
+                        onDropTargetChanged: { targeted in
+                            if targeted {
+                                dropHighlightGroupId = group.id
+                            } else if dropHighlightGroupId == group.id {
+                                dropHighlightGroupId = nil
+                            }
+                        }
+                    )
+                    if expanded && !members.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(Array(members.enumerated()), id: \.element.id) { mIdx, bot in
+                                NestedBotRow(
+                                    bot: bot,
+                                    group: group,
+                                    canMoveUp: mIdx > 0,
+                                    canMoveDown: mIdx + 1 < members.count,
+                                    otherGroups: state.botGroups.filter { $0.id != group.id },
+                                    onEdit: { botEditor = BotEditorPresentation(bot: bot) },
+                                    onMoveUp: {
+                                        moveGroupMember(
+                                            groupId: group.id, botId: bot.id, delta: -1)
+                                    },
+                                    onMoveDown: {
+                                        moveGroupMember(
+                                            groupId: group.id, botId: bot.id, delta: 1)
+                                    },
+                                    onLeaveGroup: {
+                                        requestLeaveOrMove(
+                                            botId: bot.id, groupId: group.id,
+                                            targetGroupId: nil, targetPosition: nil)
+                                    },
+                                    onMoveToGroup: { destId in
+                                        requestLeaveOrMove(
+                                            botId: bot.id, groupId: group.id,
+                                            targetGroupId: destId, targetPosition: nil)
+                                    },
+                                    onDropPayload: { payload in
+                                        handleDropOnNestedBot(
+                                            payload: payload, targetGroup: group,
+                                            targetBot: bot, targetIndex: mIdx)
+                                    }
+                                )
+                            }
+                        }
+                        .padding(.leading, 26)
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(Board.separatorBorder)
+                                .frame(width: 1)
+                                .padding(.leading, 22)
+                                .padding(.top, 2)
+                                .padding(.bottom, 6)
+                        }
+                        .padding(.bottom, 4)
+                    }
+                }
+            case .bot(let botId):
+                if let bot = state.bots.first(where: { $0.id == botId }) {
+                    BotRow(
+                        bot: bot,
+                        canMoveUp: index > 0,
+                        canMoveDown: index + 1 < items.count,
+                        availableGroups: state.botGroups,
+                        onEdit: { botEditor = BotEditorPresentation(bot: bot) },
+                        onMoveUp: { moveTopItem(item, pinned: pinned, delta: -1) },
+                        onMoveDown: { moveTopItem(item, pinned: pinned, delta: 1) },
+                        onAssignToGroup: { groupId in
+                            collapsedGroups.remove(groupId)
+                            app.perform(
+                                .agents(
+                                    .assignBotToGroup(bot: bot.id, group: groupId, position: nil)))
+                        },
+                        onDropPayload: { payload in
+                            handleDropOnLooseBot(payload: payload, targetBot: bot)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private func filteredItems(
+        _ items: [Agents.BotListItem], state: Agents.State, query q: String
+    ) -> [Agents.BotListItem] {
+        guard !q.isEmpty else { return items }
+        return items.filter { item in
+            switch item {
+            case .group(let id):
+                guard let group = state.botGroups.first(where: { $0.id == id }) else {
+                    return false
+                }
+                if group.name.localizedCaseInsensitiveContains(q) { return true }
+                return state.groupMemberBots(group).contains { bot in
+                    bot.name.localizedCaseInsensitiveContains(q)
+                        || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
+                }
+            case .bot(let id):
+                guard let bot = state.bots.first(where: { $0.id == id }) else { return false }
+                return bot.name.localizedCaseInsensitiveContains(q)
+                    || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
+            }
+        }
+    }
+
+    private func moveTopItem(_ item: Agents.BotListItem, pinned: Bool, delta: Int) {
+        var order = client.workspace.agents.orderedBotItems(pinned: pinned)
+        guard let idx = order.firstIndex(of: item) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < order.count else { return }
+        order.swapAt(idx, target)
+        app.perform(.agents(.reorderBots(pinned: pinned, items: order)))
+    }
+
+    private func reorderTopItem(
+        pinned: Bool, dragged: Agents.BotListItem, onto target: Agents.BotListItem
+    ) -> Bool {
+        guard dragged != target else { return false }
+        var order = client.workspace.agents.orderedBotItems(pinned: pinned)
+        guard let fromIdx = order.firstIndex(of: dragged),
+            let origToIdx = order.firstIndex(of: target)
+        else { return false }
+        order.remove(at: fromIdx)
+        guard let toIdx = order.firstIndex(of: target) else { return false }
+        let insertIdx = fromIdx < origToIdx ? toIdx + 1 : toIdx
+        order.insert(dragged, at: min(insertIdx, order.count))
+        app.perform(.agents(.reorderBots(pinned: pinned, items: order)))
+        return true
+    }
+
+    private func moveGroupMember(groupId: String, botId: String, delta: Int) {
+        let state = client.workspace.agents
+        guard let group = state.botGroups.first(where: { $0.id == groupId }) else { return }
+        var members = state.groupMemberBots(group).map(\.id)
+        guard let idx = members.firstIndex(of: botId) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < members.count else { return }
+        members.swapAt(idx, target)
+        app.perform(.agents(.reorderGroupMembers(group: groupId, members: members)))
+    }
+
+    private func handleDropOnGroup(payload: BotDragPayload, group: Agents.Group) -> Bool {
+        switch payload {
+        case .topGroup(let draggedId, let draggedPinned):
+            guard draggedPinned == group.pinned && draggedId != group.id else { return false }
+            return reorderTopItem(
+                pinned: group.pinned,
+                dragged: .group(id: draggedId),
+                onto: .group(id: group.id))
+        case .looseBot(let botId, _):
+            collapsedGroups.remove(group.id)
+            app.perform(.agents(.assignBotToGroup(bot: botId, group: group.id, position: nil)))
+            return true
+        case .groupBot(let botId, let srcGroupId):
+            guard srcGroupId != group.id else { return false }
+            requestLeaveOrMove(
+                botId: botId, groupId: srcGroupId, targetGroupId: group.id, targetPosition: nil)
+            return true
+        }
+    }
+
+    private func handleDropOnLooseBot(payload: BotDragPayload, targetBot: Agents.Agent) -> Bool {
+        let pinned = targetBot.isBotPinned
+        switch payload {
+        case .topGroup(let draggedId, let draggedPinned):
+            guard draggedPinned == pinned else { return false }
+            return reorderTopItem(
+                pinned: pinned,
+                dragged: .group(id: draggedId),
+                onto: .bot(id: targetBot.id))
+        case .looseBot(let draggedId, let draggedPinned):
+            guard draggedPinned == pinned && draggedId != targetBot.id else { return false }
+            return reorderTopItem(
+                pinned: pinned,
+                dragged: .bot(id: draggedId),
+                onto: .bot(id: targetBot.id))
+        case .groupBot(let botId, let srcGroupId):
+            requestLeaveOrMove(
+                botId: botId, groupId: srcGroupId, targetGroupId: nil, targetPosition: nil)
+            return true
+        }
+    }
+
+    private func handleDropOnNestedBot(
+        payload: BotDragPayload,
+        targetGroup: Agents.Group,
+        targetBot: Agents.Agent,
+        targetIndex: Int
+    ) -> Bool {
+        switch payload {
+        case .groupBot(let draggedId, let srcGroupId) where srcGroupId == targetGroup.id:
+            guard draggedId != targetBot.id else { return false }
+            var members = client.workspace.agents.groupMemberBots(targetGroup).map(\.id)
+            guard let fromIdx = members.firstIndex(of: draggedId),
+                let origToIdx = members.firstIndex(of: targetBot.id)
+            else { return false }
+            members.remove(at: fromIdx)
+            guard let toIdx = members.firstIndex(of: targetBot.id) else { return false }
+            let insertIdx = fromIdx < origToIdx ? toIdx + 1 : toIdx
+            members.insert(draggedId, at: min(insertIdx, members.count))
+            app.perform(.agents(.reorderGroupMembers(group: targetGroup.id, members: members)))
+            return true
+        case .groupBot(let draggedId, let srcGroupId):
+            requestLeaveOrMove(
+                botId: draggedId, groupId: srcGroupId, targetGroupId: targetGroup.id,
+                targetPosition: targetIndex)
+            return true
+        case .looseBot(let botId, _):
+            collapsedGroups.remove(targetGroup.id)
+            app.perform(
+                .agents(
+                    .assignBotToGroup(bot: botId, group: targetGroup.id, position: targetIndex)))
+            return true
+        case .topGroup:
+            return false
+        }
+    }
+
+    private func requestLeaveOrMove(
+        botId: String, groupId: String, targetGroupId: String?, targetPosition: Int?
+    ) {
+        guard targetGroupId != groupId else { return }
+        let roles = client.workspace.agents.botGroupRoles(groupId: groupId, botId: botId)
+        let action = PendingLeaveBotGroup(
+            botId: botId, groupId: groupId, targetGroupId: targetGroupId,
+            targetPosition: targetPosition)
+        if roles.hasAny {
+            pendingLeave = action
+        } else {
+            executeLeaveOrMove(action)
+        }
+    }
+
+    private func executeLeaveOrMove(_ item: PendingLeaveBotGroup) {
+        app.perform(.agents(.removeBotFromGroup(bot: item.botId, group: item.groupId)))
+        if let dest = item.targetGroupId {
+            collapsedGroups.remove(dest)
+            app.perform(
+                .agents(
+                    .assignBotToGroup(
+                        bot: item.botId, group: dest, position: item.targetPosition)))
+        }
+    }
+
+    private var leaveAlertTitle: String {
+        guard let item = pendingLeave else { return "" }
+        let state = client.workspace.agents
+        let botName = state.bots.first(where: { $0.id == item.botId })?.name ?? item.botId
+        let groupName = state.botGroups.first(where: { $0.id == item.groupId })?.name ?? item.groupId
+        return lang == "es"
+            ? "¿Sacar a \(botName) de \(groupName)?"
+            : "Remove \(botName) from \(groupName)?"
+    }
+
+    private func leaveAlertMessage(for item: PendingLeaveBotGroup) -> String {
+        let state = client.workspace.agents
+        let botName = state.bots.first(where: { $0.id == item.botId })?.name ?? item.botId
+        let groupName = state.botGroups.first(where: { $0.id == item.groupId })?.name ?? item.groupId
+        let roles = state.botGroupRoles(groupId: item.groupId, botId: item.botId)
+        let es = lang == "es"
+        var lines: [String] = []
+        if roles.isSupervisor {
+            lines.append(
+                es
+                    ? "\(botName) es el Supervisor de \(groupName). Al sacarlo, el grupo quedará sin Supervisor."
+                    : "\(botName) is the Supervisor of \(groupName). Removing it will leave the group without a Supervisor."
+            )
+        }
+        if !roles.assignedTasks.isEmpty {
+            let all = roles.assignedTasks.joined(separator: ", ")
+            if roles.soleAssigneeTasks.isEmpty {
+                lines.append(
+                    es
+                        ? "Tiene asignadas las tareas programadas: \(all). Se quitará como asignado."
+                        : "Assigned to scheduled task(s): \(all). It will be unassigned."
+                )
+            } else {
+                let paused = roles.soleAssigneeTasks.joined(separator: ", ")
+                lines.append(
+                    es
+                        ? "Tiene asignadas las tareas programadas: \(all). Se quitará como asignado y las tareas sin otros asignados quedarán pausadas (\(paused))."
+                        : "Assigned to scheduled task(s): \(all). It will be unassigned and tasks with no remaining assignees will be paused (\(paused))."
+                )
+            }
+        }
+        if !roles.lastMemberTasks.isEmpty {
+            let list = roles.lastMemberTasks.joined(separator: ", ")
+            lines.append(
+                es
+                    ? "\(botName) es el último miembro de \(groupName). Las tareas activas del grupo (\(list)) quedarán pausadas."
+                    : "\(botName) is the last member of \(groupName). Active group tasks (\(list)) will be paused."
+            )
+        }
+        if let destId = item.targetGroupId,
+            let destName = state.botGroups.first(where: { $0.id == destId })?.name
+        {
+            lines.append(
+                es
+                    ? "Al salir, \(botName) se agregará a \(destName)."
+                    : "After leaving, \(botName) will be added to \(destName)."
+            )
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+private struct BotNextTaskLine: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let botId: String
+
+    var body: some View {
+        let state = client.workspace.agents
+        let synced = client.workspace.settings.general.language
+        let lang = synced.isEmpty ? app.language : synced
+        if let task = state.nextTaskForBot(botId) {
+            HStack(spacing: 4) {
+                Image(systemName: "clock")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.text3)
+                Text(verbatim: BotScheduleFormatter.nextTaskCompact(task, lang: lang))
+                    .type(12)
+                    .foregroundStyle(Theme.text3)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
 private struct BotRow: View {
     @Environment(AppModel.self) private var app
     let bot: Agents.Agent
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let availableGroups: [Agents.Group]
     let onEdit: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onAssignToGroup: (String) -> Void
+    let onDropPayload: (BotDragPayload) -> Bool
 
     var body: some View {
-        let role = bot.bot?.role ?? ""
         let pinned = bot.isBotPinned
 
         HStack(spacing: 12) {
             BotAvatarBadge(bot: bot, size: 36)
                 .frame(width: 44, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(bot.name)
+                Text(verbatim: bot.name)
                     .type(15.5, .semibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                if !role.isEmpty {
-                    Text(role)
-                        .type(13)
-                        .foregroundStyle(Theme.text3)
-                        .lineLimit(1)
-                }
+                BotNextTaskLine(botId: bot.id)
             }
             Spacer(minLength: 4)
             Button {
@@ -198,9 +615,33 @@ private struct BotRow: View {
         .padding(.horizontal, 16)
         .contentShape(.rect)
         .onTapGesture { app.agentPath = [.bot(bot.id)] }
+        .draggable(BotDragPayload.looseBot(id: bot.id, pinned: pinned).encoded)
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first, let payload = BotDragPayload.decode(raw) else {
+                return false
+            }
+            return onDropPayload(payload)
+        }
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin") {
                 app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
+            }
+            if canMoveUp {
+                Button("Move up", action: onMoveUp)
+            }
+            if canMoveDown {
+                Button("Move down", action: onMoveDown)
+            }
+            if !availableGroups.isEmpty {
+                Menu("Add to group") {
+                    ForEach(availableGroups) { group in
+                        Button {
+                            onAssignToGroup(group.id)
+                        } label: {
+                            Text(verbatim: group.name)
+                        }
+                    }
+                }
             }
             Button("Edit bot", action: onEdit)
             Button(bot.isBotPaused ? "Resume" : "Pause") {
@@ -215,31 +656,51 @@ private struct BotRow: View {
 
 private struct BotGroupRow: View {
     @Environment(AppModel.self) private var app
-    @Environment(SyncClient.self) private var client
     let group: Agents.Group
+    let members: [Agents.Agent]
+    let expanded: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let isDropHighlighted: Bool
+    let onToggleExpand: () -> Void
     let onEdit: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onDropPayload: (BotDragPayload) -> Bool
+    let onDropTargetChanged: (Bool) -> Void
 
     var body: some View {
-        let state = client.workspace.agents
-        let membersLine = group.members
-            .compactMap { mid in
-                state.bots.first {
-                    $0.id == mid || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
-                }?.name
-            }
-            .joined(separator: " · ")
+        let membersLine = members.map(\.name).joined(separator: " · ")
         let pinned = group.pinned
 
         HStack(spacing: 12) {
             GroupStack(group: group, size: 32)
                 .frame(width: 44, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(group.name)
-                    .type(15.5, .semibold)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                if !membersLine.isEmpty {
-                    Text(membersLine)
+                HStack(spacing: 6) {
+                    Text(verbatim: group.name)
+                        .type(15.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if !members.isEmpty {
+                        Button(action: onToggleExpand) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                                Text(verbatim: "\(members.count)")
+                                    .mono(11.5)
+                            }
+                            .foregroundStyle(Theme.muted)
+                            .fixedSize()
+                            .contentShape(.rect.inset(by: -10))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(expanded ? "Hide group bots" : "Show group bots")
+                    }
+                }
+                if !expanded && !membersLine.isEmpty {
+                    Text(verbatim: membersLine)
                         .type(13)
                         .foregroundStyle(Theme.text3)
                         .lineLimit(1)
@@ -260,15 +721,117 @@ private struct BotGroupRow: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 16)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isDropHighlighted ? Board.accent500.opacity(0.10) : .clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(isDropHighlighted ? Board.accent500 : .clear, lineWidth: 1.5)
+                )
+                .padding(.horizontal, 6)
+        )
         .contentShape(.rect)
         .onTapGesture { app.agentPath = [.botGroup(group.id)] }
+        .draggable(BotDragPayload.topGroup(id: group.id, pinned: pinned).encoded)
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first, let payload = BotDragPayload.decode(raw) else {
+                return false
+            }
+            return onDropPayload(payload)
+        } isTargeted: { targeted in
+            onDropTargetChanged(targeted)
+        }
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin") {
                 app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
             }
+            if canMoveUp {
+                Button("Move up", action: onMoveUp)
+            }
+            if canMoveDown {
+                Button("Move down", action: onMoveDown)
+            }
             Button("Edit bot group", action: onEdit)
             Button("Delete group", role: .destructive) {
                 app.perform(.agents(.removeGroup(id: group.id)))
+            }
+        }
+    }
+}
+
+private struct NestedBotRow: View {
+    @Environment(AppModel.self) private var app
+    let bot: Agents.Agent
+    let group: Agents.Group
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let otherGroups: [Agents.Group]
+    let onEdit: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onLeaveGroup: () -> Void
+    let onMoveToGroup: (String) -> Void
+    let onDropPayload: (BotDragPayload) -> Bool
+
+    var body: some View {
+        let isSupervisor = group.matchesChief(bot)
+
+        HStack(spacing: 10) {
+            BotAvatarBadge(bot: bot, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: bot.name)
+                        .type(14.5, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if isSupervisor {
+                        Text("Supervisor")
+                            .type(11, .medium)
+                            .foregroundStyle(Board.accent500)
+                    }
+                }
+                BotNextTaskLine(botId: bot.id)
+            }
+            Spacer(minLength: 4)
+        }
+        .opacity(bot.isBotPaused ? 0.65 : 1)
+        .padding(.vertical, 8)
+        .padding(.leading, 8)
+        .padding(.trailing, 16)
+        .contentShape(.rect)
+        .onTapGesture { app.agentPath = [.bot(bot.id)] }
+        .draggable(BotDragPayload.groupBot(botId: bot.id, groupId: group.id).encoded)
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first, let payload = BotDragPayload.decode(raw) else {
+                return false
+            }
+            return onDropPayload(payload)
+        }
+        .contextMenu {
+            if canMoveUp {
+                Button("Move up", action: onMoveUp)
+            }
+            if canMoveDown {
+                Button("Move down", action: onMoveDown)
+            }
+            if !otherGroups.isEmpty {
+                Menu("Move to group") {
+                    ForEach(otherGroups) { dest in
+                        Button {
+                            onMoveToGroup(dest.id)
+                        } label: {
+                            Text(verbatim: dest.name)
+                        }
+                    }
+                }
+            }
+            Button("Remove from group", action: onLeaveGroup)
+            Button("Edit bot", action: onEdit)
+            Button(bot.isBotPaused ? "Resume" : "Pause") {
+                app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+            }
+            Button("Delete bot", role: .destructive) {
+                app.perform(.agents(.removeBot(id: bot.id)))
             }
         }
     }
@@ -2165,5 +2728,47 @@ enum BotScheduleFormatter {
         let secs = ms / 1000
         if secs < 60 { return "\(secs)s" }
         return "\(secs / 60)m \(secs % 60)s"
+    }
+
+    static func nextTaskCompact(
+        _ task: Agents.ScheduledTask, lang: String, now: Date = Date()
+    ) -> String {
+        let es = lang == "es"
+        let when: String
+        if let nextMs = task.nextRunAt {
+            let target = Date(timeIntervalSince1970: TimeInterval(nextMs) / 1000.0)
+            let diff = target.timeIntervalSince(now)
+            let cal = Calendar.current
+            let comps = cal.dateComponents([.hour, .minute], from: target)
+            let time = String(format: "%d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+            if diff > 0 && diff < 2 * 3600 {
+                let mins = max(1, Int(diff / 60))
+                let h = mins / 60
+                let m = mins % 60
+                if h == 0 {
+                    when = es ? "En \(m) min" : "In \(m) min"
+                } else {
+                    when = es ? "En \(h) h \(m) min" : "In \(h) h \(m) min"
+                }
+            } else if cal.isDateInToday(target) {
+                when = es ? "Hoy \(time)" : "Today \(time)"
+            } else if cal.isDateInTomorrow(target) {
+                when = es ? "Mañana \(time)" : "Tomorrow \(time)"
+            } else {
+                let startNow = cal.startOfDay(for: now)
+                let startTarget = cal.startOfDay(for: target)
+                let days = cal.dateComponents([.day], from: startNow, to: startTarget).day ?? 7
+                let locale = Locale(identifier: es ? "es" : "en_US_POSIX")
+                let dayLabel =
+                    (2..<7).contains(days)
+                    ? target.formatted(Date.FormatStyle().weekday(.abbreviated).locale(locale))
+                    : target.formatted(
+                        Date.FormatStyle().month(.abbreviated).day().locale(locale))
+                when = "\(dayLabel) \(time)"
+            }
+        } else {
+            when = summary(task.schedule, lang: lang)
+        }
+        return "\(task.name) · \(when)"
     }
 }

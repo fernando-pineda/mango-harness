@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use mh_protocol::agents::{
-    Agent, BotInput, Command, EvidenceRequest, GateFact, GateRequest, Inspector, MemorySource,
-    RunStatus, SchedulePreset, ScheduledTaskInput, ShotFile, Status, TaskSchedule, TaskTarget,
-    find_project,
+    Agent, BotInput, BotListItem, Command, EvidenceRequest, GateFact, GateRequest, Inspector,
+    MemorySource, RunStatus, SchedulePreset, ScheduledTaskInput, ShotFile, Status, TaskSchedule,
+    TaskTarget, find_project,
 };
 use mh_protocol::connectors::{
     self, Credentials, Secret, Server, Transport, Watcher, WatcherConfig, WatcherRouting,
@@ -454,6 +454,96 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 format!("Group {} unpinned.", found.name),
             ))
         }
+        GroupVerb::AddBot {
+            group,
+            bot,
+            position,
+        } => {
+            let found_group = state
+                .agents
+                .bot_groups()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no bot group {group}"))?;
+            let found_bot = find_bot_cli(state, &bot)?;
+            Ok(send(
+                Command::AssignBotToGroup {
+                    bot: found_bot.id.clone(),
+                    group: found_group.id.clone(),
+                    position,
+                },
+                format!(
+                    "Bot {} added to group {}.",
+                    found_bot.name, found_group.name
+                ),
+            ))
+        }
+        GroupVerb::RemoveBot { group, bot, force } => {
+            let found_group = state
+                .agents
+                .bot_groups()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no bot group {group}"))?;
+            let found_bot = find_bot_cli(state, &bot)?;
+            let roles = state.agents.bot_group_roles(&found_group.id, &found_bot.id);
+            if roles.has_any() && !force {
+                let mut reasons = Vec::new();
+                if roles.is_supervisor {
+                    reasons.push("is Supervisor of this group".to_owned());
+                }
+                if !roles.assigned_tasks.is_empty() {
+                    reasons.push(format!(
+                        "is assigned to scheduled task(s): {}",
+                        roles.assigned_tasks.join(", ")
+                    ));
+                }
+                if !roles.last_member_tasks.is_empty() {
+                    reasons.push(format!(
+                        "is the last member with active group task(s): {}",
+                        roles.last_member_tasks.join(", ")
+                    ));
+                }
+                bail!(
+                    "{} {} in {}. Re-run with --force to confirm removing it.",
+                    found_bot.name,
+                    reasons.join(" and "),
+                    found_group.name
+                );
+            }
+            Ok(send(
+                Command::RemoveBotFromGroup {
+                    bot: found_bot.id.clone(),
+                    group: found_group.id.clone(),
+                },
+                format!(
+                    "Bot {} removed from group {}.",
+                    found_bot.name, found_group.name
+                ),
+            ))
+        }
+        GroupVerb::ReorderMembers { group, members } => {
+            let found_group = state
+                .agents
+                .bot_groups()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no bot group {group}"))?;
+            let mut resolved = Vec::with_capacity(members.len());
+            for raw in members {
+                let bot = find_bot_cli(state, &raw)?;
+                if !found_group.matches_member(bot) {
+                    bail!("bot {} is not a member of {}", bot.name, found_group.name);
+                }
+                if !resolved.iter().any(|id| id == &bot.id) {
+                    resolved.push(bot.id.clone());
+                }
+            }
+            Ok(send(
+                Command::ReorderGroupMembers {
+                    group: found_group.id.clone(),
+                    members: resolved,
+                },
+                format!("Members reordered for group {}.", found_group.name),
+            ))
+        }
         GroupVerb::Notifications { group, state: raw } => {
             let found = state
                 .agents
@@ -705,45 +795,86 @@ fn format_cli_schedule(schedule: &TaskSchedule) -> String {
 fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::Result<Plan> {
     match verb {
         BotVerb::List => {
-            let bots: Vec<&Agent> = state.agents.bots().collect();
-            if bots.is_empty() {
+            let has_any =
+                state.agents.bots().next().is_some() || state.agents.bot_groups().next().is_some();
+            if !has_any {
                 return Ok(Plan::Print(
                     "No bots yet. Create one with `mh bot save`.".into(),
                 ));
             }
-            let out = bots
-                .iter()
-                .map(|b| {
-                    let cfg = b.bot.as_ref();
-                    let role = cfg.map(|c| c.role.as_str()).unwrap_or("");
-                    let state_str = if b.is_bot_paused() {
-                        "paused"
-                    } else if matches!(b.status, Status::Planning | Status::Running) {
-                        "working"
+            let format_bot_line = |b: &Agent, indent: &str| {
+                let cfg = b.bot.as_ref();
+                let role = cfg.map(|c| c.role.as_str()).unwrap_or("");
+                let state_str = if b.is_bot_paused() {
+                    "paused"
+                } else if matches!(b.status, Status::Planning | Status::Running) {
+                    "working"
+                } else {
+                    "idle"
+                };
+                let pin_tag = if indent.is_empty() && b.is_bot_pinned() {
+                    " [pinned]"
+                } else {
+                    ""
+                };
+                let next_str = state
+                    .agents
+                    .next_task_for_bot(&b.id)
+                    .map(|t| {
+                        format!(
+                            "  next: {} ({}:{:02} {})",
+                            t.name, t.schedule.hour, t.schedule.minute, t.schedule.timezone
+                        )
+                    })
+                    .unwrap_or_default();
+                let tasks = state.agents.tasks_for_bot(&b.id).count();
+                let mems = cfg.map_or(0, |c| c.memories.len());
+                format!(
+                    "{indent}{}  {}{}  #{}  {}  {}  [{}]  {} tasks  {} memories{}",
+                    b.id,
+                    b.name,
+                    pin_tag,
+                    b.folder,
+                    b.provider,
+                    b.model.as_deref().unwrap_or("-"),
+                    if role.is_empty() {
+                        state_str.to_owned()
                     } else {
-                        "idle"
-                    };
-                    let tasks = state.agents.tasks_for_bot(&b.id).count();
-                    let mems = cfg.map_or(0, |c| c.memories.len());
-                    format!(
-                        "{}  {}  #{}  {}  {}  [{}]  {} tasks  {} memories",
-                        b.id,
-                        b.name,
-                        b.folder,
-                        b.provider,
-                        b.model.as_deref().unwrap_or("-"),
-                        if role.is_empty() {
-                            state_str.to_owned()
-                        } else {
-                            format!("{role} · {state_str}")
-                        },
-                        tasks,
-                        mems
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Plan::Print(out))
+                        format!("{role} · {state_str}")
+                    },
+                    tasks,
+                    mems,
+                    next_str
+                )
+            };
+            let mut lines = Vec::new();
+            for pinned in [true, false] {
+                for item in state.agents.ordered_bot_items(pinned) {
+                    match item {
+                        BotListItem::Group { id } => {
+                            if let Some(group) = state.agents.bot_groups().find(|g| g.id == id) {
+                                let pin_tag = if group.pinned { " [pinned]" } else { "" };
+                                lines.push(format!(
+                                    "group:{}  {}{}  ({} bots)",
+                                    group.id,
+                                    group.name,
+                                    pin_tag,
+                                    state.agents.group_member_bots(group).len()
+                                ));
+                                for bot in state.agents.group_member_bots(group) {
+                                    lines.push(format_bot_line(bot, "  "));
+                                }
+                            }
+                        }
+                        BotListItem::Bot { id } => {
+                            if let Some(bot) = state.agents.bots().find(|b| b.id == id) {
+                                lines.push(format_bot_line(bot, ""));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Plan::Print(lines.join("\n")))
         }
         BotVerb::Save(args) => {
             let SaveBotArgs {
@@ -841,6 +972,84 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                     pinned: false,
                 },
                 format!("Bot {} unpinned.", found.name),
+            ))
+        }
+        BotVerb::Reorder { pinned, items } => {
+            let mut resolved: Vec<BotListItem> = Vec::with_capacity(items.len());
+            for raw in items {
+                let item = if let Some(rest) = raw.strip_prefix("group:") {
+                    let g = state
+                        .agents
+                        .bot_groups()
+                        .find(|g| g.id == rest || g.name.eq_ignore_ascii_case(rest))
+                        .with_context(|| format!("there is no bot group {rest}"))?;
+                    if g.pinned != pinned {
+                        bail!(
+                            "group {} is not in the {} section; pin or unpin it first",
+                            g.name,
+                            if pinned { "pinned" } else { "unpinned" }
+                        );
+                    }
+                    BotListItem::Group { id: g.id.clone() }
+                } else if let Some(rest) = raw.strip_prefix("bot:") {
+                    let b = find_bot_cli(state, rest)?;
+                    if state.agents.bot_belongs_to_any_group(b) {
+                        bail!(
+                            "bot {} belongs to a group; reorder it inside its group with `mh group reorder-members`",
+                            b.name
+                        );
+                    }
+                    if b.is_bot_pinned() != pinned {
+                        bail!(
+                            "bot {} is not in the {} section; pin or unpin it first",
+                            b.name,
+                            if pinned { "pinned" } else { "unpinned" }
+                        );
+                    }
+                    BotListItem::Bot { id: b.id.clone() }
+                } else if let Some(g) = state
+                    .agents
+                    .bot_groups()
+                    .find(|g| g.id == raw || g.name.eq_ignore_ascii_case(&raw))
+                {
+                    if g.pinned != pinned {
+                        bail!(
+                            "group {} is not in the {} section; pin or unpin it first",
+                            g.name,
+                            if pinned { "pinned" } else { "unpinned" }
+                        );
+                    }
+                    BotListItem::Group { id: g.id.clone() }
+                } else {
+                    let b = find_bot_cli(state, &raw)?;
+                    if state.agents.bot_belongs_to_any_group(b) {
+                        bail!(
+                            "bot {} belongs to a group; reorder it inside its group with `mh group reorder-members`",
+                            b.name
+                        );
+                    }
+                    if b.is_bot_pinned() != pinned {
+                        bail!(
+                            "bot {} is not in the {} section; pin or unpin it first",
+                            b.name,
+                            if pinned { "pinned" } else { "unpinned" }
+                        );
+                    }
+                    BotListItem::Bot { id: b.id.clone() }
+                };
+                if !resolved.contains(&item) {
+                    resolved.push(item);
+                }
+            }
+            Ok(send(
+                Command::ReorderBots {
+                    pinned,
+                    items: resolved,
+                },
+                format!(
+                    "{} bots order updated.",
+                    if pinned { "Pinned" } else { "Unpinned" }
+                ),
             ))
         }
         BotVerb::Notifications { bot, state: raw } => {
@@ -5267,6 +5476,140 @@ mod tests {
         assert!(
             grp_msgs.contains("[attachments: shot.png]"),
             "expected attachments summary in group messages: {grp_msgs}"
+        );
+
+        // Add loose bot-vera to Growth and verify reorder / remove-bot CLI parity
+        state.agents.groups[0].chief = Some("bot-sol".into());
+        let Plan::Send {
+            command: add_bot, ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "add-bot", "Growth", "Vera", "--position", "0"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected AssignBotToGroup");
+        };
+        assert_eq!(
+            add_bot,
+            AnyCommand::Agents(Command::AssignBotToGroup {
+                bot: "bot-vera".into(),
+                group: "bot-group-growth".into(),
+                position: Some(0),
+            })
+        );
+
+        // Removing Supervisor without --force is refused; with --force sends RemoveBotFromGroup
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &["group", "remove-bot", "Growth", "Sol"],
+                &[],
+                "",
+            )
+            .is_err()
+        );
+        let Plan::Send {
+            command: rm_bot, ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "remove-bot", "Growth", "Sol", "--force"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected RemoveBotFromGroup");
+        };
+        assert_eq!(
+            rm_bot,
+            AnyCommand::Agents(Command::RemoveBotFromGroup {
+                bot: "bot-sol".into(),
+                group: "bot-group-growth".into(),
+            })
+        );
+
+        // Bot with no role in group leaves without --force
+        state.agents.groups[0].members.push("bot-vera".into());
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &["group", "remove-bot", "Growth", "Vera"],
+                &[],
+                "",
+            )
+            .is_ok()
+        );
+
+        // Reorder group members
+        let Plan::Send {
+            command: reorder_members,
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "reorder-members", "Growth", "Vera", "Sol"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected ReorderGroupMembers");
+        };
+        assert_eq!(
+            reorder_members,
+            AnyCommand::Agents(Command::ReorderGroupMembers {
+                group: "bot-group-growth".into(),
+                members: vec!["bot-vera".into(), "bot-sol".into()],
+            })
+        );
+
+        // Reorder unpinned top-level items & reject cross-section
+        state.agents.groups[0].members = vec!["bot-sol".into()];
+        let Plan::Send {
+            command: reorder_unpinned,
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["bot", "reorder", "Vera", "Growth"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected ReorderBots");
+        };
+        assert_eq!(
+            reorder_unpinned,
+            AnyCommand::Agents(Command::ReorderBots {
+                pinned: false,
+                items: vec![
+                    BotListItem::Bot {
+                        id: "bot-vera".into()
+                    },
+                    BotListItem::Group {
+                        id: "bot-group-growth".into()
+                    },
+                ],
+            })
+        );
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &["bot", "reorder", "--pinned", "Vera"],
+                &[],
+                "",
+            )
+            .is_err(),
+            "cannot reorder unpinned bot into pinned section"
         );
     }
 }

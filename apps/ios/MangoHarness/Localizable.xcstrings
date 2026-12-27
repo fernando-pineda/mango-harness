@@ -1309,6 +1309,16 @@
         }
       }
     },
+    "Add to group": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agregar al grupo"
+          }
+        }
+      }
+    },
     "Added by you": {
       "localizations": {
         "es": {
@@ -3035,6 +3045,16 @@
         }
       }
     },
+    "Drop here to remove from group": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suelta aquí para sacar del grupo"
+          }
+        }
+      }
+    },
     "Duplicate": {
       "localizations": {
         "es": {
@@ -3715,6 +3735,16 @@
         }
       }
     },
+    "Hide group bots": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ocultar bots del grupo"
+          }
+        }
+      }
+    },
     "High": {
       "localizations": {
         "es": {
@@ -4351,6 +4381,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Más opciones"
+          }
+        }
+      }
+    },
+    "Move bot": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mover bot"
+          }
+        }
+      }
+    },
+    "Move down": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bajar"
+          }
+        }
+      }
+    },
+    "Move to group": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mover al grupo"
+          }
+        }
+      }
+    },
+    "Move up": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subir"
           }
         }
       }
@@ -5695,6 +5765,16 @@
         }
       }
     },
+    "Remove from group": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sacar del grupo"
+          }
+        }
+      }
+    },
     "Remove project": {
       "localizations": {
         "es": {
@@ -6421,6 +6501,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar agentes del grupo"
+          }
+        }
+      }
+    },
+    "Show group bots": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar bots del grupo"
           }
         }
       }

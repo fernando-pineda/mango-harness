@@ -147,6 +147,10 @@ struct ContractTests {
             .agents(.setBotNotifications(id: "bot-sol", notifications: false)),
             .agents(.setBotPinned(id: "bot-sol", pinned: true)),
             .agents(.setGroupPinned(id: "bot-group-growth", pinned: true)),
+            .agents(.reorderBots(pinned: true, items: [.group(id: "bot-group-growth")])),
+            .agents(.assignBotToGroup(bot: "bot-sol", group: "bot-group-growth", position: 0)),
+            .agents(.removeBotFromGroup(bot: "bot-sol", group: "bot-group-growth")),
+            .agents(.reorderGroupMembers(group: "bot-group-growth", members: ["bot-sol"])),
             .agents(
                 .setBotProvider(
                     id: "bot-sol", provider: "google", model: "gemini-3-pro", effort: "high")),
@@ -410,5 +414,57 @@ struct LeniencyTests {
                     .utf8))
         #expect(configured.events == ["dm", "channel_messages"])
         #expect(configured.channels == ["#comsec-shield"])
+    }
+
+    @Test func botNestingOrderNextTaskAndGroupRolesMatchRustRules() throws {
+        let json = ##"{
+            "agents": [
+                {"id":"bot-sol","name":"Sol","folder":"sonata","provider":"google","status":"done","started_at":1,"avatar":{"shape":"flower","color":"#b494f0"},"bot":{"role":"Analyst","pinned":true}},
+                {"id":"bot-vera","name":"Vera","folder":"sonata","provider":"google","status":"done","started_at":1,"avatar":{"shape":"petal","color":"#d4ed95"},"bot":{"role":"Buyer","pinned":false}},
+                {"id":"bot-kira","name":"Kira","folder":"sonata","provider":"google","status":"done","started_at":1,"avatar":{"shape":"heart","color":"#f3a8cf"},"bot":{"role":"Content","pinned":false}}
+            ],
+            "groups": [
+                {"id":"grp-growth","name":"Growth","members":["bot-sol","bot-vera"],"chief":"bot-sol","is_bot_group":true,"pinned":true,"created_at":1,"updated_at":1,"messages":[]},
+                {"id":"grp-product","name":"Product","members":[],"is_bot_group":true,"pinned":false,"created_at":1,"updated_at":1,"messages":[]}
+            ],
+            "scheduled_tasks": [
+                {"id":"t-direct","name":"Direct","prompt":"run","target":{"kind":"bot","bot_id":"bot-sol"},"enabled":true,"next_run_at":500},
+                {"id":"t-assigned","name":"Pulse","prompt":"run","target":{"kind":"group","group_id":"grp-growth","assignees":["bot-sol"]},"enabled":true,"next_run_at":300},
+                {"id":"t-all","name":"Standup","prompt":"run","target":{"kind":"group","group_id":"grp-growth"},"enabled":true,"next_run_at":400}
+            ]
+        }"##
+        var state = try Wire.decoder().decode(Agents.State.self, from: Data(json.utf8))
+        #expect(state.looseBots.map(\.id) == ["bot-kira"])
+        #expect(state.orderedBotItems(pinned: true) == [.group(id: "grp-growth")])
+        #expect(state.orderedBotItems(pinned: false) == [.group(id: "grp-product"), .bot(id: "bot-kira")])
+
+        // Reorder unpinned does not touch pinned
+        let ev = try Wire.decoder().decode(
+            Agents.Event.self,
+            from: Data(
+                #"{"type":"bots_order_updated","data":{"pinned":false,"items":[{"kind":"bot","id":"bot-kira"},{"kind":"group","id":"grp-product"}]}}"#
+                    .utf8))
+        state.apply(ev)
+        #expect(state.orderedBotItems(pinned: false) == [.bot(id: "bot-kira"), .group(id: "grp-product")])
+        #expect(state.orderedBotItems(pinned: true) == [.group(id: "grp-growth")])
+
+        // Next task considers direct bot, assigned group, and everyone group tasks
+        #expect(state.nextTaskForBot("bot-sol")?.id == "t-assigned")
+        #expect(state.nextTaskForBot("bot-vera")?.id == "t-all")
+        #expect(state.nextTaskForBot("bot-kira") == nil)
+
+        // Roles detection
+        let solRoles = state.botGroupRoles(groupId: "grp-growth", botId: "bot-sol")
+        #expect(solRoles.hasAny)
+        #expect(solRoles.isSupervisor)
+        #expect(solRoles.soleAssigneeTasks == ["Pulse"])
+        let veraRoles = state.botGroupRoles(groupId: "grp-growth", botId: "bot-vera")
+        #expect(!veraRoles.hasAny)
+
+        // Removal prunes persisted order vectors
+        state.apply(.agentRemoved(id: "bot-kira"))
+        #expect(!state.unpinnedBotsOrder.contains(.bot(id: "bot-kira")))
+        state.apply(.groupRemoved(id: "grp-product"))
+        #expect(!state.unpinnedBotsOrder.contains(.group(id: "grp-product")))
     }
 }

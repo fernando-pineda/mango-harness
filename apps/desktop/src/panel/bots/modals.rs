@@ -31,6 +31,7 @@ pub fn overlays(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> El {
         .children(task_editor_modal(s, cx, t))
         .children(group_edit_modal(s, cx, t))
         .children(bot_edit_modal(s, cx, t))
+        .children(leave_group_confirm_modal(s, cx, t))
 }
 
 fn field_col(t: &Tokens, label: &str, opt: Option<&str>, control: El) -> El {
@@ -2250,4 +2251,150 @@ fn overview_row(s: &AppState, t: &Tokens, task: &ScheduledTask, divider: bool) -
             .border_layout();
     }
     r
+}
+
+/* ============================================================
+6. CONFIRM LEAVE GROUP MODAL (when bot has a role in the group)
+============================================================ */
+
+fn leave_group_confirm_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
+    let pending = s.panel.bots.pending_leave.clone()?;
+    let agents = &s.client.state().agents;
+    let bot = agents.bots().find(|b| b.id == pending.bot_id)?;
+    let group = agents.bot_groups().find(|g| g.id == pending.group_id)?;
+    let roles = agents.bot_group_roles(&group.id, &bot.id);
+    let dest_group_name = pending
+        .target_group
+        .as_deref()
+        .and_then(|gid| agents.bot_groups().find(|g| g.id == gid))
+        .map(|g| g.name.clone());
+
+    let title = texts::leave_group_title(t.lang, &bot.name, &group.name);
+    let mut impacts: Vec<String> = Vec::new();
+    if roles.is_supervisor {
+        impacts.push(texts::leave_group_supervisor_impact(
+            t.lang,
+            &bot.name,
+            &group.name,
+        ));
+    }
+    if !roles.assigned_tasks.is_empty() {
+        impacts.push(texts::leave_group_tasks_impact(
+            t.lang,
+            &roles.assigned_tasks,
+            &roles.sole_assignee_tasks,
+        ));
+    }
+    if !roles.last_member_tasks.is_empty() {
+        impacts.push(texts::leave_group_last_member_impact(
+            t.lang,
+            &bot.name,
+            &group.name,
+            &roles.last_member_tasks,
+        ));
+    }
+    if let Some(dest) = &dest_group_name {
+        impacts.push(texts::leave_group_move_impact(t.lang, &bot.name, dest));
+    }
+
+    let confirm_label = if pending.target_group.is_some() {
+        texts::MOVE_BOT.get(t.lang)
+    } else {
+        texts::REMOVE_FROM_GROUP.get(t.lang)
+    };
+    let (win_w, _win_h) = cx.window_size();
+    let confirm_pending = pending.clone();
+
+    let impact_rows = impacts.into_iter().map(|line| {
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_start()
+            .child(
+                el().size(5.0, 5.0)
+                    .mt(6.0)
+                    .radius(2.5)
+                    .fill(t.amber)
+                    .shrink()
+                    .a11y_hidden(),
+            )
+            .child(
+                text(line)
+                    .font(sans(12.5, 400.0, 18.0, 0.0))
+                    .color(t.text_2)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+    });
+
+    let footer = row()
+        .w_full()
+        .pt(8.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("bot-leave-cancel", texts::CANCEL.get(t.lang))
+                .kind(ButtonKind::Secondary)
+                .size(ButtonSize::Medium)
+                .build(t)
+                .on_press(|s: &mut AppState| {
+                    s.panel.bots.pending_leave = None;
+                }),
+        )
+        .child(
+            Button::new("bot-leave-confirm", confirm_label)
+                .kind(ButtonKind::Danger)
+                .size(ButtonSize::Medium)
+                .build(t)
+                .on_press(move |s: &mut AppState| {
+                    s.panel.bots.pending_leave = None;
+                    super::panel::execute_leave_or_move(
+                        s,
+                        confirm_pending.bot_id.clone(),
+                        confirm_pending.group_id.clone(),
+                        confirm_pending.target_group.clone(),
+                        confirm_pending.target_position,
+                    );
+                }),
+        );
+
+    let card = modal(t, "bot-leave-confirm-modal", title.clone())
+        .w((win_w - 48.0).clamp(360.0, 460.0))
+        .modal_tx(true, |s: &mut AppState, _| {
+            s.panel.bots.pending_leave = None;
+        })
+        .modal_scope(crate::app::BELOW_TOPBAR)
+        .on_escape(|s: &mut AppState, _| {
+            s.panel.bots.pending_leave = None;
+        })
+        .child(
+            col()
+                .w_full()
+                .padding(22.0)
+                .gap(14.0)
+                .child(modal_head(
+                    t,
+                    &title,
+                    texts::LEAVE_GROUP_SUB.get(t.lang),
+                    "bot-leave-close",
+                    |s| {
+                        s.panel.bots.pending_leave = None;
+                    },
+                ))
+                .child(col().w_full().gap(8.0).children(impact_rows))
+                .child(footer),
+        );
+
+    Some(
+        el().key("bot-leave-confirm-wrap")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .child(
+                modal_backdrop("bot-leave-backdrop").on_press(|s: &mut AppState| {
+                    s.panel.bots.pending_leave = None;
+                }),
+            )
+            .child(card),
+    )
 }

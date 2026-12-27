@@ -99,6 +99,7 @@ pub const SCENES: &[Scene] = scenes! {
     "bot-group-edit" => panel::scenes::bot_group_edit,
     "bot-group-tasks" => panel::scenes::bot_group_tasks,
     "tasks-overview" => panel::scenes::tasks_overview,
+    "bots-leave-confirm" => panel::scenes::bots_leave_confirm,
 };
 
 #[cfg(test)]

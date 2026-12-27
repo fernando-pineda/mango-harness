@@ -266,6 +266,15 @@ pub enum BotVerb {
     Pin { bot: String },
     /// Unpin a bot from the top of the Bots list
     Unpin { bot: String },
+    /// Reorder top-level bots and bot groups within the pinned or unpinned section
+    Reorder {
+        /// Reorder within the pinned section instead of the unpinned section
+        #[arg(long)]
+        pinned: bool,
+        /// Ordered list of top-level item ids or names (optionally prefixed with bot: or group:)
+        #[arg(required = true)]
+        items: Vec<String>,
+    },
     /// Toggle notifications for a bot
     Notifications {
         bot: String,
@@ -417,6 +426,28 @@ pub enum GroupVerb {
         group: String,
         /// on / off / true / false
         state: String,
+    },
+    /// Assign a bot to a bot group
+    AddBot {
+        group: String,
+        bot: String,
+        /// Optional zero-based position in the group's member list
+        #[arg(long)]
+        position: Option<usize>,
+    },
+    /// Remove a bot from a bot group
+    RemoveBot {
+        group: String,
+        bot: String,
+        /// Confirm removing a bot even when it is Supervisor or assigned to group tasks
+        #[arg(long)]
+        force: bool,
+    },
+    /// Reorder member bots inside a bot group
+    ReorderMembers {
+        group: String,
+        #[arg(required = true)]
+        members: Vec<String>,
     },
     /// Send a message to a group (delivered to members even while working)
     Send {

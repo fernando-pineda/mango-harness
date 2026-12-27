@@ -725,10 +725,66 @@ public enum Agents {
         }
     }
 
+    public enum BotListItem: Model, Hashable {
+        case bot(id: String)
+        case group(id: String)
+
+        private enum Key: CodingKey {
+            case kind, id
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            let id = try container.decode(String.self, forKey: .id)
+            switch try container.decode(String.self, forKey: .kind) {
+            case "bot": self = .bot(id: id)
+            case "group": self = .group(id: id)
+            case let kind: throw UnknownVariant(name: kind)
+            }
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: Key.self)
+            switch self {
+            case .bot(let id):
+                try container.encode("bot", forKey: .kind)
+                try container.encode(id, forKey: .id)
+            case .group(let id):
+                try container.encode("group", forKey: .kind)
+                try container.encode(id, forKey: .id)
+            }
+        }
+    }
+
+    public struct BotGroupRoles: Equatable, Sendable {
+        public var isSupervisor: Bool
+        public var assignedTasks: [String]
+        public var soleAssigneeTasks: [String]
+        public var lastMemberTasks: [String]
+
+        public var hasAny: Bool {
+            isSupervisor || !assignedTasks.isEmpty || !lastMemberTasks.isEmpty
+        }
+
+        public init(
+            isSupervisor: Bool = false,
+            assignedTasks: [String] = [],
+            soleAssigneeTasks: [String] = [],
+            lastMemberTasks: [String] = []
+        ) {
+            self.isSupervisor = isSupervisor
+            self.assignedTasks = assignedTasks
+            self.soleAssigneeTasks = soleAssigneeTasks
+            self.lastMemberTasks = lastMemberTasks
+        }
+    }
+
     public struct State: Model, DefaultValue {
         @Default public var agents: [Agent]
         @Default public var groups: [Group]
         @Default public var scheduledTasks: [ScheduledTask]
+        @Default public var pinnedBotsOrder: [BotListItem]
+        @Default public var unpinnedBotsOrder: [BotListItem]
 
         public static let defaultValue = State()
 
@@ -736,6 +792,118 @@ public enum Agents {
         public var bots: [Agent] { agents.filter { $0.isBot } }
         public var botGroups: [Group] { groups.filter { $0.isBotGroup } }
         public var deployedGroups: [Group] { groups.filter { !$0.isBotGroup } }
+
+        public func botBelongsToGroup(_ group: Group, _ bot: Agent) -> Bool {
+            group.isBotGroup && bot.isBot && group.matchesMember(bot)
+        }
+
+        public func botBelongsToAnyGroup(_ bot: Agent) -> Bool {
+            bot.isBot && botGroups.contains { botBelongsToGroup($0, bot) }
+        }
+
+        public var looseBots: [Agent] {
+            bots.filter { !botBelongsToAnyGroup($0) }
+        }
+
+        public func groupMemberBots(_ group: Group) -> [Agent] {
+            var out: [Agent] = []
+            var seen = Set<String>()
+            func appendRef(_ memberRef: String) {
+                if let bot = bots.first(where: {
+                    $0.id == memberRef
+                        || $0.name.compare(memberRef, options: .caseInsensitive) == .orderedSame
+                }), seen.insert(bot.id).inserted {
+                    out.append(bot)
+                }
+            }
+            for member in group.members {
+                appendRef(member)
+            }
+            if let chief = group.chief {
+                appendRef(chief)
+            }
+            return out
+        }
+
+        public func orderedBotItems(pinned: Bool) -> [BotListItem] {
+            var available: [BotListItem] = []
+            for group in botGroups where group.pinned == pinned {
+                available.append(.group(id: group.id))
+            }
+            for bot in looseBots where bot.isBotPinned == pinned {
+                available.append(.bot(id: bot.id))
+            }
+            let saved = pinned ? pinnedBotsOrder : unpinnedBotsOrder
+            var ordered: [BotListItem] = []
+            for item in saved where available.contains(item) && !ordered.contains(item) {
+                ordered.append(item)
+            }
+            for item in available where !ordered.contains(item) {
+                ordered.append(item)
+            }
+            return ordered
+        }
+
+        public func taskAppliesToBot(_ task: ScheduledTask, _ bot: Agent) -> Bool {
+            switch task.target {
+            case .bot(let botId):
+                return bot.id == botId
+                    || bot.name.compare(botId, options: .caseInsensitive) == .orderedSame
+            case .group(let groupId, let assignees):
+                guard let group = botGroups.first(where: { $0.id == groupId }),
+                    botBelongsToGroup(group, bot)
+                else {
+                    return false
+                }
+                return assignees.isEmpty
+                    || assignees.contains {
+                        $0 == bot.id
+                            || $0.compare(bot.name, options: .caseInsensitive) == .orderedSame
+                    }
+            }
+        }
+
+        public func botGroupRoles(groupId: String, botId: String) -> BotGroupRoles {
+            guard let group = botGroups.first(where: { $0.id == groupId }),
+                let bot = bots.first(where: {
+                    $0.id == botId
+                        || $0.name.compare(botId, options: .caseInsensitive) == .orderedSame
+                }),
+                botBelongsToGroup(group, bot)
+            else {
+                return BotGroupRoles()
+            }
+            let isSupervisor = group.matchesChief(bot)
+            let members = groupMemberBots(group)
+            let isLastMember = members.count == 1 && members[0].id == bot.id
+            var assignedTasks: [String] = []
+            var soleAssigneeTasks: [String] = []
+            var lastMemberTasks: [String] = []
+            for task in tasksForGroup(group.id) {
+                guard case .group(_, let assignees) = task.target else { continue }
+                let assigned = assignees.contains {
+                    $0 == bot.id
+                        || $0.compare(bot.name, options: .caseInsensitive) == .orderedSame
+                }
+                if assigned {
+                    assignedTasks.append(task.name)
+                    let otherAssignees = assignees.contains {
+                        $0 != bot.id
+                            && $0.compare(bot.name, options: .caseInsensitive) != .orderedSame
+                    }
+                    if !otherAssignees && task.enabled {
+                        soleAssigneeTasks.append(task.name)
+                    }
+                } else if isLastMember && task.enabled {
+                    lastMemberTasks.append(task.name)
+                }
+            }
+            return BotGroupRoles(
+                isSupervisor: isSupervisor,
+                assignedTasks: assignedTasks,
+                soleAssigneeTasks: soleAssigneeTasks,
+                lastMemberTasks: lastMemberTasks)
+        }
 
         public func tasksForBot(_ botId: String) -> [ScheduledTask] {
             scheduledTasks.filter {
@@ -750,7 +918,15 @@ public enum Agents {
         }
 
         public func nextTaskForBot(_ botId: String) -> ScheduledTask? {
-            tasksForBot(botId)
+            if let bot = bots.first(where: {
+                $0.id == botId
+                    || $0.name.compare(botId, options: .caseInsensitive) == .orderedSame
+            }) {
+                return scheduledTasks
+                    .filter { $0.enabled && taskAppliesToBot($0, bot) }
+                    .min { ($0.nextRunAt ?? Int.max) < ($1.nextRunAt ?? Int.max) }
+            }
+            return tasksForBot(botId)
                 .filter { $0.enabled }
                 .min { ($0.nextRunAt ?? Int.max) < ($1.nextRunAt ?? Int.max) }
         }
@@ -852,6 +1028,10 @@ public enum Agents {
         case setBotNotifications(id: String, notifications: Bool)
         case setBotPinned(id: String, pinned: Bool)
         case setGroupPinned(id: String, pinned: Bool)
+        case reorderBots(pinned: Bool, items: [BotListItem])
+        case assignBotToGroup(bot: String, group: String, position: Int? = nil)
+        case removeBotFromGroup(bot: String, group: String)
+        case reorderGroupMembers(group: String, members: [String])
         case setBotProvider(id: String, provider: String, model: String? = nil, effort: String? = nil)
         case upsertBotMemory(bot: String, id: String? = nil, text: String, source: MemorySource? = nil)
         case removeBotMemory(bot: String, id: String)
@@ -922,6 +1102,18 @@ public enum Agents {
                 return TaggedCommand("set_bot_pinned", ["id": id, "pinned": pinned])
             case .setGroupPinned(let id, let pinned):
                 return TaggedCommand("set_group_pinned", ["id": id, "pinned": pinned])
+            case .reorderBots(let pinned, let items):
+                return TaggedCommand("reorder_bots", ["pinned": pinned, "items": items])
+            case .assignBotToGroup(let bot, let group, let position):
+                var fields: [String: any Encodable] = ["bot": bot, "group": group]
+                if let position {
+                    fields["position"] = position
+                }
+                return TaggedCommand("assign_bot_to_group", fields)
+            case .removeBotFromGroup(let bot, let group):
+                return TaggedCommand("remove_bot_from_group", ["bot": bot, "group": group])
+            case .reorderGroupMembers(let group, let members):
+                return TaggedCommand("reorder_group_members", ["group": group, "members": members])
             case .setBotProvider(let id, let provider, let model, let effort):
                 return TaggedCommand(
                     "set_bot_provider",
@@ -978,6 +1170,11 @@ public enum Agents {
         public var text: String
     }
 
+    public struct BotsOrderUpdate: Decodable, Sendable {
+        public var pinned: Bool
+        @Default public var items: [BotListItem]
+    }
+
     public enum Event: Decodable, Sendable {
         case agentUpserted(Agent)
         case agentProgress(Progress)
@@ -991,6 +1188,7 @@ public enum Agents {
         case groupTextAppended(GroupTextDelta)
         case scheduledTaskUpserted(ScheduledTask)
         case scheduledTaskRemoved(id: String)
+        case botsOrderUpdated(BotsOrderUpdate)
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
@@ -1007,6 +1205,7 @@ public enum Agents {
             case "group_text_appended": self = .groupTextAppended(try tagged.data())
             case "scheduled_task_upserted": self = .scheduledTaskUpserted(try tagged.data())
             case "scheduled_task_removed": self = .scheduledTaskRemoved(id: try tagged.field("id"))
+            case "bots_order_updated": self = .botsOrderUpdated(try tagged.data())
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -1050,9 +1249,15 @@ extension Agents.State {
             agents.update(delta.agent) {
                 $0.messages.update(delta.id) { $0.text += delta.text }
             }
-        case .agentRemoved(let id): agents.removeAll { $0.id == id || $0.parent == id }
+        case .agentRemoved(let id):
+            agents.removeAll { $0.id == id || $0.parent == id }
+            pinnedBotsOrder.removeAll { $0 == .bot(id: id) }
+            unpinnedBotsOrder.removeAll { $0 == .bot(id: id) }
         case .groupUpserted(let group): groups.upsert(group)
-        case .groupRemoved(let id): groups.remove(id)
+        case .groupRemoved(let id):
+            groups.remove(id)
+            pinnedBotsOrder.removeAll { $0 == .group(id: id) }
+            unpinnedBotsOrder.removeAll { $0 == .group(id: id) }
         case .groupMessageUpserted(let update):
             groups.update(update.group) {
                 $0.updatedAt = max($0.updatedAt, update.message.at)
@@ -1066,6 +1271,12 @@ extension Agents.State {
             scheduledTasks.upsert(task)
         case .scheduledTaskRemoved(let id):
             scheduledTasks.remove(id)
+        case .botsOrderUpdated(let update):
+            if update.pinned {
+                pinnedBotsOrder = update.items
+            } else {
+                unpinnedBotsOrder = update.items
+            }
         }
     }
 }

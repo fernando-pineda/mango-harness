@@ -605,4 +605,14 @@ pub mod scenes {
         seed_bots_home(s);
         s.panel.bots.tasks_overview.open = true;
     }
+
+    pub fn bots_leave_confirm(s: &mut AppState) {
+        seed_bots_home(s);
+        s.panel.bots.pending_leave = Some(super::bots::PendingLeaveGroup {
+            bot_id: "bot-sol".into(),
+            group_id: "bot-group-growth".into(),
+            target_group: None,
+            target_position: None,
+        });
+    }
 }
