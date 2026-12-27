@@ -417,7 +417,8 @@ struct LeniencyTests {
     }
 
     @Test func botNestingOrderNextTaskAndGroupRolesMatchRustRules() throws {
-        let json = ##"{
+        let json = ##"""
+        {
             "agents": [
                 {"id":"bot-sol","name":"Sol","folder":"sonata","provider":"google","status":"done","started_at":1,"avatar":{"shape":"flower","color":"#b494f0"},"bot":{"role":"Analyst","pinned":true}},
                 {"id":"bot-vera","name":"Vera","folder":"sonata","provider":"google","status":"done","started_at":1,"avatar":{"shape":"petal","color":"#d4ed95"},"bot":{"role":"Buyer","pinned":false}},
@@ -432,7 +433,8 @@ struct LeniencyTests {
                 {"id":"t-assigned","name":"Pulse","prompt":"run","target":{"kind":"group","group_id":"grp-growth","assignees":["bot-sol"]},"enabled":true,"next_run_at":300},
                 {"id":"t-all","name":"Standup","prompt":"run","target":{"kind":"group","group_id":"grp-growth"},"enabled":true,"next_run_at":400}
             ]
-        }"##
+        }
+        """##
         var state = try Wire.decoder().decode(Agents.State.self, from: Data(json.utf8))
         #expect(state.looseBots.map(\.id) == ["bot-kira"])
         #expect(state.orderedBotItems(pinned: true) == [.group(id: "grp-growth")])
