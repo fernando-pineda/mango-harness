@@ -845,6 +845,7 @@ public enum Agents {
             members: [String], chief: String?, isBotGroup: Bool = false, notifications: Bool? = nil)
         case removeGroup(id: String)
         case sendGroupMessage(group: String, text: String, attachments: [Chat.Attachment] = [])
+        case sendGroupAudio(group: String, mime: String, dataB64: String)
         case upsertBot(BotInput)
         case removeBot(id: String)
         case setBotPaused(id: String, paused: Bool)
@@ -905,6 +906,10 @@ public enum Agents {
                 return TaggedCommand(
                     "send_group_message",
                     ["group": group, "text": text, "attachments": attachments])
+            case .sendGroupAudio(let group, let mime, let dataB64):
+                return TaggedCommand(
+                    "send_group_audio",
+                    ["group": group, "mime": mime, "dataB64": dataB64])
             case .upsertBot(let input):
                 return TaggedCommand("upsert_bot", value: input)
             case .removeBot(let id):

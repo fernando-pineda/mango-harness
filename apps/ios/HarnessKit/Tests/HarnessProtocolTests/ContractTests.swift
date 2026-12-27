@@ -134,6 +134,9 @@ struct ContractTests {
             .agents(.removeGroup(id: "release-crew")),
             .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR")),
             .agents(
+                .sendGroupAudio(
+                    group: "release-crew", mime: "audio/mp4", dataB64: "AAECAw==")),
+            .agents(
                 .upsertBot(
                     .init(
                         name: "Sol", role: "Growth analyst", folder: "sonata", provider: "google",

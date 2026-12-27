@@ -282,7 +282,14 @@ pub enum BotVerb {
         effort: Option<String>,
     },
     /// Send a chat message to a bot
-    Send { bot: String, text: String },
+    Send {
+        bot: String,
+        #[arg(default_value = "")]
+        text: String,
+        /// Attach a local file (repeat for multiple files)
+        #[arg(long = "attach")]
+        attachments: Vec<PathBuf>,
+    },
     /// Read messages from a bot's persistent chat
     Messages { bot: String },
     /// Manage a bot's persistent memory entries
@@ -412,7 +419,14 @@ pub enum GroupVerb {
         state: String,
     },
     /// Send a message to a group (delivered to members even while working)
-    Send { group: String, text: String },
+    Send {
+        group: String,
+        #[arg(default_value = "")]
+        text: String,
+        /// Attach a local file (repeat for multiple files)
+        #[arg(long = "attach")]
+        attachments: Vec<PathBuf>,
+    },
     /// Read messages in a group chat
     Messages { group: String },
 }

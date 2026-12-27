@@ -82,4 +82,27 @@ struct ParityTests {
         #expect(cmd?.query == "comp")
         #expect(ComposerPicker.insertCommand("compact", in: "/comp") == "/compact ")
     }
+
+    @Test func composerPickerFiltersBotGroupMentions() throws {
+        let sol = try JSONDecoder.harness.decode(
+            Agents.Agent.self,
+            from: Data(
+                """
+                {"id":"bot-sol","name":"Sol","folder":"sonata","provider":"google","status":"done",
+                 "bot":{"role":"Growth analyst","soul":"","instructions":"","expression":"neutral","notifications":true,"paused":false}}
+                """.utf8))
+        let vera = try JSONDecoder.harness.decode(
+            Agents.Agent.self,
+            from: Data(
+                """
+                {"id":"bot-vera","name":"Vera","folder":"shield","provider":"anthropic","status":"done",
+                 "bot":{"role":"Security","soul":"","instructions":"","expression":"neutral","notifications":true,"paused":false}}
+                """.utf8))
+        let all = ComposerPicker.botGroupMentions(members: [sol, vera], query: "", search: "")
+        #expect(all.map(\.name) == ["Sol", "Vera"])
+        #expect(all[0].detail == "Growth analyst · #sonata")
+        let filtered = ComposerPicker.botGroupMentions(
+            members: [sol, vera], query: "so", search: "")
+        #expect(filtered.map(\.id) == ["bot-sol"])
+    }
 }

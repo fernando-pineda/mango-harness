@@ -24,6 +24,39 @@ public enum ComposerPicker {
         public let name: String
         public let detail: String
         public let face: Face
+
+        public init(id: String, name: String, detail: String, face: Face) {
+            self.id = id
+            self.name = name
+            self.detail = detail
+            self.face = face
+        }
+    }
+
+    public static func botGroupMentions(
+        members: [Agents.Agent], query: String, search: String
+    ) -> [MentionCandidate] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let s = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return members.compactMap { bot -> MentionCandidate? in
+            let role = bot.bot?.role.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let detail = role.isEmpty ? "#\(bot.folder)" : "\(role) · #\(bot.folder)"
+            let lowerName = bot.name.lowercased()
+            let lowerId = bot.id.lowercased()
+            let lowerDetail = detail.lowercased()
+            if !q.isEmpty, !lowerName.contains(q), !lowerId.contains(q) {
+                return nil
+            }
+            if !s.isEmpty, !lowerName.contains(s), !lowerId.contains(s), !lowerDetail.contains(s) {
+                return nil
+            }
+            return MentionCandidate(
+                id: bot.id,
+                name: bot.name,
+                detail: detail,
+                face: .profile(bot.botAvatar)
+            )
+        }
     }
 
     private static let openers: Set<Character> = ["(", "[", "{", "\"", "'"]

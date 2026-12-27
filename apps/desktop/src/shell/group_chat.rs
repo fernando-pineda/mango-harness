@@ -1,16 +1,21 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use mh_i18n::Text;
-use mh_protocol::agents::{Command as AgentsCommand, Group, GroupMessage, GroupSender};
+use mh_protocol::agents::{Agent, Command as AgentsCommand, Group, GroupMessage, GroupSender};
 use mh_protocol::{Command as Workspace, GroupId, UnixMs};
 use rune::{
     Align, Color, Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, Tx, auto_grow, col, el, icon,
-    memo, row, text,
+    memo, row, spacer, text,
 };
 
-use super::{attachments, chat, composer, mentions, picker, texts, time, working};
+use super::{
+    attachments, chat, composer, mentions, picker,
+    recording::{self, RecordingTarget},
+    texts, time, working,
+};
 use crate::app::{ActiveChat, AppState};
 use crate::avatar;
+use crate::panel::{ProgressPopover, bots, progress, texts as panel_texts};
 use crate::theme::Tokens;
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem,
@@ -20,8 +25,38 @@ use crate::ui::{
 const CONTENT_W: f32 = 652.0;
 const PROSE_W: f32 = 632.0;
 const MAX_LINES: usize = 10;
-const GROUP_COMPOSER: &str = "group-composer-input";
-const GROUP_SCROLL: &str = "group-chat-scroll";
+pub(crate) const GROUP_COMPOSER: &str = "group-composer-input";
+pub(crate) const GROUP_SCROLL: &str = "group-chat-scroll";
+
+pub(crate) struct GroupChatOptions {
+    pub max_w: Option<f32>,
+    pub padding_x: f32,
+    pub bottom_pad: f32,
+    pub top_pad: f32,
+    pub show_empty_welcome: bool,
+}
+
+impl GroupChatOptions {
+    pub fn full() -> Self {
+        Self {
+            max_w: Some(chat::COLUMN_W),
+            padding_x: chat::COLUMN_PX,
+            bottom_pad: 22.0,
+            top_pad: 28.0,
+            show_empty_welcome: true,
+        }
+    }
+
+    pub fn bot_group() -> Self {
+        Self {
+            max_w: None,
+            padding_x: 22.0,
+            bottom_pad: 16.0,
+            top_pad: 14.0,
+            show_empty_welcome: false,
+        }
+    }
+}
 
 fn member_name(s: &AppState, id: &str) -> String {
     let state = s.client.state();
@@ -193,7 +228,7 @@ fn plain_text(msg: &GroupMessage) -> String {
     }
 }
 
-fn failure(t: &Tokens, msg: &GroupMessage) -> Option<El> {
+fn failure(t: &Tokens, msg: &GroupMessage, max_w: f32) -> Option<El> {
     let error = msg.error.as_ref()?;
     Some(
         text(error.clone())
@@ -201,7 +236,7 @@ fn failure(t: &Tokens, msg: &GroupMessage) -> Option<El> {
             .role("alert")
             .font(sans(11.5, 400.0, 17.0, 0.0))
             .color(t.red)
-            .max_w(PROSE_W)
+            .max_w(max_w)
             .mt(4.0)
             .wrap()
             .wrap_anywhere(),
@@ -363,16 +398,27 @@ struct GroupRowMeta<'a> {
 fn group_message_hash(
     s: &AppState,
     t: &Tokens,
-    group_id: &str,
+    group: &Group,
     msg: &GroupMessage,
     meta: GroupRowMeta<'_>,
+    content_w: f32,
 ) -> u64 {
     let mut h = DefaultHasher::new();
     let state = s.client.state();
-    group_id.hash(&mut h);
+    group.id.hash(&mut h);
+    group.is_bot_group.hash(&mut h);
+    group.chief.hash(&mut h);
+    content_w.to_bits().hash(&mut h);
     msg.id.hash(&mut h);
     msg.text.hash(&mut h);
     msg.error.hash(&mut h);
+    if let Some(notice) = &msg.scheduled_run {
+        notice.task_id.hash(&mut h);
+        notice.task_name.hash(&mut h);
+        notice.run_id.hash(&mut h);
+        notice.at.hash(&mut h);
+        std::mem::discriminant(&notice.status).hash(&mut h);
+    }
     msg.attachments.len().hash(&mut h);
     for a in &msg.attachments {
         a.id.hash(&mut h);
@@ -416,6 +462,9 @@ fn group_message_hash(
                 a.profile_id.hash(&mut h);
                 a.avatar.shape.hash(&mut h);
                 a.avatar.color.hash(&mut h);
+                if let Some(bot) = &a.bot {
+                    bot.expression.hash(&mut h);
+                }
                 working::is_agent_working(a).hash(&mut h);
             }
         }
@@ -423,12 +472,20 @@ fn group_message_hash(
     h.finish()
 }
 
-fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today: i64) -> El {
+fn build_group_row(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    index: usize,
+    today: i64,
+    content_w: f32,
+) -> El {
     let state = s.client.state();
     let total = group.messages.len();
     let Some(msg) = group.messages.get(index) else {
         return el();
     };
+    let prose_w = (content_w - 20.0).max(160.0);
     let lang = t.lang;
     let live_enabled = s.frozen_now.is_none() && !s.disconnected();
     let local = s.local_time(msg.at);
@@ -470,7 +527,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
     let hash = group_message_hash(
         s,
         t,
-        &group.id,
+        group,
         msg,
         GroupRowMeta {
             marker: marker.as_deref(),
@@ -479,8 +536,13 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
             writing,
             animated,
         },
+        content_w,
     );
     memo(format!("group-msg-{}", msg.id), hash, || {
+        if let Some(notice) = &msg.scheduled_run {
+            let time_str = bots::texts::clock(s, notice.at);
+            return bots::pane::run_notice_pill(t, notice, true, time_str);
+        }
         let plain = plain_text(msg);
         let label = match &msg.sender {
             GroupSender::Owner => texts::your_message(t.lang, &plain),
@@ -544,7 +606,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                     .then(|| attachments::chat_media(s, t, &msg.attachments, true));
                 let bubble = (!msg.text.is_empty() || msg.attachments.is_empty()).then(|| {
                     row()
-                        .max_w(CONTENT_W * 0.82)
+                        .max_w(content_w * 0.82)
                         .pt(11.0)
                         .px(15.0)
                         .pb(12.0)
@@ -554,7 +616,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                 });
                 item.items_end()
                     .child(col().items_end().gap(6.0).children(media).children(bubble))
-                    .children(failure(t, msg))
+                    .children(failure(t, msg, prose_w))
                     .child(actions_slot(shown, || {
                         message_actions(s, t, &group.id, msg).pr(1.0)
                     }))
@@ -563,7 +625,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                 let media = (!msg.attachments.is_empty())
                     .then(|| attachments::chat_media(s, t, &msg.attachments, false).mb(6.0));
                 let body = (!msg.text.is_empty() || writing || msg.attachments.is_empty())
-                    .then(|| mentions::render_prose(s, t, &msg.text, writing, PROSE_W));
+                    .then(|| mentions::render_prose(s, t, &msg.text, writing, prose_w));
                 item.items_start()
                     .child(
                         row()
@@ -585,7 +647,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                     )
                     .children(media)
                     .children(body)
-                    .children(failure(t, msg))
+                    .children(failure(t, msg, prose_w))
                     .child(actions_slot(shown, || {
                         message_actions(s, t, &group.id, msg)
                     }))
@@ -597,15 +659,32 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                 avatar: av,
             } => {
                 let matched = state.agents.agents.iter().find(|a| a.id == *id);
-                let av_el = matched
-                    .map(|a| {
+                let is_sup = group.is_bot_group
+                    && group
+                        .chief
+                        .as_deref()
+                        .is_some_and(|c| c == id || c.eq_ignore_ascii_case(name));
+                let av_el = match matched {
+                    Some(a) if a.is_bot() => {
+                        avatar::chief_live(&a.bot_avatar(), 20.0, &s.avatar_live, animated)
+                    }
+                    Some(a) => {
                         avatar::deployed_live(a, &state.settings, 20.0, &s.avatar_live, animated)
-                    })
-                    .unwrap_or_else(|| avatar::agent(av, 20.0));
+                    }
+                    None if group.is_bot_group => avatar::chief(
+                        &mh_protocol::settings::Avatar {
+                            expression: "neutral".into(),
+                            shape: av.shape.clone(),
+                            color: av.color.clone(),
+                        },
+                        20.0,
+                    ),
+                    None => avatar::agent(av, 20.0),
+                };
                 let media = (!msg.attachments.is_empty())
                     .then(|| attachments::chat_media(s, t, &msg.attachments, false).mb(6.0));
                 let body = (!msg.text.is_empty() || msg.attachments.is_empty())
-                    .then(|| mentions::render_prose(s, t, &msg.text, false, PROSE_W));
+                    .then(|| mentions::render_prose(s, t, &msg.text, false, prose_w));
                 item.items_start()
                     .child(
                         row()
@@ -619,7 +698,19 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                                     .font(sans(11.5, 600.0, 20.0, -0.004))
                                     .color(t.text_2),
                             )
-                            .children((!folder.is_empty()).then(|| {
+                            .children(is_sup.then(|| {
+                                el().h(17.0)
+                                    .px(5.0)
+                                    .radius(5.0)
+                                    .fill(t.chip)
+                                    .center()
+                                    .child(
+                                        text(bots::texts::SUPERVISES.get(t.lang))
+                                            .font(sans(10.0, 500.0, 13.0, 0.0))
+                                            .color(t.blue),
+                                    )
+                            }))
+                            .children((!group.is_bot_group && !folder.is_empty()).then(|| {
                                 text(folder.clone())
                                     .font(mono(10.0, 400.0, 14.0, -0.02))
                                     .color(t.chip_text)
@@ -631,7 +722,7 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
                     )
                     .children(media)
                     .children(body)
-                    .children(failure(t, msg))
+                    .children(failure(t, msg, prose_w))
                     .child(actions_slot(shown, || {
                         message_actions(s, t, &group.id, msg)
                     }))
@@ -659,6 +750,350 @@ fn build_group_row(s: &AppState, t: &Tokens, group: &Group, index: usize, today:
     })
 }
 
+fn group_member_agents<'a>(s: &'a AppState, group: &Group) -> Vec<&'a Agent> {
+    let state = s.client.state();
+    if group.is_bot_group {
+        let mut members: Vec<&Agent> = group
+            .members
+            .iter()
+            .filter_map(|mid| {
+                state
+                    .agents
+                    .bots()
+                    .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
+            })
+            .collect();
+        members.sort_by_key(|bot| !group.matches_chief(bot));
+        members
+    } else {
+        let mut members = state.agents.group_agents(group);
+        members.sort_by_key(|agent| !state.agents.agent_is_group_chief(agent, group));
+        members
+    }
+}
+
+fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group) -> El {
+    let members = group_member_agents(s, group);
+    let mut bar = col().w_full();
+    for member in members {
+        let is_working = working::is_agent_working(member);
+        let demo = s.panel.demo_steps.get(&member.id).map(Vec::as_slice);
+        let model = progress::build(t.lang, member, &s.client.state().agents, demo);
+        if !is_working && model.is_none() {
+            continue;
+        }
+        let timer = is_working.then_some(s.shell.working.agent_elapsed.max(0.0));
+        let left = is_working.then(|| {
+            working::agent_activity_row_timed(
+                s,
+                t,
+                &member.name,
+                member.activity.as_ref(),
+                false,
+                timer,
+            )
+        });
+        let right = model.map(|m| {
+            let open = matches!(
+                &s.panel.progress_popover,
+                Some(ProgressPopover::Group(gid, id)) if gid == &group.id && id == &member.id
+            );
+            let gid = group.id.clone();
+            let aid = member.id.clone();
+            let trigger_key = format!("group-composer-progress-{}", member.id);
+            let popover_key = format!("group-progress-popover-{}", member.id);
+            let trigger_for_attach = trigger_key.clone();
+            let trigger_for_dismiss = trigger_key.clone();
+            let mut pill =
+                ui::progress_pill(t, trigger_key, m.label.clone(), m.pct, m.done, open, true)
+                    .on_press(move |s: &mut AppState| {
+                        s.panel.progress_popover = match &s.panel.progress_popover {
+                            Some(ProgressPopover::Group(cur_g, cur_a))
+                                if cur_g == &gid && cur_a == &aid =>
+                            {
+                                None
+                            }
+                            _ => Some(ProgressPopover::Group(gid.clone(), aid.clone())),
+                        };
+                    });
+            if open {
+                let panel = ui::agent_progress_popover(
+                    t,
+                    ui::ProgressPopoverSpec {
+                        key: &popover_key,
+                        title: &m.label,
+                        minimize_label: panel_texts::MINIMIZE_PROGRESS.get(t.lang),
+                        pct: m.pct,
+                        done: m.done,
+                        steps: &m.steps,
+                    },
+                    |s: &mut AppState| s.panel.progress_popover = None,
+                );
+                let panel = ui::attach(panel, &trigger_for_attach, Side::Top, Align::End, 10.0);
+                let panel = ui::dismissable(panel, &trigger_for_dismiss, |s: &mut AppState, _| {
+                    s.panel.progress_popover = None;
+                });
+                pill = pill.portal(ui::POPOVERS, panel);
+            }
+            pill
+        });
+        bar = bar.child(
+            row()
+                .key(format!("group-status-row-{}", member.id))
+                .w_full()
+                .min_h(28.0)
+                .mb(8.0)
+                .px(4.0)
+                .gap(12.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .center_y()
+                        .children(left)
+                        .child(spacer()),
+                )
+                .children(right),
+        );
+    }
+    bar
+}
+
+pub(crate) fn embedded_chat(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    now: UnixMs,
+    content_w: f32,
+    options: GroupChatOptions,
+) -> El {
+    let b = t.board;
+    let gid_send = group.id.clone();
+    let gid_btn = group.id.clone();
+    let stream = if group.messages.is_empty() && options.show_empty_welcome {
+        empty_welcome(s, t, group)
+    } else {
+        let today = time::day(now, s.local_time(now));
+        let gid_key = group.id.clone();
+        let gid_build = group.id.clone();
+        let total = group.messages.len();
+        let mut column = col()
+            .key("group-chat-messages")
+            .role("list")
+            .label(texts::CONVERSATION.get(t.lang))
+            .focus_group()
+            .w_full()
+            .px(options.padding_x)
+            .growth(GrowthSpec::default())
+            .virtual_rows_version(group.id.as_str())
+            .virtual_rows_key_with(
+                total,
+                EST_GROUP_MSG_H,
+                move |s: &AppState, index, emit| {
+                    let id = s
+                        .client
+                        .state()
+                        .agents
+                        .groups
+                        .iter()
+                        .find(|g| g.id == gid_key)
+                        .and_then(|g| g.messages.get(index))
+                        .map(|m| m.id.as_str())
+                        .unwrap_or("");
+                    format_group_row_key(id, emit);
+                },
+                move |s: &AppState, index| {
+                    let t = s.tokens();
+                    let Some(group) = s
+                        .client
+                        .state()
+                        .agents
+                        .groups
+                        .iter()
+                        .find(|g| g.id == gid_build)
+                    else {
+                        return el();
+                    };
+                    build_group_row(s, &t, group, index, today, content_w)
+                },
+            );
+        if let Some(max_w) = options.max_w {
+            column = column.max_w(max_w);
+        }
+        col()
+            .key(GROUP_SCROLL)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .items_center()
+            .pt(options.top_pad)
+            .pb(8.0)
+            .scroll(ScrollSpec::stick_bottom())
+            .scroll_anchor()
+            .child(column)
+    };
+
+    let activity_bar = group_status_progress_rows(s, t, group);
+    let ph = if group.is_bot_group {
+        bots::texts::message_group_placeholder(t.lang, &group.name)
+    } else {
+        texts::message_group_placeholder(t.lang, &group.name)
+    };
+    let target = attachments::ComposerTarget::Group(group.id.clone());
+    let rec_target = RecordingTarget::Group(group.id.clone());
+    let gid_edit_input = group.id.clone();
+    let target_paste = target.clone();
+    let target_add = target.clone();
+    let target_drop = target.clone();
+    let target_col_paste = target.clone();
+    let rec_target_start = rec_target.clone();
+    let picker_target = picker::PickerTarget::Group(group.id.clone());
+    let p_change = picker_target.clone();
+    let p_caret = picker_target.clone();
+    let p_key = picker_target.clone();
+    let p_focus = picker_target.clone();
+
+    let mut composer = if let Some(active) = recording::active_for(s, &rec_target) {
+        ui::composer_card(t).key("group-composer").child(
+            col()
+                .pt(2.0)
+                .gap(16.0)
+                .child(recording::strip(t, active))
+                .child(recording::footer(t)),
+        )
+    } else {
+        let edit_state = s.shell.group_composer(&group.id);
+        let prompt = ui::input(
+            t,
+            edit_state,
+            body_regular(),
+            texts::MESSAGE.get(t.lang),
+            "",
+        )
+        .key(GROUP_COMPOSER)
+        .placeholder(ph, b.text_tertiary)
+        .caret_color(b.accent_500)
+        .active_descendant(picker::lit_row_for(s, &picker_target))
+        .wrap_anywhere()
+        .w_full()
+        .on_edit(move |s: &mut AppState| s.shell.group_composer_mut(&gid_edit_input))
+        .on_input_paste(move |s: &mut AppState, content, tx| {
+            attachments::on_input_paste_for(&target_paste, s, content, tx)
+        })
+        .on_input_change(move |s: &mut AppState, _: &mut Tx| {
+            picker::refresh_for(s, p_change.clone())
+        })
+        .on_input_selection(move |s: &mut AppState, _: &mut Tx| {
+            picker::follow_caret_for(s, p_caret.clone())
+        })
+        .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| {
+            picker::on_key_for(s, &p_key, ev, tx)
+        })
+        .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
+            picker::follow_focus_for(s, p_focus.clone(), tx)
+        })
+        .on_submit(move |s: &mut AppState, tx: &mut Tx| send_group(s, gid_send.clone(), tx));
+        let prompt = ui::with_tokens(t, prompt, edit_state);
+
+        ui::composer_card(t).key("group-composer").child(
+            col()
+                .pt(2.0)
+                .gap(16.0)
+                .children(attachments::composer_strip_for(s, t, &target))
+                .child(
+                    row()
+                        .w_full()
+                        .px(4.0)
+                        .child(auto_grow(prompt, 1, MAX_LINES)),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .gap(8.0)
+                        .child(
+                            ui::composer_add(
+                                t,
+                                "group-composer-add",
+                                texts::ATTACH_FILES.get(t.lang),
+                            )
+                            .on_press(
+                                move |s: &mut AppState, tx: &mut Tx| {
+                                    attachments::pick_files_for(target_add.clone(), s, tx);
+                                },
+                            ),
+                        )
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(6.0)
+                                .child(
+                                    ui::composer_mic(
+                                        t,
+                                        "group-composer-mic",
+                                        texts::SEND_AUDIO.get(t.lang),
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState, tx: &mut Tx| {
+                                            recording::start_for(rec_target_start.clone(), s, tx);
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    ui::composer_send(
+                                        t,
+                                        "group-composer-send",
+                                        texts::SEND_MESSAGE.get(t.lang),
+                                        false,
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState, tx: &mut Tx| {
+                                            send_group(s, gid_btn.clone(), tx)
+                                        },
+                                    ),
+                                ),
+                        ),
+                ),
+        )
+    };
+    if let Some(open) = s
+        .shell
+        .picker
+        .as_ref()
+        .filter(|p| p.target == picker_target)
+    {
+        composer = composer.portal(ui::POPOVERS, picker::view_for(s, t, open, "group-composer"));
+    }
+
+    let mut dock = col()
+        .w_full()
+        .pt(6.0)
+        .px(options.padding_x)
+        .pb(options.bottom_pad)
+        .child(activity_bar)
+        .child(composer);
+    if let Some(max_w) = options.max_w {
+        dock = dock.max_w(max_w);
+    }
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .on_drop_files(move |s: &mut AppState, paths, tx| {
+            attachments::attach_paths_for(&target_drop, s, paths, tx);
+        })
+        .on_paste_content(move |s: &mut AppState, content, tx| {
+            attachments::on_paste_for(&target_col_paste, s, content, tx);
+        })
+        .child(stream)
+        .child(dock)
+}
+
 pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El {
     let t = s.tokens();
     let b = t.board;
@@ -676,8 +1111,6 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
     let gid_delete = group.id.clone();
     let gid_edit = group.id.clone();
     let gid_edit_btn = group.id.clone();
-    let gid_send = group.id.clone();
-    let gid_btn = group.id.clone();
     let lang = t.lang;
     let chief_name = group.chief.as_deref().map(|id| member_name(s, id));
     let chief_line = texts::group_chief_line(t.lang, chief_name.as_deref());
@@ -826,181 +1259,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
             );
         });
 
-    let stream = if group.messages.is_empty() {
-        empty_welcome(s, &t, group)
-    } else {
-        let today = time::day(now, s.local_time(now));
-        let gid_key = group.id.clone();
-        let gid_build = group.id.clone();
-        let total = group.messages.len();
-        let column = col()
-            .key("group-chat-messages")
-            .role("list")
-            .label(texts::CONVERSATION.get(t.lang))
-            .focus_group()
-            .w_full()
-            .max_w(chat::COLUMN_W)
-            .px(chat::COLUMN_PX)
-            .growth(GrowthSpec::default())
-            .virtual_rows_version(group.id.as_str())
-            .virtual_rows_key_with(
-                total,
-                EST_GROUP_MSG_H,
-                move |s: &AppState, index, emit| {
-                    let id = s
-                        .client
-                        .state()
-                        .agents
-                        .groups
-                        .iter()
-                        .find(|g| g.id == gid_key)
-                        .and_then(|g| g.messages.get(index))
-                        .map(|m| m.id.as_str())
-                        .unwrap_or("");
-                    format_group_row_key(id, emit);
-                },
-                move |s: &AppState, index| {
-                    let t = s.tokens();
-                    let Some(group) = s
-                        .client
-                        .state()
-                        .agents
-                        .groups
-                        .iter()
-                        .find(|g| g.id == gid_build)
-                    else {
-                        return el();
-                    };
-                    build_group_row(s, &t, group, index, today)
-                },
-            );
-        col()
-            .key(GROUP_SCROLL)
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .items_center()
-            .pt(28.0)
-            .pb(8.0)
-            .scroll(ScrollSpec::stick_bottom())
-            .scroll_anchor()
-            .child(column)
-    };
-
-    let mut group_agents = state.agents.group_agents(group);
-    group_agents.sort_by_key(|agent| !state.agents.agent_is_group_chief(agent, group));
-    let working_members: Vec<_> = group_agents
-        .into_iter()
-        .filter(|agent| working::is_agent_working(agent))
-        .collect();
-    let mut activity_bar = col().w_full();
-    for m in working_members {
-        activity_bar = activity_bar.child(row().h(24.0).mb(8.0).pl(4.0).center_y().child(
-            working::agent_activity_row(s, &t, &m.name, m.activity.as_ref(), false),
-        ));
-    }
-
-    let ph = texts::message_group_placeholder(t.lang, &group.name);
-    let target = attachments::ComposerTarget::Group(group.id.clone());
-    let edit_state = s.shell.group_composer(&group.id);
-    let gid_edit_input = group.id.clone();
-    let target_paste = target.clone();
-    let target_add = target.clone();
-    let target_drop = target.clone();
-    let target_col_paste = target.clone();
-    let picker_target = picker::PickerTarget::Group(group.id.clone());
-    let p_change = picker_target.clone();
-    let p_caret = picker_target.clone();
-    let p_key = picker_target.clone();
-    let p_focus = picker_target.clone();
-    let prompt = ui::input(
-        &t,
-        edit_state,
-        body_regular(),
-        texts::MESSAGE.get(t.lang),
-        "",
-    )
-    .key(GROUP_COMPOSER)
-    .placeholder(ph, b.text_tertiary)
-    .caret_color(b.accent_500)
-    .active_descendant(picker::lit_row_for(s, &picker_target))
-    .wrap_anywhere()
-    .w_full()
-    .on_edit(move |s: &mut AppState| s.shell.group_composer_mut(&gid_edit_input))
-    .on_input_paste(move |s: &mut AppState, content, tx| {
-        attachments::on_input_paste_for(&target_paste, s, content, tx)
-    })
-    .on_input_change(move |s: &mut AppState, _: &mut Tx| picker::refresh_for(s, p_change.clone()))
-    .on_input_selection(move |s: &mut AppState, _: &mut Tx| {
-        picker::follow_caret_for(s, p_caret.clone())
-    })
-    .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| picker::on_key_for(s, &p_key, ev, tx))
-    .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
-        picker::follow_focus_for(s, p_focus.clone(), tx)
-    })
-    .on_submit(move |s: &mut AppState, tx: &mut Tx| send_group(s, gid_send.clone(), tx));
-    let prompt = ui::with_tokens(&t, prompt, edit_state);
-
-    let mut composer = ui::composer_card(&t).key("group-composer").child(
-        col()
-            .pt(2.0)
-            .gap(16.0)
-            .children(attachments::composer_strip_for(s, &t, &target))
-            .child(
-                row()
-                    .w_full()
-                    .px(4.0)
-                    .child(auto_grow(prompt, 1, MAX_LINES)),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(
-                        ui::composer_add(&t, "group-composer-add", texts::ATTACH_FILES.get(t.lang))
-                            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                                attachments::pick_files_for(target_add.clone(), s, tx);
-                            }),
-                    )
-                    .child(
-                        ui::composer_send(
-                            &t,
-                            "group-composer-send",
-                            texts::SEND_MESSAGE.get(t.lang),
-                            false,
-                        )
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            send_group(s, gid_btn.clone(), tx)
-                        }),
-                    ),
-            ),
-    );
-    if let Some(open) = s
-        .shell
-        .picker
-        .as_ref()
-        .filter(|p| p.target == picker_target)
-    {
-        composer = composer.portal(
-            ui::POPOVERS,
-            picker::view_for(s, &t, open, "group-composer"),
-        );
-    }
-
     let _ = cx;
     col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .items_center()
-        .on_drop_files(move |s: &mut AppState, paths, tx| {
-            attachments::attach_paths_for(&target_drop, s, paths, tx);
-        })
-        .on_paste_content(move |s: &mut AppState, content, tx| {
-            attachments::on_paste_for(&target_col_paste, s, content, tx);
-        })
         .child(header)
         .children(group.chief.is_none().then(|| {
             el().w_full()
@@ -1013,15 +1277,12 @@ pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El 
                         .color(t.board.status_dot_yellow),
                 )
         }))
-        .child(stream)
-        .child(
-            col()
-                .w_full()
-                .max_w(chat::COLUMN_W)
-                .pt(6.0)
-                .px(chat::COLUMN_PX)
-                .pb(22.0)
-                .child(activity_bar)
-                .child(composer),
-        )
+        .child(embedded_chat(
+            s,
+            &t,
+            group,
+            now,
+            CONTENT_W,
+            GroupChatOptions::full(),
+        ))
 }

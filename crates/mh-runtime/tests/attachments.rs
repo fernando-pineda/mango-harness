@@ -121,3 +121,227 @@ async fn unknown_attachment_is_refused_before_posting_to_chat() {
     assert!(!error.to_string().is_empty());
     assert!(world.state().chat.messages.is_empty());
 }
+
+#[tokio::test]
+async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
+    use mh_protocol::agents::{BotInput, Command as AgentCommand, Status};
+    use mh_runtime::Agents;
+
+    let world = World::new("resume,image,audio").await;
+    let routes = Chat(world.runtime.clone()).routes();
+
+    let (status, body) = upload(&routes, "chart.png", "image/png", PNG).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let image: Attachment = serde_json::from_slice(&body).unwrap();
+
+    let (status, body) = upload(&routes, "brief.pdf", "application/pdf", b"%PDF-1.7 hi").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let pdf: Attachment = serde_json::from_slice(&body).unwrap();
+
+    world
+        .agents(AgentCommand::UpsertBot(Box::new(BotInput {
+            id: Some("bot-sol".into()),
+            name: "Sol".into(),
+            role: "Analyst".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+            expression: "neutral".into(),
+            soul: String::new(),
+            instructions: String::new(),
+            notifications: true,
+            paused: Some(false),
+        })))
+        .await
+        .unwrap();
+
+    // Unknown attachment refused on direct bot
+    let bogus = Attachment {
+        id: "missing.png".into(),
+        kind: AttachmentKind::Image,
+        name: "missing.png".into(),
+        mime: "image/png".into(),
+        size: 10,
+        path: "/v1/chat/attachments/missing.png".into(),
+    };
+    assert!(
+        world
+            .agents(AgentCommand::SendMessage {
+                agent: "bot-sol".into(),
+                text: String::new(),
+                attachments: vec![bogus.clone()],
+            })
+            .await
+            .is_err()
+    );
+
+    // Direct bot receives image + PDF attachment list and inline image block
+    world
+        .agents(AgentCommand::SendMessage {
+            agent: "bot-sol".into(),
+            text: String::new(),
+            attachments: vec![image.clone(), pdf.clone()],
+        })
+        .await
+        .unwrap();
+    world
+        .until("bot-sol-att", |s| {
+            let bot = s.agents.agents.iter().find(|a| a.id == "bot-sol")?;
+            (bot.status == Status::Done && bot.messages.len() >= 2).then_some(())
+        })
+        .await;
+    let bot = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.id == "bot-sol")
+        .unwrap();
+    assert_eq!(
+        bot.messages[0].attachments,
+        vec![image.clone(), pdf.clone()]
+    );
+    let prompts = world.requests("session/prompt");
+    let first_blocks = prompts[0]["prompt"].as_array().unwrap();
+    let first_text = first_blocks[0]["text"].as_str().unwrap();
+    assert!(first_text.contains("Attached files:"), "{first_text}");
+    assert!(first_text.contains("chart.png"), "{first_text}");
+    assert!(first_text.contains("brief.pdf"), "{first_text}");
+    assert!(
+        first_blocks.iter().any(|b| b["type"] == "image"),
+        "expected inline image block in bot prompt: {first_blocks:?}"
+    );
+
+    // Direct bot voice note transcribes and delivers to bot
+    world
+        .agents(AgentCommand::RequestChangesAudio {
+            agent: "bot-sol".into(),
+            gate: None,
+            mime: "audio/wav".into(),
+            data_b64: "UklGRg==".into(),
+        })
+        .await
+        .unwrap();
+    world
+        .until("bot-sol-voice", |s| {
+            let bot = s.agents.agents.iter().find(|a| a.id == "bot-sol")?;
+            (bot.status == Status::Done && bot.messages.len() >= 4).then_some(())
+        })
+        .await;
+    let bot = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.id == "bot-sol")
+        .unwrap();
+    assert!(
+        bot.messages
+            .iter()
+            .any(|m| m.text.contains("arregla el onboarding")),
+        "expected transcribed voice note in bot messages: {:?}",
+        bot.messages
+    );
+
+    // Create a Bot Group with Sol and test attachments + SendGroupAudio
+    world
+        .agents(AgentCommand::UpsertGroup {
+            id: Some("bg-growth".into()),
+            name: "Growth".into(),
+            members: vec!["bot-sol".into()],
+            chief: Some("bot-sol".into()),
+            rules: None,
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+
+    // Unknown attachment refused on bot group
+    assert!(
+        Agents(world.runtime.clone())
+            .handle(AgentCommand::SendGroupMessage {
+                group: "bg-growth".into(),
+                text: String::new(),
+                attachments: vec![bogus],
+            })
+            .await
+            .is_err()
+    );
+
+    world
+        .agents(AgentCommand::SendGroupMessage {
+            group: "bg-growth".into(),
+            text: "@Sol check files".into(),
+            attachments: vec![image.clone(), pdf.clone()],
+        })
+        .await
+        .unwrap();
+    world
+        .until("bg-att", |s| {
+            let grp = s.agents.groups.iter().find(|g| g.id == "bg-growth")?;
+            (grp.messages.len() >= 2).then_some(())
+        })
+        .await;
+    let grp = world
+        .state()
+        .agents
+        .groups
+        .into_iter()
+        .find(|g| g.id == "bg-growth")
+        .unwrap();
+    assert_eq!(grp.messages[0].attachments, vec![image, pdf]);
+
+    world
+        .agents(AgentCommand::SendGroupAudio {
+            group: "bg-growth".into(),
+            mime: "audio/wav".into(),
+            data_b64: "UklGRg==".into(),
+        })
+        .await
+        .unwrap();
+    world
+        .until("bg-voice", |s| {
+            let grp = s.agents.groups.iter().find(|g| g.id == "bg-growth")?;
+            (grp.messages.len() >= 4).then_some(())
+        })
+        .await;
+    let grp = world
+        .state()
+        .agents
+        .groups
+        .into_iter()
+        .find(|g| g.id == "bg-growth")
+        .unwrap();
+    assert!(
+        grp.messages
+            .iter()
+            .any(|m| m.text.contains("arregla el onboarding")),
+        "expected transcribed voice note in bot group messages: {:?}",
+        grp.messages
+    );
+
+    // Paused bot refuses RequestChangesAudio immediately
+    world
+        .agents(AgentCommand::SetBotPaused {
+            id: "bot-sol".into(),
+            paused: true,
+        })
+        .await
+        .unwrap();
+    assert!(
+        world
+            .agents(AgentCommand::RequestChangesAudio {
+                agent: "bot-sol".into(),
+                gate: None,
+                mime: "audio/wav".into(),
+                data_b64: "UklGRg==".into(),
+            })
+            .await
+            .is_err()
+    );
+}

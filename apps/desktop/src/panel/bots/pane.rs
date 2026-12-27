@@ -1,25 +1,23 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, AgentMessage, AgentMessageSender, BotMemory, Command as AgentCommand, Group,
-    GroupMessage, GroupSender, MemorySource, RunStatus, ScheduledRunNotice, ScheduledTask, Status,
-    TaskTarget,
+    Agent, BotMemory, Command as AgentCommand, Group, MemorySource, RunStatus, ScheduledRunNotice,
+    ScheduledTask, TaskTarget,
 };
 use rune::{
-    Align, Color, Cursor, Cx, El, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, icon, memo,
-    row, spacer, text,
+    Align, Color, Cursor, Cx, El, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text,
 };
 
 use super::panel::{bot_avatar_with_dot, group_avatar_stack};
 use super::{BotGroupViewTab, BotViewTab, JoinedSelection, open_edit_bot_modal, texts};
 use crate::app::{AppState, SettingsSection};
 use crate::avatar;
+use crate::panel::drawer::{self, ChatOptions};
 use crate::panel::list::{folder, joined_rail_width, separator};
 use crate::panel::texts as panel_texts;
 use crate::settings;
-use crate::shell::mentions;
+use crate::shell::group_chat::{self, GroupChatOptions};
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
@@ -28,8 +26,6 @@ use crate::ui::{
 };
 
 const JOINED_RADIUS: f32 = 18.0;
-const BOT_COMPOSER_KEY: &str = "bot-chat-composer";
-const GROUP_COMPOSER_KEY: &str = "bot-group-composer";
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
     let selected = s.panel.bots.joined.as_ref()?;
@@ -98,7 +94,7 @@ fn tab_bar_item(t: &Tokens, key: &str, label: &str, count: Option<usize>, active
     r
 }
 
-fn run_notice_pill(
+pub(crate) fn run_notice_pill(
     t: &Tokens,
     notice: &ScheduledRunNotice,
     is_group: bool,
@@ -163,7 +159,7 @@ fn joined_bot_pane(s: &AppState, cx: &mut Cx<AppState>, bot: &Agent) -> El {
     let t = s.tokens();
     let rail_w = joined_rail_width(cx.window_width());
     let joined_w = (cx.window_width() * 0.66 - 12.0 - rail_w).max(280.0);
-    let content_w = (joined_w - 48.0).clamp(240.0, 560.0);
+    let content_w = (joined_w - 44.0).max(240.0);
     let now = s.now_ms(cx);
     let state = s.client.state();
 
@@ -537,60 +533,6 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
 }
 
 fn bot_chat_body(s: &AppState, t: &Tokens, bot: &Agent, content_w: f32, now: i64) -> El {
-    let mut items: Vec<El> = Vec::new();
-    if let Some(first) = bot.messages.first() {
-        let stamp = texts::day_stamp(s, t.lang, first.at, now);
-        items.push(
-            el().w_full().py(4.0).center().child(
-                text(stamp)
-                    .font(mono(11.0, 400.0, 15.0, -0.02))
-                    .color(t.text_3),
-            ),
-        );
-    }
-
-    let bot_av = bot.bot_avatar();
-    for msg in &bot.messages {
-        if let Some(notice) = &msg.scheduled_run {
-            let time_str = texts::clock(s, notice.at);
-            items.push(run_notice_pill(t, notice, false, time_str));
-            continue;
-        }
-        let mut h = DefaultHasher::new();
-        bot.id.hash(&mut h);
-        bot.name.hash(&mut h);
-        bot_av.shape.hash(&mut h);
-        bot_av.color.hash(&mut h);
-        bot_av.expression.hash(&mut h);
-        msg.id.hash(&mut h);
-        std::mem::discriminant(&msg.sender).hash(&mut h);
-        msg.text.hash(&mut h);
-        msg.error.hash(&mut h);
-        msg.at.hash(&mut h);
-        s.dark().hash(&mut h);
-        std::mem::discriminant(&t.lang).hash(&mut h);
-        content_w.to_bits().hash(&mut h);
-        s.mentions.targets(s.client.state()).version().hash(&mut h);
-        let key = format!("bot-msg-{}", msg.id);
-        items.push(memo(key, h.finish(), || {
-            bot_chat_message(s, t, bot, &bot_av, msg, content_w)
-        }));
-    }
-
-    let thread = col()
-        .key(format!("bot-chat-scroll-{}", bot.id))
-        .role("list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(22.0)
-        .pt(14.0)
-        .pb(10.0)
-        .items_center()
-        .scroll(ScrollSpec::stick_bottom())
-        .scroll_anchor()
-        .child(col().w_full().max_w(content_w).gap(15.0).children(items));
-
     let next_task = s.client.state().agents.next_task_for_bot(&bot.id);
     let status_row = next_task.map(|task| {
         let when = task
@@ -620,166 +562,7 @@ fn bot_chat_body(s: &AppState, t: &Tokens, bot: &Agent, content_w: f32, now: i64
             )
     });
 
-    let bot_id_edit = bot.id.clone();
-    let bot_id_send = bot.id.clone();
-    let bot_id_submit = bot.id.clone();
-    let draft = s.panel.bots.bot_composer(&bot.id);
-    let can_send = !draft.text.trim().is_empty();
-    let placeholder = texts::message_bot_placeholder(t.lang, &bot.name);
-
-    let prompt = ui::input(t, draft, body_regular(), &placeholder, "")
-        .key(BOT_COMPOSER_KEY)
-        .placeholder(placeholder, t.text_3)
-        .caret_color(t.board.accent_500)
-        .wrap_anywhere()
-        .w_full()
-        .on_edit(move |s: &mut AppState| s.panel.bots.bot_composer_mut(&bot_id_edit))
-        .on_submit(move |s: &mut AppState, tx: &mut Tx| {
-            send_bot_message(s, &bot_id_submit, tx);
-        });
-
-    let composer_card = ui::composer_card(t)
-        .key("bot-composer-card")
-        .px(15.0)
-        .pt(13.0)
-        .pb(10.0)
-        .gap(10.0)
-        .child(auto_grow(prompt, 1, 10))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(ui::composer_add(t, "bot-composer-add", "+"))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(ui::composer_mic(
-                            t,
-                            "bot-composer-mic",
-                            texts::VOICE.get(t.lang),
-                        ))
-                        .child(
-                            ui::composer_send(
-                                t,
-                                "bot-composer-send",
-                                texts::SEND.get(t.lang),
-                                !can_send,
-                            )
-                            .on_press(
-                                move |s: &mut AppState, tx: &mut Tx| {
-                                    send_bot_message(s, &bot_id_send, tx);
-                                },
-                            ),
-                        ),
-                ),
-        );
-
-    let composer_wrap = col()
-        .w_full()
-        .px(20.0)
-        .pt(6.0)
-        .pb(16.0)
-        .items_center()
-        .child(
-            col()
-                .w_full()
-                .max_w(content_w)
-                .children(status_row)
-                .child(composer_card),
-        );
-
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(thread)
-        .child(composer_wrap)
-}
-
-fn bot_chat_message(
-    s: &AppState,
-    t: &Tokens,
-    bot: &Agent,
-    bot_av: &mh_protocol::settings::Avatar,
-    msg: &AgentMessage,
-    content_w: f32,
-) -> El {
-    match msg.sender {
-        AgentMessageSender::Owner => el().w_full().items_end().child(
-            row()
-                .max_w(content_w * 0.86)
-                .px(14.0)
-                .py(10.0)
-                .corners([16.0, 16.0, 4.0, 16.0])
-                .fill(t.bubble)
-                .child(mentions::render_owner_text(s, t, &msg.text)),
-        ),
-        AgentMessageSender::Agent | AgentMessageSender::Chief => {
-            let time_str = texts::clock(s, msg.at);
-            row()
-                .w_full()
-                .gap(9.0)
-                .items_start()
-                .child(el().pt(1.0).child(avatar::chief(bot_av, 24.0)))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .center_y()
-                                .child(
-                                    text(bot.name.clone())
-                                        .font(sans(12.5, 600.0, 17.0, -0.005))
-                                        .color(t.text),
-                                )
-                                .child(spacer())
-                                .child(
-                                    text(time_str)
-                                        .font(mono(10.5, 400.0, 14.0, -0.02))
-                                        .color(t.text_3),
-                                ),
-                        )
-                        .children((!msg.text.is_empty()).then(|| {
-                            mentions::render_prose(
-                                s,
-                                t,
-                                &msg.text,
-                                false,
-                                (content_w - 36.0).max(160.0),
-                            )
-                        }))
-                        .children(msg.error.as_deref().filter(|e| !e.trim().is_empty()).map(
-                            |err| {
-                                text(err.to_owned())
-                                    .role("alert")
-                                    .font(sans(12.0, 400.0, 17.0, 0.0))
-                                    .color(t.red)
-                                    .wrap()
-                            },
-                        )),
-                )
-        }
-    }
-}
-
-fn send_bot_message(s: &mut AppState, bot_id: &str, tx: &mut Tx) {
-    let text = s.panel.bots.bot_composer(bot_id).text.trim().to_owned();
-    if text.is_empty() {
-        return;
-    }
-    s.panel.bots.bot_composers.remove(bot_id);
-    s.client.send(Workspace::Agents(AgentCommand::SendMessage {
-        agent: bot_id.to_owned(),
-        text,
-        attachments: Vec::new(),
-    }));
-    tx.focus(BOT_COMPOSER_KEY, false);
+    drawer::embedded_chat(s, t, bot, content_w, ChatOptions::bot(status_row))
 }
 
 /* ---------- Bot Scheduled Tasks Tab ---------- */
@@ -1405,7 +1188,7 @@ fn joined_group_pane(s: &AppState, cx: &mut Cx<AppState>, group: &Group) -> El {
     let t = s.tokens();
     let rail_w = joined_rail_width(cx.window_width());
     let joined_w = (cx.window_width() * 0.66 - 12.0 - rail_w).max(280.0);
-    let content_w = (joined_w - 48.0).clamp(240.0, 560.0);
+    let content_w = (joined_w - 44.0).max(240.0);
     let now = s.now_ms(cx);
     let state = s.client.state();
 
@@ -1457,7 +1240,6 @@ fn joined_group_pane(s: &AppState, cx: &mut Cx<AppState>, group: &Group) -> El {
             .on_press(|s: &mut AppState| s.panel.bots.group_tab = BotGroupViewTab::Rules),
         );
 
-    let members = group_members_strip(s, &t, group);
     let body = match active_tab {
         BotGroupViewTab::Chat => group_chat_body(s, &t, group, content_w, now),
         BotGroupViewTab::Scheduled => group_tasks_body(s, &t, group, now),
@@ -1467,7 +1249,6 @@ fn joined_group_pane(s: &AppState, cx: &mut Cx<AppState>, group: &Group) -> El {
     joined_shell(&t, "bot-group-joined-pane", group.name.clone())
         .child(group_header(s, &t, group))
         .child(tabs)
-        .child(members)
         .child(body)
 }
 
@@ -1661,540 +1442,8 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
         .child(row().gap(6.0).center_y().child(bell_btn).child(more_btn))
 }
 
-fn group_members_strip(s: &AppState, t: &Tokens, group: &Group) -> El {
-    let state = s.client.state();
-    let chips = group.members.iter().filter_map(|mid| {
-        let bot = state
-            .agents
-            .bots()
-            .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))?;
-        let role = bot.bot.as_ref().map(|c| c.role.as_str()).unwrap_or("");
-        let working = matches!(bot.status, Status::Planning | Status::Running);
-        let dot_color = if bot.is_bot_paused() {
-            t.text_3
-        } else if working {
-            t.amber
-        } else {
-            t.green
-        };
-        let open_id = bot.id.clone();
-        Some(
-            row()
-                .key(format!("group-member-chip-{}", bot.id))
-                .h(24.0)
-                .pl(4.0)
-                .pr(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(8.0)
-                .fill(t.chip)
-                .hover_fill(t.hover)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut AppState| s.panel.bots.open_bot(open_id.clone()))
-                .child(avatar::chief(&bot.bot_avatar(), 18.0))
-                .child(
-                    text(bot.name.clone())
-                        .font(sans(11.5, 500.0, 15.0, 0.0))
-                        .color(t.text_2),
-                )
-                .children((!role.is_empty()).then(|| {
-                    text(role)
-                        .font(sans(11.5, 400.0, 15.0, 0.0))
-                        .color(t.text_3)
-                }))
-                .child(
-                    el().size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(dot_color)
-                        .a11y_hidden(),
-                ),
-        )
-    });
-    row()
-        .w_full()
-        .px(24.0)
-        .pt(10.0)
-        .gap(6.0)
-        .center_y()
-        .children(chips)
-}
-
 fn group_chat_body(s: &AppState, t: &Tokens, group: &Group, content_w: f32, now: i64) -> El {
-    let state = s.client.state();
-    let member_bots: Vec<&Agent> = group
-        .members
-        .iter()
-        .filter_map(|mid| {
-            state
-                .agents
-                .bots()
-                .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
-        })
-        .collect();
-    let working_names: Vec<String> = member_bots
-        .iter()
-        .filter(|b| matches!(b.status, Status::Planning | Status::Running))
-        .map(|b| b.name.clone())
-        .collect();
-
-    let mut items: Vec<El> = Vec::new();
-    if let Some(first) = group.messages.first() {
-        items.push(
-            el().w_full().py(4.0).center().child(
-                text(texts::day_stamp(s, t.lang, first.at, now))
-                    .font(mono(11.0, 400.0, 15.0, -0.02))
-                    .color(t.text_3),
-            ),
-        );
-    }
-    for msg in &group.messages {
-        if let Some(notice) = &msg.scheduled_run {
-            let time_str = texts::clock(s, notice.at);
-            items.push(run_notice_pill(t, notice, true, time_str));
-            continue;
-        }
-        let mut h = DefaultHasher::new();
-        group.id.hash(&mut h);
-        group.chief.hash(&mut h);
-        msg.id.hash(&mut h);
-        std::mem::discriminant(&msg.sender).hash(&mut h);
-        msg.text.hash(&mut h);
-        msg.error.hash(&mut h);
-        msg.at.hash(&mut h);
-        s.dark().hash(&mut h);
-        std::mem::discriminant(&t.lang).hash(&mut h);
-        content_w.to_bits().hash(&mut h);
-        s.mentions.targets(state).version().hash(&mut h);
-        let key = format!("bot-group-msg-{}", msg.id);
-        items.push(memo(key, h.finish(), || {
-            group_chat_message(s, t, group, msg, content_w)
-        }));
-    }
-
-    let thread = col()
-        .key(format!("bot-group-scroll-{}", group.id))
-        .role("list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(22.0)
-        .pt(10.0)
-        .pb(10.0)
-        .items_center()
-        .scroll(ScrollSpec::stick_bottom())
-        .scroll_anchor()
-        .child(col().w_full().max_w(content_w).gap(15.0).children(items));
-
-    let draft = s.panel.bots.group_composer(&group.id);
-    let mention_at_cursor = has_trigger_at_cursor(draft);
-    let mention_visible = s.panel.bots.group_mention_open || mention_at_cursor;
-
-    let mention_popover = (mention_visible && !member_bots.is_empty()).then(|| {
-        let gid = group.id.clone();
-        let active_idx = s.panel.bots.group_mention_index.min(member_bots.len() - 1);
-        let rows = member_bots.iter().enumerate().map(|(idx, bot)| {
-            let role = bot.bot.as_ref().map(|c| c.role.as_str()).unwrap_or("");
-            let provider_id = ui::canonical_provider_id(&bot.provider);
-            let gid_click = gid.clone();
-            let bname = bot.name.clone();
-            row()
-                .key(format!("bot-mention-{}", bot.id))
-                .role("option")
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .gap(8.0)
-                .center_y()
-                .radius(9.0)
-                .fill(if idx == active_idx {
-                    t.selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(t.hover)
-                .cursor(Cursor::Pointer)
-                .child(avatar::chief(&bot.bot_avatar(), 22.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(bot.name.clone())
-                                .font(sans(12.5, 600.0, 16.0, -0.005))
-                                .color(t.text),
-                        )
-                        .child(
-                            text(format!("{role} · #{}", bot.folder))
-                                .font(sans(11.0, 400.0, 14.0, 0.0))
-                                .color(t.text_3)
-                                .truncate(),
-                        ),
-                )
-                .child(ui::provider_icon(t, provider_id, 13.0))
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    insert_group_mention(s, &gid_click, &bname);
-                    tx.focus(GROUP_COMPOSER_KEY, false);
-                })
-        });
-        ui::shadowed(
-            col()
-                .key("bot-group-mention-popover")
-                .role("listbox")
-                .label(texts::MENTION_BOT.get(t.lang))
-                .w(320.0)
-                .padding(6.0)
-                .gap(1.0)
-                .radius(15.0)
-                .fill(t.board.background_primary_default)
-                .border(1.0, t.board.border_button_default)
-                .child(
-                    row()
-                        .w_full()
-                        .px(8.0)
-                        .py(5.0)
-                        .center_y()
-                        .justify_between()
-                        .child(
-                            text(texts::MENTION_BOT.get(t.lang))
-                                .font(sans(10.5, 500.0, 14.0, 0.0))
-                                .color(t.text_3),
-                        )
-                        .child(
-                            el().px(5.0).py(1.0).radius(4.0).fill(t.chip).child(
-                                text(texts::MENTION_ENTER.get(t.lang))
-                                    .font(mono(10.0, 400.0, 13.0, -0.02))
-                                    .color(t.text_3),
-                            ),
-                        ),
-                )
-                .children(rows),
-            &t.board.shadow_dropdown,
-        )
-    });
-
-    let working_row = (!working_names.is_empty()).then(|| {
-        row()
-            .key("bot-group-working-status")
-            .w_full()
-            .h(24.0)
-            .px(4.0)
-            .mb(6.0)
-            .gap(6.0)
-            .center_y()
-            .child(icon(&icons::SPARKLE, 12.0).color(t.text_2).a11y_hidden())
-            .child(
-                text(texts::replying_status(t.lang, &working_names))
-                    .font(sans(11.5, 400.0, 15.0, 0.0))
-                    .color(t.text_2),
-            )
-    });
-
-    let gid_edit = group.id.clone();
-    let gid_send = group.id.clone();
-    let gid_submit = group.id.clone();
-    let first_mention_name = if mention_visible && !member_bots.is_empty() {
-        let idx = s.panel.bots.group_mention_index.min(member_bots.len() - 1);
-        Some(member_bots[idx].name.clone())
-    } else {
-        None
-    };
-    let can_send = !draft.text.trim().is_empty();
-    let placeholder = texts::message_group_placeholder(t.lang, &group.name);
-
-    let prompt = ui::input(t, draft, body_regular(), &placeholder, "")
-        .key(GROUP_COMPOSER_KEY)
-        .placeholder(placeholder, t.text_3)
-        .caret_color(t.board.accent_500)
-        .wrap_anywhere()
-        .w_full()
-        .on_edit(move |s: &mut AppState| s.panel.bots.group_composer_mut(&gid_edit))
-        .on_escape(|s: &mut AppState, _| {
-            if s.panel.bots.group_mention_open {
-                s.panel.bots.group_mention_open = false;
-            }
-        })
-        .on_submit(move |s: &mut AppState, tx: &mut Tx| {
-            if let Some(name) = first_mention_name.as_deref() {
-                insert_group_mention(s, &gid_submit, name);
-                tx.focus(GROUP_COMPOSER_KEY, false);
-            } else {
-                send_group_message(s, &gid_submit, tx);
-            }
-        });
-
-    let composer_card = ui::composer_card(t)
-        .key("bot-group-composer-card")
-        .px(15.0)
-        .pt(13.0)
-        .pb(10.0)
-        .gap(10.0)
-        .child(auto_grow(prompt, 1, 10))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(ui::composer_add(t, "bot-group-composer-add", "+"))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(ui::composer_mic(
-                            t,
-                            "bot-group-composer-mic",
-                            texts::VOICE.get(t.lang),
-                        ))
-                        .child(
-                            ui::composer_send(
-                                t,
-                                "bot-group-composer-send",
-                                texts::SEND.get(t.lang),
-                                !can_send,
-                            )
-                            .on_press(
-                                move |s: &mut AppState, tx: &mut Tx| {
-                                    send_group_message(s, &gid_send, tx);
-                                },
-                            ),
-                        ),
-                ),
-        );
-
-    let composer_wrap = col()
-        .w_full()
-        .px(20.0)
-        .pt(6.0)
-        .pb(16.0)
-        .items_center()
-        .child(
-            col()
-                .w_full()
-                .max_w(content_w)
-                .gap(8.0)
-                .children(mention_popover)
-                .children(working_row)
-                .child(composer_card),
-        );
-
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(thread)
-        .child(composer_wrap)
-}
-
-fn group_chat_message(
-    s: &AppState,
-    t: &Tokens,
-    group: &Group,
-    msg: &GroupMessage,
-    content_w: f32,
-) -> El {
-    match &msg.sender {
-        GroupSender::Owner => el().w_full().items_end().child(
-            row()
-                .max_w(content_w * 0.86)
-                .px(14.0)
-                .py(10.0)
-                .corners([16.0, 16.0, 4.0, 16.0])
-                .fill(t.bubble)
-                .child(mentions::render_owner_text(s, t, &msg.text)),
-        ),
-        GroupSender::Chief => {
-            let time_str = texts::clock(s, msg.at);
-            row()
-                .w_full()
-                .gap(9.0)
-                .items_start()
-                .child(avatar::chief(&s.client.state().settings.chief.avatar, 24.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .center_y()
-                                .child(
-                                    text(s.client.state().settings.chief.name.clone())
-                                        .font(sans(12.5, 600.0, 17.0, -0.005))
-                                        .color(t.text),
-                                )
-                                .child(spacer())
-                                .child(
-                                    text(time_str)
-                                        .font(mono(10.5, 400.0, 14.0, -0.02))
-                                        .color(t.text_3),
-                                ),
-                        )
-                        .children((!msg.text.is_empty()).then(|| {
-                            mentions::render_prose(
-                                s,
-                                t,
-                                &msg.text,
-                                false,
-                                (content_w - 36.0).max(160.0),
-                            )
-                        }))
-                        .children(msg.error.as_deref().filter(|e| !e.trim().is_empty()).map(
-                            |err| {
-                                text(err.to_owned())
-                                    .role("alert")
-                                    .font(sans(12.0, 400.0, 17.0, 0.0))
-                                    .color(t.red)
-                                    .wrap()
-                            },
-                        )),
-                )
-        }
-        GroupSender::Agent {
-            id,
-            name,
-            avatar: av,
-            ..
-        } => {
-            let is_sup = group
-                .chief
-                .as_deref()
-                .is_some_and(|c| c == id || c.eq_ignore_ascii_case(name));
-            let resolved_av = s
-                .client
-                .state()
-                .agents
-                .bots()
-                .find(|b| b.id == *id)
-                .map(Agent::bot_avatar)
-                .unwrap_or_else(|| mh_protocol::settings::Avatar {
-                    expression: "neutral".into(),
-                    shape: av.shape.clone(),
-                    color: av.color.clone(),
-                });
-            let time_str = texts::clock(s, msg.at);
-            row()
-                .w_full()
-                .gap(9.0)
-                .items_start()
-                .child(el().pt(1.0).child(avatar::chief(&resolved_av, 24.0)))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .center_y()
-                                .child(
-                                    text(name.clone())
-                                        .font(sans(12.5, 600.0, 17.0, -0.005))
-                                        .color(t.text),
-                                )
-                                .children(is_sup.then(|| {
-                                    el().h(17.0)
-                                        .px(5.0)
-                                        .radius(5.0)
-                                        .fill(t.chip)
-                                        .center()
-                                        .child(
-                                            text(texts::SUPERVISES.get(t.lang))
-                                                .font(sans(10.0, 500.0, 13.0, 0.0))
-                                                .color(t.blue),
-                                        )
-                                }))
-                                .child(spacer())
-                                .child(
-                                    text(time_str)
-                                        .font(mono(10.5, 400.0, 14.0, -0.02))
-                                        .color(t.text_3),
-                                ),
-                        )
-                        .children((!msg.text.is_empty()).then(|| {
-                            mentions::render_prose(
-                                s,
-                                t,
-                                &msg.text,
-                                false,
-                                (content_w - 36.0).max(160.0),
-                            )
-                        }))
-                        .children(msg.error.as_deref().filter(|e| !e.trim().is_empty()).map(
-                            |err| {
-                                text(err.to_owned())
-                                    .role("alert")
-                                    .font(sans(12.0, 400.0, 17.0, 0.0))
-                                    .color(t.red)
-                                    .wrap()
-                            },
-                        )),
-                )
-        }
-    }
-}
-
-fn has_trigger_at_cursor(draft: &TextEdit) -> bool {
-    let Some(before) = draft.text.get(..draft.focus) else {
-        return false;
-    };
-    let Some(prefix) = before.strip_suffix('@') else {
-        return false;
-    };
-    prefix
-        .chars()
-        .next_back()
-        .is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
-}
-
-fn insert_group_mention(s: &mut AppState, group_id: &str, name: &str) {
-    let ed = s.panel.bots.group_composer_mut(group_id);
-    let cursor = ed.focus.min(ed.text.len());
-    let start = if ed
-        .text
-        .get(..cursor)
-        .is_some_and(|before| before.ends_with('@'))
-    {
-        cursor - 1
-    } else {
-        cursor
-    };
-    let mut insert = String::new();
-    if start > 0
-        && ed
-            .text
-            .get(..start)
-            .and_then(|s| s.chars().next_back())
-            .is_some_and(|c| !c.is_whitespace())
-    {
-        insert.push(' ');
-    }
-    insert.push('@');
-    insert.push_str(name);
-    insert.push(' ');
-    ed.text.replace_range(start..cursor, &insert);
-    let next_pos = start + insert.len();
-    ed.anchor = next_pos;
-    ed.focus = next_pos;
-    s.panel.bots.group_mention_open = false;
-}
-
-fn send_group_message(s: &mut AppState, group_id: &str, tx: &mut Tx) {
-    let text = s.panel.bots.group_composer(group_id).text.trim().to_owned();
-    if text.is_empty() {
-        return;
-    }
-    s.panel.bots.group_composers.remove(group_id);
-    s.panel.bots.group_mention_open = false;
-    s.client
-        .send(Workspace::Agents(AgentCommand::SendGroupMessage {
-            group: group_id.to_owned(),
-            text,
-            attachments: Vec::new(),
-        }));
-    tx.focus(GROUP_COMPOSER_KEY, false);
+    group_chat::embedded_chat(s, t, group, now, content_w, GroupChatOptions::bot_group())
 }
 
 /* ---------- Bot Group Scheduled Tab ---------- */

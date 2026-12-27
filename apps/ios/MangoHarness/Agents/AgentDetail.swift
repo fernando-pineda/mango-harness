@@ -10,27 +10,20 @@ struct AgentDetail: View {
     @Environment(SyncClient.self) private var client
     let id: String
 
-    @State private var draft = ""
-    @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
-    @State private var isPhotoPickerOpen = false
-    @State private var isFileImporterOpen = false
-    @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var isProviderPickerOpen = false
-    @State private var isProgressOpen = false
-    @State private var isPickerOpen = false
-    @State private var pickerKind: ComposerPicker.Kind = .project
-    @State private var pickerSearch = ""
     @State private var isConfirmingRemove = false
-    @State private var isSending = false
-    @FocusState private var focus: ChatField?
 
     var body: some View {
         let agent = client.workspace.agents.agents.first { $0.id == id }
         VStack(spacing: 0) {
             detailHead(agent)
             if let agent {
-                agentConversation(agent)
-                agentComposerDock(agent)
+                AgentChatBody(
+                    agent: agent,
+                    showProviderPicker: true,
+                    showTaskFallback: true,
+                    nextTask: nil
+                )
+                .id(agent.id)
             } else if client.link == .connecting {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -42,9 +35,6 @@ struct AgentDetail: View {
         }
         .background(Theme.drawer)
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .onChange(of: focus) { _, next in
-            if next == nil { isPickerOpen = false }
-        }
         .confirmationDialog(
             "Remove \(agent?.name ?? "")?", isPresented: $isConfirmingRemove,
             titleVisibility: .visible
@@ -54,50 +44,6 @@ struct AgentDetail: View {
             }
         } message: {
             Text("Removes this agent from the panel.")
-        }
-        .photosPicker(
-            isPresented: $isPhotoPickerOpen,
-            selection: $photoSelection,
-            maxSelectionCount: 10,
-            matching: .any(of: [.images, .videos])
-        )
-        .onChange(of: photoSelection) { _, items in
-            guard !items.isEmpty else { return }
-            photoSelection = []
-            Task { await importPhotos(items) }
-        }
-        .fileImporter(
-            isPresented: $isFileImporterOpen,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls): Task { await importFiles(urls) }
-            case .failure: app.notify("Could not open the selected file.")
-            }
-        }
-        .sheet(isPresented: $isProviderPickerOpen) {
-            if let agent {
-                let providerId = Providers.canonicalId(agent.provider)
-                let effort =
-                    agent.effort.flatMap { $0.isEmpty ? nil : $0 }
-                    ?? (client.workspace.settings.chief.effort.isEmpty
-                        ? "high" : client.workspace.settings.chief.effort)
-                ProviderPickerSheet(
-                    providers: client.workspace.providers.deduplicated,
-                    selectedProvider: providerId,
-                    selectedModel: agent.model ?? "",
-                    selectedEffort: effort,
-                    allowProviderChange: false,
-                    allowModelChange: false,
-                    onSelectProvider: { _ in },
-                    onSelectModel: { _, _ in },
-                    onSelectEffort: { nextEffort in
-                        app.perform(.agents(.setEffort(agent: agent.id, effort: nextEffort)))
-                    }
-                )
-                .preferredColorScheme(client.colorScheme)
-            }
         }
     }
 
@@ -159,24 +105,116 @@ struct AgentDetail: View {
         .frame(minHeight: 62)
     }
 
+    private func dismissAgent(_ agent: Agents.Agent) {
+        Task {
+            if await app.attempt(.agents(.dismiss(agent: agent.id))) {
+                app.leave(agent: agent.id)
+            }
+        }
+    }
+}
+
+struct AgentChatBody: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+
+    let agent: Agents.Agent
+    let showProviderPicker: Bool
+    let showTaskFallback: Bool
+    let nextTask: Agents.ScheduledTask?
+
+    @State private var draft = ""
+    @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
+    @State private var isPhotoPickerOpen = false
+    @State private var isFileImporterOpen = false
+    @State private var photoSelection: [PhotosPickerItem] = []
+    @State private var isProviderPickerOpen = false
+    @State private var isProgressOpen = false
+    @State private var isPickerOpen = false
+    @State private var pickerKind: ComposerPicker.Kind = .project
+    @State private var pickerSearch = ""
+    @State private var isSending = false
+    @State private var recorder = Recorder()
+    @State private var pendingAudio: (mime: String, dataB64: String, durationMs: Int)?
+    @FocusState private var focus: ChatField?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            agentConversation(agent)
+            agentComposerDock(agent)
+        }
+        .onChange(of: focus) { _, next in
+            if next == nil { isPickerOpen = false }
+        }
+        .onDisappear {
+            if recorder.isRecording { recorder.cancel() }
+        }
+        .photosPicker(
+            isPresented: $isPhotoPickerOpen,
+            selection: $photoSelection,
+            maxSelectionCount: 10,
+            matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: photoSelection) { _, items in
+            guard !items.isEmpty else { return }
+            photoSelection = []
+            Task { await importPhotos(items) }
+        }
+        .fileImporter(
+            isPresented: $isFileImporterOpen,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls): Task { await importFiles(urls) }
+            case .failure: app.notify("Could not open the selected file.")
+            }
+        }
+        .sheet(isPresented: $isProviderPickerOpen) {
+            let providerId = Providers.canonicalId(agent.provider)
+            let effort =
+                agent.effort.flatMap { $0.isEmpty ? nil : $0 }
+                ?? (client.workspace.settings.chief.effort.isEmpty
+                    ? "high" : client.workspace.settings.chief.effort)
+            ProviderPickerSheet(
+                providers: client.workspace.providers.deduplicated,
+                selectedProvider: providerId,
+                selectedModel: agent.model ?? "",
+                selectedEffort: effort,
+                allowProviderChange: false,
+                allowModelChange: false,
+                onSelectProvider: { _ in },
+                onSelectModel: { _, _ in },
+                onSelectEffort: { nextEffort in
+                    app.perform(.agents(.setEffort(agent: agent.id, effort: nextEffort)))
+                }
+            )
+            .preferredColorScheme(client.colorScheme)
+        }
+    }
+
     private func agentConversation(_ agent: Agents.Agent) -> some View {
         let lines = buildLines(for: agent)
         let lastAgentId = lines.last { $0.sender == .agent }?.id
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 ForEach(lines) { line in
-                    AgentMessageRow(
-                        line: line,
-                        agent: agent,
-                        isArriving: agent.isActive && line.id == lastAgentId,
-                        onCopy: { text in
-                            UIPasteboard.general.string = text
-                            app.notify("Copied")
-                        },
-                        onReuse: { text in
-                            appendDraft(text)
-                            focus = .message
-                        })
+                    if let notice = line.scheduledRun {
+                        ScheduledRunNoticePill(notice: notice, isGroup: false)
+                    } else {
+                        AgentMessageRow(
+                            line: line,
+                            agent: agent,
+                            isArriving: agent.isActive && line.id == lastAgentId,
+                            onCopy: { text in
+                                UIPasteboard.general.string = text
+                                app.notify("Copied")
+                            },
+                            onReuse: { text in
+                                appendDraft(text)
+                                focus = .message
+                            })
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -205,8 +243,39 @@ struct AgentDetail: View {
         let hasDraft =
             !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !stagedAttachments.isEmpty
+            || pendingAudio != nil
 
         return VStack(alignment: .leading, spacing: 4) {
+            if let nextTask {
+                let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                let when: String =
+                    if let nextTs = nextTask.nextRunAt ?? nextTask.schedule.nextRunAt(afterMs: nowMs)
+                    {
+                        BotScheduleFormatter.relativeNext(
+                            nextAt: nextTs,
+                            nowMs: nowMs,
+                            schedule: nextTask.schedule,
+                            lang: app.language)
+                    } else {
+                        BotScheduleFormatter.shortTime(nextTask.schedule)
+                    }
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                    Text("Next:")
+                        .type(12)
+                        .foregroundStyle(Theme.text3)
+                    Text(verbatim: "\(when) · \(nextTask.name)")
+                        .type(12, .medium)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 2)
+            }
+
             if isWorking || progressModel != nil {
                 HStack(spacing: 8) {
                     if isWorking {
@@ -223,73 +292,103 @@ struct AgentDetail: View {
                 .padding(.horizontal, 4)
             }
 
-            BoardComposerCard(isActive: focus == .message) {
-                if !stagedAttachments.isEmpty {
-                    StagedAttachmentStrip(items: stagedAttachments) { rid in
-                        stagedAttachments.removeAll { $0.id == rid }
+            BoardComposerCard(isActive: focus == .message || recorder.isRecording) {
+                if recorder.isRecording {
+                    RecordingBar(recorder: recorder) {
+                        sendRecording(to: agent)
                     }
-                }
-                let prompt: LocalizedStringKey = "Message \(agent.name)..."
-                TextField(
-                    prompt, text: $draft, prompt: Text(prompt).foregroundStyle(Board.textTertiary),
-                    axis: .vertical
-                )
-                .type(16)
-                .foregroundStyle(Board.textPrimary)
-                .lineLimit(1...7)
-                .focused($focus, equals: .message)
-                .disabled(isSending)
-                .frame(minHeight: 24)
-                .padding(.trailing, 8)
-                .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
-
-                HStack(spacing: 4) {
-                    Menu {
-                        Button {
-                            isPhotoPickerOpen = true
-                        } label: {
-                            Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
+                } else if let pending = pendingAudio {
+                    HStack {
+                        VoiceLength(seconds: pending.durationMs / 1000)
+                        Spacer(minLength: 0)
+                        if !isSending {
+                            IconButton(icon: "close", label: "Discard recording", size: 14) {
+                                pendingAudio = nil
+                            }
                         }
-                        Button {
-                            isFileImporterOpen = true
-                        } label: {
-                            Label("Files", systemImage: "doc")
-                        }
-                    } label: {
-                        Icon("plus", 18)
-                            .foregroundStyle(Board.foregroundIconSecondary)
-                            .frame(width: 36, height: 36)
-                            .contentShape(.circle.inset(by: -4))
-                    }
-                    .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
-                    .accessibilityLabel("Attach files")
-                    .padding(.leading, -8)
-
-                    ProviderTriggerButton(
-                        providerId: providerId,
-                        modelName: modelLabel,
-                        effort: effort,
-                        isOpen: isProviderPickerOpen
-                    ) {
-                        isProviderPickerOpen = true
-                    }
-
-                    Spacer(minLength: 0)
-
-                    if isWorking {
-                        BoardComposerStopButton(size: 36) {
-                            app.perform(.agents(.stop(agent: agent.id)))
-                        }
-                    }
-                    if !isWorking || hasDraft {
                         BoardComposerSendButton(
                             size: 36, disabled: isSending || client.isReadOnly
                         ) {
-                            send(to: agent)
+                            retryPendingAudio(to: agent)
                         }
                     }
+                    .frame(minHeight: 36)
+                } else {
+                    if !stagedAttachments.isEmpty {
+                        StagedAttachmentStrip(items: stagedAttachments) { rid in
+                            stagedAttachments.removeAll { $0.id == rid }
+                        }
+                    }
+                    let prompt: LocalizedStringKey = "Message \(agent.name)..."
+                    TextField(
+                        prompt, text: $draft,
+                        prompt: Text(prompt).foregroundStyle(Board.textTertiary),
+                        axis: .vertical
+                    )
+                    .type(16)
+                    .foregroundStyle(Board.textPrimary)
+                    .lineLimit(1...7)
+                    .focused($focus, equals: .message)
+                    .disabled(isSending)
+                    .frame(minHeight: 24)
+                    .padding(.trailing, 8)
+                    .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
+
+                    HStack(spacing: 4) {
+                        Menu {
+                            Button {
+                                isPhotoPickerOpen = true
+                            } label: {
+                                Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
+                            }
+                            Button {
+                                isFileImporterOpen = true
+                            } label: {
+                                Label("Files", systemImage: "doc")
+                            }
+                        } label: {
+                            Icon("plus", 18)
+                                .foregroundStyle(Board.foregroundIconSecondary)
+                                .frame(width: 36, height: 36)
+                                .contentShape(.circle.inset(by: -4))
+                        }
+                        .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
+                        .accessibilityLabel("Attach files")
+                        .padding(.leading, -8)
+
+                        if showProviderPicker {
+                            ProviderTriggerButton(
+                                providerId: providerId,
+                                modelName: modelLabel,
+                                effort: effort,
+                                isOpen: isProviderPickerOpen
+                            ) {
+                                isProviderPickerOpen = true
+                            }
+                        }
+
+                        Spacer(minLength: 0)
+
+                        MicButton(recorder: recorder) {
+                            focus = nil
+                            isPickerOpen = false
+                        }
+
+                        if isWorking {
+                            BoardComposerStopButton(size: 36) {
+                                app.perform(.agents(.stop(agent: agent.id)))
+                            }
+                        }
+                        if !isWorking || hasDraft {
+                            BoardComposerSendButton(
+                                size: 36, disabled: isSending || client.isReadOnly
+                            ) {
+                                send(to: agent)
+                            }
+                        }
+                    }
+                    .frame(height: 36)
                 }
-                .frame(height: 36)
             }
             .disabled(client.isReadOnly)
         }
@@ -331,39 +430,51 @@ struct AgentDetail: View {
 
     private func buildLines(for agent: Agents.Agent) -> [AgentChatLine] {
         var lines: [AgentChatLine] = []
-        let taskInMessages: Bool = {
-            guard let first = agent.messages.first else { return false }
-            let isLeader = first.sender == .chief || first.sender == .owner
-            let nearStart = abs(first.at - agent.startedAt) <= 1000
-            return isLeader && (nearStart || noteRepeats(agent.task, in: first.text))
-        }()
-        if !agent.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !taskInMessages {
-            lines.append(
-                AgentChatLine(
-                    id: "task-0", sender: .chief, text: agent.task, attachments: [], error: nil))
+        if showTaskFallback {
+            let taskInMessages: Bool = {
+                guard let first = agent.messages.first else { return false }
+                let isLeader = first.sender == .chief || first.sender == .owner
+                let nearStart = abs(first.at - agent.startedAt) <= 1000
+                return isLeader && (nearStart || noteRepeats(agent.task, in: first.text))
+            }()
+            if !agent.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !taskInMessages
+            {
+                lines.append(
+                    AgentChatLine(
+                        id: "task-0", sender: .chief, text: agent.task, attachments: [],
+                        error: nil, scheduledRun: nil))
+            }
         }
         for message in agent.messages {
             lines.append(
                 AgentChatLine(
                     id: message.id, sender: message.sender, text: message.text,
-                    attachments: message.attachments, error: message.error))
+                    attachments: message.attachments, error: message.error,
+                    scheduledRun: message.scheduledRun))
         }
-        let hasAgentMessage = agent.messages.contains { $0.sender == .agent }
-        if !agent.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAgentMessage {
-            lines.append(
-                AgentChatLine(
-                    id: "task-1", sender: .agent, text: agent.answer, attachments: [], error: nil))
-        }
-        if agent.messages.isEmpty, case .task(let note) = agent.inspector {
-            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !noteRepeats(trimmed, in: agent.answer) {
+        if showTaskFallback {
+            let hasAgentMessage = agent.messages.contains { $0.sender == .agent }
+            if !agent.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !hasAgentMessage
+            {
                 lines.append(
                     AgentChatLine(
-                        id: "task-note",
-                        sender: .agent,
-                        text: agent.status == .failed ? "" : trimmed,
-                        attachments: [],
-                        error: agent.status == .failed ? trimmed : nil))
+                        id: "task-1", sender: .agent, text: agent.answer, attachments: [],
+                        error: nil, scheduledRun: nil))
+            }
+            if agent.messages.isEmpty, case .task(let note) = agent.inspector {
+                let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !noteRepeats(trimmed, in: agent.answer) {
+                    lines.append(
+                        AgentChatLine(
+                            id: "task-note",
+                            sender: .agent,
+                            text: agent.status == .failed ? "" : trimmed,
+                            attachments: [],
+                            error: agent.status == .failed ? trimmed : nil,
+                            scheduledRun: nil))
+                }
             }
         }
         return lines
@@ -406,14 +517,6 @@ struct AgentDetail: View {
         }
     }
 
-    private func dismissAgent(_ agent: Agents.Agent) {
-        Task {
-            if await app.attempt(.agents(.dismiss(agent: agent.id))) {
-                app.leave(agent: agent.id)
-            }
-        }
-    }
-
     private func send(to agent: Agents.Agent) {
         if stagedAttachments.contains(where: {
             if case .uploading = $0.state { true } else { false }
@@ -437,6 +540,34 @@ struct AgentDetail: View {
                 draft = ""
                 stagedAttachments = []
                 isPickerOpen = false
+            }
+            isSending = false
+        }
+    }
+
+    private func sendRecording(to agent: Agents.Agent) {
+        do {
+            guard case .audio(let mime, let data, let durationMs) = try recorder.finish() else {
+                return
+            }
+            let encoded = data.base64EncodedString()
+            pendingAudio = (mime: mime, dataB64: encoded, durationMs: durationMs)
+            retryPendingAudio(to: agent)
+        } catch {
+            app.notify("Could not read the recording.")
+        }
+    }
+
+    private func retryPendingAudio(to agent: Agents.Agent) {
+        guard let pending = pendingAudio, !isSending else { return }
+        isSending = true
+        Task {
+            if await app.attempt(
+                .agents(
+                    .requestChangesAudio(
+                        agent: agent.id, gate: nil, mime: pending.mime, dataB64: pending.dataB64)))
+            {
+                pendingAudio = nil
             }
             isSending = false
         }
@@ -504,6 +635,7 @@ private struct AgentChatLine: Identifiable {
     let text: String
     let attachments: [Chat.Attachment]
     let error: String?
+    let scheduledRun: Agents.ScheduledRunNotice?
 
     var copyText: String {
         if !text.isEmpty { return text }
@@ -541,6 +673,11 @@ private struct AgentMessageRow: View {
                             ChiefAvatar(
                                 avatar: client.workspace.settings.chief.avatar, size: 20)
                             Text(client.workspace.settings.chief.displayName)
+                                .type(13.5, .semibold)
+                                .foregroundStyle(Theme.text2)
+                        } else if agent.isBot {
+                            ChiefAvatar(avatar: agent.botAvatar, size: 20)
+                            Text(agent.name)
                                 .type(13.5, .semibold)
                                 .foregroundStyle(Theme.text2)
                         } else {
@@ -602,14 +739,10 @@ struct AgentWorkingLine: View {
 
     private func row(phase: Int, elapsed: TimeInterval?) -> some View {
         HStack(spacing: 6) {
-            HStack(spacing: 2.5) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(Theme.blue.opacity(index == phase ? 1 : 0.35))
-                        .frame(width: 4, height: 4)
-                }
-            }
-            .accessibilityHidden(true)
+            Image(systemName: "sparkles")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.text2.opacity(phase == 0 ? 1.0 : (phase == 1 ? 0.65 : 0.45)))
+                .accessibilityHidden(true)
             Text(workingLabel(name: name, activity: activity))
                 .type(12.5, .medium)
                 .foregroundStyle(Theme.text2)

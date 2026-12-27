@@ -46,7 +46,8 @@ pub struct ShellState {
     command_cache: picker::CommandCache,
     dismissed_query: Option<usize>,
     recording: Option<recording::Recording>,
-    returned_audio: Vec<recording::Recording>,
+    recording_target: recording::RecordingTarget,
+    returned_audio: Vec<(recording::RecordingTarget, recording::Recording)>,
     reply_to: Option<MessageId>,
     editing: Option<chat::Editing>,
     hovered_message: Option<MessageId>,
@@ -81,6 +82,7 @@ impl Default for ShellState {
             command_cache: picker::CommandCache::default(),
             dismissed_query: None,
             recording: None,
+            recording_target: recording::RecordingTarget::Chief,
             returned_audio: Vec::new(),
             reply_to: None,
             editing: None,
@@ -260,10 +262,43 @@ pub fn restore(s: &mut AppState, command: Command) {
         Command::Chat(Chat::SendAudio {
             data_b64, reply_to, ..
         }) => {
-            s.shell
-                .returned_audio
-                .extend(recording::returned(&data_b64));
+            if let Some(rec) = recording::returned(&data_b64) {
+                s.shell
+                    .returned_audio
+                    .push((recording::RecordingTarget::Chief, rec));
+            }
             s.shell.reply_to = s.shell.reply_to.take().or(reply_to);
+        }
+        Command::Agents(mh_protocol::agents::Command::SendGroupMessage {
+            group,
+            text,
+            attachments,
+        }) => {
+            composer::add_above(s.shell.group_composer_mut(&group), &text);
+            s.shell
+                .attachments
+                .restore(attachments::ComposerTarget::Group(group), attachments);
+        }
+        Command::Agents(mh_protocol::agents::Command::RequestChangesAudio {
+            agent,
+            gate: None,
+            data_b64,
+            ..
+        }) => {
+            if let Some(rec) = recording::returned(&data_b64) {
+                s.shell
+                    .returned_audio
+                    .push((recording::RecordingTarget::Agent(agent), rec));
+            }
+        }
+        Command::Agents(mh_protocol::agents::Command::SendGroupAudio {
+            group, data_b64, ..
+        }) => {
+            if let Some(rec) = recording::returned(&data_b64) {
+                s.shell
+                    .returned_audio
+                    .push((recording::RecordingTarget::Group(group), rec));
+            }
         }
         _ => {}
     }

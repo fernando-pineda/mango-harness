@@ -3,7 +3,7 @@ pub(crate) mod pane;
 pub(crate) mod panel;
 pub(crate) mod texts;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use mh_protocol::agents::{Agent, Group, SchedulePreset, ScheduledTask, TaskSchedule, TaskTarget};
 use mh_protocol::settings::Avatar;
@@ -314,17 +314,12 @@ pub struct BotsState {
     pub joined: Option<JoinedSelection>,
     pub bot_tab: BotViewTab,
     pub group_tab: BotGroupViewTab,
-    pub bot_composers: HashMap<AgentId, TextEdit>,
-    pub group_composers: HashMap<GroupId, TextEdit>,
-    empty_edit: TextEdit,
     pub memory_input: TextEdit,
     pub editing_memory: Option<(String, TextEdit)>,
     pub header_provider_open: bool,
     pub header_model_query: TextEdit,
     pub header_more_open: bool,
     pub add_menu_open: bool,
-    pub group_mention_open: bool,
-    pub group_mention_index: usize,
     pub group_rules_draft: Option<(GroupId, TextEdit)>,
     pub bot_editor: BotEditorState,
     pub group_editor: BotGroupEditorState,
@@ -334,28 +329,11 @@ pub struct BotsState {
 }
 
 impl BotsState {
-    pub fn bot_composer(&self, id: &str) -> &TextEdit {
-        self.bot_composers.get(id).unwrap_or(&self.empty_edit)
-    }
-
-    pub fn bot_composer_mut(&mut self, id: &str) -> &mut TextEdit {
-        self.bot_composers.entry(id.to_owned()).or_default()
-    }
-
-    pub fn group_composer(&self, id: &str) -> &TextEdit {
-        self.group_composers.get(id).unwrap_or(&self.empty_edit)
-    }
-
-    pub fn group_composer_mut(&mut self, id: &str) -> &mut TextEdit {
-        self.group_composers.entry(id.to_owned()).or_default()
-    }
-
     pub fn close_joined(&mut self) {
         self.joined = None;
         self.header_provider_open = false;
         self.header_more_open = false;
         self.add_menu_open = false;
-        self.group_mention_open = false;
         self.editing_memory = None;
     }
 
@@ -375,7 +353,6 @@ impl BotsState {
         self.group_tab = BotGroupViewTab::Chat;
         self.header_more_open = false;
         self.add_menu_open = false;
-        self.group_mention_open = false;
     }
 }
 

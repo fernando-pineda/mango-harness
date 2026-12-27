@@ -9,7 +9,7 @@ mod images;
 mod list;
 mod options;
 pub(crate) mod progress;
-mod texts;
+pub(crate) mod texts;
 mod time;
 
 #[cfg(test)]
@@ -35,6 +35,7 @@ pub use images::{image, known_size, whole_fitted};
 pub enum ProgressPopover {
     Sidebar(AgentId),
     Drawer(AgentId),
+    Group(GroupId, AgentId),
 }
 
 #[derive(Default)]
@@ -571,7 +572,12 @@ pub mod scenes {
         seed_bots_home(s);
         s.panel.bots.open_group("bot-group-growth".into());
         s.panel.bots.group_tab = super::bots::BotGroupViewTab::Chat;
-        s.panel.bots.group_mention_open = true;
+        let ed = s.shell.group_composer_mut("bot-group-growth");
+        *ed = rune::TextEdit::new("@");
+        crate::shell::picker::refresh_for(
+            s,
+            crate::shell::picker::PickerTarget::Group("bot-group-growth".into()),
+        );
     }
 
     pub fn bot_group_edit(s: &mut AppState) {

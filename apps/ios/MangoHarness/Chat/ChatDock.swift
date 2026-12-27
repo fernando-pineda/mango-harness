@@ -364,6 +364,7 @@ struct ComposerPickerOverlay: View {
     let kind: ComposerPicker.Kind
     let draft: String
     let providerId: String
+    var botGroupMembers: [Agents.Agent]? = nil
     @Binding var search: String
     @FocusState.Binding var focus: ChatField?
     let onChooseProject: (String) -> Void
@@ -400,8 +401,14 @@ struct ComposerPickerOverlay: View {
                     }
                 }
             case .mention:
-                let mentions = ComposerPicker.mentions(
-                    for: triggerQuery, search: search, in: client.workspace.state)
+                let mentions: [ComposerPicker.MentionCandidate] =
+                    if let botGroupMembers {
+                        ComposerPicker.botGroupMentions(
+                            members: botGroupMembers, query: triggerQuery, search: search)
+                    } else {
+                        ComposerPicker.mentions(
+                            for: triggerQuery, search: search, in: client.workspace.state)
+                    }
                 listBody(isEmpty: mentions.isEmpty) {
                     ForEach(mentions) { candidate in
                         let isOn = candidate.id == mentions.first?.id

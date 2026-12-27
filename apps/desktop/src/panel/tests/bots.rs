@@ -46,7 +46,9 @@ fn segmented_switch_toggles_bots_and_deployed_and_opens_bot_tabs() {
     ui.click("bot-row-bot-sol");
     assert!(ui.shows("bot-joined-pane"));
     assert!(ui.shows("bot-head-provider"));
-    assert!(ui.shows("bot-chat-composer"));
+    assert!(ui.shows("agent-chat-composer"));
+    assert!(ui.shows("agent-composer-add"));
+    assert!(ui.shows("agent-composer-mic"));
 
     ui.click("bot-tab-scheduled");
     assert_eq!(ui.state().panel.bots.bot_tab, BotViewTab::Scheduled);
@@ -110,21 +112,21 @@ fn bot_group_chat_mentions_tasks_and_overview_work() {
         s.panel.bots.open_group("bot-group-growth".into());
     });
     assert!(ui.shows("bot-group-joined-pane"));
-    assert!(ui.shows("group-member-chip-bot-sol"));
-    assert!(ui.shows("bot-group-composer"));
+    // Member pills strip is removed from bot group chat
+    assert!(!ui.shows("group-member-chip-bot-sol"));
+    assert!(ui.shows("group-composer-input"));
+    assert!(ui.shows("group-composer-add"));
+    assert!(ui.shows("group-composer-mic"));
 
-    // Typing @ opens mention popover with group member bots
-    ui.update(|s| {
-        s.panel.bots.group_composer_mut("bot-group-growth").text = "@".into();
-        s.panel.bots.group_composer_mut("bot-group-growth").focus = 1;
-        s.panel.bots.group_composer_mut("bot-group-growth").anchor = 1;
-    });
-    assert!(ui.shows("bot-group-mention-popover"));
-    ui.click("bot-mention-bot-sol");
+    // Typing @ opens unified picker popover with group member bots
+    ui.click("group-composer-input");
+    ui.type_text("@");
+    assert!(ui.shows("picker"));
+    assert!(ui.shows("pick-mention-bot-sol"));
+    ui.click("pick-mention-bot-sol");
     assert!(
         ui.state()
-            .panel
-            .bots
+            .shell
             .group_composer("bot-group-growth")
             .text
             .contains("@Sol")
@@ -371,5 +373,303 @@ fn monthly_task_editor_selects_multiple_days_including_30_31_and_matches_schedul
     assert_eq!(
         ui.state().panel.bots.task_editor.schedule().days,
         vec![15, 30]
+    );
+}
+
+#[test]
+fn bot_chat_supports_attachments_voice_and_progress_indicator() {
+    use crate::shell::attachments::{self, ComposerTarget};
+    use crate::shell::recording::{self, RecordingTarget};
+    use mh_protocol::agents::{PlanStep, PlanStepStatus, Status};
+    use mh_protocol::chat::{ActivityKind, Attachment, AttachmentKind, ChiefActivity};
+
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+        s.edit_offline(|w| {
+            let sol = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .unwrap();
+            sol.status = Status::Running;
+            sol.activity = Some(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            });
+            sol.plan = vec![
+                PlanStep {
+                    title: "Pull cohort metrics".into(),
+                    status: PlanStepStatus::Completed,
+                },
+                PlanStep {
+                    title: "Draft summary".into(),
+                    status: PlanStepStatus::InProgress,
+                },
+                PlanStep {
+                    title: "Post update".into(),
+                    status: PlanStepStatus::Pending,
+                },
+            ];
+            sol.messages.push(mh_protocol::agents::AgentMessage {
+                id: "m-att".into(),
+                sender: mh_protocol::agents::AgentMessageSender::Owner,
+                text: "See attached".into(),
+                at: 100,
+                attachments: vec![Attachment {
+                    id: "a-pdf".into(),
+                    kind: AttachmentKind::File,
+                    name: "report.pdf".into(),
+                    mime: "application/pdf".into(),
+                    size: 2048,
+                    path: "/v1/chat/attachments/a-pdf.pdf".into(),
+                }],
+                error: None,
+                scheduled_run: None,
+            });
+        });
+    });
+
+    // Progress indicator (stars + thinking + steps pill + popover) is shown above bot composer
+    assert!(ui.shows("drawer-status-row"));
+    assert!(ui.shows("agent-composer-progress"));
+    ui.click("agent-composer-progress");
+    assert!(ui.shows("agent-progress-popover"));
+    ui.click("agent-composer-progress");
+    assert!(!ui.shows("agent-progress-popover"));
+
+    // Attachment in message thread renders inline
+    assert!(ui.shows("chat-pdf-a-pdf"));
+
+    // Staging an attachment shows composer strip & sends without text
+    let target = ComposerTarget::Agent("bot-sol".into());
+    ui.update(|s| {
+        attachments::stage_bytes_for(
+            target.clone(),
+            s,
+            "chart.png".into(),
+            "image/png".into(),
+            vec![137, 80, 78, 71, 13, 10, 26, 10],
+        );
+    });
+    assert!(ui.shows("composer-attachments"));
+    ui.click("agent-composer-send");
+    assert!(!ui.shows("composer-attachments"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SendMessage { agent, text, attachments })
+            if agent == "bot-sol" && text.is_empty() && attachments.len() == 1 && attachments[0].name == "chart.png"
+    )));
+
+    // Voice recording renders recording bar and sends RequestChangesAudio to the bot
+    ui.0.update(|s, tx| {
+        recording::start_with_target(
+            RecordingTarget::Agent("bot-sol".into()),
+            s,
+            tx,
+            |config, opened| {
+                let (stream, writer) = rune::AudioInputStream::open_synthetic(config).unwrap();
+                writer.push_sine(440.0, 0.5, 16_000);
+                let _ = opened.send(Ok(stream));
+            },
+        );
+    });
+    ui.0.frame(0.1);
+    assert!(ui.shows("rec-strip"));
+    assert!(ui.shows("rec-send"));
+    assert!(ui.shows("rec-cancel"));
+    ui.click("rec-send");
+    assert!(!ui.shows("rec-strip"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RequestChangesAudio { agent, gate: None, mime, data_b64 })
+            if agent == "bot-sol" && mime == "audio/wav" && !data_b64.is_empty()
+    )));
+}
+
+#[test]
+fn bot_group_chat_supports_attachments_voice_and_progress_indicator() {
+    use crate::shell::attachments::{self, ComposerTarget};
+    use crate::shell::recording::{self, RecordingTarget};
+    use mh_protocol::agents::{PlanStep, PlanStepStatus, Status};
+    use mh_protocol::chat::{ActivityKind, Attachment, AttachmentKind, ChiefActivity};
+
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_group("bot-group-growth".into());
+        s.edit_offline(|w| {
+            let sol = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .unwrap();
+            sol.status = Status::Running;
+            sol.activity = Some(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: None,
+            });
+            sol.plan = vec![
+                PlanStep {
+                    title: "Analyze funnel".into(),
+                    status: PlanStepStatus::InProgress,
+                },
+                PlanStep {
+                    title: "Share findings".into(),
+                    status: PlanStepStatus::Pending,
+                },
+            ];
+            let grp = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-growth")
+                .unwrap();
+            grp.messages.push(mh_protocol::agents::GroupMessage {
+                id: "gm-att".into(),
+                sender: mh_protocol::agents::GroupSender::Owner,
+                text: "Review doc".into(),
+                at: 100,
+                attachments: vec![Attachment {
+                    id: "g-pdf".into(),
+                    kind: AttachmentKind::File,
+                    name: "deck.pdf".into(),
+                    mime: "application/pdf".into(),
+                    size: 4096,
+                    path: "/v1/chat/attachments/g-pdf.pdf".into(),
+                }],
+                error: None,
+                scheduled_run: None,
+            });
+        });
+    });
+
+    // Progress indicator row + steps pill + popover shown for working bot in group
+    assert!(ui.shows("group-status-row-bot-sol"));
+    assert!(ui.shows("group-composer-progress-bot-sol"));
+    ui.click("group-composer-progress-bot-sol");
+    assert!(ui.shows("group-progress-popover-bot-sol"));
+    ui.click("group-composer-progress-bot-sol");
+    assert!(!ui.shows("group-progress-popover-bot-sol"));
+
+    // Attachment renders inline in bot group thread
+    assert!(ui.shows("chat-pdf-g-pdf"));
+
+    // Staging an attachment shows composer strip & sends without text
+    let target = ComposerTarget::Group("bot-group-growth".into());
+    ui.update(|s| {
+        attachments::stage_bytes_for(
+            target.clone(),
+            s,
+            "metrics.csv".into(),
+            "text/csv".into(),
+            b"day,users\n1,10\n".to_vec(),
+        );
+    });
+    assert!(ui.shows("composer-attachments"));
+    ui.click("group-composer-send");
+    assert!(!ui.shows("composer-attachments"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SendGroupMessage { group, text, attachments })
+            if group == "bot-group-growth"
+                && text.is_empty()
+                && attachments.len() == 1
+                && attachments[0].name == "metrics.csv"
+    )));
+
+    // Voice recording in bot group sends SendGroupAudio
+    ui.0.update(|s, tx| {
+        recording::start_with_target(
+            RecordingTarget::Group("bot-group-growth".into()),
+            s,
+            tx,
+            |config, opened| {
+                let (stream, writer) = rune::AudioInputStream::open_synthetic(config).unwrap();
+                writer.push_sine(440.0, 0.5, 16_000);
+                let _ = opened.send(Ok(stream));
+            },
+        );
+    });
+    ui.0.frame(0.1);
+    assert!(ui.shows("rec-strip"));
+    ui.click("rec-send");
+    assert!(!ui.shows("rec-strip"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SendGroupAudio { group, mime, data_b64 })
+            if group == "bot-group-growth" && mime == "audio/wav" && !data_b64.is_empty()
+    )));
+}
+
+#[test]
+fn bot_working_visibility_and_failed_voice_restore_stay_scoped_to_visible_chat() {
+    use crate::shell::{self, recording, working};
+    use mh_protocol::agents::Status;
+
+    let mut ui = Harness::new(|s| {
+        s.frozen_now = None;
+        s.visible = true;
+        s.ready = true;
+        s.edit_offline(|w| {
+            for a in &mut w.agents.agents {
+                a.status = Status::Done;
+            }
+            let sol = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .unwrap();
+            sol.status = Status::Running;
+        });
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+    });
+
+    assert!(working::has_visible_working_agent(ui.state()));
+
+    // Hidden tabs do not tick working animations
+    ui.update(|s| s.panel.bots.bot_tab = BotViewTab::Scheduled);
+    assert!(!working::has_visible_working_agent(ui.state()));
+    ui.update(|s| s.panel.bots.tab = PanelTab::Deployed);
+    assert!(!working::has_visible_working_agent(ui.state()));
+
+    // Bot group chat ticks only when Chat tab is active
+    ui.update(|s| {
+        s.panel.bots.open_group("bot-group-growth".into());
+    });
+    assert!(working::has_visible_working_agent(ui.state()));
+    ui.update(|s| s.panel.bots.group_tab = BotGroupViewTab::Rules);
+    assert!(!working::has_visible_working_agent(ui.state()));
+
+    // Failed group voice command restores only when the group chat is visible
+    let wav_b64 = recording::Recording::still(1).encoded().to_string();
+    ui.0.update(|s, tx| {
+        shell::restore(
+            s,
+            Command::Agents(AgentCommand::SendGroupAudio {
+                group: "bot-group-growth".into(),
+                mime: "audio/wav".into(),
+                data_b64: wav_b64.clone(),
+            }),
+        );
+        recording::poll(s, tx);
+    });
+    ui.0.frame(0.1);
+    assert!(
+        !ui.shows("rec-strip"),
+        "must not restore audio while Rules tab is open"
+    );
+
+    ui.0.update(|s, tx| {
+        s.panel.bots.group_tab = BotGroupViewTab::Chat;
+        recording::poll(s, tx);
+    });
+    ui.0.frame(0.1);
+    assert!(
+        ui.shows("rec-strip"),
+        "must restore failed group voice recording once group Chat tab is visible"
     );
 }

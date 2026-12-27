@@ -8,15 +8,37 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mh_i18n::Text;
 use mh_protocol::Command as Workspace;
+use mh_protocol::agents::Command as AgentCommand;
 use mh_protocol::chat::Command;
+use mh_protocol::{AgentId, GroupId};
 use rune::{AudioInputConfig, AudioInputError, AudioInputStream, Color, El, Tx, el, row, text};
 
 use super::composer::{self, COMPOSER};
+use super::group_chat::{GROUP_COMPOSER, GROUP_SCROLL};
 use super::texts;
 use super::time::elapsed;
 use crate::app::AppState;
+use crate::panel::drawer::COMPOSER_KEY as AGENT_COMPOSER;
 use crate::theme::Tokens;
 use crate::ui::{Button, ButtonKind, ButtonSize, body_2_medium, body_2_regular, icons};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RecordingTarget {
+    #[default]
+    Chief,
+    Agent(AgentId),
+    Group(GroupId),
+}
+
+impl RecordingTarget {
+    fn focus_key(&self) -> &'static str {
+        match self {
+            Self::Chief => COMPOSER,
+            Self::Agent(_) => AGENT_COMPOSER,
+            Self::Group(_) => GROUP_COMPOSER,
+        }
+    }
+}
 
 pub const MIME: &str = "audio/wav";
 const SAMPLE_RATE: u32 = 16_000;
@@ -210,7 +232,11 @@ pub fn microphone(config: AudioInputConfig, opened: Sender<Opened>) {
 }
 
 pub fn start(s: &mut AppState, tx: &mut Tx) {
-    start_with(s, tx, microphone);
+    start_for(RecordingTarget::Chief, s, tx);
+}
+
+pub fn start_for(target: RecordingTarget, s: &mut AppState, tx: &mut Tx) {
+    start_with_target(target, s, tx, microphone);
 }
 
 pub fn start_with(
@@ -218,16 +244,67 @@ pub fn start_with(
     tx: &mut Tx,
     open: impl FnOnce(AudioInputConfig, Sender<Opened>),
 ) {
+    start_with_target(RecordingTarget::Chief, s, tx, open);
+}
+
+pub fn start_with_target(
+    target: RecordingTarget,
+    s: &mut AppState,
+    tx: &mut Tx,
+    open: impl FnOnce(AudioInputConfig, Sender<Opened>),
+) {
     s.shell.picker = None;
+    s.shell.recording_target = target;
     s.shell.recording = Some(Recording::open(tx, open));
     tx.focus_when_shown("rec-send", false);
     tx.wake_after(FRAME);
 }
 
+pub fn active_for<'a>(s: &'a AppState, target: &RecordingTarget) -> Option<&'a Recording> {
+    (s.shell.recording_target == *target)
+        .then_some(s.shell.recording.as_ref())
+        .flatten()
+}
+
+fn is_target_visible(s: &AppState, target: &RecordingTarget) -> bool {
+    match target {
+        RecordingTarget::Chief => matches!(s.nav.active_chat, crate::app::ActiveChat::Chief),
+        RecordingTarget::Agent(id) => {
+            matches!(&s.nav.drawer, Some(crate::app::Drawer::Inspector(open)) if open == id)
+                || (s.nav.panel_open
+                    && s.panel.bots.tab == crate::panel::bots::PanelTab::Bots
+                    && s.panel.bots.bot_tab == crate::panel::bots::BotViewTab::Chat
+                    && matches!(
+                        &s.panel.bots.joined,
+                        Some(crate::panel::bots::JoinedSelection::Bot(open)) if open == id
+                    ))
+        }
+        RecordingTarget::Group(gid) => {
+            matches!(&s.nav.active_chat, crate::app::ActiveChat::Group(open) if open == gid)
+                || (s.nav.panel_open
+                    && s.panel.bots.tab == crate::panel::bots::PanelTab::Bots
+                    && s.panel.bots.group_tab == crate::panel::bots::BotGroupViewTab::Chat
+                    && matches!(
+                        &s.panel.bots.joined,
+                        Some(crate::panel::bots::JoinedSelection::BotGroup(open)) if open == gid
+                    ))
+        }
+    }
+}
+
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     let Some(recording) = &mut s.shell.recording else {
-        if s.shell.composer.text.is_empty() {
-            s.shell.recording = s.shell.returned_audio.pop();
+        if let Some(pos) = s.shell.returned_audio.iter().rposition(|(target, _)| {
+            is_target_visible(s, target)
+                && match target {
+                    RecordingTarget::Chief => s.shell.composer.text.is_empty(),
+                    RecordingTarget::Agent(id) => s.panel.agent_composer(id).text.is_empty(),
+                    RecordingTarget::Group(id) => s.shell.group_composer(id).text.is_empty(),
+                }
+        }) {
+            let (target, rec) = s.shell.returned_audio.remove(pos);
+            s.shell.recording_target = target;
+            s.shell.recording = Some(rec);
         }
         return s.shell.recording.is_some();
     };
@@ -236,8 +313,9 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     }
     if let Some(notice) = recording.follow(tx) {
         if recording.is_empty() {
+            let focus_key = s.shell.recording_target.focus_key();
             s.shell.recording = None;
-            tx.focus_when_shown(COMPOSER, false);
+            tx.focus_when_shown(focus_key, false);
         }
         s.notify(notice.get(s.lang()), tx);
     }
@@ -245,8 +323,9 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
 }
 
 fn cancel(s: &mut AppState, tx: &mut Tx) {
+    let focus_key = s.shell.recording_target.focus_key();
     s.shell.recording = None;
-    tx.focus_when_shown(COMPOSER, false);
+    tx.focus_when_shown(focus_key, false);
 }
 
 fn send(s: &mut AppState, tx: &mut Tx) {
@@ -256,20 +335,45 @@ fn send(s: &mut AppState, tx: &mut Tx) {
     let Some(mut recording) = s.shell.recording.take() else {
         return;
     };
+    let target = s.shell.recording_target.clone();
     recording.stop();
     if recording.is_empty() {
         s.notify(texts::NO_AUDIO.get(s.lang()), tx);
     } else {
-        let reply_to = composer::take_reply(s);
-        s.client.send(Workspace::Chat(Command::SendAudio {
-            mime: MIME.into(),
-            data_b64: recording.encoded().to_string(),
-            duration_ms: recording.duration_ms(),
-            reply_to,
-        }));
-        tx.scroll_to_bottom("chat-scroll");
+        let data_b64 = recording.encoded().to_string();
+        match &target {
+            RecordingTarget::Chief => {
+                let reply_to = composer::take_reply(s);
+                s.client.send(Workspace::Chat(Command::SendAudio {
+                    mime: MIME.into(),
+                    data_b64,
+                    duration_ms: recording.duration_ms(),
+                    reply_to,
+                }));
+                tx.scroll_to_bottom("chat-scroll");
+            }
+            RecordingTarget::Agent(agent) => {
+                s.client
+                    .send(Workspace::Agents(AgentCommand::RequestChangesAudio {
+                        agent: agent.clone(),
+                        gate: None,
+                        mime: MIME.into(),
+                        data_b64,
+                    }));
+                tx.scroll_to_bottom("drawer-body");
+            }
+            RecordingTarget::Group(group) => {
+                s.client
+                    .send(Workspace::Agents(AgentCommand::SendGroupAudio {
+                        group: group.clone(),
+                        mime: MIME.into(),
+                        data_b64,
+                    }));
+                tx.scroll_to_bottom(GROUP_SCROLL);
+            }
+        }
     }
-    tx.focus_when_shown(COMPOSER, false);
+    tx.focus_when_shown(target.focus_key(), false);
 }
 
 pub fn title(recording: &Recording) -> Text {

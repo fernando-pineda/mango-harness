@@ -64,6 +64,20 @@ impl Link {
         }
     }
 
+    pub fn upload_file(
+        &self,
+        path: &std::path::Path,
+    ) -> anyhow::Result<mh_protocol::chat::Attachment> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("attachment");
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("cannot read attachment {}", path.display()))?;
+        mh_client::upload_attachment(&self.config.endpoint, name, "", &bytes)
+    }
+
     pub async fn run(&mut self, command: Command) -> anyhow::Result<()> {
         let id = self.next_id;
         self.next_id += 1;

@@ -916,6 +916,11 @@ fn commands() -> Vec<Command> {
                 text: s("Check the PR"),
                 attachments: vec![],
             },
+            agents::Command::SendGroupAudio {
+                group: s("release-crew"),
+                mime: s("audio/mp4"),
+                data_b64: s("AAECAw=="),
+            },
             agents::Command::UpsertBot(Box::new(agents::BotInput {
                 id: None,
                 name: s("Sol"),

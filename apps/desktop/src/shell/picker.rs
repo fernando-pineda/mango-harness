@@ -188,9 +188,34 @@ fn active_provider_id(s: &AppState, target: &PickerTarget) -> String {
     ui::canonical_provider_id(raw).to_owned()
 }
 
+fn allows_projects(target: &PickerTarget) -> bool {
+    *target == PickerTarget::Chief
+}
+
+fn allows_mentions(target: &PickerTarget) -> bool {
+    matches!(target, PickerTarget::Chief | PickerTarget::Group(_))
+}
+
+fn query_at_for(edit: &TextEdit, target: &PickerTarget) -> Option<(usize, PickerKind, String)> {
+    query_at_modes(edit, allows_projects(target), allows_mentions(target))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn query_at(
     edit: &TextEdit,
     allow_mentions_and_projects: bool,
+) -> Option<(usize, PickerKind, String)> {
+    query_at_modes(
+        edit,
+        allow_mentions_and_projects,
+        allow_mentions_and_projects,
+    )
+}
+
+fn query_at_modes(
+    edit: &TextEdit,
+    allow_projects: bool,
+    allow_mentions: bool,
 ) -> Option<(usize, PickerKind, String)> {
     let before = &edit.text[..edit.focus];
     let is_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
@@ -208,16 +233,17 @@ fn query_at(
         }
     }
 
-    if !allow_mentions_and_projects {
+    if !allow_projects && !allow_mentions {
         return None;
     }
 
     let start = before.rfind(|c| !is_word(c))?;
-    let (kind, query) = if let Some(q) = before[start..].strip_prefix('#') {
+    let (kind, query) = if allow_projects && let Some(q) = before[start..].strip_prefix('#') {
         (PickerKind::Project, q)
-    } else {
-        let q = before[start..].strip_prefix('@')?;
+    } else if allow_mentions && let Some(q) = before[start..].strip_prefix('@') {
         (PickerKind::Mention, q)
+    } else {
+        return None;
     };
     let is_apart = before[..start]
         .chars()
@@ -411,15 +437,59 @@ pub fn items(s: &AppState) -> Vec<String> {
     found
 }
 
-fn mention_items(s: &AppState) -> Vec<MentionCandidate> {
+fn mention_suggestions_for(
+    s: &AppState,
+    target: &PickerTarget,
+    query: &str,
+) -> Vec<MentionCandidate> {
+    if let PickerTarget::Group(gid) = target {
+        let state = s.client.state();
+        if let Some(group) = state.agents.groups.iter().find(|g| g.id == *gid)
+            && group.is_bot_group
+        {
+            let all: Vec<MentionCandidate> = group
+                .members
+                .iter()
+                .filter_map(|mid| {
+                    let bot = state
+                        .agents
+                        .bots()
+                        .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))?;
+                    let role = bot.bot.as_ref().map(|c| c.role.trim()).unwrap_or_default();
+                    let detail = if role.is_empty() {
+                        format!("#{}", bot.folder)
+                    } else {
+                        format!("{role} · #{}", bot.folder)
+                    };
+                    Some(MentionCandidate {
+                        key: bot.id.clone(),
+                        name: bot.name.clone(),
+                        detail,
+                        face: MentionFace::Profile(bot.bot_avatar()),
+                    })
+                })
+                .collect();
+            let mut ranked: Vec<(u8, usize, MentionCandidate)> = all
+                .into_iter()
+                .enumerate()
+                .filter_map(|(pos, item)| Some((rank_mention(&item, query)?, pos, item)))
+                .collect();
+            ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            return ranked.into_iter().map(|(_, _, item)| item).collect();
+        }
+    }
+    mention_suggestions(s, query)
+}
+
+fn mention_items(s: &AppState, target: &PickerTarget) -> Vec<MentionCandidate> {
     let Some(picker) = &s.shell.picker else {
         return Vec::new();
     };
-    if picker.kind != PickerKind::Mention || picker.target != PickerTarget::Chief {
+    if picker.kind != PickerKind::Mention || picker.target != *target {
         return Vec::new();
     }
     let search = s.shell.picker_search.text.trim().to_lowercase();
-    let mut found = mention_suggestions(s, &picker.query);
+    let mut found = mention_suggestions_for(s, target, &picker.query);
     if !search.is_empty() {
         found.retain(|item| {
             item.name.to_lowercase().contains(&search)
@@ -451,8 +521,8 @@ fn has_folders(s: &AppState) -> bool {
     !suggestions(s, "").is_empty()
 }
 
-fn has_mentions(s: &AppState) -> bool {
-    !mention_suggestions(s, "").is_empty()
+fn has_mentions(s: &AppState, target: &PickerTarget) -> bool {
+    !mention_suggestions_for(s, target, "").is_empty()
 }
 
 fn has_commands(s: &AppState, target: &PickerTarget) -> bool {
@@ -476,8 +546,7 @@ pub fn refresh(s: &mut AppState) {
 }
 
 pub fn refresh_for(s: &mut AppState, target: PickerTarget) {
-    let allow_all = target == PickerTarget::Chief;
-    let found = query_at(edit_for(s, &target), allow_all);
+    let found = query_at_for(edit_for(s, &target), &target);
     let start = found.as_ref().map(|(start, _, _)| *start);
     if s.shell.dismissed_query != start {
         s.shell.dismissed_query = None;
@@ -486,7 +555,8 @@ pub fn refresh_for(s: &mut AppState, target: PickerTarget) {
     let has_answer = |kind: PickerKind, query: &String| match kind {
         PickerKind::Project => (s.ready && query.is_empty()) || !suggestions(s, query).is_empty(),
         PickerKind::Mention => {
-            (s.ready && query.is_empty()) || !mention_suggestions(s, query).is_empty()
+            (s.ready && query.is_empty() && has_mentions(s, &target))
+                || !mention_suggestions_for(s, &target, query).is_empty()
         }
         PickerKind::Command => {
             (s.ready && query.is_empty() && has_commands(s, &target))
@@ -553,8 +623,7 @@ pub fn reopen(s: &mut AppState) {
 }
 
 fn dismiss(s: &mut AppState, target: &PickerTarget) {
-    let allow_all = *target == PickerTarget::Chief;
-    s.shell.dismissed_query = query_at(edit_for(s, target), allow_all).map(|(start, _, _)| start);
+    s.shell.dismissed_query = query_at_for(edit_for(s, target), target).map(|(start, _, _)| start);
     s.shell.picker = None;
 }
 
@@ -576,11 +645,12 @@ fn choose_project(s: &mut AppState, folder: &str, tx: &mut Tx) {
     });
 }
 
-fn choose_mention(s: &mut AppState, name: &str, tx: &mut Tx) {
+fn choose_mention(s: &mut AppState, target: &PickerTarget, name: &str, tx: &mut Tx) {
+    let input_key = input_key_for(target);
     s.shell.picker = None;
-    tx.focus(COMPOSER, false);
-    let edit = &mut s.shell.composer;
-    let Some((start, PickerKind::Mention, _)) = query_at(edit, true) else {
+    tx.focus(input_key, false);
+    let edit = edit_mut(s, target);
+    let Some((start, PickerKind::Mention, _)) = query_at_for(edit, target) else {
         return;
     };
     let caret = edit.focus;
@@ -597,11 +667,10 @@ fn choose_mention(s: &mut AppState, name: &str, tx: &mut Tx) {
 
 fn choose_command(s: &mut AppState, target: &PickerTarget, name: &str, tx: &mut Tx) {
     let input_key = input_key_for(target);
-    let allow_all = *target == PickerTarget::Chief;
     s.shell.picker = None;
     tx.focus(input_key, false);
     let edit = edit_mut(s, target);
-    let Some((start, PickerKind::Command, _)) = query_at(edit, allow_all) else {
+    let Some((start, PickerKind::Command, _)) = query_at_for(edit, target) else {
         return;
     };
     let caret = edit.focus;
@@ -650,7 +719,7 @@ pub fn lit_row_for(s: &AppState, target: &PickerTarget) -> String {
                 .map(|folder| row_key(&folder))
                 .unwrap_or_default()
         }
-        PickerKind::Mention => mention_items(s)
+        PickerKind::Mention => mention_items(s, target)
             .into_iter()
             .nth(picker.index)
             .map(|item| mention_row_key(&item.key))
@@ -729,7 +798,7 @@ pub fn on_key_for(s: &mut AppState, target: &PickerTarget, ev: &KeyEvent, tx: &m
             true
         }
         PickerKind::Mention => {
-            let found = mention_items(s);
+            let found = mention_items(s, target);
             let Some(picker) = &mut s.shell.picker else {
                 return false;
             };
@@ -765,7 +834,7 @@ pub fn on_key_for(s: &mut AppState, target: &PickerTarget, ev: &KeyEvent, tx: &m
                 }
                 Key::Enter | Key::Tab if !ev.mods.shift => {
                     if let Some(item) = found.get(index) {
-                        choose_mention(s, &item.name, tx);
+                        choose_mention(s, target, &item.name, tx);
                     }
                 }
                 _ => {
@@ -941,7 +1010,8 @@ fn mention_avatar(face: &MentionFace) -> El {
 
 fn mentions_list(s: &AppState, t: &Tokens, picker: &Picker) -> El {
     let b = t.board;
-    let found = mention_items(s);
+    let target = picker.target.clone();
+    let found = mention_items(s, &target);
     let mut list = list(texts::AGENTS.get(t.lang), LIST_H);
     if found.is_empty() {
         list = list.child(
@@ -954,6 +1024,7 @@ fn mentions_list(s: &AppState, t: &Tokens, picker: &Picker) -> El {
     }
     for (index, item) in found.into_iter().enumerate() {
         let chosen = item.name.clone();
+        let target_press = target.clone();
         let mut entry = ui::menu_item(
             t,
             mention_row_key(&item.key),
@@ -986,7 +1057,9 @@ fn mentions_list(s: &AppState, t: &Tokens, picker: &Picker) -> El {
                         _ => tx.live_only(),
                     }
                 })
-                .on_press(move |s: &mut AppState, tx: &mut Tx| choose_mention(s, &chosen, tx)),
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    choose_mention(s, &target_press, &chosen, tx)
+                }),
         );
     }
     list
@@ -1129,7 +1202,7 @@ pub fn view_for(s: &AppState, t: &Tokens, picker: &Picker, anchor_box: &'static 
             }
         }
         PickerKind::Mention => {
-            if has_mentions(s) {
+            if has_mentions(s, &target) {
                 surface
                     .child(search(s, t, PickerKind::Mention, target))
                     .child(mentions_list(s, t, picker))
