@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mango Harness — Chief &amp; Deployed Agents Workspace</title>
+    <meta
+      name="description"
+      content="Mango Harness: one workspace for your Chief and deployed coding agents. Thin Rust daemon, native macOS & Linux desktop app, SwiftUI iPhone companion over Tailscale, Claude Code, Codex, Antigravity, OpenCode with Nexus Auto, bots, groups, journeys, watchers, connectors, and self-learning memory."
+    />
+    <meta property="og:title" content="Mango Harness — Chief & Deployed Agents Workspace" />
+    <meta
+      property="og:description"
+      content="Talk to one Chief, dispatch agents per project, run scheduled bots and groups, review UI journeys, and connect every tool over one gateway on macOS, Linux, and iPhone."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://mango.bynougat.com" />
+    <meta property="og:image" content="https://mango.bynougat.com/screenshots/desktop-workspace-dark.webp" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Mango Harness — Chief & Deployed Agents Workspace" />
+    <meta
+      name="twitter:description"
+      content="One workspace for your Chief and deployed agents across macOS, Linux, and iPhone over Tailscale."
+    />
+    <meta name="twitter:image" content="https://mango.bynougat.com/screenshots/desktop-workspace-dark.webp" />
+    <link rel="icon" type="image/png" href="/mango-icon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("mango-theme");
+          var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = stored === "light" ? false : stored === "system" ? prefersDark : true;
+          document.documentElement.classList.toggle("dark", isDark);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
