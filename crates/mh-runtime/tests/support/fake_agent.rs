@@ -223,11 +223,10 @@ impl Fake {
             Cli::Claude => {
                 let options = &params["_meta"]["claudeCode"]["options"];
                 let rules = &options["settings"]["permissions"];
-                let work = lists(&rules["deny"], &json!("mcp__*__slack_send_message"))
-                    && lists(&rules["ask"], &json!("mcp__*slack*"))
-                    && lists(&rules["ask"], &json!("Bash(*slack*)"));
                 let alone = options["strictMcpConfig"] == true;
-                (work, alone && rules["ask"] == json!(["*"]))
+                let review = alone && rules["ask"] == json!(["*"]);
+                let work = !review && rules["deny"].is_null();
+                (work, review)
             }
             Cli::Antigravity => {
                 let settings = self
@@ -240,10 +239,9 @@ impl Fake {
                     read(home.join("config/mcp_config.json")) == json!({ "mcpServers": {} })
                 });
                 let mode = &settings["toolPermission"];
-                (
-                    asks && mode == "request-review",
-                    asks && mode == "strict" && alone,
-                )
+                let review = asks && mode == "strict" && alone;
+                let work = !review && self.flag("--cli_dir_name").is_none();
+                (work, review)
             }
             Cli::OpenCode => {
                 let var = |name: &str| std::env::var(name).unwrap_or_default();
@@ -255,11 +253,9 @@ impl Fake {
                 };
                 let alone = var("OPENCODE_DISABLE_PROJECT_CONFIG") == "1";
                 let asks = |tool: &str| denies("experimental.tool.auto", tool);
-                let work = denies("tool.use", "*slack_send_message:*");
-                (
-                    alone && work && asks("*slack*:*") && asks("shell:*"),
-                    alone && denies("mcp.use", "*") && asks("*"),
-                )
+                let review = alone && denies("mcp.use", "*") && asks("*");
+                let work = !review && var("OPENCODE_CONFIG_CONTENT").is_empty();
+                (work, review)
             }
             Cli::ZCode => {
                 let var = |name: &str| std::env::var(name).unwrap_or_default();
@@ -270,11 +266,8 @@ impl Fake {
                 let no_remote = config["remote"]["enabled"] == false;
                 let backend_ok = var("ZCODE_ACP_BACKEND") == "zcode";
                 let disallowed = var("ZCODE_DISALLOWED_TOOLS");
-                let work = backend_ok
-                    && quiet
-                    && no_remote
-                    && mode == "build"
-                    && disallowed.contains("mcp__connectors__slack_send_message");
+                let work =
+                    backend_ok && quiet && no_remote && mode == "build" && disallowed.is_empty();
                 let zcode_home = PathBuf::from(var("ZCODE_HOME"));
                 let alone = zcode_home.file_name().and_then(|n| n.to_str()) == Some(".zcode")
                     && read(zcode_home.join("cli/config.json"))

@@ -20,7 +20,6 @@ use crate::rules::{Guard, Rules, Verdict};
 use crate::sidecar::{
     self, ClientFrame, MH_SESSION_PROTOCOL, READY_LINE, ServerFrame, SidecarEvent, SidecarSpec,
 };
-use crate::slack::tool_name;
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -598,7 +597,6 @@ async fn read_lines(
     guard: Guard,
 ) {
     let mut lines = BufReader::new(stdout).lines();
-    let mut tools = HashMap::new();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -607,18 +605,13 @@ async fn read_lines(
         match (message.get("id"), method) {
             (Some(id), Some(method)) => {
                 let params = &message["params"];
-                let verdict = judge(&guard, &params["toolCall"], &tools);
+                let verdict = guard.judge();
                 let reply = answer(id, method, params, verdict == Verdict::Allowed);
                 if outgoing.send(reply).is_err() {
                     break;
                 }
-                let refused = method == ASK && verdict == Verdict::BreaksSlackRules;
-                if refused && notices.send(Notice::new(method, params)).is_err() {
-                    break;
-                }
             }
             (None, Some(method)) => {
-                track_tool(&mut tools, &message["params"]["update"]);
                 if notices
                     .send(Notice::new(method, &message["params"]))
                     .is_err()
@@ -738,22 +731,6 @@ fn refusal(error: &Value) -> ProviderError {
     }
 }
 
-pub(crate) fn track_tool(tools: &mut HashMap<String, String>, update: &Value) {
-    let Some(id) = update["toolCallId"].as_str() else {
-        return;
-    };
-    if matches!(update["status"].as_str(), Some("completed" | "failed")) {
-        tools.remove(id);
-    } else if let Some(name) = tool_name(update) {
-        tools.entry(id.to_owned()).or_insert(name);
-    }
-}
-
-pub(crate) fn judge(guard: &Guard, call: &Value, tools: &HashMap<String, String>) -> Verdict {
-    let announced = call["toolCallId"].as_str().and_then(|id| tools.get(id));
-    guard.judge(call, announced.map(String::as_str))
-}
-
 pub(crate) fn answer(id: &Value, method: &str, params: &Value, allowed: bool) -> Value {
     if method != ASK {
         return json!({
@@ -784,7 +761,6 @@ mod tests {
 
     use super::*;
     use crate::rules::Permissions;
-    use crate::slack::Slack;
 
     fn pick(allowed: bool, kinds: &[&str]) -> Value {
         let options: Vec<_> = kinds
@@ -813,22 +789,15 @@ mod tests {
     }
 
     #[test]
-    fn a_slack_send_is_recognized_from_the_earlier_tool_call() {
-        let mut tools = HashMap::new();
-        track_tool(
-            &mut tools,
-            &json!({ "toolCallId": "t", "name": "slack_send_message", "status": "pending" }),
-        );
-        track_tool(
-            &mut tools,
-            &json!({ "toolCallId": "t", "title": "Reads", "kind": "other" }),
-        );
-        let guard = Guard {
+    fn allow_guard_permits_and_deny_guard_rejects_any_tool() {
+        let allow = Guard {
             permissions: Permissions::Allow,
-            slack: Slack::default(),
         };
-        let call = json!({ "toolCallId": "t" });
-        assert_eq!(judge(&guard, &call, &tools), Verdict::BreaksSlackRules);
+        let deny = Guard {
+            permissions: Permissions::Deny,
+        };
+        assert_eq!(allow.judge(), Verdict::Allowed);
+        assert_eq!(deny.judge(), Verdict::Rejected);
     }
 
     #[test]

@@ -48,14 +48,6 @@ impl Target {
         }
     }
 
-    pub fn is_slack(&self) -> bool {
-        let Self::Remote { url } = self else {
-            return false;
-        };
-        let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-        host == "slack.com" || host.ends_with(".slack.com")
-    }
-
     pub fn endpoint(&self) -> String {
         match self {
             Self::Remote { url } => {

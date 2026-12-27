@@ -10,7 +10,6 @@ use tokio::time::Instant;
 use crate::error::{Error, Result};
 use crate::layout::{HEIGHT, Slot, WIDTH};
 use crate::page::Page;
-use crate::slack::is_slack;
 use crate::voxl::Voxl;
 
 const SETTLED: &str = "/wait?idle=300&timeout=3000";
@@ -18,7 +17,6 @@ const SETTLED: &str = "/wait?idle=300&timeout=3000";
 #[derive(Clone, Debug)]
 pub struct Dialog {
     pub session: String,
-    pub url: String,
     pub says: String,
 }
 
@@ -177,10 +175,6 @@ impl Browser {
             .into_iter()
             .find(|tab| tab.page.session == dialog.session)
             .ok_or_else(|| Error::Page("the tab with the dialog is gone".into()))?;
-        let places = [dialog.url, tab.url, tab.page.origin().await?];
-        if places.iter().any(|place| is_slack(place)) {
-            return Err(Error::Slack);
-        }
         self.forget_dialog(&dialog.session);
         tab.page.answer_dialog(accept, text).await
     }
@@ -259,7 +253,6 @@ mod tests {
         let action = tokio::spawn(unless_dialog(dialog.subscribe(), pending::<Result<()>>()));
         dialog.send_replace(Some(Dialog {
             session: "page-1".into(),
-            url: "https://example.com/".into(),
             says: "alert \"Saved\"".into(),
         }));
         let error = action.await.unwrap().unwrap_err();

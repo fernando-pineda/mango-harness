@@ -56,10 +56,10 @@ mobile, CLI) sees the same state.
    frames dropped unless the owner holds control). One shared persistent browser profile.
    Never name the automation library in the UI and never claim anti-bot evasion.
 5. Connectors: one global self-hosted MCPJungle endpoint for the Chief and every agent, with
-   per-tool access control. Slack exposes `slack_send_message_draft` only; `slack_send_message`
-   and `slack_schedule_message` are blocked in the gateway. Every server is added the same way, with
-   a URL or a command and optional credentials typed in Settings. Catalog rows are data only: no
-   code path for one vendor, except the Slack policy.
+   per-tool toggles controlled by the owner. Mango Harness never blocks any MCP tool by name or
+   pattern; every discovered tool can be enabled or disabled freely. Every server is added the same
+   way, with a URL or a command and optional credentials typed in Settings. Catalog rows are data
+   only: no vendor-specific tool blocking.
 6. Chief self-learning: a configurable lightweight provider/model reviews each finished task in
    the background and enriches `Memorias` and `Wiki` without blocking the chat.
 7. UI: no `ACP`/`ACPs`/`acp:` text anywhere visible (say `Provider`/`Proveedor`); no nested
@@ -67,11 +67,11 @@ mobile, CLI) sees the same state.
    screenshots or waiting inside the chat stream; title `Mango Harness` with no extra tag.
 8. Push notifications are communication only: the daemon sends them through `mh-push`, never for
    app updates, and never to a device the owner is already using.
-9. Never send Slack messages by any means. Drafts only (`slack_send_message_draft`).
-   This holds on every path an agent has: the connectors endpoint, the MCP servers and commands of the
-   provider's own CLI, and the browser. The runtime starts each provider session with permission
-   rules for that session only, which is not a harness change under invariant 1: no prompt, no hook,
-   and the owner's files stay untouched. A provider that cannot take those rules does not start.
+9. No hardcoded tool blocklists: Mango Harness never blocks MCP tools or provider tool calls by
+   name in the gateway or in work sessions. The owner controls which tools are enabled via normal
+   per-tool toggles (Settings > Connectors or `mh connector enable-tool|disable-tool`). Read-only
+   text sessions (self-learning reviews and voice transcription) still isolate tools via
+   `Permissions::Deny`, without modifying the owner's files.
 10. Performance, virtualization and caching: every scrollable chat, log, file view or long list
     must virtualize offscreen items (`virtual_rows` / `LazyVStack`) and memoize unchanged rows
     (`memo`) so frame time stays bounded for 60/120 fps regardless of history length. Derived text

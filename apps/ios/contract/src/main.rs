@@ -572,7 +572,7 @@ fn connector_events() -> Vec<Event> {
                     name: s("slack_send_message"),
                     description: String::new(),
                     enabled: false,
-                    blocked: true,
+                    blocked: false,
                 },
             ],
             credentials: vec![C::ClientId, C::ClientSecret, C::Header(s("X-Api-Key"))],

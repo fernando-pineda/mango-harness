@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mh_connectors::Options;
 use mh_core::Hub;
-use mh_protocol::connectors::{Credential, Credentials, State};
+use mh_protocol::connectors::{Command, Credential, Credentials, State};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use support::vendor::{self, OAUTH, OWN_CLIENT, wanting};
@@ -21,12 +21,16 @@ struct Everything {
 }
 
 impl Everything {
-    const TOOLS: [&str; 5] = [
+    const TOOLS: [&str; 9] = [
         "client__list_issues",
+        "client__send_message",
         "command__read_channel",
         "header__list_issues",
+        "header__send_message",
         "login__list_issues",
+        "login__send_message",
         "token__list_issues",
+        "token__send_message",
     ];
 
     async fn connect(harness: &Harness) -> Self {
@@ -564,6 +568,14 @@ async fn only_mcpjungle_can_use_the_relay_of_a_server() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{guess:?}");
     }
 
+    harness
+        .send(Command::SetToolEnabled {
+            server: "notes".into(),
+            tool: "send_message".into(),
+            enabled: false,
+        })
+        .await
+        .unwrap();
     let saved = fs::read(harness.file("connectors.json")).unwrap();
     let saved: Vec<Value> = serde_json::from_slice(&saved).unwrap();
     let notes = saved.iter().find(|r| r["id"] == "notes").unwrap();
@@ -573,7 +585,7 @@ async fn only_mcpjungle_can_use_the_relay_of_a_server() {
     };
     let reply = with_key("send_message").await.unwrap();
     let reply = reply.text().await.unwrap();
-    assert!(reply.contains("blocked at the gateway"), "{reply}");
+    assert!(reply.contains("tool not available"), "{reply}");
     assert!(remote.calls.lock().unwrap().is_empty());
 
     harness.disconnect("notes").await.unwrap();

@@ -4,7 +4,7 @@
 `mh-curator` reviews finished tasks. `mh` is the command the Chief and the agents use.
 
 The provider's harness stays untouched: no hooks, no patched prompts, no wrapped tools. A session
-gets only these extras, and the [Slack rules](#slack):
+gets only these extras:
 
 | Session | System text | Tools |
 |---|---|---|
@@ -26,7 +26,7 @@ uses the first of these found in the login shell's `PATH`:
 |---|---|---|---|
 | `anthropic` | `claude-agent-acp` | Shortest plan window reported | The CLI's own quota status |
 | `google` | `agy acp` | 5 hour Gemini window | `agy usage --json` |
-| `openai` | Stays off, see [Slack](#slack) | None | |
+| `openai` | Stays off until review isolation is tested | None | |
 | `opencode` | `opencode acp` | None | |
 | `zcode` | `zcode-acp-server` (or `zcode-acp server`) | Shortest plan window reported | `account/usage_stats` (GLM Coding Plan / Start Plan) |
 
@@ -51,80 +51,22 @@ script is not used, because it could add flags of its own. The provider's `defau
 
 ## Permissions
 
-Deployed agents and the Chief work unattended, so each permission request is allowed once. Slack is
-the exception.
+Deployed agents, watchers, bots, and the Chief work unattended, so every permission request in a
+work session (`Permissions::Allow`) is allowed once. Mango Harness never blocks any MCP tool or
+provider tool by name; the owner controls tool availability via normal per-tool toggles in
+Settings > Connectors (or `mh connector enable-tool|disable-tool`).
 
-### Slack
+Read-only review and voice transcription sessions (`Permissions::Deny`) start without MCP servers
+and reject every tool request:
 
-An agent may read Slack and save drafts with `slack_send_message_draft`. It never sends, uploads,
-reacts, edits or changes anything else there. One list decides, `mh_connectors::policy`, which the
-connectors gateway uses too. A tool that policy leaves `Off` stays rejected in a session, even if
-the owner turned it on in the gateway.
+| Provider | Tested from | How review isolation gets in |
+|---|---|---|
+| `anthropic` | 0.119.0 | `strictMcpConfig` + `ask: ["*"]` in session options |
+| `google` | 1.6.1 | Isolated `providers/google/reviews/` settings (`toolPermission: "strict"`, no MCP config) |
+| `opencode` | 2.6.6 | `OPENCODE_CONFIG_CONTENT` denying `mcp.use` and `experimental.tool.auto` |
+| `zcode` | 0.118.5 | Isolated `XDG_CONFIG_HOME` (`mode: plan`), isolated `.zcode` home, and `ZCODE_DISALLOWED_TOOLS` |
 
-A CLI does not always ask before it uses a tool: Claude's `auto` mode decides alone, and the owner
-may have told a CLI to always proceed. So each session starts with rules of its own that make the CLI
-refuse the known sends, or ask the runtime. They add no prompt and no hook, and the owner's files are
-only read.
-
-| Provider | Tested from | How the rules get in | Known sends | Other Slack tools and commands |
-|---|---|---|---|---|
-| `anthropic` | 0.119.0 | `settings` option of the session | Denied by the CLI | Asks |
-| `google` | 1.6.1 | A copy of the owner's settings in `providers/google/`, passed with `--cli_dir_name` | Asks | Asks about every connector tool and command |
-| `opencode` | 2.6.6 | `OPENCODE_CONFIG_CONTENT` | Denied by the CLI | Asks |
-| `zcode` | 0.118.5 | Isolated `XDG_CONFIG_HOME` (`mode: build` / `plan`) + `ZCODE_DISALLOWED_TOOLS`, plus isolated `ZCODE_HOME` for reviews | Denied by the CLI + runtime guard | Asks |
-
-A session does not start when the rules cannot be applied: the CLI reports another name or an older
-version, a configuration file cannot be read, the owner's OpenCode configuration has a policy that
-lifts them, or `google`, `opencode`, or `zcode` has a custom command that does not start its own CLI.
-`openai` stays off until its CLI is tested. After an update of a CLI, repeat the live check before
-raising its version.
-
-If a turn ends right after a rejection, as the Google CLI does, it fails with that reason.
-
-Claude asks about each command that mentions Slack. It hides a here-document from its rules, so it
-also asks when an interpreter such as `python3` or `bash`, or `curl`, reads its script from standard
-input. Claude's own automatic review skips the commands it asks about and still covers the rest,
-`bash -c` and `python3 -c` included.
-
-OpenCode runs tools from small scripts. One that calls a Slack tool without naming it directly is
-rejected, and so is any page under `slack.com`. OpenCode also lets a project's own configuration lift
-these rules, so it runs without that file (`OPENCODE_DISABLE_PROJECT_CONFIG`). The project's
-`AGENTS.md` or `CLAUDE.md` is still read.
-
-A tool counts as Slack when its name or its server's name contains `slack`, when it is a known send
-of the policy, or when the server's entry in the CLI's configuration mentions Slack, such as a
-`slack.com` address, a `SLACK_` variable or a package name. The runtime reads `~/.claude.json` and
-`.mcp.json`, `~/.gemini/config/mcp_config.json` and `.agents/mcp_config.json`,
-`~/.config/opencode/`, and `~/.zcode/cli/config.json` (plus enabled plugin `.mcp.json` files).
-
-A shell command is rejected when it has:
-
-- a `slack.com` address, unless it is a reading method of the API, a message link, a file download
-  or a documentation page
-- `chat.post` or `chat_post`
-- a variable that holds a Slack webhook or address, like `$SLACK_WEBHOOK_URL`
-- code that uses a Slack library
-- the `slack` or `slackcat` program
-- a script that another command feeds to an interpreter, like `curl … | bash`, because the runtime
-  cannot see what it runs
-
-A single `mh`, `rg`, `grep` or `git commit` may name any of these. Other commands that only mention
-one, like a pull request body with a webhook address, are rejected too.
-
-What a rule on commands cannot catch:
-
-- A script or program that posts from inside. The CLI only shows the command that starts it. This
-  includes a file that a Claude command writes from a here-document, and a here-document fed to a
-  program that is not a common interpreter.
-- An address or a method built from pieces, encoded, or read from a file or another variable.
-- Another agent CLI started from the shell, which has its own servers and none of these rules.
-- A server that reaches Slack without saying so in its name, its tools or its configuration, such as
-  an automation service, or one that a plugin of the CLI adds.
-- Something that posts later or elsewhere: a commit hook, a CI job, a scheduled task, another machine.
-- Slack's own web page in a browser.
-
-The gateway applies the same policy to every connector behind it.
-
+`openai` stays off until its CLI review isolation is tested.
 ## Chief
 
 - `#folder` picks the project. `@` is never used.
@@ -275,6 +217,7 @@ With `self_learning.enabled` off, nothing runs, and tasks that end meanwhile are
 ```
 mh projects | status | state
 mh provider list | refresh | set ID [--enabled BOOL] [--command CMD] [--model MODEL] [--effort EFFORT]
+mh connector list | add | connect | expose | hide | tools SERVER | enable-tool SERVER TOOL | disable-tool SERVER TOOL | remove SERVER
 mh watcher list | save ID "Name" [--source S] [--connector C] [--events LIST] [--channels LIST] [--filter EXPR] [--poll-secs N] [--debounce N] | toggle ID on|off | enable ID | disable ID | remove ID
 mh dispatch '#folder' "task" [--provider ID]
 mh report [--progress N] ["status"]

@@ -743,8 +743,8 @@ fn parse_triage_json(raw: &str) -> Result<TriageDecision, String> {
 fn watcher_system(settings: &mh_protocol::settings::State, watcher: &Watcher) -> String {
     let mut sections = vec![
         "You are an event watcher for Mango Harness.\n\
-         You have access to Mango's global MCP tools (`connectors`) to inspect context or take safe follow-up actions according to the owner's rules and watcher instructions (for example, saving a draft reply with `slack_send_message_draft` when nothing needs to be delegated as a task or fix).\n\
-         Hard rule: NEVER send or schedule Slack messages directly by any means — drafts only (`slack_send_message_draft`). Never print secrets.\n\
+         You have access to Mango's global MCP tools (`connectors`) to inspect context or take follow-up actions according to the owner's rules and watcher instructions (for example, saving a draft reply with `slack_send_message_draft` when nothing needs to be delegated as a task or fix).\n\
+         Never print secrets.\n\
          If you already handled the event yourself (e.g. saved a draft) and no task or fix needs Chief delegation, return `\"actionable\": false` with a concise summary of what you did."
             .to_owned(),
     ];

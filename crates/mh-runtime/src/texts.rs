@@ -154,12 +154,10 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
     let fixed = match (error, lang) {
         (ProviderError::Refused { message, .. }, _) if message.is_empty() => PROVIDER_FAILED,
         (ProviderError::Off(label), En) => {
-            return format!("{label} stays off: its CLI cannot take the Slack safety rules yet");
+            return format!("{label} stays off: its CLI cannot take the session rules yet");
         }
         (ProviderError::Off(label), Es) => {
-            return format!(
-                "{label} sigue apagado: su CLI aún no acepta las reglas de seguridad de Slack"
-            );
+            return format!("{label} sigue apagado: su CLI aún no acepta las reglas de sesión");
         }
         (ProviderError::Disabled(label), En) => {
             return format!("{label} is turned off in Settings");
@@ -181,12 +179,12 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
         }
         (ProviderError::CustomCommand(label), En) => {
             return format!(
-                "{label} only starts with its default command, because of the Slack safety rules"
+                "{label} only starts with its default command, because of the session rules"
             );
         }
         (ProviderError::CustomCommand(label), Es) => {
             return format!(
-                "{label} solo inicia con su comando original, por las reglas de seguridad de Slack"
+                "{label} solo inicia con su comando original, por las reglas de sesión"
             );
         }
         (
@@ -198,7 +196,7 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
             En,
         ) => {
             return format!(
-                "the CLI of {label} is version {reported}, and the Slack safety rules need {needed} or newer"
+                "the CLI of {label} is version {reported}, and the session rules need {needed} or newer"
             );
         }
         (
@@ -210,7 +208,7 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
             Es,
         ) => {
             return format!(
-                "la CLI de {label} es la versión {reported}, y las reglas de seguridad de Slack piden la {needed} o una más nueva"
+                "la CLI de {label} es la versión {reported}, y las reglas de sesión piden la {needed} o una más nueva"
             );
         }
         (ProviderError::Spawn(label), En) => return format!("{label} could not be started"),
@@ -242,23 +240,17 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
             return format!("el proveedor rechazó la petición: {message}");
         }
         (ProviderError::Rejected(tool), En) => {
-            return format!("the turn ended when the Slack safety rules rejected {tool}");
+            return format!("the turn ended when the session rules rejected {tool}");
         }
         (ProviderError::Rejected(tool), Es) => {
-            return format!(
-                "el turno terminó cuando las reglas de seguridad de Slack rechazaron {tool}"
-            );
+            return format!("el turno terminó cuando las reglas de sesión rechazaron {tool}");
         }
         (ProviderError::Unknown, _) => {
             Text::new("that provider does not exist", "ese proveedor no existe")
         }
-        (ProviderError::LiftedRules, _) => Text::new(
-            "a policy in the OpenCode configuration lifts the Slack safety rules",
-            "una política de la configuración de OpenCode anula las reglas de seguridad de Slack",
-        ),
         (ProviderError::NoRules, _) => Text::new(
-            "the Slack safety rules cannot be applied; check the daemon's log",
-            "no se pueden aplicar las reglas de seguridad de Slack; revisa el registro del daemon",
+            "the session rules cannot be applied; check the daemon's log",
+            "no se pueden aplicar las reglas de sesión; revisa el registro del daemon",
         ),
         (ProviderError::NoToken, _) => Text::new(
             "the session got no token of its own; restart the daemon",
@@ -362,7 +354,6 @@ mod tests {
                 reported: "1.0.0".to_owned(),
                 needed: "1.6.1".to_owned(),
             },
-            ProviderError::LiftedRules,
             ProviderError::NoRules,
             ProviderError::NoToken,
             ProviderError::Spawn(LABEL),

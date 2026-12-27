@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::DateTime;
-use mh_connectors::policy::{self, Rule};
+use mh_connectors::policy;
 use mh_protocol::Event as AnyEvent;
 use mh_protocol::connectors::{
     GatewayStatus, SLACK_EVENT_CHANNEL_MESSAGES, SLACK_EVENT_DM, SLACK_EVENT_MENTION, Server,
@@ -1018,10 +1018,9 @@ impl McpClient {
         &self,
         target: &PollTarget,
         tool: &McpToolSpec,
-        is_slack: bool,
         arguments: Value,
     ) -> Result<Value, String> {
-        if !is_safe_poll_tool(tool, is_slack) {
+        if !is_safe_poll_tool(tool) {
             return Err(format!("refused non-read-only tool {}", tool.local_name));
         }
         self.call_raw_tool(
@@ -1518,15 +1517,11 @@ fn matches_forbidden_word(word: &str) -> bool {
     false
 }
 
-pub(crate) fn is_safe_poll_tool(tool: &McpToolSpec, is_slack: bool) -> bool {
+pub(crate) fn is_safe_poll_tool(tool: &McpToolSpec) -> bool {
     if tool.local_name.is_empty() || tool.local_name == "slack_send_message_draft" {
         return false;
     }
     if tool.destructive_hint == Some(true) || tool.read_only_hint == Some(false) {
-        return false;
-    }
-    let effective_slack = is_slack || policy::named_for_slack(&tool.local_name);
-    if policy::rule(&tool.local_name, effective_slack) != Rule::On {
         return false;
     }
     let words = tokenize_tool_name(&tool.local_name);
@@ -1548,8 +1543,8 @@ pub(crate) fn is_safe_poll_tool(tool: &McpToolSpec, is_slack: bool) -> bool {
         .any(|w| EXPLICIT_READ_VERBS.contains(&w.as_str()))
 }
 
-fn score_generic_poll_tool(tool: &McpToolSpec, is_slack: bool) -> Option<i32> {
-    if !is_safe_poll_tool(tool, is_slack) {
+fn score_generic_poll_tool(tool: &McpToolSpec) -> Option<i32> {
+    if !is_safe_poll_tool(tool) {
         return None;
     }
     if !tool.required_fields().is_empty() {
@@ -1671,7 +1666,6 @@ fn score_generic_poll_tool(tool: &McpToolSpec, is_slack: bool) -> Option<i32> {
 pub(crate) fn select_generic_poll_tools<'a>(
     tools: &'a [McpToolSpec],
     pinned_tool: Option<&str>,
-    is_slack: bool,
 ) -> Result<Vec<&'a McpToolSpec>, String> {
     if let Some(pinned) = pinned_tool {
         let wanted = pinned.trim();
@@ -1679,7 +1673,7 @@ pub(crate) fn select_generic_poll_tools<'a>(
             .iter()
             .find(|t| t.local_name.eq_ignore_ascii_case(wanted) || t.wire_name == wanted)
             .ok_or_else(|| format!("configured poll tool {wanted:?} not found on MCP endpoint"))?;
-        if !is_safe_poll_tool(found, is_slack) {
+        if !is_safe_poll_tool(found) {
             return Err(format!(
                 "configured poll tool {:?} is not a safe read-only tool",
                 found.local_name
@@ -1690,7 +1684,7 @@ pub(crate) fn select_generic_poll_tools<'a>(
 
     let mut ranked: Vec<(i32, &McpToolSpec)> = tools
         .iter()
-        .filter_map(|t| Some((score_generic_poll_tool(t, is_slack)?, t)))
+        .filter_map(|t| Some((score_generic_poll_tool(t)?, t)))
         .collect();
     ranked.sort_by(|(sa, ta), (sb, tb)| sb.cmp(sa).then_with(|| ta.local_name.cmp(&tb.local_name)));
 
@@ -2677,13 +2671,13 @@ fn gateway_resolution(
 }
 
 fn server_has_tool(server: &Server, tool_name: &str) -> bool {
-    // If the server reported its tools list, verify the tool is enabled and not blocked.
+    // If the server reported its tools list, verify the tool is enabled.
     // If tools list is empty (e.g. minimal mock server state), allow trying the tool.
     server.tools.is_empty()
         || server
             .tools
             .iter()
-            .any(|t| t.name == tool_name && t.enabled && !t.blocked)
+            .any(|t| t.name == tool_name && t.enabled)
 }
 
 fn target_has_slack_tool(
@@ -2712,7 +2706,7 @@ fn is_slack_target(watcher: &Watcher, target: &PollTarget) -> bool {
                 || server
                     .tools
                     .iter()
-                    .any(|t| t.enabled && !t.blocked && policy::named_for_slack(&t.name))
+                    .any(|t| t.enabled && policy::named_for_slack(&t.name))
         }
         PollTarget::Direct { endpoint_url, .. } => {
             endpoint_url.to_ascii_lowercase().contains("slack.com")
@@ -2974,8 +2968,7 @@ impl Runtime {
         let result = if is_slack && target.pinned_tool().is_none() {
             self.poll_slack_watcher(&watcher, &target).await
         } else {
-            self.poll_generic_mcp_watcher(&watcher, &target, is_slack)
-                .await
+            self.poll_generic_mcp_watcher(&watcher, &target).await
         };
 
         match result {
@@ -2994,12 +2987,9 @@ impl Runtime {
         self: &Arc<Self>,
         watcher: &Watcher,
         target: &PollTarget,
-        is_slack: bool,
     ) -> Result<PollOutcome, String> {
         let tools = self.watchers.poll.mcp.list_tools(target).await?;
-        let discovered_slack =
-            is_slack || tools.iter().any(|t| policy::named_for_slack(&t.local_name));
-        let selected = select_generic_poll_tools(&tools, target.pinned_tool(), discovered_slack)?;
+        let selected = select_generic_poll_tools(&tools, target.pinned_tool())?;
 
         let mut cursor = self.load_cursor(&watcher.id);
         let cursor_key = target.cursor_key();
@@ -3018,7 +3008,7 @@ impl Runtime {
                 .watchers
                 .poll
                 .mcp
-                .call_read_only_tool(target, tool, discovered_slack, args)
+                .call_read_only_tool(target, tool, args)
                 .await
             {
                 Ok(reply) => {
@@ -4281,7 +4271,7 @@ Message TS: 1798165837.596039
             spec("deletes_issues", &[]),
             spec("post_comment", &[]),
         ];
-        let picked = select_generic_poll_tools(&tools, None, false).unwrap();
+        let picked = select_generic_poll_tools(&tools, None).unwrap();
         let names: Vec<&str> = picked.iter().map(|t| t.local_name.as_str()).collect();
         assert_eq!(
             names,
@@ -4310,19 +4300,19 @@ Message TS: 1798165837.596039
             "post_comment",
         ] {
             assert!(
-                select_generic_poll_tools(&tools, Some(bad), false).is_err(),
+                select_generic_poll_tools(&tools, Some(bad)).is_err(),
                 "expected {bad} to be refused"
             );
         }
         let mut hinted = spec("list_events", &[]);
         hinted.read_only_hint = Some(false);
-        assert!(!is_safe_poll_tool(&hinted, false));
+        assert!(!is_safe_poll_tool(&hinted));
         let mut destructive = spec("list_events", &[]);
         destructive.destructive_hint = Some(true);
-        assert!(!is_safe_poll_tool(&destructive, false));
+        assert!(!is_safe_poll_tool(&destructive));
 
         // Pinning a safe read-only tool succeeds.
-        let pinned = select_generic_poll_tools(&tools, Some("list-domains"), false).unwrap();
+        let pinned = select_generic_poll_tools(&tools, Some("list-domains")).unwrap();
         assert_eq!(pinned[0].local_name, "list-domains");
     }
 
@@ -4448,7 +4438,7 @@ Message TS: 1798165837.596039
         ] {
             let tool = spec(forbidden_generic, &[]);
             let err = client
-                .call_read_only_tool(&target, &tool, false, json!({}))
+                .call_read_only_tool(&target, &tool, json!({}))
                 .await
                 .unwrap_err();
             assert!(

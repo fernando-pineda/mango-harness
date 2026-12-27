@@ -3,13 +3,11 @@ use mh_protocol::connectors::{
     WatcherSource, WatcherStatus,
 };
 
-const BLOCKED: &str = "blocked";
-
 fn server(
     (id, name): (&str, &str),
     endpoint: &str,
     connected: bool,
-    tools: &[(&str, &str)],
+    tools: &[(&str, &str, bool)],
 ) -> Server {
     let transport = if endpoint.starts_with("stdio") {
         Transport::Stdio
@@ -18,15 +16,11 @@ fn server(
     };
     let tools: Vec<Tool> = tools
         .iter()
-        .map(|(name, description)| Tool {
+        .map(|(name, description, enabled)| Tool {
             name: (*name).into(),
-            description: if *description == BLOCKED {
-                String::new()
-            } else {
-                (*description).into()
-            },
-            enabled: *description != BLOCKED,
-            blocked: *description == BLOCKED,
+            description: (*description).into(),
+            enabled: *enabled,
+            blocked: false,
         })
         .collect();
     Server {
@@ -58,11 +52,20 @@ pub fn demo() -> State {
                     (
                         "slack_send_message_draft",
                         "Create a draft for the owner to send",
+                        true,
                     ),
-                    ("slack_read_channel", ""),
-                    ("slack_search_messages", ""),
-                    ("slack_send_message", BLOCKED),
-                    ("slack_schedule_message", BLOCKED),
+                    ("slack_read_channel", "", true),
+                    ("slack_search_messages", "", true),
+                    (
+                        "slack_send_message",
+                        "Send a message to a channel or DM",
+                        true,
+                    ),
+                    (
+                        "slack_schedule_message",
+                        "Schedule a message for later",
+                        false,
+                    ),
                 ],
             ),
             server(
@@ -73,10 +76,11 @@ pub fn demo() -> State {
                     (
                         "github_list_pull_requests",
                         "List the pull requests of a repository",
+                        true,
                     ),
-                    ("github_get_diff", "Read the diff of a pull request"),
-                    ("github_create_issue", "Create an issue"),
-                    ("github_merge_pull_request", BLOCKED),
+                    ("github_get_diff", "Read the diff of a pull request", true),
+                    ("github_create_issue", "Create an issue", true),
+                    ("github_merge_pull_request", "Merge a pull request", true),
                 ],
             ),
             server(
@@ -84,10 +88,10 @@ pub fn demo() -> State {
                 "mcp.linear.app/mcp",
                 false,
                 &[
-                    ("linear_list_issues", "List issues and cycles"),
-                    ("linear_get_issue", "Read an issue"),
-                    ("linear_create_issue", "Create an issue"),
-                    ("linear_update_issue", "Update an issue"),
+                    ("linear_list_issues", "List issues and cycles", true),
+                    ("linear_get_issue", "Read an issue", true),
+                    ("linear_create_issue", "Create an issue", true),
+                    ("linear_update_issue", "Update an issue", true),
                 ],
             ),
             server(
@@ -95,10 +99,10 @@ pub fn demo() -> State {
                 "mcp.atlassian.com/v1/mcp",
                 false,
                 &[
-                    ("jira_search_issues", "Search issues"),
-                    ("jira_get_issue", "Read an issue"),
-                    ("jira_create_issue", "Create an issue"),
-                    ("jira_update_issue", "Update an issue"),
+                    ("jira_search_issues", "Search issues", true),
+                    ("jira_get_issue", "Read an issue", true),
+                    ("jira_create_issue", "Create an issue", true),
+                    ("jira_update_issue", "Update an issue", true),
                 ],
             ),
             server(
@@ -106,9 +110,9 @@ pub fn demo() -> State {
                 "mcp.notion.com/mcp",
                 false,
                 &[
-                    ("notion_search", "Search pages"),
-                    ("notion_fetch_page", "Read a page"),
-                    ("notion_create_page", "Create a page"),
+                    ("notion_search", "Search pages", true),
+                    ("notion_fetch_page", "Read a page", true),
+                    ("notion_create_page", "Create a page", true),
                 ],
             ),
             server(
@@ -116,8 +120,8 @@ pub fn demo() -> State {
                 "calendar-mcp",
                 true,
                 &[
-                    ("gcal_list_events", "List calendar events"),
-                    ("gcal_create_event", "Create an event"),
+                    ("gcal_list_events", "List calendar events", true),
+                    ("gcal_create_event", "Create an event", true),
                 ],
             ),
             server(
@@ -125,9 +129,9 @@ pub fn demo() -> State {
                 "gmail-mcp",
                 true,
                 &[
-                    ("gmail_read_messages", "Read messages"),
-                    ("gmail_create_draft", "Create a draft"),
-                    ("gmail_send_message", BLOCKED),
+                    ("gmail_read_messages", "Read messages", true),
+                    ("gmail_create_draft", "Create a draft", true),
+                    ("gmail_send_message", "Send an email", true),
                 ],
             ),
             server(
@@ -135,9 +139,9 @@ pub fn demo() -> State {
                 "mcp.sentry.dev/mcp",
                 false,
                 &[
-                    ("sentry_list_issues", "List errors"),
-                    ("sentry_get_event", "Read an event"),
-                    ("sentry_resolve_issue", "Resolve an issue"),
+                    ("sentry_list_issues", "List errors", true),
+                    ("sentry_get_event", "Read an event", true),
+                    ("sentry_resolve_issue", "Resolve an issue", true),
                 ],
             ),
             server(
@@ -145,9 +149,9 @@ pub fn demo() -> State {
                 "stdio · postgres-mcp",
                 false,
                 &[
-                    ("postgres_query", "Run a read-only query"),
-                    ("postgres_list_tables", "List tables"),
-                    ("postgres_describe_table", "Describe a table"),
+                    ("postgres_query", "Run a read-only query", true),
+                    ("postgres_list_tables", "List tables", true),
+                    ("postgres_describe_table", "Describe a table", true),
                 ],
             ),
             server(("custom", "Custom MCP"), "", false, &[]),

@@ -48,7 +48,7 @@ pub struct Cdp {
 }
 
 impl Cdp {
-    pub fn connect(stream: UnixStream, paused: mpsc::UnboundedSender<Value>) -> Self {
+    pub fn connect(stream: UnixStream) -> Self {
         let (read, mut write) = stream.into_split();
         let (outbox, mut queue) = mpsc::unbounded_channel::<String>();
         let pending = Pending::default();
@@ -67,7 +67,7 @@ impl Cdp {
             let receiving = async {
                 let mut messages = BufReader::new(read).split(END);
                 while let Ok(Some(message)) = messages.next_segment().await {
-                    deliver(&message, &answers, &events, &paused);
+                    deliver(&message, &answers, &events);
                 }
             };
             tokio::select! {
@@ -126,21 +126,12 @@ impl Cdp {
     }
 }
 
-fn deliver(
-    message: &[u8],
-    pending: &Pending,
-    events: &broadcast::Sender<Event>,
-    paused: &mpsc::UnboundedSender<Value>,
-) {
+fn deliver(message: &[u8], pending: &Pending, events: &broadcast::Sender<Event>) {
     let (id, answer) = match serde_json::from_slice(message) {
         Ok(Incoming::Error { id, error }) => (id, Err(error.message)),
         Ok(Incoming::Answer { id, result }) => (id, Ok(result)),
         Ok(Incoming::Event(event)) => {
-            if event.method == "Fetch.requestPaused" {
-                let _ = paused.send(event.params);
-            } else {
-                let _ = events.send(event);
-            }
+            let _ = events.send(event);
             return;
         }
         Err(error) => {
@@ -166,15 +157,14 @@ mod tests {
     }
 
     impl Browser {
-        fn start() -> (Cdp, mpsc::UnboundedReceiver<Value>, Self) {
+        fn start() -> (Cdp, Self) {
             let (ours, theirs) = UnixStream::pair().unwrap();
             let (read, answers) = theirs.into_split();
-            let (paused, requests) = mpsc::unbounded_channel();
             let browser = Self {
                 requests: BufReader::new(read).split(END),
                 answers,
             };
-            (Cdp::connect(ours, paused), requests, browser)
+            (Cdp::connect(ours), browser)
         }
 
         async fn request(&mut self) -> Value {
@@ -190,7 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn answers_reach_their_caller_and_events_every_subscriber() {
-        let (cdp, _paused, mut browser) = Browser::start();
+        let (cdp, mut browser) = Browser::start();
         let mut events = cdp.events().unwrap();
         let answer = async {
             let request = browser.request().await;
@@ -210,7 +200,7 @@ mod tests {
 
     #[tokio::test]
     async fn protocol_errors_name_the_method() {
-        let (cdp, _paused, mut browser) = Browser::start();
+        let (cdp, mut browser) = Browser::start();
         let answer = async {
             let id = browser.request().await["id"].take();
             let error = json!({ "code": -32000, "message": "No node" });
@@ -222,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pair_of_calls_is_sent_whole_even_when_nobody_waits_for_it() {
-        let (cdp, _paused, mut browser) = Browser::start();
+        let (cdp, mut browser) = Browser::start();
         let pair = ["mousePressed", "mouseReleased"].map(|kind| json!({ "type": kind }));
         let mut click = Box::pin(cdp.call_both(None, "Input.dispatchMouseEvent", pair));
         tokio::select! {
@@ -237,21 +227,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_paused_request_is_lost_when_events_pile_up() {
-        let (cdp, mut paused, mut browser) = Browser::start();
-        let _slow = cdp.events().unwrap();
-        for id in 0..3000 {
-            let event = json!({ "method": "Fetch.requestPaused", "params": { "requestId": id } });
-            browser.say(event).await;
-        }
-        for id in 0..3000 {
-            assert_eq!(paused.recv().await.unwrap()["requestId"], id);
-        }
-    }
-
-    #[tokio::test]
     async fn a_closed_connection_fails_pending_and_later_calls() {
-        let (cdp, _paused, mut browser) = Browser::start();
+        let (cdp, mut browser) = Browser::start();
         let leave = async {
             browser.request().await;
             drop(browser);

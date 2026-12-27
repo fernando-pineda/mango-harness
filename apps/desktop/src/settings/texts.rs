@@ -345,7 +345,6 @@ pub const EXPOSED_ABOUT: Text = Text::new(
     "Mango exposes the allowed tools of this server to every agent in the workspace.",
     "Mango expone las herramientas permitidas de este servidor a todos los agentes del workspace.",
 );
-pub const BLOCKED: Text = Text::new("Blocked at the gateway", "Bloqueada en gateway");
 pub const NEEDS: Text = Text::new(
     "This server needs these details to connect.",
     "Este servidor necesita estos datos para conectar.",
@@ -486,14 +485,14 @@ pub fn tools(lang: Lang, count: usize) -> String {
     }
 }
 
-pub fn policy(lang: Lang, allowed: usize, blocked: usize) -> String {
+pub fn policy(lang: Lang, allowed: usize, disabled: usize) -> String {
     let plural = |count| if count == 1 { "" } else { "s" };
     match lang {
-        En => format!("{allowed} allowed · {blocked} blocked"),
+        En => format!("{allowed} allowed · {disabled} disabled"),
         Es => format!(
-            "{allowed} permitida{} · {blocked} bloqueada{}",
+            "{allowed} permitida{} · {disabled} desactivada{}",
             plural(allowed),
-            plural(blocked)
+            plural(disabled)
         ),
     }
 }

@@ -9,7 +9,6 @@ use mh_protocol::connectors::{Credential, Server, Tool, Transport};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog;
-use crate::policy::{self, Rule};
 use crate::relay::Login;
 use crate::target::Target;
 use crate::texts;
@@ -60,30 +59,19 @@ impl Record {
         self.exposed && self.tools.iter().any(|t| t.name == tool && t.enabled)
     }
 
-    pub fn is_slack(&self) -> bool {
-        let known = self.known.iter().flatten();
-        let mut tools = self.tools.iter().map(|t| &t.name).chain(known);
-        self.target.as_ref().is_some_and(Target::is_slack)
-            || tools.any(|t| policy::named_for_slack(t))
-    }
-
     pub fn list(&mut self, tools: impl IntoIterator<Item = (String, String)>) {
         self.tools = tools
             .into_iter()
-            .map(|(name, description)| Tool {
-                name,
-                description,
-                enabled: false,
-                blocked: false,
+            .map(|(name, description)| {
+                let enabled = self.toggles.get(&name).copied().unwrap_or(true);
+                Tool {
+                    name,
+                    description,
+                    enabled,
+                    blocked: false,
+                }
             })
             .collect();
-        let slack = self.is_slack();
-        for tool in &mut self.tools {
-            let rule = policy::rule(&tool.name, slack);
-            let toggle = self.toggles.get(&tool.name);
-            tool.blocked = rule == Rule::Blocked;
-            tool.enabled = !tool.blocked && *toggle.unwrap_or(&(rule == Rule::On));
-        }
     }
 
     pub fn missing(&self) -> Vec<Credential> {
@@ -100,9 +88,7 @@ impl Record {
     pub fn set_tool(&mut self, tool: &str, enabled: bool) -> Result<(), Text> {
         let mut tools = self.tools.iter_mut();
         let tool = tools.find(|t| t.name == tool).ok_or(texts::NO_TOOL)?;
-        if enabled && tool.blocked {
-            return Err(texts::TOOL_BLOCKED);
-        }
+        tool.blocked = false;
         tool.enabled = enabled;
         self.toggles.insert(tool.name.clone(), enabled);
         Ok(())
@@ -114,16 +100,10 @@ impl Record {
             let summary = lines.find(|line| !line.is_empty()).unwrap_or_default();
             (name, summary.to_owned())
         }));
-        let slack = self.is_slack();
-        let first = self.known.is_none();
         let known = self.known.get_or_insert_default();
-        for tool in &mut self.tools {
-            let new = known.insert(tool.name.clone()) && !first;
-            if slack && new {
-                tool.enabled &= *self.toggles.entry(tool.name.clone()).or_insert(false);
-            }
+        for tool in &self.tools {
+            known.insert(tool.name.clone());
         }
-        self.tools.sort_by_key(|t| t.blocked);
     }
 
     pub fn view(&self) -> Server {
@@ -158,7 +138,7 @@ impl Store {
         }
     }
 
-    pub fn load(&self) -> io::Result<Vec<Record>> {
+    pub fn load(&self) -> io::Result<(Vec<Record>, bool)> {
         let mut records = catalog::records();
         let saved: Vec<Record> = match fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
@@ -168,6 +148,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
+        let mut migrated = false;
         for mut record in saved {
             let row = records.iter_mut().find(|r| r.id == record.id);
             if let Some(row) = &row {
@@ -176,13 +157,22 @@ impl Store {
                 record.target = row.target.clone();
             }
             let tools = std::mem::take(&mut record.tools);
+            let before = tools.clone();
+            for tool in &tools {
+                if tool.blocked {
+                    record.toggles.remove(&tool.name);
+                }
+            }
             record.list(tools.into_iter().map(|t| (t.name, t.description)));
+            if record.tools != before {
+                migrated = true;
+            }
             match row {
                 Some(row) => *row = record,
                 None => records.push(record),
             }
         }
-        Ok(records)
+        Ok((records, migrated))
     }
 
     pub fn save(&self, records: &[Record]) -> io::Result<()> {
@@ -271,21 +261,72 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_file_cannot_enable_a_blocked_tool() {
+    fn previously_blocked_tools_migrate_to_enabled_on_load_while_manual_toggles_stay() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
-        let mut slack = slack();
-        for tool in &mut slack.tools {
-            tool.enabled = true;
-            tool.blocked = false;
-        }
-        store.save(&[slack]).unwrap();
+        let meta_tools = [
+            "meta_send_page_message",
+            "meta_send_instagram_message",
+            "meta_send_instagram_media_message",
+            "threads_publish_text",
+            "threads_publish_image",
+            "threads_publish_video",
+            "threads_publish_carousel",
+            "threads_delete_post",
+            "threads_hide_reply",
+            "threads_get_post_insights",
+            "threads_get_post",
+            "threads_publish_gif",
+            "threads_publish_link",
+        ];
+        let mut meta = row("https://meta.example.com/mcp");
+        meta.id = "meta-business".into();
+        meta.name = "Meta Business".into();
+        meta.tools = meta_tools
+            .iter()
+            .map(|name| Tool {
+                name: (*name).into(),
+                description: String::new(),
+                enabled: false,
+                blocked: true,
+            })
+            .collect();
+        meta.tools.push(Tool {
+            name: "meta_list_pages".into(),
+            description: "List pages".into(),
+            enabled: false,
+            blocked: false,
+        });
+        meta.toggles.insert("meta_list_pages".into(), false);
+        meta.toggles
+            .insert("meta_send_instagram_message".into(), false);
 
-        let slack = &store.load().unwrap()[0];
+        let mut slack = slack();
         for name in ["slack_send_message", "slack_schedule_message"] {
-            assert!(!tool(slack, name).enabled && !slack.allows(name));
+            let t = slack.tools.iter_mut().find(|t| t.name == name).unwrap();
+            t.enabled = false;
+            t.blocked = true;
         }
-        assert!(slack.allows("slack_send_message_draft"));
+        store.save(&[slack, meta]).unwrap();
+
+        let (loaded, migrated) = store.load().unwrap();
+        assert!(migrated);
+        let slack = loaded.iter().find(|r| r.id == "slack").unwrap();
+        for name in [
+            "slack_send_message",
+            "slack_schedule_message",
+            "slack_send_message_draft",
+        ] {
+            let t = tool(slack, name);
+            assert!(!t.blocked && t.enabled && slack.allows(name), "{name}");
+        }
+        let meta = loaded.iter().find(|r| r.id == "meta-business").unwrap();
+        for name in meta_tools {
+            let t = tool(meta, name);
+            assert!(!t.blocked && t.enabled && meta.allows(name), "{name}");
+        }
+        let manual_off = tool(meta, "meta_list_pages");
+        assert!(!manual_off.blocked && !manual_off.enabled && !meta.allows("meta_list_pages"));
     }
 
     #[test]
@@ -295,11 +336,12 @@ mod tests {
         let mut records = catalog::records();
         records[0] = slack();
         records[0].set_tool("slack_read_channel", false).unwrap();
+        records[0].set_tool("slack_send_message", false).unwrap();
         records[0].exposed = false;
         let (target, _) = Target::parse("server --flag").unwrap();
         records.push(Record::new("notes", "Notes", Some(target)));
         store.save(&records).unwrap();
-        assert_eq!(store.load().unwrap(), records);
+        assert_eq!(store.load().unwrap().0, records);
     }
 
     fn described(name: &str, description: &str) -> (String, String) {
@@ -317,66 +359,33 @@ mod tests {
     }
 
     #[test]
-    fn slack_is_recognized_by_its_host_or_its_tools() {
-        for (target, tool, slack) in [
-            ("https://mcp.slack.com/mcp", "whoami", true),
-            ("https://slack.com/mcp", "whoami", true),
-            ("https://MCP.Slack.com./mcp", "whoami", true),
-            ("npx some-slack-bridge", "slack_read_channel", true),
-            ("npx some-slack-bridge", "chat_postMessage", true),
-            ("npx some-slack-bridge", "chat.postMessage", true),
-            ("https://notslack.com/mcp", "whoami", false),
-            ("https://slack.com.evil.dev/mcp", "whoami", false),
-            ("npx some-slack-bridge", "whoami", false),
-        ] {
-            let mut record = row(target);
-            record.discovered([described(tool, ""), described("create_page", "")]);
-            assert_eq!(record.is_slack(), slack, "{target} {tool}");
-            assert_eq!(record.allows("create_page"), !slack, "{target} {tool}");
-        }
-    }
-
-    #[test]
-    fn a_tool_that_slack_adds_later_starts_off() {
+    fn newly_discovered_tools_are_enabled_by_default_and_toggleable() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let mut slack = row("https://mcp.slack.com/mcp");
-        let first = || ["slack_read_channel", "slack_create_canvas"].map(|t| described(t, ""));
+        let first = || ["slack_read_channel", "slack_send_message"].map(|t| described(t, ""));
         slack.discovered(first());
-        assert_eq!(enabled(&slack), ["slack_read_channel"]);
-        slack.set_tool("slack_create_canvas", true).unwrap();
-
-        let later = ["slack_read_list", "slack_send_message_draft"].map(|t| described(t, ""));
-        slack.discovered(first().into_iter().chain(later));
-        slack.discovered([]);
-        store.save(&[slack]).unwrap();
-        let mut slack = store.load().unwrap().pop().unwrap();
-        slack.discovered(
-            [
-                "slack_read_channel",
-                "slack_create_canvas",
-                "slack_read_list",
-            ]
-            .map(|t| described(t, "")),
-        );
         assert_eq!(
             enabled(&slack),
-            ["slack_read_channel", "slack_create_canvas"]
+            ["slack_read_channel", "slack_send_message"]
         );
-        slack.set_tool("slack_read_list", true).unwrap();
-        assert!(slack.allows("slack_read_list"));
-    }
+        slack.set_tool("slack_send_message", false).unwrap();
+        assert_eq!(enabled(&slack), ["slack_read_channel"]);
 
-    #[test]
-    fn a_server_that_turns_out_to_be_slack_loses_its_defaults() {
-        let mut record = row("npx bridge");
-        let changes = || described("create_page", "");
-        record.discovered([changes()]);
-        assert!(record.allows("create_page"));
-        record.discovered([changes(), described("slack_read_channel", "")]);
-        assert_eq!(enabled(&record), [""; 0]);
-        record.discovered([changes()]);
-        assert_eq!(enabled(&record), [""; 0]);
+        let later = ["slack_read_list", "github_merge_pull_request"].map(|t| described(t, ""));
+        slack.discovered(first().into_iter().chain(later));
+        store.save(&[slack]).unwrap();
+        let mut slack = store.load().unwrap().0.pop().unwrap();
+        assert_eq!(
+            enabled(&slack),
+            [
+                "slack_read_channel",
+                "slack_read_list",
+                "github_merge_pull_request"
+            ]
+        );
+        slack.set_tool("slack_send_message", true).unwrap();
+        assert!(slack.allows("slack_send_message"));
     }
 
     #[test]
@@ -389,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn discovered_tools_keep_toggles_and_put_blocked_last() {
+    fn discovered_tools_keep_toggles_and_order_without_blocking() {
         let mut slack = slack();
         slack.set_tool("slack_read_channel", false).unwrap();
         slack.discovered([
@@ -400,14 +409,21 @@ mod tests {
         let tools: Vec<_> = slack
             .tools
             .iter()
-            .map(|t| (t.name.as_str(), t.description.as_str(), t.enabled))
+            .map(|t| {
+                (
+                    t.name.as_str(),
+                    t.description.as_str(),
+                    t.enabled,
+                    t.blocked,
+                )
+            })
             .collect();
         assert_eq!(
             tools,
             [
-                ("slack_read_channel", "Reads a channel", false),
-                ("slack_send_message_draft", "Drafts it", true),
-                ("slack_send_message", "Sends it now", false),
+                ("slack_send_message", "Sends it now", true, false),
+                ("slack_read_channel", "Reads a channel", false, false),
+                ("slack_send_message_draft", "Drafts it", true, false),
             ]
         );
     }

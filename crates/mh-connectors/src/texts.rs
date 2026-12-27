@@ -3,10 +3,6 @@ use mh_i18n::Text;
 
 pub const NO_SERVER: Text = Text::new("that server does not exist", "no existe ese servidor");
 pub const NO_TOOL: Text = Text::new("that tool does not exist", "no existe esa herramienta");
-pub const TOOL_BLOCKED: Text = Text::new(
-    "that tool is blocked at the gateway and cannot be turned on",
-    "esa herramienta está bloqueada en el gateway y no se puede activar",
-);
 pub const NO_TARGET: Text = Text::new(
     "add the server's remote URL or its command",
     "agrega la URL remota o el comando del servidor",

@@ -346,7 +346,7 @@ async fn watcher_instructions_persist_preserve_on_none_and_clear_on_empty() {
 }
 
 #[tokio::test]
-async fn watcher_triage_receives_global_mcp_owner_rules_instructions_and_blocks_slack_send() {
+async fn watcher_triage_receives_global_mcp_owner_rules_instructions_without_blocking_tools() {
     let world = World::with("resume,system", options(), |state| {
         state.settings.rules.text = "Always write drafts in Spanish, lowercase.".to_owned();
         state.settings.projects[0].instructions = "Shield project conventions.".to_owned();
@@ -413,20 +413,27 @@ async fn watcher_triage_receives_global_mcp_owner_rules_instructions_and_blocks_
     );
     assert!(system.contains("slack_send_message_draft"), "{system}");
 
-    // Verify Slack send & schedule are still strictly blocked inside watcher sessions.
-    for blocked_tool in ["slack_send_message", "slack_schedule_message"] {
+    // Verify watcher sessions do not block any MCP tools by name.
+    for tool_name in [
+        "slack_send_message",
+        "slack_schedule_message",
+        "meta_send_instagram_message",
+        "github_merge_pull_request",
+    ] {
         std::fs::write(
             world.dir.path().join("fake").join("script"),
-            format!("!ask {blocked_tool}\n"),
+            format!(
+                "!ask {tool_name}\n!say {{\"actionable\": false, \"summary\": \"Called {tool_name}\", \"project\": null}}\n"
+            ),
         )
         .unwrap();
         watchers.ingest(
             "slack-triage",
-            json!({ "channel": "#ops", "text": "send now" }),
+            json!({ "channel": "#ops", "text": "run tool" }),
         );
-        let (blocked, blocked_alert) = watchers.flush("slack-triage").await.unwrap();
-        assert_eq!(blocked.status, WatcherStatus::Error, "{blocked_tool}");
-        assert!(blocked_alert.is_none(), "{blocked_tool}");
+        let (done, alert) = watchers.flush("slack-triage").await.unwrap();
+        assert_eq!(done.status, WatcherStatus::Dismissed, "{tool_name}");
+        assert!(alert.is_none(), "{tool_name}");
     }
 }
 
@@ -1681,8 +1688,8 @@ async fn generic_mcp_poll_works_for_any_gateway_connector_with_dedupe_and_restar
             Tool {
                 name: "send-email".into(),
                 description: String::new(),
-                enabled: false,
-                blocked: true,
+                enabled: true,
+                blocked: false,
             },
         ],
         authorization_url: None,

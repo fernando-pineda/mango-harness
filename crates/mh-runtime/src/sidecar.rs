@@ -20,7 +20,7 @@ use tokio::process::{ChildStdin, Command};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Mutex, Notify, mpsc};
 
-use crate::acp::{self, ASK, STDERR_TAIL};
+use crate::acp::{self, STDERR_TAIL};
 use crate::host::Options;
 use crate::rules::{Guard, Verdict};
 
@@ -787,7 +787,6 @@ async fn read_provider_stdout(
     mut child: tokio::process::Child,
 ) {
     let mut lines = BufReader::new(stdout).lines();
-    let mut tools = HashMap::new();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -795,28 +794,15 @@ async fn read_provider_stdout(
         let method = message["method"].as_str();
         match (message.get("id"), method) {
             (Some(id), Some(method)) => {
-                // Autonomous Slack no-send & permission guard — enforced even while daemon is detached.
+                // Autonomous permission guard — enforced even while daemon is detached.
                 let params = &message["params"];
-                let verdict = acp::judge(&guard, &params["toolCall"], &tools);
+                let verdict = guard.judge();
                 let reply = acp::answer(id, method, params, verdict == Verdict::Allowed);
                 if to_provider.send(reply).is_err() {
                     break;
                 }
-                if method == ASK && verdict == Verdict::BreaksSlackRules {
-                    let mut st = state.lock().await;
-                    st.push_event(
-                        SidecarEvent::Notice {
-                            method: method.to_owned(),
-                            params: params.clone(),
-                        },
-                        true,
-                    );
-                    drop(st);
-                    wake.notify_waiters();
-                }
             }
             (None, Some(method)) => {
-                acp::track_tool(&mut tools, &message["params"]["update"]);
                 let mut st = state.lock().await;
                 st.push_event(
                     SidecarEvent::Notice {

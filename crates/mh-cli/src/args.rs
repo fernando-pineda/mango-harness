@@ -555,6 +555,14 @@ pub enum ConnectorVerb {
     Expose { server: String },
     /// Hide a connector from agents
     Hide { server: String },
+    /// List tools discovered on a connector
+    Tools { server: String },
+    /// Enable a tool on a connector
+    #[command(name = "enable-tool")]
+    EnableTool { server: String, tool: String },
+    /// Disable a tool on a connector
+    #[command(name = "disable-tool")]
+    DisableTool { server: String, tool: String },
     /// Remove a custom connector or disconnect a catalog connector
     #[command(alias = "disconnect")]
     Remove { server: String },

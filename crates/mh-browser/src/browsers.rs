@@ -9,7 +9,7 @@ use mh_protocol::browser::{Controller, Event, Navigation};
 use serde_json::{Value, json};
 use tokio::fs;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::browser::{Browser, Dialog, Published, Tab};
@@ -19,14 +19,12 @@ use crate::host::Host;
 use crate::layout::Slot;
 use crate::page::{Page, string, window_of};
 use crate::programs::Programs;
-use crate::slack;
 use crate::voxl::Voxl;
 
 const BLANK: &str = "about:blank";
 const IDLE: Duration = Duration::from_secs(5 * 60);
 const CHECK: Duration = Duration::from_secs(15);
 const CLOSING: Duration = Duration::from_secs(2);
-const LOOKING: Duration = Duration::from_secs(2);
 
 pub struct Browsers {
     dir: PathBuf,
@@ -99,11 +97,9 @@ impl Browsers {
         let host = match &*current {
             Some(host) => host.clone(),
             None => {
-                let (paused, requests) = mpsc::unbounded_channel();
-                let host = Arc::new(Host::start(&programs, &self.dir, paused).await?);
+                let host = Arc::new(Host::start(&programs, &self.dir).await?);
                 *current = Some(host.clone());
                 tokio::spawn(self.clone().follow(host.clone()));
-                tokio::spawn(self.clone().filter(host.clone(), requests));
                 host
             }
         };
@@ -381,100 +377,6 @@ impl Browsers {
         }
     }
 
-    async fn filter(
-        self: Arc<Self>,
-        host: Arc<Host>,
-        mut requests: mpsc::UnboundedReceiver<Value>,
-    ) {
-        while let Some(paused) = requests.recv().await {
-            tokio::spawn(self.clone().judge(host.clone(), paused));
-        }
-    }
-
-    async fn judge(self: Arc<Self>, host: Arc<Host>, paused: Value) {
-        let id = &paused["requestId"];
-        let (method, params) = if self.lets_through(&host, &paused).await {
-            ("Fetch.continueRequest", json!({ "requestId": id }))
-        } else {
-            tracing::info!(kind = %paused["resourceType"], "refused a request to Slack");
-            let reason = "BlockedByClient";
-            (
-                "Fetch.failRequest",
-                json!({ "requestId": id, "errorReason": reason }),
-            )
-        };
-        if let Err(error) = host.cdp.call(None, method, params).await {
-            tracing::debug!(%error, "a paused request went away");
-        }
-    }
-
-    async fn lets_through(&self, host: &Host, paused: &Value) -> bool {
-        let request = &paused["request"];
-        let [url, method, frame] =
-            [&request["url"], &request["method"], &paused["frameId"]].map(string);
-        if slack::is_elsewhere(&url) {
-            return true;
-        }
-        let reads = method == "GET" && !slack::calls_api(&url);
-        let from_slack = match slack::sender(&request["headers"]) {
-            Some(sender) => slack::is_slack(sender),
-            None => reads && self.shows_slack(host, &frame).await,
-        };
-        if paused["resourceType"] != "Document" {
-            return from_slack;
-        }
-        if reads && (from_slack || is_tab(host, &frame).await) {
-            return true;
-        }
-        (from_slack || !slack::calls_api(&url)) && self.owner_drives(host, &frame).await
-    }
-
-    async fn shows_slack(&self, host: &Host, id: &str) -> bool {
-        let place = match self.frame(id).await {
-            Some((_, frame)) => string(&frame["securityOrigin"]),
-            None => match target_info(host, id).await {
-                Some(worker) => string(&worker["url"]),
-                None => return false,
-            },
-        };
-        slack::is_slack(&place)
-    }
-
-    async fn frame(&self, id: &str) -> Option<(Arc<Browser>, Value)> {
-        let mut looking = JoinSet::new();
-        for browser in self.all() {
-            for tab in browser.tabs() {
-                let (browser, id) = (browser.clone(), id.to_owned());
-                looking.spawn(async move {
-                    let frames = tab.page.frames().await.ok()?;
-                    let frame = frames.into_iter().find(|frame| frame["id"] == id)?;
-                    Some((browser, frame))
-                });
-            }
-        }
-        let found = async {
-            while let Some(looked) = looking.join_next().await {
-                if let Ok(Some(found)) = looked {
-                    return Some(found);
-                }
-            }
-            None
-        };
-        tokio::time::timeout(LOOKING, found).await.ok().flatten()
-    }
-
-    async fn owner_drives(&self, host: &Host, frame: &str) -> bool {
-        let opener = target_info(host, frame).await;
-        let opener = opener.map(|info| string(&info["openerId"]));
-        let browser =
-            self.showing(|page| page.target == frame || Some(&page.target) == opener.as_ref());
-        let browser = match browser {
-            Some(browser) => Some(browser),
-            None => self.frame(frame).await.map(|(browser, _)| browser),
-        };
-        browser.is_some_and(|browser| *browser.control.borrow() == Controller::Owner)
-    }
-
     fn showing(&self, matches: impl Fn(&Page) -> bool) -> Option<Arc<Browser>> {
         self.all().into_iter().find(|b| b.has(&matches))
     }
@@ -482,10 +384,8 @@ impl Browsers {
     fn dialog_opened(&self, event: cdp::Event) {
         let Some(session) = event.session else { return };
         if let Some(browser) = self.showing(|page| page.session == session) {
-            let (url, says) = (string(&event.params["url"]), says(&event.params));
-            browser
-                .dialog
-                .send_replace(Some(Dialog { session, url, says }));
+            let says = says(&event.params);
+            browser.dialog.send_replace(Some(Dialog { session, says }));
         }
     }
 
@@ -541,17 +441,6 @@ fn is_visible_in(folder: &Path, file: &Path) -> bool {
         let mut names = inside.iter().map(|name| name.as_encoded_bytes());
         names.all(|name| !name.starts_with(b"."))
     })
-}
-
-async fn target_info(host: &Host, target: &str) -> Option<Value> {
-    let target = json!({ "targetId": target });
-    let answer = host.cdp.call(None, "Target.getTargetInfo", target).await;
-    Some(answer.ok()?["targetInfo"].take())
-}
-
-async fn is_tab(host: &Host, frame: &str) -> bool {
-    let info = target_info(host, frame).await;
-    info.is_some_and(|info| info["type"] == "page")
 }
 
 fn says(dialog: &Value) -> String {

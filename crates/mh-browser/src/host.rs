@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::process::Command;
-use tokio::sync::mpsc::UnboundedSender;
 use tokio::{fs, io};
 
 use crate::cdp::Cdp;
@@ -12,7 +11,6 @@ use crate::error::{Error, Result};
 use crate::layout::Slot;
 use crate::process::{self, Output, Process};
 use crate::programs::Programs;
-use crate::slack;
 
 const CLOSING: Duration = Duration::from_secs(1);
 
@@ -44,11 +42,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub async fn start(
-        programs: &Programs,
-        dir: &Path,
-        paused: UnboundedSender<Value>,
-    ) -> Result<Self> {
+    pub async fn start(programs: &Programs, dir: &Path) -> Result<Self> {
         let profile = dir.join("profile");
         let run_dir = dir.join("run");
         fs::create_dir_all(&run_dir).await?;
@@ -87,7 +81,7 @@ impl Host {
                 return Err(error);
             }
         };
-        let cdp = Cdp::connect(pipe, paused);
+        let cdp = Cdp::connect(pipe);
         if let Err(error) = watch(&cdp).await {
             let (last_words, ()) = tokio::join!(browser.last_words(), display.finish());
             return Err(match error {
@@ -127,8 +121,6 @@ async fn free_on_exit(framebuffer: Option<String>) {
 }
 
 async fn watch(cdp: &Cdp) -> Result<()> {
-    let filter = json!({ "patterns": [{ "urlPattern": slack::REQUESTS }] });
-    cdp.call(None, "Fetch.enable", filter).await?;
     let discover = json!({ "discover": true });
     cdp.call(None, "Target.setDiscoverTargets", discover)
         .await?;

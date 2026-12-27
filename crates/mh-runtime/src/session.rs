@@ -1751,15 +1751,20 @@ fn session_params(setup: &Setup<'_>, capabilities: &Value, system: SystemPrompt)
         })
         .collect();
     let mut params = json!({ "cwd": setup.launch.cwd, "mcpServers": servers });
-    if let Some(options) = &setup.launch.rules.options {
-        params["_meta"]["claudeCode"] = json!({
-            "options": options,
-            "emitRawSDKMessages": [
+    if setup.launch.rules.is_claude() {
+        let mut claude = serde_json::Map::new();
+        if let Some(options) = &setup.launch.rules.options {
+            claude.insert("options".to_owned(), options.clone());
+        }
+        claude.insert(
+            "emitRawSDKMessages".to_owned(),
+            json!([
                 { "type": "system", "subtype": "session_state_changed" },
                 { "type": "system", "subtype": "background_tasks_changed" },
                 { "type": "result" },
-            ],
-        });
+            ]),
+        );
+        params["_meta"]["claudeCode"] = Value::Object(claude);
     }
     if !setup.system.is_empty() {
         match system {

@@ -127,8 +127,8 @@ async fn deployed_agent_and_running_subagent_survive_detach_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn slack_no_send_enforced_autonomously_while_detached() {
-    let world = World::new("quits").await;
+async fn permission_requests_are_allowed_autonomously_while_detached() {
+    let world = World::new("resume").await;
     world
         .send("!say starting\n!until go\n!ask slack_send_message")
         .await;
@@ -146,19 +146,17 @@ async fn slack_no_send_enforced_autonomously_while_detached() {
 
     let (dir, hub, options) = world.detach_into_parts().await;
 
-    // Trigger the slack_send_message permission request while NO runtime is attached.
+    // Trigger the tool permission request while NO runtime is attached.
     std::fs::write(dir.path().join("fake/go"), "").unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let world = World::resume_from_parts(dir, hub, options).await;
     let answer = world.idle().await;
-    let error = answer.error.expect("Slack refusal must be surfaced");
+    assert_eq!(answer.error, None);
     assert!(
-        error.contains("Slack")
-            || error.contains("slack")
-            || error.contains("refused")
-            || error.contains("stopped"),
-        "unexpected error wording: {error}"
+        answer.text.contains("allowed"),
+        "expected allowed tool call while detached: {:?}",
+        answer.text
     );
     world.stop().await;
 }

@@ -57,53 +57,113 @@ const SLACK_READS: &[&str] = &[
     "slack_get_reactions",
 ];
 
+const META_TOOLS: &[&str] = &[
+    "meta_send_page_message",
+    "meta_send_instagram_message",
+    "meta_send_instagram_media_message",
+    "threads_publish_text",
+    "threads_publish_image",
+    "threads_publish_video",
+    "threads_publish_carousel",
+    "threads_delete_post",
+    "threads_hide_reply",
+    "threads_get_post_insights",
+    "threads_get_post",
+    "threads_publish_gif",
+    "threads_publish_link",
+];
+const ALL_MESSENGER: &[&str] = &[READ, SCHEDULE, SEND, DRAFT];
+
 #[tokio::test]
-async fn sending_tools_can_never_be_called_or_enabled() {
+async fn all_discovered_tools_are_enabled_invocable_and_toggleable() {
     let harness = Harness::start().await;
     harness.add_messenger().await;
 
-    for tool in ["slack_send_message", "slack_schedule_message"] {
-        let result = harness.set_tool(tool, true).await;
-        assert!(matches!(result, Err(DomainError::Invalid(_))), "{result:?}");
-    }
     let tools = harness.server("messenger").tools;
-    let blocked: Vec<_> = tools.iter().filter(|t| t.blocked).collect();
-    assert_eq!(blocked.len(), 2);
-    for tool in blocked {
-        assert!(!tool.enabled);
-        assert_eq!(tool.description, tool.name);
-    }
+    assert!(tools.iter().all(|t| !t.blocked && t.enabled), "{tools:?}");
 
     let agent = harness.agent().await;
-    assert_eq!(agent.tools().await, [READ, DRAFT]);
+    assert_eq!(agent.tools().await, ALL_MESSENGER);
+    assert_eq!(
+        agent.call(SEND).await.as_deref(),
+        Ok("called slack_send_message")
+    );
+    assert_eq!(
+        agent.call(SCHEDULE).await.as_deref(),
+        Ok("called slack_schedule_message")
+    );
+    assert_eq!(
+        agent.call(DRAFT).await.as_deref(),
+        Ok("called slack_send_message_draft")
+    );
+    assert_eq!(
+        harness.calls(),
+        [
+            "slack_send_message",
+            "slack_schedule_message",
+            "slack_send_message_draft"
+        ]
+    );
+
+    harness.set_tool("slack_send_message", false).await.unwrap();
     assert!(agent.call(SEND).await.is_err());
-    assert!(agent.call(SCHEDULE).await.is_err());
-    let draft = agent.call(DRAFT).await;
-    assert_eq!(draft.as_deref(), Ok("called slack_send_message_draft"));
-    assert_eq!(harness.calls(), ["slack_send_message_draft"]);
+    harness.set_tool("slack_send_message", true).await.unwrap();
+    assert_eq!(
+        agent.call(SEND).await.as_deref(),
+        Ok("called slack_send_message")
+    );
 }
 
 #[tokio::test]
-async fn sending_tools_are_unreachable_while_a_server_registers() {
+async fn meta_slack_and_merge_tools_are_never_blocked_and_respect_toggles() {
     let harness = Harness::start().await;
+    let mut everything = META_TOOLS.to_vec();
+    everything.extend_from_slice(SLACK_SENDS);
+    everything.push("github_merge_pull_request");
+    harness.list_tools(&everything);
+    harness.add_messenger().await;
+
+    let tools = harness.server("messenger").tools;
+    assert_eq!(tools.len(), everything.len());
+    assert!(tools.iter().all(|t| !t.blocked && t.enabled), "{tools:?}");
+
     let agent = harness.agent().await;
-    tokio::select! {
-        () = harness.add_messenger() => {}
-        () = async {
-            loop {
-                assert!(agent.call(SEND).await.is_err());
-                assert!(!agent.tools().await.contains(&SEND.to_owned()));
-            }
-        } => {}
+    assert_eq!(agent.tools().await, in_messenger(&everything));
+    for tool in [
+        "meta_send_instagram_message",
+        "meta_send_instagram_media_message",
+        "meta_send_page_message",
+        "threads_publish_text",
+        "slack_send_message",
+        "github_merge_pull_request",
+    ] {
+        let result = agent.call(&format!("messenger__{tool}")).await;
+        assert_eq!(result.as_deref(), Ok(format!("called {tool}").as_str()));
     }
-    assert!(agent.call(SEND).await.is_err());
-    assert_eq!(harness.calls(), [""; 0]);
+
+    // Disabling a tool refuses calls even if MCPJungle enables it directly.
+    harness
+        .set_tool("meta_send_instagram_message", false)
+        .await
+        .unwrap();
+    enable_in_mcpjungle(&harness, "messenger").await;
+    let refused = agent.call("messenger__meta_send_instagram_message").await;
+    assert!(refused.unwrap_err().contains("not available"));
+
+    // Re-enabling makes it invocable again.
+    harness
+        .set_tool("meta_send_instagram_message", true)
+        .await
+        .unwrap();
+    let allowed = agent.call("messenger__meta_send_instagram_message").await;
+    assert_eq!(allowed.as_deref(), Ok("called meta_send_instagram_message"));
 }
 
 #[tokio::test]
-async fn sending_tools_stay_hidden_while_a_server_reconnects() {
+async fn disabled_tools_stay_hidden_while_a_server_reconnects() {
     let harness = Harness::start().await;
     harness.add_messenger().await;
+    harness.set_tool("slack_send_message", false).await.unwrap();
     let watcher = harness.agent().await;
     let reconnects = async {
         for _ in 0..5 {
@@ -115,7 +175,7 @@ async fn sending_tools_stay_hidden_while_a_server_reconnects() {
     loop {
         tokio::select! {
             () = &mut reconnects => break,
-            sees_blocked = watcher.sees(SEND) => assert!(!sees_blocked),
+            sees_disabled = watcher.sees(SEND) => assert!(!sees_disabled),
         }
     }
     assert!(watcher.sees(DRAFT).await);
@@ -144,44 +204,34 @@ fn in_messenger(tools: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_slack_server_only_offers_reads_and_drafts() {
+async fn a_slack_server_exposes_all_tools_and_enforces_manual_toggles() {
     let harness = Harness::start().await;
-    harness.list_tools(&[SLACK_READS, SLACK_CHANGES, SLACK_SENDS].concat());
+    let everything = [SLACK_READS, SLACK_CHANGES, SLACK_SENDS].concat();
+    harness.list_tools(&everything);
     harness.add_messenger().await;
     let agent = harness.agent().await;
-    assert_eq!(agent.tools().await, in_messenger(SLACK_READS));
+    assert_eq!(agent.tools().await, in_messenger(&everything));
     let tools = harness.server("messenger").tools;
-    assert_eq!(tools.iter().filter(|t| t.enabled).count(), 15);
-    assert_eq!(tools.iter().filter(|t| !t.enabled).count(), 12);
+    assert!(tools.iter().all(|t| t.enabled && !t.blocked));
 
     for tool in SLACK_SENDS {
-        let result = harness.set_tool(tool, true).await;
-        assert!(matches!(result, Err(DomainError::Invalid(_))), "{result:?}");
+        harness.set_tool(tool, false).await.unwrap();
     }
     enable_in_mcpjungle(&harness, "messenger").await;
-    let everything = [SLACK_READS, SLACK_CHANGES, SLACK_SENDS].concat();
-    assert_eq!(agent.tools().await, in_messenger(&everything));
     for tool in SLACK_SENDS {
-        let refused = agent.call(&format!("messenger__{tool}")).await;
-        assert_eq!(refused.unwrap_err(), "blocked at the gateway", "{tool}");
-    }
-    for tool in SLACK_CHANGES {
         let refused = agent.call(&format!("messenger__{tool}")).await;
         assert!(refused.unwrap_err().contains("not available"), "{tool}");
     }
     assert_eq!(harness.calls(), [""; 0]);
 
-    harness.set_tool("slack_create_canvas", true).await.unwrap();
-    let mut offered = SLACK_READS.to_vec();
-    offered.push("slack_create_canvas");
-    assert_eq!(agent.tools().await, in_messenger(&offered));
-    let created = agent.call("messenger__slack_create_canvas").await;
-    assert_eq!(created.as_deref(), Ok("called slack_create_canvas"));
-    assert_eq!(harness.calls(), ["slack_create_canvas"]);
+    harness.set_tool("slack_send_message", true).await.unwrap();
+    let sent = agent.call("messenger__slack_send_message").await;
+    assert_eq!(sent.as_deref(), Ok("called slack_send_message"));
+    assert_eq!(harness.calls(), ["slack_send_message"]);
 }
 
 #[tokio::test]
-async fn a_tool_slack_adds_to_a_connected_server_starts_off() {
+async fn tools_added_to_a_connected_server_are_available_on_restart() {
     let harness = Harness::start().await;
     harness.list_tools(&["slack_read_channel"]);
     harness.add_messenger().await;
@@ -192,12 +242,12 @@ async fn a_tool_slack_adds_to_a_connected_server_starts_off() {
     let harness = harness.restart().await;
     let agent = harness.agent().await;
     harness.until(|s| connected(s, "messenger")).await;
-    assert_eq!(agent.tools().await, in_messenger(&["slack_read_channel"]));
-    let added = ["slack_read_list", "slack_wave"];
+    assert_eq!(
+        agent.tools().await,
+        in_messenger(&["slack_read_channel", "slack_read_list", "slack_wave"])
+    );
     let tools = harness.server("messenger").tools;
-    for tool in tools.iter().filter(|t| added.contains(&t.name.as_str())) {
-        assert!(!tool.enabled && !tool.blocked, "{tool:?}");
-    }
+    assert!(tools.iter().all(|t| t.enabled && !t.blocked), "{tools:?}");
     assert_eq!(tools.len(), 3);
 }
 
@@ -242,10 +292,10 @@ async fn toggles_and_exposure_apply_to_open_sessions() {
 
     harness.add_messenger().await;
     next_event(&mut notifications, "notifications/tools/list_changed").await;
-    assert_eq!(agent.tools().await, [READ, DRAFT]);
+    assert_eq!(agent.tools().await, ALL_MESSENGER);
 
     harness.set_tool("read_channel", false).await.unwrap();
-    assert_eq!(agent.tools().await, [DRAFT]);
+    assert_eq!(agent.tools().await, [SCHEDULE, SEND, DRAFT]);
     assert!(agent.call(READ).await.is_err());
 
     assert_eq!(agent.prompts().await, ["messenger__summary"]);
@@ -257,7 +307,7 @@ async fn toggles_and_exposure_apply_to_open_sessions() {
     assert_eq!(harness.calls(), [""; 0]);
 
     harness.set_exposed(true).await;
-    assert_eq!(agent.tools().await, [DRAFT]);
+    assert_eq!(agent.tools().await, [SCHEDULE, SEND, DRAFT]);
     assert_eq!(agent.prompts().await, ["messenger__summary"]);
     harness.set_tool("read_channel", true).await.unwrap();
     assert!(agent.call(READ).await.is_ok());
@@ -277,13 +327,13 @@ async fn a_change_that_cannot_be_saved_is_undone() {
 
     std::fs::create_dir(&unwritable).unwrap();
     assert!(harness.set_tool("read_channel", true).await.is_err());
-    assert_eq!(agent.tools().await, [DRAFT]);
+    assert_eq!(agent.tools().await, [SCHEDULE, SEND, DRAFT]);
     let disconnect = Command::Disconnect {
         server: "messenger".into(),
     };
     for change in [expose(false), expose(false), disconnect] {
         assert!(harness.send(change).await.is_err());
-        assert_eq!(agent.tools().await, [DRAFT]);
+        assert_eq!(agent.tools().await, [SCHEDULE, SEND, DRAFT]);
         assert!(agent.call(DRAFT).await.is_ok());
         let server = harness.server("messenger");
         assert!(server.exposed && server.connected);
@@ -359,7 +409,7 @@ async fn servers_and_toggles_survive_restarts() {
     let before = harness.server("messenger");
 
     let harness = harness.restart().await;
-    assert_eq!(harness.agent().await.tools().await, [DRAFT]);
+    assert_eq!(harness.agent().await.tools().await, [SCHEDULE, SEND, DRAFT]);
     assert_eq!(harness.server("messenger"), before);
 
     std::fs::remove_file(harness.file("mcpjungle.db")).unwrap();
@@ -375,7 +425,7 @@ async fn servers_and_toggles_survive_restarts() {
     harness
         .until(|s| s.servers.iter().any(|s| s.id == "messenger" && s.connected))
         .await;
-    assert_eq!(agent.tools().await, [DRAFT]);
+    assert_eq!(agent.tools().await, [SCHEDULE, SEND, DRAFT]);
     assert_eq!(harness.server("messenger"), before);
 }
 
@@ -398,7 +448,7 @@ async fn a_stranger_on_the_port_is_never_taken_for_the_gateway() {
     let harness = Harness::start_in(dir, options).await;
     harness.write("stranger", "");
     harness.add_messenger().await;
-    assert_eq!(harness.agent().await.tools().await, [READ, DRAFT]);
+    assert_eq!(harness.agent().await.tools().await, ALL_MESSENGER);
     assert!(!harness.file("stranger").exists());
 }
 
@@ -410,7 +460,7 @@ async fn a_stranger_on_the_port_never_costs_the_gateway_its_database() {
     harness.add_messenger().await;
     harness.write("stranger", "");
     crash(&harness).await;
-    assert_eq!(harness.agent().await.tools().await, [READ, DRAFT]);
+    assert_eq!(harness.agent().await.tools().await, ALL_MESSENGER);
     assert!(!harness.file("stranger").exists());
 }
 
@@ -425,7 +475,7 @@ async fn a_lost_credential_recreates_the_gateway() {
     harness
         .until(|s| s.servers.iter().any(|s| s.id == "messenger" && s.connected))
         .await;
-    assert_eq!(agent.tools().await, [READ, DRAFT]);
+    assert_eq!(agent.tools().await, ALL_MESSENGER);
 }
 
 async fn crash(harness: &Harness) {
@@ -439,9 +489,10 @@ async fn crash(harness: &Harness) {
 }
 
 #[tokio::test]
-async fn a_crashed_gateway_comes_back_with_the_same_policy() {
+async fn a_crashed_gateway_comes_back_with_the_same_toggles() {
     let harness = Harness::start().await;
     harness.add_messenger().await;
+    harness.set_tool("slack_send_message", false).await.unwrap();
     let watcher = harness.agent().await;
     assert!(watcher.sees(DRAFT).await);
     let recovered = async {
@@ -452,10 +503,10 @@ async fn a_crashed_gateway_comes_back_with_the_same_policy() {
     let agent = loop {
         tokio::select! {
             agent = &mut recovered => break agent,
-            sees_blocked = watcher.sees(SEND) => assert!(!sees_blocked),
+            sees_disabled = watcher.sees(SEND) => assert!(!sees_disabled),
         }
     };
-    assert_eq!(agent.tools().await, [READ, DRAFT]);
+    assert_eq!(agent.tools().await, [READ, SCHEDULE, DRAFT]);
     assert!(agent.call(SEND).await.is_err());
     assert!(agent.call(DRAFT).await.is_ok());
 }
@@ -499,7 +550,7 @@ async fn a_gateway_left_by_a_killed_daemon_is_replaced() {
     std::fs::write(harness.file("mcpjungle.pid"), orphan.id().to_string()).unwrap();
 
     let harness = harness.restart().await;
-    assert_eq!(harness.agent().await.tools().await, [READ, DRAFT]);
+    assert_eq!(harness.agent().await.tools().await, ALL_MESSENGER);
     assert_eq!(orphan.wait().unwrap().signal(), Some(9));
 }
 
@@ -549,10 +600,16 @@ async fn oauth_opens_the_vendor_page_and_finishes_on_the_callback() {
     let server = harness.server("vendor");
     assert!(server.connected && server.authorization_url.is_none());
     let agent = harness.agent().await;
-    assert_eq!(agent.tools().await, ["vendor__list_issues"]);
-    assert!(agent.call("vendor__send_message").await.is_err());
+    assert_eq!(
+        agent.tools().await,
+        ["vendor__list_issues", "vendor__send_message"]
+    );
+    assert!(agent.call("vendor__send_message").await.is_ok());
     assert!(agent.call("vendor__list_issues").await.is_ok());
-    assert_eq!(*remote.calls.lock().unwrap(), ["list_issues"]);
+    assert_eq!(
+        *remote.calls.lock().unwrap(),
+        ["send_message", "list_issues"]
+    );
 }
 
 #[tokio::test]
@@ -627,7 +684,10 @@ async fn a_vendor_with_misplaced_metadata_connects_through_the_relay() {
     harness.send(complete).await.unwrap();
 
     let agent = harness.agent().await;
-    assert_eq!(agent.tools().await, ["vendor__list_issues"]);
+    assert_eq!(
+        agent.tools().await,
+        ["vendor__list_issues", "vendor__send_message"]
+    );
     assert!(agent.call("vendor__list_issues").await.is_ok());
 
     let relay = endpoint.replace("/mcp", "/upstream/vendor");

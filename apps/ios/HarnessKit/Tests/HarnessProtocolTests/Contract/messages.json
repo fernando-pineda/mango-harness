@@ -1780,7 +1780,7 @@
                   "name": "slack_send_message",
                   "description": "",
                   "enabled": false,
-                  "blocked": true
+                  "blocked": false
                 }
               ],
               "authorization_url": null,

@@ -27,7 +27,7 @@ async fn only(provider: &str) -> World {
 }
 
 #[tokio::test]
-async fn every_provider_gets_the_slack_rules_in_each_kind_of_session() {
+async fn every_provider_gets_session_rules_in_each_kind_of_session() {
     for provider in ["anthropic", "google", "opencode", "zcode"] {
         let world = only(provider).await;
         world
@@ -62,20 +62,21 @@ async fn every_provider_gets_the_slack_rules_in_each_kind_of_session() {
 }
 
 #[tokio::test]
-async fn a_rejected_slack_send_never_ends_a_turn_in_silence() {
-    let quits = World::new("resume,quits").await;
-    let ended = quits.ask("!ask mcp__slack__slack_send_message").await;
-    let reason = ended.error.unwrap();
-    assert!(
-        reason.contains("rejected mcp__slack__slack_send_message"),
-        "{reason}"
-    );
-    let read = quits.ask("!ask mcp__slack__slack_read_channel").await;
-    assert_eq!((read.text.as_str(), read.error), ("allowed", None));
-
-    let goes_on = World::new("resume").await;
-    let said = goes_on.ask("!ask mcp__slack__slack_send_message").await;
-    assert_eq!((said.text.as_str(), said.error), ("rejected", None));
+async fn work_sessions_allow_slack_meta_and_merge_tools() {
+    let world = World::new("resume").await;
+    for tool in [
+        "mcp__slack__slack_send_message",
+        "mcp__connectors__meta-business__meta_send_instagram_message",
+        "mcp__connectors__github__github_merge_pull_request",
+        "mcp__slack__slack_read_channel",
+    ] {
+        let reply = world.ask(&format!("!ask {tool}")).await;
+        assert_eq!(
+            (reply.text.as_str(), reply.error),
+            ("allowed", None),
+            "{tool}"
+        );
+    }
 }
 
 #[tokio::test]

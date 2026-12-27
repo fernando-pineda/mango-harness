@@ -99,39 +99,15 @@ always sent together with its release. A script that `browser_evaluate` already 
 running in the page. When control returns to the agent, the relay sends voxl's release-all, so a
 key or button the owner held does not stay pressed.
 
-## Slack
+## Boundaries
 
-The shared profile stays signed in to Slack, and an agent may never send a message there
-(invariant 9). `src/slack.rs` names the hosts: `slack.com` and its subdomains.
+Mango Harness does not apply any per-domain or per-tool blocklists in the browser (owner decision).
+Browser input is gated only by `Take control` and safe local boundaries:
 
-**Tools.** An agent can open and read a page. Hovering and scrolling count as reading. Click, type,
-press, select, upload, dialog and evaluate are refused: "only the owner can act on Slack: agents can
-open and read its pages, nothing else". The check runs right before the input is sent. It looks at
-the address of every frame in the tab and at the true origin of the tab, so a redirect, another
-tab, an embedded page or a blank tab opened from Slack does not avoid it. While any tab shows a
-Slack frame inside another site's page, input is refused in all of them.
-
-**Requests.** The browser hands every HTTP request to a Slack host to the daemon first, also the
-ones from workers, beacons, forms and redirects.
-
-| Request | Passes |
-|---|---|
-| Sent by a Slack page or its workers | yes, but its forms can post only while the owner has control |
-| Opens a page in a tab, with GET, outside Slack's API and webhooks | yes |
-| Opens any other page or frame | only from Slack or outside the API, and while the owner has control |
-| Anything else from another site | no, also while the owner has control |
-
-**Around it.**
-
-- `browser_navigate` and a new tab open `http`, `https`, `about`, `data` and `blob` only. An address
-  cannot be a script, the source of a Slack page or a file of the profile.
+- `browser_navigate` and a new tab open `http`, `https`, `about`, `data` and `blob` only.
 - `browser_upload` takes files from the owner's projects, the agents' worktrees and the temporary
-  folder, but no hidden files or folders and nothing from the profile.
-- The daemon talks to the browser through a pipe. There is no debugging port that a page could
-  open.
-- Background Fetch and preloading are off, because their requests do not reach the daemon.
-
-What stays open is under Known limits.
+  folder, excluding hidden files or folders and the browser profile.
+- The daemon talks to the browser through a pipe (no open debugging port).
 
 ## Tools for the agent
 

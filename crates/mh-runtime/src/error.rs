@@ -27,7 +27,6 @@ pub enum ProviderError {
         reported: String,
         needed: String,
     },
-    LiftedRules,
     NoRules,
     NoToken,
     Spawn(&'static str),

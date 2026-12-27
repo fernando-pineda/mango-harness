@@ -996,24 +996,30 @@ fn adding_a_server_needs_a_target() {
 }
 
 #[test]
-fn slack_can_draft_but_never_send() {
+fn connector_tools_can_all_be_toggled_without_blocks() {
     let mut rt = at(SettingsSection::Connectors);
     click(&mut rt, "manage-slack");
     assert!(tool(&rt, "slack", "slack_send_message_draft"));
-    for blocked in ["slack_send_message", "slack_schedule_message"] {
-        let _ = rt.try_click(&format!("tool-{blocked}"));
-        rt.frame(STEP.into());
-        assert!(!tool(&rt, "slack", blocked));
-    }
-    assert!(sent(&rt).is_empty());
+    assert!(tool(&rt, "slack", "slack_send_message"));
+    assert!(!tool(&rt, "slack", "slack_schedule_message"));
+
+    click(&mut rt, "tool-slack_schedule_message");
+    assert!(tool(&rt, "slack", "slack_schedule_message"));
+    click(&mut rt, "tool-slack_schedule_message");
+    assert!(!tool(&rt, "slack", "slack_schedule_message"));
+
+    click(&mut rt, "tool-slack_send_message");
+    assert!(!tool(&rt, "slack", "slack_send_message"));
+    click(&mut rt, "tool-slack_send_message");
+    assert!(tool(&rt, "slack", "slack_send_message"));
 
     click(&mut rt, "tool-slack_read_channel");
     assert!(!tool(&rt, "slack", "slack_read_channel"));
     click(&mut rt, "tool-slack_read_channel");
     assert!(tool(&rt, "slack", "slack_read_channel"));
-    assert!(shows(&rt, "Blocked at the gateway"));
+    assert!(!shows(&rt, "Blocked at the gateway"));
     click(&mut rt, "connector-back");
-    assert!(shows(&rt, "3 allowed · 2 blocked") && shows(&rt, "2 tools"));
+    assert!(shows(&rt, "4 allowed · 1 disabled") && shows(&rt, "2 tools"));
     click(&mut rt, "manage-slack");
 
     click(&mut rt, "server-exposed");
@@ -1834,9 +1840,9 @@ fn amounts_agree_with_their_noun_in_both_languages() {
     assert_eq!(both(texts::tools, 1), ["1 tool", "1 herramienta"]);
     assert_eq!(both(texts::tools, 2), ["2 tools", "2 herramientas"]);
 
-    let policy = |allowed, blocked| texts::policy(Lang::Es, allowed, blocked);
-    assert_eq!(policy(1, 2), "1 permitida · 2 bloqueadas");
-    assert_eq!(policy(2, 1), "2 permitidas · 1 bloqueada");
+    let policy = |allowed, disabled| texts::policy(Lang::Es, allowed, disabled);
+    assert_eq!(policy(1, 2), "1 permitida · 2 desactivadas");
+    assert_eq!(policy(2, 1), "2 permitidas · 1 desactivada");
 }
 #[test]
 fn agent_editor_footer_wraps_help_and_keeps_cancel_inside_modal() {
