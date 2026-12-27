@@ -644,7 +644,7 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
         .state()
         .agents
         .next_task_for_bot(&bot.id)
-        .map(|task| texts::format_next_task_compact(s, t.lang, task, now));
+        .map(|task| texts::format_next_task_compact(t.lang, task, now));
     let next_sub = next_label
         .as_deref()
         .map(|label| next_task_subtitle(t, &bot.id, None, label));
@@ -1392,7 +1392,7 @@ fn nested_bot_row(
         .state()
         .agents
         .next_task_for_bot(&bot.id)
-        .map(|task| texts::format_next_task_compact(s, t.lang, task, now));
+        .map(|task| texts::format_next_task_compact(t.lang, task, now));
     let next_sub = next_label
         .as_deref()
         .map(|label| next_task_subtitle(t, &bot.id, Some(&group.id), label));

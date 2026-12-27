@@ -2733,39 +2733,14 @@ enum BotScheduleFormatter {
     static func nextTaskCompact(
         _ task: Agents.ScheduledTask, lang: String, now: Date = Date()
     ) -> String {
-        let es = lang == "es"
+        let nowMs = Int(now.timeIntervalSince1970 * 1000)
         let when: String
-        if let nextMs = task.nextRunAt {
-            let target = Date(timeIntervalSince1970: TimeInterval(nextMs) / 1000.0)
-            let diff = target.timeIntervalSince(now)
-            let cal = Calendar.current
-            let comps = cal.dateComponents([.hour, .minute], from: target)
-            let time = String(format: "%d:%02d", comps.hour ?? 0, comps.minute ?? 0)
-            if diff > 0 && diff < 2 * 3600 {
-                let mins = max(1, Int(diff / 60))
-                let h = mins / 60
-                let m = mins % 60
-                if h == 0 {
-                    when = es ? "En \(m) min" : "In \(m) min"
-                } else {
-                    when = es ? "En \(h) h \(m) min" : "In \(h) h \(m) min"
-                }
-            } else if cal.isDateInToday(target) {
-                when = es ? "Hoy \(time)" : "Today \(time)"
-            } else if cal.isDateInTomorrow(target) {
-                when = es ? "Mañana \(time)" : "Tomorrow \(time)"
-            } else {
-                let startNow = cal.startOfDay(for: now)
-                let startTarget = cal.startOfDay(for: target)
-                let days = cal.dateComponents([.day], from: startNow, to: startTarget).day ?? 7
-                let locale = Locale(identifier: es ? "es" : "en_US_POSIX")
-                let dayLabel =
-                    (2..<7).contains(days)
-                    ? target.formatted(Date.FormatStyle().weekday(.abbreviated).locale(locale))
-                    : target.formatted(
-                        Date.FormatStyle().month(.abbreviated).day().locale(locale))
-                when = "\(dayLabel) \(time)"
-            }
+        if let nextMs = task.nextRunAt ?? task.schedule.nextRunAt(afterMs: nowMs) {
+            when = relativeNext(
+                nextAt: nextMs,
+                nowMs: nowMs,
+                schedule: task.schedule,
+                lang: lang)
         } else {
             when = summary(task.schedule, lang: lang)
         }
