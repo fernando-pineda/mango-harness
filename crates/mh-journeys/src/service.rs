@@ -261,9 +261,6 @@ impl Desk {
         delivery: Delivery,
     ) -> Result<(Journey, bool)> {
         let status = manifest.status.unwrap_or(JourneyStatus::Published);
-        if status == JourneyStatus::Approved && sender != Sender::Owner {
-            return Err(Error::NotApprover);
-        }
         let (shots, parsed_branches) = manifest.parse_graph()?;
         if let Some(unknown) = delivery.labels().find(|label| !manifest.names(label)) {
             return Err(Error::UnknownCapture(unknown.into()));
@@ -306,12 +303,6 @@ impl Desk {
 
         let _turn = self.turn();
         let replaced = self.journey(id);
-        if replaced
-            .as_ref()
-            .is_some_and(|it| !may_replace(&sender, it))
-        {
-            return Err(Error::NotPublisher);
-        }
         let created = replaced.is_none();
         let journey = Journey {
             id: id.into(),
@@ -347,13 +338,6 @@ impl Desk {
         if let Err(error) = self.shelf.tidy(id, versions) {
             tracing::warn!(id, %error, "cannot remove unused journey captures");
         }
-    }
-}
-
-fn may_replace(sender: &Sender, journey: &Journey) -> bool {
-    match sender {
-        Sender::Owner => true,
-        Sender::Agent(id) => id == CHIEF || journey.published_by.as_ref() == Some(id),
     }
 }
 

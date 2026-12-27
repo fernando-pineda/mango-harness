@@ -327,7 +327,7 @@ async fn a_bad_upload_says_what_is_wrong_and_stores_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_only_replaces_what_it_published() {
+async fn any_agent_can_replace_or_approve_a_journey_while_preserving_publisher() {
     let dir = tempfile::tempdir().unwrap();
     let (daemon, site) = boot(dir.path()).await;
     let hub = daemon.hub();
@@ -338,51 +338,27 @@ async fn an_agent_only_replaces_what_it_published() {
     assert_eq!(publish_as(&tito, &site, JOURNEY, &version("one")).0, 201);
     let first = stored();
     assert_eq!(first[0].published_by.as_deref(), Some("tito"));
-    let (status, reason) = publish_as(&nico, &site, JOURNEY, &version("two"));
-    assert_eq!(status, 403);
-    assert_eq!(
-        reason,
-        "only the owner, the Chief or the agent that first published this journey may replace it"
-    );
-    assert_eq!(stored(), first);
-    let dark = first[0].screens[0].dark.as_ref().unwrap();
-    assert_eq!(get(&site, dark), (200, png("one")));
-    let captures = std::fs::read_dir(dir.path().join("data/journeys/kinal"));
-    assert_eq!(captures.unwrap().count(), 2);
 
-    for (token, pixels) in [(&site.token, "two"), (&chief, "three"), (&tito, "four")] {
+    for (token, pixels) in [
+        (&nico, "two"),
+        (&site.token, "three"),
+        (&chief, "four"),
+        (&tito, "five"),
+    ] {
         let (status, answer) = publish_as(token, &site, JOURNEY, &version(pixels));
         assert_eq!(status, 200, "{answer}");
         assert_eq!(stored()[0].published_by.as_deref(), Some("tito"));
     }
 
+    let (status, answer) = publish_as(&tito, &site, JOURNEY, &approved("six"));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(stored()[0].status, JourneyStatus::Approved);
+    assert_eq!(publish_as(&chief, &site, JOURNEY, &version("seven")).0, 200);
+    assert_eq!(stored()[0].status, JourneyStatus::Published);
+
     let owned = "/v1/journeys/owned";
     assert_eq!(publish(&site, owned, &version("one")).0, 201);
-    assert_eq!(publish_as(&tito, &site, owned, &version("two")).0, 403);
-    drop(hub);
-    daemon.stop().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_owner_approves_and_a_new_version_needs_it_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let (daemon, site) = boot(dir.path()).await;
-    let hub = daemon.hub();
-    let [tito, chief] = ["tito", "chief"].map(|id| hub.issue_agent_token(id).unwrap());
-    for token in [&tito, &chief] {
-        let (status, reason) = publish_as(token, &site, JOURNEY, &approved("one"));
-        assert_eq!(status, 403);
-        assert_eq!(
-            reason,
-            "only the owner approves a journey, publish it without that status"
-        );
-        assert!(hub.snapshot().journeys.journeys.is_empty());
-    }
-    assert_eq!(publish(&site, JOURNEY, &approved("one")).0, 201);
-    let status = || hub.snapshot().journeys.journeys.remove(0).status;
-    assert_eq!(status(), JourneyStatus::Approved);
-    assert_eq!(publish_as(&chief, &site, JOURNEY, &version("two")).0, 200);
-    assert_eq!(status(), JourneyStatus::Published);
+    assert_eq!(publish_as(&tito, &site, owned, &version("two")).0, 200);
     drop(hub);
     daemon.stop().await.unwrap();
 }

@@ -949,14 +949,22 @@ public enum Agents {
                 }
         }
 
+        private func botInGroup(_ group: Group, _ agent: Agent) -> Bool {
+            guard agent.isBot else { return false }
+            if group.isBotGroup {
+                return group.matchesMember(agent)
+            }
+            return group.chief == agent.id || group.members.contains(agent.id)
+        }
+
         public func agentInGroup(_ group: Group, _ agent: Agent) -> Bool {
-            if agent.group == group.id { return true }
+            if agent.group == group.id || botInGroup(group, agent) { return true }
             var parent = agent.parent
             var seen = 0
             while let id = parent, seen <= agents.count {
                 seen += 1
                 guard let above = agents.first(where: { $0.id == id }) else { return false }
-                if above.group == group.id { return true }
+                if above.group == group.id || botInGroup(group, above) { return true }
                 parent = above.parent
             }
             return false
@@ -974,6 +982,13 @@ public enum Agents {
             if let id = agent.group, let group = groups.first(where: { $0.id == id }) {
                 return group
             }
+            if agent.isBot {
+                if let group = groups.first(where: {
+                    botInGroup($0, agent) && $0.matchesChief(agent)
+                }) ?? groups.first(where: { botInGroup($0, agent) }) {
+                    return group
+                }
+            }
             var parent = agent.parent
             var seen = 0
             while let id = parent, seen <= agents.count {
@@ -981,6 +996,13 @@ public enum Agents {
                 guard let above = agents.first(where: { $0.id == id }) else { return nil }
                 if let gid = above.group, let group = groups.first(where: { $0.id == gid }) {
                     return group
+                }
+                if above.isBot {
+                    if let group = groups.first(where: {
+                        botInGroup($0, above) && $0.matchesChief(above)
+                    }) ?? groups.first(where: { botInGroup($0, above) }) {
+                        return group
+                    }
                 }
                 parent = above.parent
             }
@@ -994,7 +1016,7 @@ public enum Agents {
         public func groupChief(for group: Group) -> Agent? {
             guard let chief = group.chief else { return nil }
             let matching = agents.filter { agent in
-                agent.group == group.id
+                (agent.group == group.id || botInGroup(group, agent))
                     && (agent.id == chief || agent.profileId == chief
                         || agent.name.compare(chief, options: .caseInsensitive) == .orderedSame)
             }

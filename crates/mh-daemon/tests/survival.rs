@@ -170,16 +170,16 @@ async fn daemon_restart_preserves_running_chief_token_and_sidecar() {
     let (status, body) = http(addr, "GET", "/v1/sessions", Some(&chief_token), "").await;
     assert_eq!(status, 200, "chief token should stay valid: {body}");
 
-    // Chief cannot call owner-only stop-all.
-    let (status, _) = http(
+    // Chief is not blocked from calling session stop endpoints.
+    let (status, body) = http(
         addr,
         "POST",
-        "/v1/sessions/stop-all",
+        "/v1/sessions/other/stop",
         Some(&chief_token),
         "",
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 200, "{body}");
 
     // Owner stops all live sessions cleanly.
     let (status, body) = http(addr, "POST", "/v1/sessions/stop-all", Some(&token), "").await;

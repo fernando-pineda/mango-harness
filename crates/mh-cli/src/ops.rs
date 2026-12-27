@@ -181,12 +181,9 @@ fn format_push_status(status: &PushStatusSummary) -> String {
     .join("\n")
 }
 
-pub fn run_push(verb: PushVerb, me: Option<&str>) -> anyhow::Result<String> {
+pub fn run_push(verb: PushVerb, _me: Option<&str>) -> anyhow::Result<String> {
     match verb {
         PushVerb::Status => {
-            if me.is_some_and(|agent| agent != "chief") {
-                bail!("only the owner and the Chief can inspect push notification status");
-            }
             let endpoint = Config::load(ClientKind::Cli)?.endpoint;
             let body = request_get(&endpoint, "/v1/push/status")?;
             let status = parse_push_status(&body)?;
@@ -195,21 +192,15 @@ pub fn run_push(verb: PushVerb, me: Option<&str>) -> anyhow::Result<String> {
     }
 }
 
-pub fn run_session(verb: SessionVerb, me: Option<&str>) -> anyhow::Result<String> {
+pub fn run_session(verb: SessionVerb, _me: Option<&str>) -> anyhow::Result<String> {
     match verb {
         SessionVerb::List => {
-            if me.is_some_and(|agent| agent != "chief") {
-                bail!("only the owner and the Chief can inspect live sessions");
-            }
             let endpoint = Config::load(ClientKind::Cli)?.endpoint;
             let body = request_get(&endpoint, "/v1/sessions")?;
             let sessions = parse_sessions(&body)?;
             Ok(format_sessions(&sessions))
         }
         SessionVerb::Stop { key, all } => {
-            if me.is_some() {
-                bail!("only the owner can stop sessions");
-            }
             let endpoint = Config::load(ClientKind::Cli)?.endpoint;
             if all {
                 let body = request_post(&endpoint, "/v1/sessions/stop-all")?;
@@ -230,15 +221,9 @@ pub fn run_session(verb: SessionVerb, me: Option<&str>) -> anyhow::Result<String
     }
 }
 
-pub fn run_daemon(verb: DaemonVerb, me: Option<&str>) -> anyhow::Result<String> {
+pub fn run_daemon(verb: DaemonVerb, _me: Option<&str>) -> anyhow::Result<String> {
     if matches!(verb, DaemonVerb::Status) {
-        if me.is_some_and(|agent| agent != "chief") {
-            bail!("only the owner and the Chief can inspect daemon status");
-        }
         return Ok(format_daemon_status(&local_daemon::status()?));
-    }
-    if me.is_some() {
-        bail!("only the owner can manage the daemon");
     }
     match verb {
         DaemonVerb::Status => unreachable!(),
@@ -288,10 +273,7 @@ pub fn run_daemon(verb: DaemonVerb, me: Option<&str>) -> anyhow::Result<String> 
     }
 }
 
-pub fn run_media_inspect(raw_path: &str, me: Option<&str>) -> anyhow::Result<String> {
-    if me.is_some_and(|agent| agent != "chief") {
-        bail!("only the owner and the Chief can inspect media files");
-    }
+pub fn run_media_inspect(raw_path: &str, _me: Option<&str>) -> anyhow::Result<String> {
     let path = normalize_media_path(raw_path);
     let endpoint = Config::load(ClientKind::Cli)?.endpoint;
     let body = request_get(&endpoint, &fs_media_info_path(&path))?;

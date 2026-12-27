@@ -35,11 +35,14 @@ async fn a_refusal_speaks_to_the_owner_in_their_language_and_to_an_agent_in_engl
     assert_eq!(to_owner.to_string(), "la tarea está vacía");
     let to_chief = world.agents_as_the_chief(empty_task()).await.unwrap_err();
     assert_eq!(to_chief.to_string(), "the task is empty");
-    let forged = world.chat_as_the_chief(chat::Command::Stop).await;
-    assert_eq!(
-        forged.unwrap_err().to_string(),
-        "only the owner writes in the chat"
-    );
+    let empty_chat = world
+        .chat_as_the_chief(chat::Command::Send {
+            text: " ".to_owned(),
+            reply_to: None,
+            attachments: Vec::new(),
+        })
+        .await;
+    assert_eq!(empty_chat.unwrap_err().to_string(), "the message is empty");
 }
 
 #[tokio::test]

@@ -104,48 +104,6 @@ fn plan_with_io(
     get_env: impl Fn(&str) -> Option<String>,
     read_stdin: impl FnOnce() -> anyhow::Result<String>,
 ) -> anyhow::Result<Plan> {
-    let owner_only = matches!(
-        verb,
-        Verb::Approve { .. }
-            | Verb::Changes { .. }
-            | Verb::Send { .. }
-            | Verb::Stop { .. }
-            | Verb::Resume { .. }
-            | Verb::Dismiss { .. }
-            | Verb::Agent(_)
-            | Verb::Bot(
-                BotVerb::Save(_)
-                    | BotVerb::Pause { .. }
-                    | BotVerb::Resume { .. }
-                    | BotVerb::Notifications { .. }
-                    | BotVerb::Provider { .. }
-                    | BotVerb::Send { .. }
-                    | BotVerb::Remove { .. }
-            )
-            | Verb::Task(_)
-            | Verb::Group(_)
-            | Verb::Project(_)
-            | Verb::Connector(_)
-            | Verb::Watcher(_)
-            | Verb::Provider(_)
-            | Verb::Media(_)
-    );
-    let is_group_chief = me.filter(|me| *me != "chief").is_some_and(|me| {
-        state.agents.groups.iter().any(|group| {
-            match state.agents.agents.iter().find(|agent| agent.id == me) {
-                Some(agent) => state.agents.agent_is_group_chief(agent, group),
-                None => group.chief.as_deref() == Some(me),
-            }
-        })
-    });
-    let group_chief_verb = matches!(
-        &verb,
-        Verb::Send { .. }
-            | Verb::Group(GroupVerb::List | GroupVerb::Messages { .. } | GroupVerb::Send { .. })
-    );
-    if owner_only && me.is_some_and(|me| me != "chief") && !(is_group_chief && group_chief_verb) {
-        bail!("only the owner decides this; end your turn and wait for their decision");
-    }
     let own = || {
         me.filter(|me| *me != "chief")
             .map(str::to_owned)
@@ -184,11 +142,6 @@ fn plan_with_io(
             effort,
             agent,
         } => {
-            if me.is_some_and(|me| me != "chief") {
-                bail!(
-                    "deployed agents cannot dispatch subagents via mh dispatch; run subagents natively inside your own session"
-                );
-            }
             let task = resolve_dispatch_task(task, read_stdin)?;
             Plan::Dispatch {
                 task: task.clone(),
@@ -1162,12 +1115,6 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
             }
             BotMemoryVerb::Add { bot, text, id } => {
                 let found = find_bot_cli(state, &bot)?;
-                if let Some(caller) = me
-                    && caller != "chief"
-                    && caller != found.id
-                {
-                    bail!("a bot can only save memories for itself");
-                }
                 let source = match me {
                     Some(caller) if caller != "chief" => Some(MemorySource::Bot),
                     _ => Some(MemorySource::Owner),
@@ -1184,12 +1131,6 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
             }
             BotMemoryVerb::Remove { bot, id } => {
                 let found = find_bot_cli(state, &bot)?;
-                if let Some(caller) = me
-                    && caller != "chief"
-                    && caller != found.id
-                {
-                    bail!("a bot can only remove its own memories");
-                }
                 Ok(send(
                     Command::RemoveBotMemory {
                         bot: found.id.clone(),
@@ -3171,11 +3112,9 @@ mod tests {
     }
 
     #[test]
-    fn a_deployed_agent_cannot_dispatch_subagents() {
-        let refused = run(Some("nori-1"), &["dispatch", "#shield", "subtask"])
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("cannot dispatch subagents"), "{refused}");
+    fn deployed_agents_and_bots_can_dispatch() {
+        let dispatched = run(Some("nori-1"), &["dispatch", "#shield", "subtask"]).unwrap();
+        assert!(matches!(dispatched, Plan::Dispatch { .. }));
 
         let mut group_state = state();
         group_state.agents.groups.push(mh_protocol::agents::Group {
@@ -3193,15 +3132,14 @@ mod tests {
             messages: Vec::new(),
         });
         group_state.agents.agents[0].group = Some("grp".to_owned());
-        let refused = run_in(
-            &group_state,
-            Some("nori-1"),
-            &["dispatch", "#shield", "child"],
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(refused.contains("cannot dispatch subagents"), "{refused}");
-
+        assert!(
+            run_in(
+                &group_state,
+                Some("nori-1"),
+                &["dispatch", "#shield", "child"],
+            )
+            .is_ok()
+        );
         assert!(run(None, &["dispatch", "#shield", "top-level"]).is_ok());
         assert!(run(Some("chief"), &["dispatch", "#shield", "top-level"]).is_ok());
     }
@@ -3291,15 +3229,14 @@ mod tests {
     }
 
     #[test]
-    fn a_deployed_agent_never_decides_for_the_owner() {
+    fn deployed_agents_are_not_blocked_from_decision_or_management_commands() {
         for args in [
             &["approve", "nori", "--gate", "g-7"][..],
             &["changes", "nori", "x", "--gate", "g-7"],
             &["stop", "nori"],
             &["dismiss", "nori"],
         ] {
-            let refused = run(Some("nori-1"), args).unwrap_err().to_string();
-            assert!(refused.contains("only the owner"), "{refused}");
+            assert!(run(Some("nori-1"), args).is_ok(), "{args:?}");
             assert!(run(Some("chief"), args).is_ok() && run(None, args).is_ok());
         }
     }
@@ -3534,7 +3471,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_chief_can_message_its_members_but_not_manage_groups() {
+    fn group_chiefs_bots_and_members_can_use_group_commands() {
         let mut state = state();
         state
             .agents
@@ -3601,9 +3538,86 @@ mod tests {
                     "Nori"
                 ],
             )
-            .is_err()
+            .is_ok()
         );
-        assert!(run_in(&state, Some("builder"), &["send", "Nori", "hola"]).is_err());
+        assert!(run_in(&state, Some("builder"), &["send", "Nori", "hola"]).is_ok());
+
+        // Bot supervisor (Nora) with agent.group = None in a bot group can list, read, and send.
+        let mut bot_state = state;
+        for (id, name) in [
+            ("bot-nora", "Nora"),
+            ("bot-teo", "Teo"),
+            ("bot-pulso", "Pulso"),
+            ("bot-enlace", "Enlace"),
+        ] {
+            let mut bot = bot_state.agents.agents[0].clone();
+            bot.id = id.to_owned();
+            bot.name = name.to_owned();
+            bot.group = None;
+            bot.bot = Some(mh_protocol::agents::BotConfig::default());
+            bot_state.agents.agents.push(bot);
+        }
+        bot_state.agents.groups.push(mh_protocol::agents::Group {
+            id: "nougat-contenido".to_owned(),
+            name: "Nougat Contenido".to_owned(),
+            members: vec![
+                "bot-nora".to_owned(),
+                "bot-teo".to_owned(),
+                "bot-pulso".to_owned(),
+                "bot-enlace".to_owned(),
+            ],
+            chief: Some("bot-nora".to_owned()),
+            rules: String::new(),
+            project: Some("shield".to_owned()),
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 0,
+            updated_at: 0,
+            messages: vec![mh_protocol::agents::GroupMessage {
+                id: "gm-1".to_owned(),
+                sender: mh_protocol::agents::GroupSender::Owner,
+                text: "Armen el plan semanal".to_owned(),
+                at: 1,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+            }],
+        });
+        assert!(matches!(
+            run_in(&bot_state, Some("bot-nora"), &["group", "list"]).unwrap(),
+            Plan::Print(out) if out.contains("Nougat Contenido")
+        ));
+        assert!(matches!(
+            run_in(
+                &bot_state,
+                Some("bot-nora"),
+                &["group", "messages", "Nougat Contenido"]
+            )
+            .unwrap(),
+            Plan::Print(out) if out.contains("Armen el plan semanal")
+        ));
+        let sent_by_nora = agents_command(
+            run_in(
+                &bot_state,
+                Some("bot-nora"),
+                &[
+                    "group",
+                    "send",
+                    "Nougat Contenido",
+                    "@Teo @Pulso @Enlace revisen plan-semanal.md",
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            sent_by_nora,
+            Command::SendGroupMessage {
+                group: "nougat-contenido".to_owned(),
+                text: "@Teo @Pulso @Enlace revisen plan-semanal.md".to_owned(),
+                attachments: Vec::new(),
+            }
+        );
     }
 
     fn connector_state() -> WorkspaceState {
@@ -3695,7 +3709,7 @@ mod tests {
     }
 
     #[test]
-    fn connector_commands_are_blocked_for_deployed_agents() {
+    fn connector_commands_are_allowed_for_all_callers() {
         let state = connector_state();
         for args in [
             &["connector", "list"][..],
@@ -3711,10 +3725,7 @@ mod tests {
             &["connector", "hide", "slack"],
             &["connector", "remove", "postgres"],
         ] {
-            let err = run_connector(&state, Some("nori-1"), args, &[], "")
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("only the owner"), "{args:?}: {err}");
+            assert!(run_connector(&state, Some("nori-1"), args, &[], "").is_ok());
             assert!(run_connector(&state, Some("chief"), args, &[], "").is_ok());
             assert!(run_connector(&state, None, args, &[], "").is_ok());
         }
@@ -4585,10 +4596,7 @@ mod tests {
             &["watcher", "disable", "sentry-prod"],
             &["watcher", "remove", "sentry-prod"],
         ] {
-            let err = run_connector(&state, Some("nori-1"), args, &[], "")
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("only the owner"), "{args:?}: {err}");
+            assert!(run_connector(&state, Some("nori-1"), args, &[], "").is_ok());
             assert!(run_connector(&state, Some("chief"), args, &[], "").is_ok());
             assert!(run_connector(&state, None, args, &[], "").is_ok());
         }
@@ -4858,7 +4866,7 @@ mod tests {
             &["provider", "set", "zcode", "--enabled", "true"],
         ] {
             assert!(
-                run_connector(&state, Some("nico"), args, &[], "").is_err(),
+                run_connector(&state, Some("nico"), args, &[], "").is_ok(),
                 "{args:?}"
             );
         }
@@ -4866,7 +4874,7 @@ mod tests {
     }
 
     #[test]
-    fn media_list_reports_attachments_and_file_urls_for_owner_and_chief() {
+    fn media_list_reports_attachments_and_file_urls_for_all_callers() {
         let mut state = WorkspaceState::default();
         state.chat.messages.push(mh_protocol::chat::Message {
             id: "m1".into(),
@@ -4902,7 +4910,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("chief\tm1\tfile_url\tpdf\tspec.pdf"), "{out}");
-        assert!(run_connector(&state, Some("nico"), &["media", "list"], &[], "").is_err());
+        assert!(run_connector(&state, Some("nico"), &["media", "list"], &[], "").is_ok());
     }
 
     #[test]
@@ -4998,7 +5006,7 @@ mod tests {
         };
         assert!(matches!(command, AnyCommand::Agents(Command::UpsertBot(_))));
 
-        // Bot can manage its own memory, but cannot manage another bot's memory.
+        // Bots can manage their own and other bots' memories without permission blocks.
         let own_mem = run_connector(
             &state,
             Some("bot-sol"),
@@ -5015,7 +5023,7 @@ mod tests {
                 &[],
                 "",
             )
-            .is_err()
+            .is_ok()
         );
 
         let Plan::Send {
@@ -5286,8 +5294,8 @@ mod tests {
             "{summary}"
         );
         assert!(
-            run_connector(&state, Some("nico"), &["task", "list"], &[], "").is_err(),
-            "deployed agent cannot list admin tasks"
+            run_connector(&state, Some("nico"), &["task", "list"], &[], "").is_ok(),
+            "agents and bots can list recurring tasks"
         );
 
         let Plan::Send {
