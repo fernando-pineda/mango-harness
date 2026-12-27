@@ -84,14 +84,14 @@ struct ParityTests {
     }
 
     @Test func composerPickerFiltersBotGroupMentions() throws {
-        let sol = try JSONDecoder.harness.decode(
+        let sol = try Wire.decoder().decode(
             Agents.Agent.self,
             from: Data(
                 """
                 {"id":"bot-sol","name":"Sol","folder":"sonata","provider":"google","status":"done",
                  "bot":{"role":"Growth analyst","soul":"","instructions":"","expression":"neutral","notifications":true,"paused":false}}
                 """.utf8))
-        let vera = try JSONDecoder.harness.decode(
+        let vera = try Wire.decoder().decode(
             Agents.Agent.self,
             from: Data(
                 """
