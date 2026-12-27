@@ -466,17 +466,32 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 p.window_y,
                 rune::Pick::new().interactive(true),
                 |s: &mut AppState, top, tx| {
-                    let inside_chief = top.is_none_or(|e| {
+                    let dismisses = top.is_none_or(|e| {
                         let path = e.path();
-                        path.split('/').any(|k| k == "chief-column")
+                        let mut inside_chief = false;
+                        let mut keep_open = false;
+                        for seg in path.split('/') {
+                            if seg == "chief-column" {
+                                inside_chief = true;
+                            } else if seg == shell::composer::COMPOSER_AREA
+                                || seg == "actions"
+                                || seg.starts_with("route-")
+                                || seg.starts_with("msg-edit-")
+                            {
+                                keep_open = true;
+                            }
+                        }
+                        inside_chief && !keep_open
                     });
-                    if inside_chief {
+                    if dismisses {
                         if s.nav.drawer.is_some() {
                             panel::actions::close_drawer(s, tx);
                         }
                         if s.panel.bots.joined.is_some() {
                             s.panel.bots.close_joined();
                         }
+                    } else {
+                        tx.live_only();
                     }
                 },
             );

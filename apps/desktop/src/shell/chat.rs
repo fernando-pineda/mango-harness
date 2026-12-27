@@ -772,7 +772,11 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
                     .color(t.board.text_secondary)
                     .a11y_hidden(),
             )
-            .on_press(move |s: &mut AppState| s.nav.drawer = Some(open.clone())),
+            .on_press(move |s: &mut AppState| {
+                s.panel.bots.tab = crate::panel::bots::PanelTab::Deployed;
+                s.panel.bots.close_joined();
+                s.nav.drawer = Some(open.clone());
+            }),
         );
     }
     row()

@@ -872,3 +872,114 @@ fn bot_working_visibility_and_failed_voice_restore_stay_scoped_to_visible_chat()
         "must restore failed group voice recording once group Chat tab is visible"
     );
 }
+
+#[test]
+fn pressing_or_focusing_chief_composer_keeps_bot_and_bot_group_chat_open() {
+    use super::super::bots::JoinedSelection;
+    use crate::shell::composer;
+    use crate::theme::TOPBAR_H;
+    use mh_protocol::chat::Command as ChatCommand;
+
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+    });
+    assert!(ui.shows("bot-joined-pane"));
+    assert_eq!(
+        ui.state().panel.bots.joined,
+        Some(JoinedSelection::Bot("bot-sol".into()))
+    );
+
+    // Programmatic focus on Chief composer keeps the bot chat open.
+    ui.0.update(|_, tx| tx.focus(composer::COMPOSER, false));
+    ui.0.frame(1.0);
+    assert_eq!(
+        ui.state().panel.bots.joined,
+        Some(JoinedSelection::Bot("bot-sol".into()))
+    );
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Clicking Chief composer input keeps Sol's bot chat open and focuses the input.
+    ui.click(composer::COMPOSER);
+    assert!(ui.shows("bot-joined-pane"));
+    assert_eq!(
+        ui.state().panel.bots.joined,
+        Some(JoinedSelection::Bot("bot-sol".into()))
+    );
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Typing, opening picker, and sending from Chief composer keeps Sol's bot chat open.
+    ui.type_text("Ping Chief while reading Sol");
+    ui.click(composer::COMPOSER_SEND);
+    assert!(ui.shows("bot-joined-pane"));
+    assert_eq!(
+        ui.state().panel.bots.joined,
+        Some(JoinedSelection::Bot("bot-sol".into()))
+    );
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Chat(ChatCommand::Send { text, .. }) if text == "Ping Chief while reading Sol"
+    )));
+
+    // Clicking non-interactive padding inside Chief's composer box keeps Sol open and keeps focus.
+    let [cx, cy, cw, ch] = rect_of(&ui, composer::COMPOSER_BOX);
+    ui.click_at(cx + cw * 0.5, cy + ch - 4.0);
+    assert!(ui.shows("bot-joined-pane"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Opening, interacting with, and closing Chief's provider picker keeps Sol open.
+    ui.click(composer::PROVIDER_TRIGGER);
+    assert!(ui.shows(composer::PROVIDER_MENU));
+    assert!(ui.shows("bot-joined-pane"));
+    ui.click(composer::MODEL_SEARCH);
+    assert!(ui.shows(composer::PROVIDER_MENU));
+    assert!(ui.shows("bot-joined-pane"));
+    ui.click(composer::PROVIDER_TRIGGER);
+    assert!(!ui.shows(composer::PROVIDER_MENU));
+    assert!(ui.shows("bot-joined-pane"));
+    ui.click(composer::COMPOSER);
+    assert!(ui.shows("bot-joined-pane"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Back button still closes Sol's bot chat cleanly.
+    ui.click("bot-head-back");
+    assert!(!ui.shows("bot-joined-pane"));
+    assert_eq!(ui.state().panel.bots.joined, None);
+
+    // Same guarantees for a bot group chat.
+    ui.click("bot-group-row-bot-group-growth");
+    assert!(ui.shows("bot-group-joined-pane"));
+    assert_eq!(
+        ui.state().panel.bots.joined,
+        Some(JoinedSelection::BotGroup("bot-group-growth".into()))
+    );
+    ui.0.update(|_, tx| tx.focus(composer::COMPOSER, false));
+    ui.0.frame(1.0);
+    assert!(ui.shows("bot-group-joined-pane"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+    ui.click(composer::COMPOSER);
+    assert!(ui.shows("bot-group-joined-pane"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+    ui.type_text("Message to Chief with group open");
+    ui.click(composer::COMPOSER_SEND);
+    assert!(ui.shows("bot-group-joined-pane"));
+    assert_eq!(
+        ui.state().panel.bots.joined,
+        Some(JoinedSelection::BotGroup("bot-group-growth".into()))
+    );
+    let [gx, gy, gw, gh] = rect_of(&ui, composer::COMPOSER_BOX);
+    ui.click_at(gx + gw * 0.5, gy + gh - 4.0);
+    assert!(ui.shows("bot-group-joined-pane"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Back button closes the bot group chat, and backdrop outside composer also dismisses it.
+    ui.click("bot-group-head-back");
+    assert!(!ui.shows("bot-group-joined-pane"));
+    assert_eq!(ui.state().panel.bots.joined, None);
+
+    ui.click("bot-group-row-bot-group-growth");
+    assert!(ui.shows("bot-group-joined-pane"));
+    ui.click_at(100.0, TOPBAR_H + 300.0);
+    assert!(!ui.shows("bot-group-joined-pane"));
+    assert_eq!(ui.state().panel.bots.joined, None);
+}
