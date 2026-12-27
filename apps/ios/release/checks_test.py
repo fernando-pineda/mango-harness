@@ -367,6 +367,41 @@ class ChecksTest(unittest.TestCase):
         # Verify the real repository iOS sources pass.
         self.assertEqual(list(checks.async_swiftui_closures()), [])
 
+    def test_async_notification_delegates_are_caught(self):
+        folder = self.dir / "MangoHarness/App"
+        folder.mkdir(parents=True)
+        path = folder / "AppDelegate.swift"
+
+        path.write_text(
+            "extension AppDelegate: UNUserNotificationCenterDelegate {\n"
+            "    nonisolated func userNotificationCenter(\n"
+            "        _ center: UNUserNotificationCenter,\n"
+            "        willPresent notification: UNNotification\n"
+            "    ) async -> UNNotificationPresentationOptions { [] }\n"
+            "    nonisolated func userNotificationCenter(\n"
+            "        _ center: UNUserNotificationCenter,\n"
+            "        didReceive response: UNNotificationResponse\n"
+            "    ) async {}\n"
+            "}\n"
+        )
+        found = list(checks.async_notification_delegates(self.dir))
+        self.assertEqual(len(found), 2)
+        self.assertIn("withCompletionHandler", found[0])
+
+        path.write_text(
+            "extension AppDelegate: UNUserNotificationCenterDelegate {\n"
+            "    nonisolated func userNotificationCenter(\n"
+            "        _ center: UNUserNotificationCenter,\n"
+            "        didReceive response: UNNotificationResponse,\n"
+            "        withCompletionHandler done: @escaping () -> Void\n"
+            "    ) { done() }\n"
+            "}\n"
+        )
+        self.assertEqual(list(checks.async_notification_delegates(self.dir)), [])
+
+        # Verify the real repository iOS sources pass.
+        self.assertEqual(list(checks.async_notification_delegates()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

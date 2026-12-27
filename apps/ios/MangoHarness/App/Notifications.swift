@@ -53,6 +53,8 @@ extension AppModel {
         restore()
         guard client != nil else { return }
         browser = nil
+        viewingFile = nil
+        isPaletteOpen = false
         switch target {
         case .agent(let id): show(agent: id)
         case .bot(let id): show(bot: id)
@@ -63,7 +65,12 @@ extension AppModel {
             } else {
                 show(group: id)
             }
-        case .chat: (sheet, pages) = (nil, [])
+        case .chat:
+            (sheet, pages) = (nil, [])
+            chat.focused = nil
+            chat.isUsageOpen = false
+            chat.isLearningOpen = false
+            chat.isWatchersOpen = false
         }
     }
 
