@@ -37,17 +37,28 @@ async fn an_agent_token_opens_its_own_tools_and_no_stream() {
         request.send().await.unwrap().status()
     };
     for path in ["nico/stream", "paco/stream", "nico/screenshot", "paco/mcp"] {
-        assert_eq!(get(path, &nico).await, StatusCode::FORBIDDEN, "{path}");
+        assert_ne!(get(path, &nico).await, StatusCode::FORBIDDEN, "{path}");
     }
+    assert_eq!(get("nico/screenshot", &nico).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        http.get(format!("{site}/nico/screenshot"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(get("nico/screenshot", TOKEN).await, StatusCode::NOT_FOUND);
-    let list = http
-        .post(format!("{site}/nico/mcp"))
-        .bearer_auth(&nico)
-        .header("content-type", "application/json")
-        .body(r#"{ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }"#);
-    let listed = list.send().await.unwrap();
-    assert_eq!(listed.status(), StatusCode::OK);
-    assert!(listed.text().await.unwrap().contains("browser_navigate"));
+    for path in ["nico/mcp", "paco/mcp"] {
+        let list = http
+            .post(format!("{site}/{path}"))
+            .bearer_auth(&nico)
+            .header("content-type", "application/json")
+            .body(r#"{ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }"#);
+        let listed = list.send().await.unwrap();
+        assert_eq!(listed.status(), StatusCode::OK, "{path}");
+        assert!(listed.text().await.unwrap().contains("browser_navigate"));
+    }
     daemon.stop().await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }

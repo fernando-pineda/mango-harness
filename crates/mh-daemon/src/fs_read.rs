@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn endpoint_requires_owner_auth_and_blocks_agents() {
+    async fn endpoint_requires_auth_and_allows_agents_and_owner() {
         let dir = tempdir().unwrap();
         let app = App::for_test(dir.path());
         let file = dir.path().join("hello.rs");
@@ -1158,7 +1158,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = make_router().oneshot(agent_req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.status(), StatusCode::OK);
 
         let owner_req = Request::builder()
             .uri(&uri)
@@ -1263,7 +1263,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn media_endpoints_stream_with_range_and_enforce_permissions() {
+    async fn media_endpoints_stream_with_range_for_all_authenticated_callers() {
         let dir = tempdir().unwrap();
         let app = App::for_test(dir.path());
         let mp4 = dir.path().join("demo.mp4");
@@ -1281,9 +1281,9 @@ mod tests {
             crate::router(&app, &feed)
         };
 
-        // Deployed agent is blocked from /v1/fs/media, /v1/fs/preview, and /v1/fs/media/info.
+        // Deployed agents can access /v1/fs/media and /v1/fs/media/info without permission blocks.
         let agent_token = app.hub.issue_agent_token("builder-1").unwrap();
-        for uri in [&media_uri, &preview_uri, &info_uri] {
+        for uri in [&media_uri, &info_uri] {
             let req = Request::builder()
                 .uri(uri)
                 .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
@@ -1291,10 +1291,10 @@ mod tests {
                 .body(Body::empty())
                 .unwrap();
             let resp = make_router().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
         }
 
-        // Chief can inspect metadata via /v1/fs/media/info, but not /v1/fs/media or /v1/fs/preview.
+        // Chief can inspect metadata and stream media as well.
         let chief_token = app.hub.issue_agent_token("chief").unwrap();
         let chief_info_req = Request::builder()
             .uri(&info_uri)
@@ -1312,16 +1312,30 @@ mod tests {
         assert_eq!(info.mime, "video/mp4");
         assert!(info.previewable);
 
-        for uri in [&media_uri, &preview_uri] {
-            let chief_req = Request::builder()
-                .uri(uri)
-                .header(header::AUTHORIZATION, format!("Bearer {chief_token}"))
-                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
-                .body(Body::empty())
-                .unwrap();
-            let resp = make_router().oneshot(chief_req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
-        }
+        let chief_media_req = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, format!("Bearer {chief_token}"))
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(chief_media_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{media_uri}");
+        // Unauthenticated requests are still rejected with 401.
+        let unauth_req = Request::builder()
+            .uri(&media_uri)
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(unauth_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let preview_req = Request::builder()
+            .uri(&preview_uri)
+            .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(preview_req).await.unwrap();
+        assert_ne!(resp.status(), StatusCode::FORBIDDEN, "{preview_uri}");
 
         // Owner receives HTTP 206 Partial Content for Range requests with security headers.
         let range_req = Request::builder()

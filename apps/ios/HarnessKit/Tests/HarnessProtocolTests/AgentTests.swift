@@ -169,4 +169,49 @@ struct AgentTests {
         // 2026-12-26T18:30:00Z = 1798309800000 -> 16:00 CDMX = 2026-12-26T22:00:00Z = 1798322400000
         #expect(interval.nextRunAt(afterMs: 1_798_309_800_000) == 1_798_322_400_000)
     }
+
+    @Test func botGroupMembershipAndSupervisorResolveWithoutAgentGroupField() throws {
+        let json = #"""
+            {"agents":{"agents":[
+              {"id":"bot-nora","name":"Nora","status":"done","bot":{"role":"Supervisor"}},
+              {"id":"bot-teo","name":"Teo","status":"done","bot":{"role":"Copy"}},
+              {"id":"bot-other","name":"Other","status":"done","bot":{"role":"Other"}}
+            ],"groups":[
+              {"id":"nougat-contenido","name":"Nougat Contenido","members":["bot-nora","bot-teo"],"chief":"bot-nora","is_bot_group":true}
+            ]}}
+            """#
+        let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
+        let group = try #require(state.groups.first)
+        let nora = try #require(state.agents.first { $0.id == "bot-nora" })
+        let teo = try #require(state.agents.first { $0.id == "bot-teo" })
+        let other = try #require(state.agents.first { $0.id == "bot-other" })
+        #expect(state.agentInGroup(group, nora))
+        #expect(state.agentInGroup(group, teo))
+        #expect(!state.agentInGroup(group, other))
+        #expect(state.agentIsGroupChief(nora, group))
+        #expect(!state.agentIsGroupChief(teo, group))
+        #expect(!state.agentIsGroupChief(other, group))
+        #expect(state.groupChief(for: group)?.id == "bot-nora")
+        #expect(state.agentGroup(nora)?.id == "nougat-contenido")
+        #expect(state.agentGroup(teo)?.id == "nougat-contenido")
+        #expect(state.agentGroup(other) == nil)
+        #expect(Set(state.groupAgents(group).map(\.id)) == Set(["bot-nora", "bot-teo"]))
+
+        // Loose non-bot agents remain outside deployed groups even if name/profile matches.
+        let deployedJson = #"""
+            {"agents":{"agents":[
+              {"id":"loose-arch","name":"Architect","profileId":"architect","status":"running"}
+            ],"groups":[
+              {"id":"crew","name":"Crew","members":["architect"],"chief":"architect","is_bot_group":false}
+            ]}}
+            """#
+        let deployedState = try Wire.decoder()
+            .decode(WorkspaceState.self, from: Data(deployedJson.utf8)).agents
+        let crew = try #require(deployedState.groups.first)
+        let loose = try #require(deployedState.agents.first)
+        #expect(!deployedState.agentInGroup(crew, loose))
+        #expect(!deployedState.agentIsGroupChief(loose, crew))
+        #expect(deployedState.agentGroup(loose) == nil)
+        #expect(deployedState.groupChief(for: crew) == nil)
+    }
 }

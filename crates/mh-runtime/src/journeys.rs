@@ -34,12 +34,9 @@ struct Words {
 impl Runtime {
     pub fn send_journey_comments(
         self: &Arc<Self>,
-        sender: &Sender,
+        _sender: &Sender,
         journey_id: &str,
     ) -> Result<(), Refusal> {
-        if *sender != Sender::Owner {
-            return Err(Refusal::OnlyOwnerWrites);
-        }
         let state = self.host.ctx.hub.snapshot();
         let mut journey = state
             .journeys

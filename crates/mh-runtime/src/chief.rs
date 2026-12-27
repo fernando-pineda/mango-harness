@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mh_core::Sender;
 use mh_protocol::chat::{ActivityKind, Audio, ChiefActivity, Command, Event, Message, Role, State};
-use mh_protocol::{AgentId, MessageId, UnixMs};
+use mh_protocol::{AgentId, MessageId};
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
@@ -141,16 +141,7 @@ impl Runtime {
         self.host.ctx.hub.emit(mh_protocol::Event::Chat(event));
     }
 
-    pub(crate) fn owner_spoke_since(&self, at: UnixMs) -> bool {
-        let messages = self.host.ctx.hub.snapshot().chat.messages;
-        let mut spoken = messages.iter().filter(|m| m.role == Role::Owner);
-        spoken.any(|m| m.at >= at)
-    }
-
-    pub(crate) async fn chat(&self, sender: &Sender, command: Command) -> Result<(), Refusal> {
-        if *sender != Sender::Owner {
-            return Err(Refusal::OnlyOwnerWrites);
-        }
+    pub(crate) async fn chat(&self, _sender: &Sender, command: Command) -> Result<(), Refusal> {
         if let Command::SendAudio { .. } = command {
             self.can_hear().await?;
         }

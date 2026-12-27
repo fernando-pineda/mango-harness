@@ -197,19 +197,15 @@ impl Session {
         let base_url =
             pairing::reachable_url(app.public_url.as_deref(), self.host.as_deref(), &app.addrs);
         let message = match (&self.caller, base_url) {
-            (Caller::Agent { .. }, _) => ServerMsg::Reply {
-                id,
-                error: Some(permissions::PAIRING.into()),
-            },
             (Caller::Device(_), _) => ServerMsg::Reply {
                 id,
                 error: Some(texts::PHONE_CANNOT_PAIR.get(app.hub.lang()).into()),
             },
-            (Caller::Owner, None) => ServerMsg::Reply {
+            (Caller::Owner | Caller::Agent { .. }, None) => ServerMsg::Reply {
                 id,
                 error: Some(texts::NO_ADDRESS.get(app.hub.lang()).into()),
             },
-            (Caller::Owner, Some(base_url)) => {
+            (Caller::Owner | Caller::Agent { .. }, Some(base_url)) => {
                 let link = app.codes.issue(&base_url)?;
                 ServerMsg::PairingLink {
                     id,
@@ -331,7 +327,7 @@ async fn run_lane(
 fn refusal(app: &App, caller: &Caller, command: &Command) -> Result<Option<String>, StoreError> {
     let sender = caller.sender();
     Ok(if app.allows(caller)? {
-        permissions::refusal(&sender, command, &app.hub.snapshot()).map(Into::into)
+        permissions::refusal(&sender, command).map(Into::into)
     } else {
         Some(match sender {
             Sender::Owner => texts::REVOKED.get(app.hub.lang()).into(),

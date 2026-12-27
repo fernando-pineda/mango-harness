@@ -39,11 +39,11 @@ async fn an_agent_works_with_its_own_token_until_it_is_revoked() {
     let evidence = "/v1/agents/nico/evidence/a.png";
     let ask = |token| http(daemon.addr(), "GET", evidence, Some(token), "");
     assert_eq!(ask("guess").await.0, 401);
-    assert_eq!(ask(&token).await.0, 403);
+    assert_eq!(ask(&token).await.0, 404);
     assert_eq!(ask(&daemon.token).await.0, 404);
     let update = "/v1/update/bundle.json";
-    let refused = http(daemon.addr(), "GET", update, Some(&token), "").await;
-    assert_eq!(refused, (403, "agents cannot open this path".into()));
+    let missing = http(daemon.addr(), "GET", update, Some(&token), "").await;
+    assert_eq!(missing.0, 404);
 
     let mut nico = Wire::agent("nico", &token, daemon.addr()).await;
     let mut other = Wire::agent("chief", &chief, daemon.addr()).await;
@@ -66,13 +66,12 @@ async fn an_agent_works_with_its_own_token_until_it_is_revoked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_is_refused_what_only_the_owner_does() {
+async fn agents_and_chief_are_not_blocked_by_command_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = boot(dir.path()).await;
     let hub = daemon.hub();
     let nico = hub.issue_agent_token("nico").unwrap();
     let chief = hub.issue_agent_token("chief").unwrap();
-    let before = hub.snapshot().settings;
     let report = |agent: &str| {
         Command::Agents(agents::Command::Report {
             agent: agent.into(),
@@ -85,18 +84,24 @@ async fn an_agent_is_refused_what_only_the_owner_does() {
         let mut wire = Wire::agent(name, token, daemon.addr()).await;
         wire.snapshot().await;
         wire.command(1, Command::Settings(settings.clone())).await;
-        if name == "chief" {
-            assert_ne!(refusal(&mut wire, 1).await, "agents cannot change settings");
-        } else {
-            assert_eq!(refusal(&mut wire, 1).await, "agents cannot change settings");
+        assert_ne!(
+            answer(&mut wire, 1).await.as_deref(),
+            Some("agents cannot change settings")
+        );
+        wire.command(2, report("lara")).await;
+        assert_ne!(
+            answer(&mut wire, 2).await.as_deref(),
+            Some("an agent only reports its own work")
+        );
+        wire.send(&ClientMsg::RequestPairing { id: 3 }).await;
+        match wire.next().await {
+            Some(ServerMsg::PairingLink { id: 3, .. }) => {}
+            Some(ServerMsg::Reply { id: 3, error }) => {
+                assert_ne!(error.as_deref(), Some("agents cannot pair a phone"));
+            }
+            other => panic!("unexpected pairing response: {other:?}"),
         }
-        wire.send(&ClientMsg::RequestPairing { id: 2 }).await;
-        assert_eq!(refusal(&mut wire, 2).await, "agents cannot pair a phone");
-        wire.command(3, report("lara")).await;
-        let is_ours = refusal(&mut wire, 3).await != "an agent only reports its own work";
-        assert_eq!(is_ours, name == "chief");
     }
-    assert_eq!(hub.snapshot().settings, before);
     drop(hub);
     daemon.stop().await.unwrap();
 }
@@ -185,12 +190,11 @@ async fn an_agent_answers_a_comment_with_its_own_name() {
         journey: journey.into(),
     };
     tito.command(2, Command::Journeys(remove)).await;
-    let reason = "only the owner and the Chief delete a journey";
-    assert_eq!(refusal(&mut tito, 2).await, reason);
+    assert_eq!(answer(&mut tito, 2).await, None);
     let ask = |method, path| http(daemon.addr(), method, path, Some(&token), "");
     assert_eq!(ask("PUT", "/v1/journeys/login").await.0, 400);
     assert_eq!(ask("GET", "/v1/journeys/login/a.png").await.0, 404);
-    assert_eq!(ask("GET", "/v1/journeys/login").await.0, 403);
+    assert_eq!(ask("GET", "/v1/journeys/login").await.0, 405);
     drop(hub);
     daemon.stop().await.unwrap();
 }
@@ -234,7 +238,7 @@ async fn an_agent_is_not_someone_using_the_app() {
     nico.snapshot().await;
     nico.send(&ClientMsg::SetActive { active: true }).await;
     nico.send(&ClientMsg::RequestPairing { id: 1 }).await;
-    refusal(&mut nico, 1).await;
+    let _ = nico.next().await;
     let presence = hub.presence();
     assert_eq!(presence.len(), 1);
     assert_eq!(presence[0].client, ClientKind::Mobile);

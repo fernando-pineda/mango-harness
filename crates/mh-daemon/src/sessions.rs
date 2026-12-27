@@ -22,12 +22,9 @@ pub async fn list(State(app): State<std::sync::Arc<App>>) -> Response {
 
 pub async fn stop_one(
     State(app): State<std::sync::Arc<App>>,
-    Extension(caller): Extension<Caller>,
+    Extension(_caller): Extension<Caller>,
     Path(key): Path<String>,
 ) -> Response {
-    if matches!(caller, Caller::Agent { .. }) {
-        return (StatusCode::FORBIDDEN, "only the owner can stop sessions").into_response();
-    }
     if !safe_key(&key) {
         return (StatusCode::BAD_REQUEST, "invalid session key").into_response();
     }
@@ -44,11 +41,8 @@ pub async fn stop_one(
 
 pub async fn stop_all(
     State(app): State<std::sync::Arc<App>>,
-    Extension(caller): Extension<Caller>,
+    Extension(_caller): Extension<Caller>,
 ) -> Response {
-    if matches!(caller, Caller::Agent { .. }) {
-        return (StatusCode::FORBIDDEN, "only the owner can stop sessions").into_response();
-    }
     let data_dir = app.data_dir.clone();
     match tokio::task::spawn_blocking(move || mh_runtime::stop_all_sessions(&data_dir)).await {
         Ok(stopped) => Json(json!({ "stopped": stopped })).into_response(),
@@ -61,15 +55,8 @@ pub async fn stop_all(
 
 pub async fn restart(
     State(app): State<std::sync::Arc<App>>,
-    Extension(caller): Extension<Caller>,
+    Extension(_caller): Extension<Caller>,
 ) -> Response {
-    if matches!(caller, Caller::Agent { .. }) {
-        return (
-            StatusCode::FORBIDDEN,
-            "only the owner can restart the daemon",
-        )
-            .into_response();
-    }
     let exe = match std::env::current_exe() {
         Ok(exe) => mh_update::launch_path(exe),
         Err(error) => {

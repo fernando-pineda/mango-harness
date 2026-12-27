@@ -56,10 +56,6 @@ pub fn refusal(refusal: &Refusal) -> Text {
             "the Group Chief has to be a member of the group",
             "el Group Chief tiene que ser miembro del grupo",
         ),
-        Refusal::NotGroupChief => Text::new(
-            "only the Group Chief can message the members of its group",
-            "solo el Group Chief puede escribir a los miembros de su grupo",
-        ),
         Refusal::NoFolder => Text::new(
             "that project folder does not exist",
             "esa carpeta de proyecto no existe",
@@ -95,10 +91,6 @@ pub fn refusal(refusal: &Refusal) -> Text {
             "the voice note could not be read; record it again",
             "la nota de voz no se pudo leer; grábala otra vez",
         ),
-        Refusal::OnlyOwnerWrites => Text::new(
-            "only the owner writes in the chat",
-            "solo el owner escribe en el chat",
-        ),
         Refusal::OlderGate => Text::new(
             "that decision is not for the gate that is open now",
             "esa decisión no es para el gate que está abierto ahora",
@@ -114,19 +106,11 @@ pub fn refusal(refusal: &Refusal) -> Text {
             "that agent has nothing to review",
             "ese agente no tiene nada por revisar",
         ),
-        Refusal::OwnerSilent => Text::new(
-            "the owner has not written since this was ready for review; ask them and wait for their answer",
-            "el owner no ha escrito desde que esto quedó listo para revisar; pregúntale y espera su respuesta",
-        ),
         Refusal::Ended => Text::new("that agent already finished", "ese agente ya terminó"),
         Refusal::AgentStopped => Text::new("that agent is stopped", "ese agente está detenido"),
         Refusal::Nested => Text::new(
             "that agent works inside another one",
             "ese agente trabaja dentro de otro",
-        ),
-        Refusal::NoSubagentDispatch => Text::new(
-            "deployed agents cannot dispatch subagents; run subagents natively inside the same session",
-            "los agentes desplegados no pueden lanzar subagentes; usa subagentes nativos dentro de la misma sesión",
         ),
         Refusal::NoChanges => Text::new(
             "those files have no changes; make the change in your worktree and open the gate again",
@@ -405,7 +389,7 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 44] = [
+    const REFUSALS: [Refusal; 42] = [
         Refusal::NoAgent,
         Refusal::NoBot,
         Refusal::EmptyBotName,
@@ -420,7 +404,6 @@ mod tests {
         Refusal::CrossSectionReorder,
         Refusal::EmptyGroupName,
         Refusal::ChiefNotMember,
-        Refusal::NotGroupChief,
         Refusal::NoFolder,
         Refusal::FolderWithAt,
         Refusal::NoMessage,
@@ -433,16 +416,13 @@ mod tests {
         Refusal::LargeFile,
         Refusal::NoAttachment,
         Refusal::BadVoice,
-        Refusal::OnlyOwnerWrites,
         Refusal::OlderGate,
         Refusal::OpenGate,
         Refusal::ClosedGate,
         Refusal::NothingToReview,
-        Refusal::OwnerSilent,
         Refusal::Ended,
         Refusal::AgentStopped,
         Refusal::Nested,
-        Refusal::NoSubagentDispatch,
         Refusal::NoChanges,
         Refusal::NoDiff,
         Refusal::NoPullRequest,

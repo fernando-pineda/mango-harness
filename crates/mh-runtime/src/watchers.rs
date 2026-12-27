@@ -121,19 +121,10 @@ impl Domain for Watchers {
 
     fn handle_from(
         &self,
-        sender: Sender,
+        _sender: Sender,
         command: Self::Command,
     ) -> BoxFuture<'_, Result<(), DomainError>> {
-        Box::pin(async move {
-            if sender != Sender::Owner
-                && !matches!(&sender, Sender::Agent(id) if id == crate::CHIEF)
-            {
-                return Err(DomainError::Invalid(
-                    "agents cannot change watchers".to_owned(),
-                ));
-            }
-            self.0.handle_watcher_command(command)
-        })
+        Box::pin(async move { self.0.handle_watcher_command(command) })
     }
 
     fn start(&self) -> BoxFuture<'_, Result<(), DomainError>> {

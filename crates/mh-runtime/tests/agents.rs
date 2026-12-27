@@ -517,19 +517,17 @@ async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
             }
         })
         .await;
-    let refused = world
+    world
         .agents_from(
             Sender::Agent(member.id.clone()),
             Command::SendMessage {
                 agent: chief.id.clone(),
-                text: "not mine".to_owned(),
+                text: "direct check-in".to_owned(),
                 attachments: Vec::new(),
             },
         )
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("Group Chief"), "{refused}");
+        .unwrap();
     world
         .agents_from(
             Sender::Agent(chief.id.clone()),
@@ -557,7 +555,7 @@ async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
                 .cloned()
         })
         .await;
-    let refused_dispatch = world
+    world
         .agents_from(
             Sender::Agent(chief.id.clone()),
             Command::Dispatch {
@@ -571,19 +569,14 @@ async fn a_chief_activates_a_member_and_their_answer_lands_in_the_group() {
             },
         )
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        refused_dispatch.contains("cannot dispatch subagents"),
-        "{refused_dispatch}"
-    );
+        .unwrap();
     assert!(
         world
             .state()
             .agents
             .agents
             .iter()
-            .all(|agent| agent.parent.is_none())
+            .any(|agent| agent.parent.as_deref() == Some(chief.id.as_str()))
     );
 }
 
@@ -2912,4 +2905,158 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
         "RemoveBot must pause a task when its sole remaining assignee is deleted"
     );
     assert_eq!(after_del.next_run_at, None);
+}
+
+#[tokio::test]
+async fn bot_supervisor_sends_group_message_wakes_mentioned_bots_and_gets_closing() {
+    let world = World::new("resume").await;
+    for (id, name, role) in [
+        ("bot-nora", "Nora", "Supervisor"),
+        ("bot-teo", "Teo", "Copy"),
+        ("bot-pulso", "Pulso", "Analytics"),
+        ("bot-enlace", "Enlace", "Distribution"),
+    ] {
+        world
+            .agents(Command::UpsertBot(Box::new(
+                mh_protocol::agents::BotInput {
+                    id: Some(id.into()),
+                    name: name.into(),
+                    role: role.into(),
+                    folder: "shield".into(),
+                    provider: "google".into(),
+                    model: None,
+                    effort: None,
+                    shape: "flower".into(),
+                    color: "#b494f0".into(),
+                    expression: "neutral".into(),
+                    soul: String::new(),
+                    instructions: String::new(),
+                    notifications: true,
+                    paused: None,
+                },
+            )))
+            .await
+            .unwrap();
+    }
+
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("nougat-contenido".into()),
+            name: "Nougat Contenido".into(),
+            members: vec![
+                "bot-nora".into(),
+                "bot-teo".into(),
+                "bot-pulso".into(),
+                "bot-enlace".into(),
+            ],
+            chief: Some("bot-nora".into()),
+            rules: Some("Coordinate weekly content.".into()),
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+
+    // Verify protocol membership recognizes Nora as Group Chief/Supervisor despite bot.group == None.
+    let snapshot = world.state();
+    let group = snapshot
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "nougat-contenido")
+        .unwrap();
+    let nora = snapshot
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == "bot-nora")
+        .unwrap();
+    assert_eq!(nora.group, None);
+    assert!(snapshot.agents.agent_in_group(group, nora));
+    assert!(snapshot.agents.agent_is_group_chief(nora, group));
+    assert_eq!(
+        snapshot
+            .agents
+            .group_chief_for(group)
+            .map(|a| a.id.as_str()),
+        Some("bot-nora")
+    );
+
+    // Nora sends a group message mentioning @Teo, @Pulso, and @Enlace.
+    world
+        .agents_from(
+            Sender::Agent("bot-nora".into()),
+            group_send(
+                "nougat-contenido",
+                "@Teo @Pulso @Enlace revisen plan-semanal.md\n!say Entendido Nora.",
+            ),
+        )
+        .await
+        .unwrap();
+
+    world
+        .until(
+            "Teo, Pulso, and Enlace replied and Nora received the supervisor closing",
+            |state| {
+                let grp = state
+                    .agents
+                    .bot_groups()
+                    .find(|g| g.id == "nougat-contenido")?;
+                let replied = |bot_id: &str| {
+                    grp.messages.iter().any(|m| {
+                        matches!(
+                            &m.sender,
+                            mh_protocol::agents::GroupSender::Agent { id, .. } if id == bot_id
+                        ) && m.text.contains("Entendido Nora.")
+                    })
+                };
+                let nora_msgs = grp
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            &m.sender,
+                            mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-nora"
+                        )
+                    })
+                    .count();
+                // Nora's initial SendGroupMessage + Nora's supervisor closing reply = >= 2.
+                (replied("bot-teo")
+                    && replied("bot-pulso")
+                    && replied("bot-enlace")
+                    && nora_msgs >= 2)
+                    .then_some(())
+            },
+        )
+        .await;
+
+    // Verify Nora's closing prompt actually contained the supervisor closing header and member replies.
+    assert!(
+        world.prompts().iter().any(|p| {
+            p.contains("Supervisor closing")
+                && p.contains("Teo")
+                && p.contains("Pulso")
+                && p.contains("Enlace")
+        }),
+        "Nora must receive the supervisor closing prompt with all member replies"
+    );
+
+    // Nora posting a plain status note without mentioning other members must NOT broadcast or self-loop.
+    let prompts_before = world.prompts().len();
+    world
+        .agents_from(
+            Sender::Agent("bot-nora".into()),
+            group_send(
+                "nougat-contenido",
+                "Plan guardado; @Nora cierra la ronda sin pendientes.",
+            ),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        world.prompts().len(),
+        prompts_before,
+        "supervisor message without mentioning other members must not wake bots or self-loop"
+    );
 }

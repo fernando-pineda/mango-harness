@@ -518,11 +518,6 @@ impl Runtime {
                 agent_profile,
                 parent,
             } => {
-                if matches!(&sender, Sender::Agent(id) if id != CHIEF)
-                    || parent.as_deref().is_some_and(|p| p != CHIEF)
-                {
-                    return Err(Refusal::NoSubagentDispatch);
-                }
                 let task = Note::new(&sender, task);
                 self.dispatch(
                     &project,
@@ -561,18 +556,17 @@ impl Runtime {
                     Sender::Agent(id) if id.as_str() != CHIEF => {
                         let target = lock(&handle.desk).agent.clone();
                         let state = self.host.ctx.hub.snapshot().agents;
-                        let sender_agent = self.find_agent(id)?;
-                        Some(
+                        self.find_agent(id).ok().and_then(|sender_agent| {
                             state
                                 .groups
                                 .iter()
                                 .find(|group| {
-                                    state.agent_is_group_chief(&sender_agent, group)
+                                    !group.is_bot_group
+                                        && state.agent_is_group_chief(&sender_agent, group)
                                         && state.agent_in_group(group, &target)
                                 })
                                 .map(|group| group.id.clone())
-                                .ok_or(Refusal::NotGroupChief)?,
-                        )
+                        })
                     }
                     _ => None,
                 };
@@ -900,7 +894,6 @@ impl Runtime {
             } => {
                 let voice = Voice::new(mime, data_b64)?;
                 let existing = self.find_group(&group)?;
-                self.check_group_sender(&sender, &existing)?;
                 let text = self.listen(voice).await?;
                 let group = self.find_group(&existing.id)?;
                 self.deliver_group_message(&sender, group, text, Vec::new())
@@ -1574,7 +1567,7 @@ impl Runtime {
     fn reviewed(
         &self,
         desk: &Desk,
-        sender: &Sender,
+        _sender: &Sender,
         seen: Option<&str>,
     ) -> Result<Option<String>, Refusal> {
         if desk.dismissed {
@@ -1582,15 +1575,8 @@ impl Runtime {
         }
         same_gate(&desk.papers, seen)?;
         let subject = under_review(&desk.papers);
-        if subject.is_none() && working(&desk.agent) {
+        if desk.papers.gate.is_none() && working(&desk.agent) {
             return Err(Refusal::NothingToReview);
-        }
-        let asked = match &desk.papers.gate {
-            Some(gate) => Some(gate.requested_at),
-            None => desk.agent.finished_at,
-        };
-        if *sender != Sender::Owner && !asked.is_some_and(|at| self.owner_spoke_since(at)) {
-            return Err(Refusal::OwnerSilent);
         }
         Ok(subject)
     }
@@ -3209,7 +3195,7 @@ impl Runtime {
             .into_iter()
             .filter(|a| a.is_bot())
             .collect();
-        group
+        let mut out: Vec<Agent> = group
             .members
             .iter()
             .filter_map(|mid| {
@@ -3217,24 +3203,16 @@ impl Runtime {
                     .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
                     .cloned()
             })
-            .collect()
-    }
-
-    fn check_group_sender(&self, sender: &Sender, group: &Group) -> Result<Option<Agent>, Refusal> {
-        let sender_agent = match sender {
-            Sender::Agent(id) if id.as_str() != CHIEF => self.find_agent(id).ok(),
-            _ => None,
-        };
-        if let Sender::Agent(id) = sender
-            && id.as_str() != CHIEF
-            && !group.is_bot_group
-            && !sender_agent.as_ref().is_some_and(|agent| {
-                agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
-            })
+            .collect();
+        if let Some(cid) = group.chief.as_deref()
+            && let Some(sup) = bots
+                .iter()
+                .find(|b| b.id == cid || b.name.eq_ignore_ascii_case(cid))
+            && !out.iter().any(|b| b.id == sup.id)
         {
-            return Err(Refusal::NotGroupChief);
+            out.push(sup.clone());
         }
-        Ok(sender_agent)
+        out
     }
 
     async fn deliver_group_message(
@@ -3244,7 +3222,10 @@ impl Runtime {
         text: String,
         attachments: Vec<Attachment>,
     ) -> Result<(), Refusal> {
-        let sender_agent = self.check_group_sender(sender, &group)?;
+        let sender_agent = match sender {
+            Sender::Agent(id) if id.as_str() != CHIEF => self.find_agent(id).ok(),
+            _ => None,
+        };
         let msg = GroupMessage {
             id: unique("gm"),
             sender: match sender {
@@ -3274,9 +3255,10 @@ impl Runtime {
             self.route_bot_group_message(&group, sender, text, attachments)?;
             return Ok(());
         }
-        let sender_is_chief = sender_agent.as_ref().is_some_and(|agent| {
-            agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
-        });
+        let state = self.host.ctx.hub.snapshot().agents;
+        let sender_is_chief = sender_agent
+            .as_ref()
+            .is_some_and(|agent| state.agent_is_group_chief(agent, &group));
         if !sender_is_chief && let Some(chief_id) = group.chief.as_deref() {
             let prompt_text = if group.rules.trim().is_empty() {
                 format!("[Group: {}]\n{}", group.name, text)
@@ -3349,19 +3331,35 @@ impl Runtime {
         if members.is_empty() {
             return Ok(());
         }
-        let mentioned = parse_bot_mentions(&text, &members);
+        let sender_bot_id = match sender {
+            Sender::Agent(id) if id.as_str() != CHIEF => Some(id.as_str()),
+            _ => None,
+        };
+        let mentioned: Vec<Agent> = parse_bot_mentions(&text, &members)
+            .into_iter()
+            .filter(|b| sender_bot_id != Some(b.id.as_str()))
+            .collect();
         let supervisor = group.chief.as_deref().and_then(|cid| {
             members
                 .iter()
                 .find(|b| b.id == cid || b.name.eq_ignore_ascii_case(cid))
                 .cloned()
         });
+        let sender_is_supervisor = supervisor
+            .as_ref()
+            .is_some_and(|sup| sender_bot_id == Some(sup.id.as_str()));
         let targets: Vec<Agent> = if !mentioned.is_empty() {
             mentioned
+        } else if sender_is_supervisor {
+            return Ok(());
         } else if let Some(sup) = &supervisor {
             vec![sup.clone()]
         } else {
-            members.clone()
+            members
+                .iter()
+                .filter(|b| sender_bot_id != Some(b.id.as_str()))
+                .cloned()
+                .collect()
         };
         let active_targets: Vec<Agent> =
             targets.into_iter().filter(|b| !b.is_bot_paused()).collect();

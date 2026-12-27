@@ -661,6 +661,18 @@ fn member_matches(agent: &Agent, member: &str) -> bool {
         || agent.name.eq_ignore_ascii_case(member)
 }
 
+fn bot_in_group(group: &Group, agent: &Agent) -> bool {
+    if !agent.is_bot() {
+        return false;
+    }
+    if group.is_bot_group {
+        group.matches_member(agent)
+    } else {
+        group.chief.as_deref() == Some(agent.id.as_str())
+            || group.members.iter().any(|member| member == &agent.id)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanStepStatus {
@@ -1026,7 +1038,7 @@ impl State {
     }
 
     pub fn agent_in_group(&self, group: &Group, agent: &Agent) -> bool {
-        if agent.group.as_deref() == Some(group.id.as_str()) {
+        if agent.group.as_deref() == Some(group.id.as_str()) || bot_in_group(group, agent) {
             return true;
         }
         let mut parent = agent.parent.as_deref();
@@ -1039,7 +1051,7 @@ impl State {
             let Some(above) = self.agents.iter().find(|item| item.id == id) else {
                 return false;
             };
-            if above.group.as_deref() == Some(group.id.as_str()) {
+            if above.group.as_deref() == Some(group.id.as_str()) || bot_in_group(group, above) {
                 return true;
             }
             parent = above.parent.as_deref();
@@ -1066,6 +1078,15 @@ impl State {
         {
             return Some(group);
         }
+        if agent.is_bot()
+            && let Some(group) = self
+                .groups
+                .iter()
+                .find(|group| bot_in_group(group, agent) && group.matches_chief(agent))
+                .or_else(|| self.groups.iter().find(|group| bot_in_group(group, agent)))
+        {
+            return Some(group);
+        }
         let mut parent = agent.parent.as_deref();
         let mut seen = 0usize;
         while let Some(id) = parent {
@@ -1076,6 +1097,15 @@ impl State {
             let above = self.agents.iter().find(|item| item.id == id)?;
             if let Some(gid) = &above.group
                 && let Some(group) = self.groups.iter().find(|group| &group.id == gid)
+            {
+                return Some(group);
+            }
+            if above.is_bot()
+                && let Some(group) = self
+                    .groups
+                    .iter()
+                    .find(|group| bot_in_group(group, above) && group.matches_chief(above))
+                    .or_else(|| self.groups.iter().find(|group| bot_in_group(group, above)))
             {
                 return Some(group);
             }
@@ -1093,7 +1123,8 @@ impl State {
         self.agents
             .iter()
             .filter(|agent| {
-                agent.group.as_deref() == Some(group.id.as_str()) && member_matches(agent, chief)
+                (agent.group.as_deref() == Some(group.id.as_str()) || bot_in_group(group, agent))
+                    && member_matches(agent, chief)
             })
             .max_by_key(|agent| matches!(agent.status, Status::Planning | Status::Running))
     }
@@ -2058,5 +2089,128 @@ mod tests {
         let val = serde_json::to_value(&restored).unwrap();
         assert!(val.get("pinned_bots_order").is_none());
         assert!(val.get("unpinned_bots_order").is_none());
+    }
+
+    #[test]
+    fn bot_group_membership_and_supervisor_resolve_from_group_members() {
+        let mut state = State::default();
+        for (id, name, role) in [
+            ("bot-nora", "Nora", "Supervisor"),
+            ("bot-teo", "Teo", "Copy"),
+            ("bot-pulso", "Pulso", "Analytics"),
+            ("bot-enlace", "Enlace", "Distribution"),
+            ("bot-outsider", "Outsider", "Other"),
+        ] {
+            let Event::AgentUpserted(mut bot) = agent(id, None) else {
+                unreachable!()
+            };
+            bot.name = name.into();
+            bot.group = None;
+            bot.bot = Some(BotConfig {
+                role: role.into(),
+                ..BotConfig::default()
+            });
+            state.apply(&Event::AgentUpserted(bot));
+        }
+
+        let group = Group {
+            id: "nougat-contenido".into(),
+            name: "Nougat Contenido".into(),
+            members: vec![
+                "bot-nora".into(),
+                "bot-teo".into(),
+                "bot-pulso".into(),
+                "bot-enlace".into(),
+            ],
+            chief: Some("bot-nora".into()),
+            rules: "Coordinate weekly content.".into(),
+            project: Some("nougat".into()),
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 1,
+            updated_at: 2,
+            messages: Vec::new(),
+        };
+        state.apply(&Event::GroupUpserted(Box::new(group)));
+
+        let group = &state.groups[0];
+        let nora = state.agents.iter().find(|a| a.id == "bot-nora").unwrap();
+        let teo = state.agents.iter().find(|a| a.id == "bot-teo").unwrap();
+        let outsider = state
+            .agents
+            .iter()
+            .find(|a| a.id == "bot-outsider")
+            .unwrap();
+
+        assert!(state.agent_in_group(group, nora));
+        assert!(state.agent_in_group(group, teo));
+        assert!(!state.agent_in_group(group, outsider));
+        assert!(state.belongs_to_group(nora));
+        assert!(state.belongs_to_group(teo));
+        assert!(!state.belongs_to_group(outsider));
+        assert!(state.agent_is_group_chief(nora, group));
+        assert!(!state.agent_is_group_chief(teo, group));
+        assert!(!state.agent_is_group_chief(outsider, group));
+        assert_eq!(
+            state.group_chief_for(group).map(|a| a.id.as_str()),
+            Some("bot-nora")
+        );
+        assert_eq!(
+            state.agent_group(nora).map(|g| g.id.as_str()),
+            Some("nougat-contenido")
+        );
+        assert_eq!(
+            state.agent_group(teo).map(|g| g.id.as_str()),
+            Some("nougat-contenido")
+        );
+        assert_eq!(state.agent_group(outsider), None);
+        let member_ids: Vec<&str> = state
+            .group_agents(group)
+            .into_iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(
+            member_ids,
+            ["bot-nora", "bot-teo", "bot-pulso", "bot-enlace"]
+        );
+
+        // A subagent whose parent is a bot in a bot group inherits membership.
+        let Event::AgentUpserted(sub) = agent("nora-sub", Some("bot-nora")) else {
+            unreachable!()
+        };
+        state.apply(&Event::AgentUpserted(sub));
+        let group = &state.groups[0];
+        let sub = state.agents.iter().find(|a| a.id == "nora-sub").unwrap();
+        assert!(state.agent_in_group(group, sub));
+        assert_eq!(
+            state.agent_group(sub).map(|g| g.id.as_str()),
+            Some("nougat-contenido")
+        );
+
+        // A bot listed only as group.chief (omitted from group.members) still resolves as chief.
+        let chief_only = Group {
+            id: "chief-only".into(),
+            name: "Chief Only".into(),
+            members: vec!["bot-teo".into()],
+            chief: Some("bot-nora".into()),
+            rules: String::new(),
+            project: None,
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 1,
+            updated_at: 2,
+            messages: Vec::new(),
+        };
+        state.apply(&Event::GroupUpserted(Box::new(chief_only)));
+        let chief_only = state.groups.iter().find(|g| g.id == "chief-only").unwrap();
+        let nora = state.agents.iter().find(|a| a.id == "bot-nora").unwrap();
+        assert!(state.agent_in_group(chief_only, nora));
+        assert!(state.agent_is_group_chief(nora, chief_only));
+        assert_eq!(
+            state.group_chief_for(chief_only).map(|a| a.id.as_str()),
+            Some("bot-nora")
+        );
     }
 }
