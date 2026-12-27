@@ -302,7 +302,7 @@ fn agent_profile(verb: AgentVerb, state: &WorkspaceState) -> anyhow::Result<Plan
 fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
     match verb {
         GroupVerb::List => {
-            let groups = &state.agents.groups;
+            let groups: Vec<_> = state.agents.bot_groups().collect();
             if groups.is_empty() {
                 return Ok(Plan::Print("No groups yet.".into()));
             }
@@ -334,14 +334,13 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             members,
             rules,
             project: wanted_project,
-            bot_group,
+            bot_group: _,
             notifications,
         } => {
             let resolved: Vec<String> = members.into_iter().map(|m| member_id(state, &m)).collect();
             let existing = id
                 .as_ref()
-                .and_then(|id| state.agents.groups.iter().find(|group| &group.id == id));
-            let is_bot_group = bot_group || existing.is_some_and(|g| g.is_bot_group);
+                .and_then(|id| state.agents.bot_groups().find(|group| &group.id == id));
             let chief = match chief {
                 Some(chief) if !chief.trim().is_empty() => Some(member_id(state, &chief)),
                 Some(_) => None,
@@ -349,10 +348,6 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     .and_then(|group| group.chief.clone())
                     .filter(|c| resolved.iter().any(|m| m.eq_ignore_ascii_case(c))),
             };
-            let had_chief = existing.is_some_and(|group| group.chief.is_some());
-            if !is_bot_group && chief.is_none() && (existing.is_none() || had_chief) {
-                bail!("choose a Group Chief with --chief");
-            }
             if let Some(chief) = &chief
                 && !resolved.iter().any(|m| m.eq_ignore_ascii_case(chief))
             {
@@ -370,7 +365,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     chief,
                     rules,
                     project: project_id,
-                    is_bot_group,
+                    is_bot_group: true,
                     notifications,
                 },
                 format!("Group {name} saved."),
@@ -380,10 +375,9 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
         GroupVerb::Pin { group } => {
             let found = state
                 .agents
-                .groups
-                .iter()
+                .bot_groups()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
-                .with_context(|| format!("there is no group {group}"))?;
+                .with_context(|| format!("there is no bot group {group}"))?;
             Ok(send(
                 Command::SetGroupPinned {
                     id: found.id.clone(),
@@ -395,10 +389,9 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
         GroupVerb::Unpin { group } => {
             let found = state
                 .agents
-                .groups
-                .iter()
+                .bot_groups()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
-                .with_context(|| format!("there is no group {group}"))?;
+                .with_context(|| format!("there is no bot group {group}"))?;
             Ok(send(
                 Command::SetGroupPinned {
                     id: found.id.clone(),
@@ -500,10 +493,9 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
         GroupVerb::Notifications { group, state: raw } => {
             let found = state
                 .agents
-                .groups
-                .iter()
+                .bot_groups()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
-                .with_context(|| format!("there is no group {group}"))?;
+                .with_context(|| format!("there is no bot group {group}"))?;
             let on = parse_toggle_state(&raw)?;
             Ok(send(
                 Command::UpsertGroup {
@@ -513,7 +505,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     chief: found.chief.clone(),
                     rules: (!found.rules.is_empty()).then(|| found.rules.clone()),
                     project: found.project.clone(),
-                    is_bot_group: found.is_bot_group,
+                    is_bot_group: true,
                     notifications: Some(on),
                 },
                 format!(
@@ -533,10 +525,9 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             }
             let found = state
                 .agents
-                .groups
-                .iter()
+                .bot_groups()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
-                .with_context(|| format!("there is no group {group}"))?;
+                .with_context(|| format!("there is no bot group {group}"))?;
             let command = Command::SendGroupMessage {
                 group: found.id.clone(),
                 text,
@@ -556,10 +547,9 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
         GroupVerb::Messages { group } => {
             let found = state
                 .agents
-                .groups
-                .iter()
+                .bot_groups()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
-                .with_context(|| format!("there is no group {group}"))?;
+                .with_context(|| format!("there is no bot group {group}"))?;
             if found.messages.is_empty() {
                 return Ok(Plan::Print(format!(
                     "Group {} has no messages yet.",
@@ -1163,10 +1153,9 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 Some(ref g) => Some(
                     state
                         .agents
-                        .groups
-                        .iter()
+                        .bot_groups()
                         .find(|x| x.id == *g || x.name.eq_ignore_ascii_case(g))
-                        .with_context(|| format!("there is no group {g}"))?
+                        .with_context(|| format!("there is no bot group {g}"))?
                         .id
                         .clone(),
                 ),
@@ -1237,10 +1226,9 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 (None, Some(g)) => {
                     let grp = state
                         .agents
-                        .groups
-                        .iter()
+                        .bot_groups()
                         .find(|x| x.id == g || x.name.eq_ignore_ascii_case(&g))
-                        .with_context(|| format!("there is no group {g}"))?;
+                        .with_context(|| format!("there is no bot group {g}"))?;
                     let resolved_assignees = assignees
                         .into_iter()
                         .map(|a| find_bot_cli(state, &a).map(|b| b.id.clone()).unwrap_or(a))
@@ -2519,12 +2507,11 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
         "Deployed agents:\n{}",
         status(state, now, true, false)
     ));
-    let groups = if state.agents.groups.is_empty() {
+    let bot_groups: Vec<_> = state.agents.bot_groups().collect();
+    let groups = if bot_groups.is_empty() {
         "none".to_owned()
     } else {
-        state
-            .agents
-            .groups
+        bot_groups
             .iter()
             .map(|g| {
                 format!(
@@ -2538,7 +2525,7 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    sections.push(format!("Groups ({}): {groups}", state.agents.groups.len()));
+    sections.push(format!("Groups ({}): {groups}", bot_groups.len()));
     let bots_list: Vec<&Agent> = state.agents.bots().collect();
     let bots = if bots_list.is_empty() {
         "none".to_owned()
@@ -2729,6 +2716,19 @@ fn named<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result<&'a Agen
 }
 
 fn member_id(state: &WorkspaceState, wanted: &str) -> String {
+    if let Some(bot) = state
+        .agents
+        .bots()
+        .find(|bot| bot.id == wanted)
+        .or_else(|| {
+            state
+                .agents
+                .bots()
+                .find(|bot| bot.name.eq_ignore_ascii_case(wanted))
+        })
+    {
+        return bot.id.clone();
+    }
     let profiles = &state.settings.agents;
     if let Some(profile) = profiles
         .iter()
@@ -3220,7 +3220,7 @@ fn list_chat_media(state: &WorkspaceState, filter: Option<&str>) -> String {
             push_message_media(&mut rows, "chief", &msg.id, &msg.text, &msg.attachments);
         }
     }
-    for group in &state.agents.groups {
+    for group in state.agents.bot_groups() {
         let scope = format!("group:{}", group.id);
         if include(&scope) {
             for msg in &group.messages {
@@ -3651,14 +3651,27 @@ mod tests {
     }
 
     #[test]
-    fn saving_a_group_requires_and_preserves_its_chief() {
-        let refused = run(
-            None,
-            &["group", "save", "Mango Harness", "--member", "Nori"],
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(refused.contains("Group Chief"), "{refused}");
+    fn saving_a_group_always_creates_bot_group_and_preserves_chief() {
+        let without_chief = agents_command(
+            run(
+                None,
+                &["group", "save", "Mango Harness", "--member", "Nori"],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            without_chief,
+            Command::UpsertGroup {
+                id: None,
+                name: "Mango Harness".to_owned(),
+                members: vec!["nori-1".to_owned()],
+                chief: None,
+                rules: None,
+                project: None,
+                is_bot_group: true,
+                notifications: None,
+            }
+        );
         let created = agents_command(
             run(
                 None,
@@ -3685,7 +3698,7 @@ mod tests {
                 chief: Some("nori-1".to_owned()),
                 rules: None,
                 project: None,
-                is_bot_group: false,
+                is_bot_group: true,
                 notifications: None,
             }
         );
@@ -3697,6 +3710,20 @@ mod tests {
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
             project: None,
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 0,
+            updated_at: 0,
+            messages: Vec::new(),
+        });
+        state.agents.groups.push(mh_protocol::agents::Group {
+            id: "legacy-deployed".to_owned(),
+            name: "Legacy Deployed".to_owned(),
+            members: vec!["nori-1".to_owned()],
+            chief: Some("nori-1".to_owned()),
+            rules: String::new(),
+            project: None,
             is_bot_group: false,
             notifications: true,
             pinned: false,
@@ -3704,7 +3731,7 @@ mod tests {
             updated_at: 0,
             messages: Vec::new(),
         });
-        let old_client = agents_command(
+        let preserved = agents_command(
             run_in(
                 &state,
                 None,
@@ -3723,7 +3750,7 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(
-            old_client,
+            preserved,
             Command::UpsertGroup {
                 id: Some("mango".to_owned()),
                 name: "Mango Harness".to_owned(),
@@ -3731,31 +3758,45 @@ mod tests {
                 chief: Some("nori-1".to_owned()),
                 rules: None,
                 project: None,
-                is_bot_group: false,
+                is_bot_group: true,
                 notifications: None,
             }
         );
-        let removed = run_in(
-            &state,
-            None,
-            &[
-                "group",
-                "save",
-                "Mango Harness",
-                "--id",
-                "mango",
-                "--member",
-                "builder",
-            ],
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(removed.contains("Group Chief"), "{removed}");
+        let chief_dropped = agents_command(
+            run_in(
+                &state,
+                None,
+                &[
+                    "group",
+                    "save",
+                    "Mango Harness",
+                    "--id",
+                    "mango",
+                    "--member",
+                    "builder",
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            chief_dropped,
+            Command::UpsertGroup {
+                id: Some("mango".to_owned()),
+                name: "Mango Harness".to_owned(),
+                members: vec!["builder".to_owned()],
+                chief: None,
+                rules: None,
+                project: None,
+                is_bot_group: true,
+                notifications: None,
+            }
+        );
         let shown = match run_in(&state, None, &["group", "list"]).unwrap() {
             Plan::Print(text) => text,
             other => panic!("{other:?}"),
         };
         assert!(shown.contains("chief: nori-1"), "{shown}");
+        assert!(!shown.contains("Legacy Deployed"), "{shown}");
     }
 
     #[test]
@@ -3775,7 +3816,7 @@ mod tests {
             chief: Some("nori-1".to_owned()),
             rules: String::new(),
             project: None,
-            is_bot_group: false,
+            is_bot_group: true,
             notifications: true,
             pinned: false,
             created_at: 0,

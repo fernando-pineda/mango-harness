@@ -1506,7 +1506,12 @@ fn slash_commands_follow_the_provider_of_agent_and_group_composers() {
 
     rt.update(|s, _| {
         s.nav.drawer = None;
-        s.nav.active_chat = crate::app::ActiveChat::Group("release-crew".into());
+        s.nav.panel_open = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+        s.panel.bots.joined = Some(crate::panel::bots::JoinedSelection::BotGroup(
+            "bot-group-growth".into(),
+        ));
+        s.panel.bots.group_tab = crate::panel::bots::BotGroupViewTab::Chat;
     });
     rt.frame(FRAME);
     rt.click("group-composer-input");

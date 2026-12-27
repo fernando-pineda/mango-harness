@@ -58,13 +58,7 @@ extension AppModel {
         switch target {
         case .agent(let id): show(agent: id)
         case .bot(let id): show(bot: id)
-        case .botGroup(let id): show(botGroup: id)
-        case .group(let id):
-            if client?.workspace.agents.groups.first(where: { $0.id == id })?.isBotGroup == true {
-                show(botGroup: id)
-            } else {
-                show(group: id)
-            }
+        case .botGroup(let id), .group(let id): show(botGroup: id)
         case .chat:
             (sheet, pages) = (nil, [])
             chat.focused = nil
@@ -78,13 +72,11 @@ extension AppModel {
         var viewingAgent: String?
         var viewingBot: String?
         var viewingBotGroup: String?
-        var viewingGroup: String?
         if browser == nil, sheet == .agents, let current = agentPath.last {
             switch current {
             case .agent(let id): viewingAgent = id
             case .bot(let id): viewingBot = id
             case .botGroup(let id): viewingBotGroup = id
-            case .group(let id): viewingGroup = id
             }
         }
         let agents = client?.workspace.agents ?? .defaultValue
@@ -97,7 +89,7 @@ extension AppModel {
             viewingAgent: viewingAgent,
             viewingBot: viewingBot,
             viewingBotGroup: viewingBotGroup,
-            viewingGroup: viewingGroup
+            viewingGroup: nil
         )
     }
 

@@ -837,10 +837,6 @@ impl State {
         self.groups.iter().filter(|g| g.is_bot_group)
     }
 
-    pub fn deployed_groups(&self) -> impl Iterator<Item = &Group> {
-        self.groups.iter().filter(|g| !g.is_bot_group)
-    }
-
     pub fn bot_belongs_to_group(&self, group: &Group, bot: &Agent) -> bool {
         group.is_bot_group && bot.is_bot() && group.matches_member(bot)
     }
@@ -1038,6 +1034,9 @@ impl State {
     }
 
     pub fn agent_in_group(&self, group: &Group, agent: &Agent) -> bool {
+        if !group.is_bot_group {
+            return false;
+        }
         if agent.group.as_deref() == Some(group.id.as_str()) || bot_in_group(group, agent) {
             return true;
         }
@@ -1067,23 +1066,21 @@ impl State {
     }
 
     pub fn belongs_to_group(&self, agent: &Agent) -> bool {
-        self.groups
-            .iter()
+        self.bot_groups()
             .any(|group| self.agent_in_group(group, agent))
     }
 
     pub fn agent_group(&self, agent: &Agent) -> Option<&Group> {
         if let Some(id) = &agent.group
-            && let Some(group) = self.groups.iter().find(|group| &group.id == id)
+            && let Some(group) = self.bot_groups().find(|group| &group.id == id)
         {
             return Some(group);
         }
         if agent.is_bot()
             && let Some(group) = self
-                .groups
-                .iter()
+                .bot_groups()
                 .find(|group| bot_in_group(group, agent) && group.matches_chief(agent))
-                .or_else(|| self.groups.iter().find(|group| bot_in_group(group, agent)))
+                .or_else(|| self.bot_groups().find(|group| bot_in_group(group, agent)))
         {
             return Some(group);
         }
@@ -1096,16 +1093,15 @@ impl State {
             }
             let above = self.agents.iter().find(|item| item.id == id)?;
             if let Some(gid) = &above.group
-                && let Some(group) = self.groups.iter().find(|group| &group.id == gid)
+                && let Some(group) = self.bot_groups().find(|group| &group.id == gid)
             {
                 return Some(group);
             }
             if above.is_bot()
                 && let Some(group) = self
-                    .groups
-                    .iter()
+                    .bot_groups()
                     .find(|group| bot_in_group(group, above) && group.matches_chief(above))
-                    .or_else(|| self.groups.iter().find(|group| bot_in_group(group, above)))
+                    .or_else(|| self.bot_groups().find(|group| bot_in_group(group, above)))
             {
                 return Some(group);
             }
@@ -1119,6 +1115,9 @@ impl State {
     }
 
     pub fn group_chief_for(&self, group: &Group) -> Option<&Agent> {
+        if !group.is_bot_group {
+            return None;
+        }
         let chief = group.chief.as_deref()?;
         self.agents
             .iter()
@@ -1527,7 +1526,7 @@ mod tests {
         let saved = serde_json::to_value(&agent).unwrap();
         assert!(saved.get("group").is_none());
         let mut state = State::default();
-        state.apply(&Event::GroupUpserted(Box::new(with_chief)));
+        state.apply(&Event::GroupUpserted(Box::new(with_chief.clone())));
         state.apply(&Event::AgentUpserted(agent.clone()));
         assert!(!state.agent_in_group(&state.groups[0], &state.agents[0]));
         assert!(!state.belongs_to_group(&state.agents[0]));
@@ -1535,8 +1534,18 @@ mod tests {
         assert_eq!(state.group_chief_for(&state.groups[0]), None);
         assert!(state.group_agents(&state.groups[0]).is_empty());
 
+        // Legacy non-bot groups never capture deployed agents.
         agent.group = Some("mango-harness".into());
-        state.apply(&Event::AgentUpserted(agent));
+        state.apply(&Event::AgentUpserted(agent.clone()));
+        assert!(!state.agent_in_group(&state.groups[0], &state.agents[0]));
+        assert!(!state.belongs_to_group(&state.agents[0]));
+        assert_eq!(state.agent_group(&state.agents[0]), None);
+        assert_eq!(state.group_chief_for(&state.groups[0]), None);
+
+        // Bot groups match their members and chief cleanly.
+        let mut bot_group = with_chief;
+        bot_group.is_bot_group = true;
+        state.apply(&Event::GroupUpserted(Box::new(bot_group)));
         assert!(state.agent_in_group(&state.groups[0], &state.agents[0]));
         assert!(state.belongs_to_group(&state.agents[0]));
         assert_eq!(
@@ -1648,7 +1657,7 @@ mod tests {
             chief: Some("architect".to_owned()),
             rules: String::new(),
             project: Some("medstone".to_owned()),
-            is_bot_group: false,
+            is_bot_group: true,
             notifications: true,
             pinned: false,
             created_at: 1,

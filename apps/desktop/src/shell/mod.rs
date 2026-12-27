@@ -194,9 +194,6 @@ pub fn topbar(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let now = s.now_ms(cx);
-    if let crate::app::ActiveChat::Group(group_id) = &s.nav.active_chat {
-        return group_chat::view(s, cx, group_id, now);
-    }
     col()
         .w_full()
         .h_full()

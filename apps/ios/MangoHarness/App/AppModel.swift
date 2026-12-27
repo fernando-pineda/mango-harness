@@ -19,7 +19,6 @@ final class AppModel {
 
     enum AgentRoute: Hashable {
         case agent(String)
-        case group(String)
         case bot(String)
         case botGroup(String)
     }
@@ -43,7 +42,6 @@ final class AppModel {
     var browser: String?
     var agentFilter = AgentFilter()
     var isFilterOpen = false
-    var expandedGroups: Set<String> = []
     var connectorsTab: Int = 0
     var viewingFile: FileTarget?
     var isPaletteOpen: Bool = false
@@ -110,7 +108,6 @@ final class AppModel {
         client?.stop()
         client = nil
         (pages, sheet, agentPath, settingsPath, browser) = ([], nil, [], [], nil)
-        expandedGroups = []
         viewingFile = nil
         isPaletteOpen = false
         do {
@@ -218,12 +215,6 @@ final class AppModel {
     func show(agent: String) {
         agentsTab = .deployed
         agentPath = [.agent(agent)]
-        sheet = .agents
-    }
-
-    func show(group: String) {
-        agentsTab = .deployed
-        agentPath = [.group(group)]
         sheet = .agents
     }
 

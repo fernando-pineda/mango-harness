@@ -133,14 +133,8 @@ pub fn segmented_switch(s: &AppState, t: &Tokens, is_joined: bool) -> El {
     let deployed_count = state
         .agents
         .iter()
-        .filter(|a| {
-            a.is_active_in_panel()
-                && a.parent.is_none()
-                && !a.is_bot()
-                && !state.belongs_to_group(a)
-        })
-        .count()
-        + state.deployed_groups().count();
+        .filter(|a| a.is_active_in_panel() && a.parent.is_none() && !a.is_bot())
+        .count();
     let active_tab = s.panel.bots.tab;
 
     let make_tab = |tab: PanelTab, key: &str, label: &str, count: usize| {

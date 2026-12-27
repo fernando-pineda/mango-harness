@@ -58,10 +58,10 @@ mh status [--all|--finished]               list active agents (or include/filter
 mh resume NAME ["follow-up message"]       recover a finished agent to the active list and optionally resume it
 mh send NAME "message"                     send a live note to a working, idle or finished agent
 mh answer NAME                             read the whole last message of an agent
-mh group list                              list persistent agent groups
-mh group save "Group name" --chief NAME --member A --member B [--project '#folder'] [--rules "..."] [--id ID]
-mh group send GROUP "message"              send a message to a group (only the Group Chief wakes)
-mh group messages GROUP                    read group chat history
+mh group list                              list persistent bot groups
+mh group save "Group name" [--chief NAME] --member A --member B [--project '#folder'] [--rules "..."] [--id ID]
+mh group send GROUP "message"              send a message to a bot group
+mh group messages GROUP                    read bot group chat history
 mh group remove ID
 mh memories '#folder'                      read saved memories of a project
 mh memory add '#folder' "text" [--category decision|avoided_mistake|lesson]
@@ -69,10 +69,9 @@ mh wiki '#folder'                          read wiki entries of a project
 mh wiki add '#folder' "text"               add a wiki entry to a project
 ```
 
-Only the Group Chief is activated by messages in a group chat. The Group Chief coordinates the
-other members of its group with `mh send MEMBER "task"`; their replies show up in the group chat.
 `mh dispatch` deploys top-level agents only (Chief or owner); deployed agents cannot dispatch
-subagents via `mh dispatch`.
+subagents via `mh dispatch`. Groups exist only for persistent bots (Bots tab), never for deployed
+agents.
 
 Check `mh agent list` when assigning work. Reuse saved agents with `--agent ID` instead of random
 throwaway agents. When no reusable agent exists or fits the task, offer to create one for the owner

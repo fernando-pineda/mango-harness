@@ -383,14 +383,14 @@ fn the_drawer_leaves_when_its_agent_does() {
 }
 
 #[test]
-fn groups_live_in_the_same_list_and_open_a_group_chat() {
+fn bot_groups_live_in_the_bots_tab_and_open_a_bot_group_chat() {
     let mut ui = Harness::new(|s| {
-        s.edit_offline(|state| {
-            state.agents.agents.clear();
-        });
+        s.nav.panel_open = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
     });
-    assert!(ui.shows("group-row-release-crew"));
-    ui.click("group-row-release-crew");
+    assert!(!ui.shows("group-row-release-crew"));
+    assert!(ui.shows("bot-group-row-bot-group-growth"));
+    ui.click("bot-group-row-bot-group-growth");
     assert!(ui.shows("group-composer-input"));
     ui.click("group-composer-input");
     ui.type_text("Deploy listo");
@@ -398,7 +398,7 @@ fn groups_live_in_the_same_list_and_open_a_group_chat() {
     assert_eq!(
         ui.sent(),
         [Command::Agents(AgentCommand::SendGroupMessage {
-            group: "release-crew".into(),
+            group: "bot-group-growth".into(),
             text: "Deploy listo".into(),
             attachments: Vec::new(),
         })]
@@ -408,7 +408,7 @@ fn groups_live_in_the_same_list_and_open_a_group_chat() {
 #[test]
 fn tab_never_reaches_what_journeys_cover() {
     const REACHABLE: [&str; 3] = ["topbar-", "usage-", "journey"];
-    for behind in [scenes::group_chief, scenes::agent_gate_drawer] {
+    for behind in [scenes::bot_group_chat, scenes::agent_gate_drawer] {
         let mut ui = Harness::new(|s| {
             behind(s);
             s.nav.journeys = Some(JourneysView::List);
@@ -555,7 +555,11 @@ fn the_browser_covers_the_whole_window() {
 
 #[test]
 fn a_new_language_applies_at_once() {
-    let mut ui = Harness::new(scenes::group_modal);
+    let mut ui = Harness::new(|s| {
+        s.nav.panel_open = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+        crate::panel::bots::open_new_group_modal(s);
+    });
     assert!(ui.labels().contains("Group rules"));
     ui.update(|s| {
         s.edit_offline(|state| state.settings.general.language = Lang::Es.code().into());

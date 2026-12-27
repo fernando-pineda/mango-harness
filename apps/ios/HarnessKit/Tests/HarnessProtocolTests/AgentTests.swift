@@ -52,7 +52,7 @@ struct AgentTests {
         #expect(agent.group == nil)
     }
 
-    @Test func theGroupChiefAndRosterResolveProfileMembers() throws {
+    @Test func legacyNonBotGroupsNeverHideDeployedAgentsWhileBotGroupsResolveRoster() throws {
         let json = #"""
             {"agents":{"agents":[
               {"id":"architect-1","name":"Architect","profileId":"architect","status":"running","group":"mango"},
@@ -60,19 +60,16 @@ struct AgentTests {
               {"id":"builder-1","name":"Builder","profileId":"builder","status":"done"},
               {"id":"outsider","name":"Outsider","status":"done"}
             ],"groups":[
-              {"id":"mango","name":"Mango Harness","members":["architect","builder"],"chief":"architect"}
+              {"id":"mango","name":"Mango Harness","members":["architect","builder"],"chief":"architect","is_bot_group":false}
             ]}}
             """#
         let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
         let group = try #require(state.groups.first)
-        #expect(state.groupChief(for: group)?.id == "architect-1")
-        #expect(state.ungroupedTopLevel.map(\.id) == ["builder-1", "outsider"])
-        #expect(
-            Set(state.groupAgents(group).map(\.id))
-                == Set(["architect-1", "child-1"]))
+        #expect(state.groupChief(for: group) == nil)
+        #expect(state.ungroupedTopLevel.map(\.id) == ["architect-1", "builder-1", "outsider"])
+        #expect(state.groupAgents(group).isEmpty)
         #expect(state.memberAgent("builder")?.id == "builder-1")
-        #expect(state.agentIsGroupChief(state.memberAgent("architect")!, group))
-        #expect(!state.agentIsGroupChief(state.memberAgent("builder")!, group))
+        #expect(!state.agentIsGroupChief(state.memberAgent("architect")!, group))
     }
 
     @Test func monthlyMultiDayAndEndOfMonthSchedulingMatchesDaemon() throws {

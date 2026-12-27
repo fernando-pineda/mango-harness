@@ -13,7 +13,6 @@ struct AgentsSheet: View {
                 .navigationDestination(for: AppModel.AgentRoute.self) { route in
                     switch route {
                     case .agent(let id): AgentDetail(id: id)
-                    case .group(let id): GroupChatView(id: id)
                     case .bot(let id): BotDetailView(id: id)
                     case .botGroup(let id): BotGroupDetailView(id: id)
                     }
@@ -34,22 +33,14 @@ struct AgentsSheet: View {
 struct AgentList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
-    @State private var editor: GroupEditor?
 
     var body: some View {
         @Bindable var app = app
         let agents = client.workspace.agents
-        let trimmed = app.agentFilter.query.trimmingCharacters(in: .whitespaces)
         let rows = app.agentFilter.apply(to: agents)
-        let groups = agents.deployedGroups.filter { group in
-            trimmed.isEmpty
-                || group.name.localizedCaseInsensitiveContains(trimmed)
-                || (group.project?.localizedCaseInsensitiveContains(trimmed) ?? false)
-                || GroupRoster.agents(in: group, of: agents).contains { $0.matches(query: trimmed) }
-        }
         let botsCount = agents.bots.count + agents.botGroups.count
-        let deployedCount = agents.ungroupedTopLevel.count + agents.deployedGroups.count
-        let isIdle = agents.ungroupedTopLevel.isEmpty && agents.deployedGroups.isEmpty
+        let deployedCount = agents.ungroupedTopLevel.count
+        let isIdle = agents.ungroupedTopLevel.isEmpty
         VStack(spacing: 0) {
             BoardSegmentedControl(
                 label: "Panel view",
@@ -81,17 +72,12 @@ struct AgentList: View {
                 .padding(.horizontal, 16)
                 if isIdle {
                     NoAgents()
-                } else if rows.isEmpty && groups.isEmpty {
+                } else if rows.isEmpty {
                     NoMatches { app.agentFilter = AgentFilter() }
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(rows) { AgentRow(agent: $0) }
-                            ForEach(groups) { group in
-                                GroupRow(group: group) {
-                                    editor = GroupEditor(draft: GroupDraft(group: group))
-                                }
-                            }
                         }
                         .padding(.top, 8)
                         .padding(.bottom, 8)
@@ -100,9 +86,6 @@ struct AgentList: View {
                     .scrollDismissesKeyboard(.immediately)
                 }
             }
-        }
-        .sheet(item: $editor) { editor in
-            GroupModalSheet(draft: editor.draft)
         }
         .background(Theme.panel)
         .toolbarVisibility(.hidden, for: .navigationBar)

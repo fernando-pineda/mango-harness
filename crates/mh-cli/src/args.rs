@@ -57,7 +57,7 @@ pub enum Verb {
     /// Manage recurring tasks for bots and bot groups
     #[command(subcommand, alias = "tasks")]
     Task(TaskVerb),
-    /// Manage persistent groups of deployed agents and bot groups
+    /// Manage persistent bot groups
     #[command(subcommand)]
     Group(GroupVerb),
     /// Manage project folders in Settings
@@ -388,18 +388,18 @@ pub enum TaskVerb {
 
 #[derive(Debug, Subcommand)]
 pub enum GroupVerb {
-    /// List persistent agent groups and bot groups
+    /// List persistent bot groups
     List,
-    /// Create or update a persistent group or bot group
+    /// Create or update a persistent bot group
     Save {
         name: String,
         /// Optional existing group id to update
         #[arg(long)]
         id: Option<String>,
-        /// Group Chief (or optional Supervisor for bot groups) id or name
+        /// Optional Supervisor bot id or name
         #[arg(long)]
         chief: Option<String>,
-        /// Member agent or bot ids/names (repeat for multiple)
+        /// Member bot ids/names (repeat for multiple)
         #[arg(long = "member")]
         members: Vec<String>,
         /// Group rules or instructions shared with every member
@@ -408,8 +408,8 @@ pub enum GroupVerb {
         /// Project folder id or name for this group (for example '#sonata')
         #[arg(long)]
         project: Option<String>,
-        /// Mark this group as a Bot Group
-        #[arg(long = "bot-group")]
+        /// Deprecated compatibility flag (all groups are bot groups)
+        #[arg(long = "bot-group", hide = true)]
         bot_group: bool,
         /// Notify owner when bots reply in this group
         #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]

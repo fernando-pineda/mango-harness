@@ -6,7 +6,7 @@ use mh_protocol::chat::ChiefActivity;
 use rune::{Anim, Color, Curve, El, Live, LiveRev, LiveText, Transition, Tx, row, text};
 
 use super::texts;
-use crate::app::{ActiveChat, AppState, Drawer};
+use crate::app::{AppState, Drawer};
 use crate::theme::{self, Tokens};
 use crate::ui::{self, mono};
 
@@ -134,16 +134,6 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
             .agents
             .iter()
             .any(|a| &a.id == id && is_agent_working(a))
-    {
-        return true;
-    }
-    if let ActiveChat::Group(gid) = &s.nav.active_chat
-        && let Some(group) = state.agents.groups.iter().find(|g| &g.id == gid)
-        && state
-            .agents
-            .group_agents(group)
-            .into_iter()
-            .any(is_agent_working)
     {
         return true;
     }

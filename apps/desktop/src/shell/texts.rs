@@ -489,7 +489,7 @@ pub const CMD_SEC_AGENTS: Text = Text::new("Deployed agents & groups", "Deployed
 pub const CMD_SEC_PROJECTS: Text = Text::new("Projects", "Proyectos");
 pub const CMD_SEC_ACTIONS: Text = Text::new("Actions & navigation", "Acciones y navegación");
 pub const CMD_DESC_PROJECT: Text = Text::new("Project", "Proyecto");
-pub const CMD_ACT_NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
+pub const CMD_ACT_NEW_GROUP: Text = Text::new("New bot group", "Nuevo grupo de bots");
 pub const CMD_ACT_JOURNEYS: Text = Text::new("Open Journeys", "Abrir Journeys");
 pub const CMD_ACT_SETTINGS: Text = Text::new("Open Settings", "Abrir Ajustes");
 pub const CMD_ACT_TOGGLE_SIDEBAR: Text = Text::new("Toggle sidebar", "Mostrar u ocultar panel");
@@ -500,10 +500,10 @@ pub const CMD_YOU: Text = Text::new("You", "Tú");
 
 pub fn cmd_group_desc(lang: Lang, count: usize) -> String {
     match (lang, count) {
-        (En, 1) => "Group · 1 agent".into(),
-        (En, n) => format!("Group · {n} agents"),
-        (Es, 1) => "Grupo · 1 agente".into(),
-        (Es, n) => format!("Grupo · {n} agentes"),
+        (En, 1) => "Bot group · 1 bot".into(),
+        (En, n) => format!("Bot group · {n} bots"),
+        (Es, 1) => "Grupo de bots · 1 bot".into(),
+        (Es, n) => format!("Grupo de bots · {n} bots"),
     }
 }
 

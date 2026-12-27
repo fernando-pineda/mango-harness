@@ -5,7 +5,6 @@ use rune::Tx;
 
 use super::{browser, drawer, list, texts};
 use crate::app::{AppState, Drawer};
-use crate::ui::UNFOLD;
 
 fn warn_offline(s: &mut AppState, tx: &mut Tx) -> bool {
     let offline = s.disconnected();
@@ -18,13 +17,6 @@ fn warn_offline(s: &mut AppState, tx: &mut Tx) -> bool {
 fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
     if !warn_offline(s, tx) {
         s.notify(done, tx);
-    }
-}
-
-pub fn toggle_group(s: &mut AppState, group: &str, tx: &mut Tx) {
-    tx.motion_curve(UNFOLD);
-    if !s.panel.expanded_groups.remove(group) {
-        s.panel.expanded_groups.insert(group.to_string());
     }
 }
 
