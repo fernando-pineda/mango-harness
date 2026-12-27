@@ -1110,15 +1110,6 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
             if ui_state.draft_events.is_empty() {
                 return s.notify(texts::WATCHER_NEEDS_EVENT.get(s.lang()), tx);
             }
-            if ui_state
-                .draft_events
-                .iter()
-                .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
-                && channels.is_empty()
-                && !filter_has_channel_selector(&filter)
-            {
-                return s.notify(texts::WATCHER_NEEDS_CHANNEL.get(s.lang()), tx);
-            }
             ui_state.draft_events.clone()
         }
         WatcherSource::Webhook => split_csv(&ui_state.draft_webhook_events.text),

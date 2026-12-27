@@ -1685,29 +1685,6 @@ fn save_watcher_plan(
         Some(raw) => Some(parse_watcher_channels(&raw)?),
         None => None,
     };
-    let effective_events: Vec<String> = match &events {
-        Some(list) => list.clone(),
-        None if existing.is_some_and(|w| w.source == source) => {
-            existing.map(|w| w.events.clone()).unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    let effective_channels: Vec<String> = match &channels {
-        Some(list) => list.clone(),
-        None if existing.is_some_and(|w| w.source == source) => {
-            existing.map(|w| w.channels.clone()).unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    if source == WatcherSource::Slack
-        && effective_events
-            .iter()
-            .any(|e| e == connectors::SLACK_EVENT_CHANNEL_MESSAGES)
-        && effective_channels.is_empty()
-        && !filter_has_channel_selector(&filter)
-    {
-        bail!("--events channel_messages requires --channels (e.g. --channels \"#general\")");
-    }
     let debounce_secs = match args.debounce {
         Some(0) => bail!("--debounce must be between 1 and {MAX_WATCHER_DEBOUNCE_SECS} seconds"),
         Some(secs) if secs > MAX_WATCHER_DEBOUNCE_SECS => {
@@ -1818,24 +1795,52 @@ fn set_watcher_enabled_plan(
     })
 }
 
+fn split_filter_keyword<'a>(input: &'a str, needle_lower: &str) -> Vec<&'a str> {
+    let lower = input.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find(needle_lower) {
+        let at = cursor + rel;
+        let part = input[start..at].trim();
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        cursor = at + needle_lower.len();
+        start = cursor;
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    if parts.is_empty() { vec![input] } else { parts }
+}
+
 fn filter_has_channel_selector(filter: &str) -> bool {
-    let lower = filter.to_ascii_lowercase();
-    for key in [
-        "event.channel:",
-        "event.channel_name:",
-        "channel:",
-        "channel_name:",
-        "event.channel==",
-        "event.channel_name==",
-        "channel==",
-        "channel_name==",
-        "event.channel ==",
-        "event.channel_name ==",
-        "channel ==",
-        "channel_name ==",
-    ] {
-        if lower.contains(key) {
-            return true;
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    for branch in split_filter_keyword(trimmed, " or ") {
+        for raw_term in split_filter_keyword(branch, " and ") {
+            let term = raw_term
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim();
+            let Some((key, val)) = term.split_once("==").or_else(|| term.split_once(':')) else {
+                continue;
+            };
+            let key_lower = key.trim().to_ascii_lowercase();
+            if !matches!(
+                key_lower.as_str(),
+                "channel" | "channel_name" | "event.channel" | "event.channel_name"
+            ) {
+                continue;
+            }
+            if parse_single_watcher_channel(val).is_ok() {
+                return true;
+            }
         }
     }
     false
@@ -1886,6 +1891,72 @@ fn parse_watcher_events(source: WatcherSource, raw: &str) -> anyhow::Result<Vec<
     Ok(out)
 }
 
+fn parse_single_watcher_channel(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\'')).trim();
+    if trimmed.is_empty() {
+        bail!(
+            "invalid Slack channel {raw:?}; use a channel name like #general or channel ID like C0123ABC"
+        );
+    }
+    if let Some(inner) = trimmed.strip_prefix("<#").and_then(|s| s.strip_suffix('>')) {
+        let id = inner.split('|').next().unwrap_or("").trim();
+        if id.len() >= 5
+            && (id.starts_with('C') || id.starts_with('G'))
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && id.bytes().any(|b| b.is_ascii_digit())
+        {
+            Ok(id.to_owned())
+        } else {
+            bail!(
+                "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
+            );
+        }
+    } else if let Some(rest) = trimmed.strip_prefix('#') {
+        let name = rest.trim();
+        if name.is_empty()
+            || name.len() > 80
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            bail!(
+                "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
+            );
+        }
+        Ok(format!("#{}", name.to_ascii_lowercase()))
+    } else if trimmed.len() >= 5
+        && trimmed.starts_with('D')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && trimmed.bytes().any(|b| b.is_ascii_digit())
+    {
+        bail!(
+            "invalid Slack channel {trimmed:?}; use --events dm for direct messages instead of a DM ID"
+        );
+    } else if trimmed.len() >= 5
+        && (trimmed.starts_with('C') || trimmed.starts_with('G'))
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && trimmed.bytes().any(|b| b.is_ascii_digit())
+    {
+        Ok(trimmed.to_owned())
+    } else if trimmed.len() <= 80
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Ok(format!("#{}", trimmed.to_ascii_lowercase()))
+    } else {
+        bail!(
+            "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
+        );
+    }
+}
+
 fn parse_watcher_channels(raw: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for part in raw.split(',') {
@@ -1893,65 +1964,7 @@ fn parse_watcher_channels(raw: &str) -> anyhow::Result<Vec<String>> {
         if trimmed.is_empty() {
             continue;
         }
-        let canonical = if let Some(inner) =
-            trimmed.strip_prefix("<#").and_then(|s| s.strip_suffix('>'))
-        {
-            let id = inner.split('|').next().unwrap_or("").trim();
-            if id.len() >= 5
-                && (id.starts_with('C') || id.starts_with('G'))
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                && id.bytes().any(|b| b.is_ascii_digit())
-            {
-                id.to_owned()
-            } else {
-                bail!(
-                    "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
-                );
-            }
-        } else if let Some(rest) = trimmed.strip_prefix('#') {
-            let name = rest.trim();
-            if name.is_empty()
-                || name.len() > 80
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            {
-                bail!(
-                    "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
-                );
-            }
-            format!("#{}", name.to_ascii_lowercase())
-        } else if trimmed.len() >= 5
-            && trimmed.starts_with('D')
-            && trimmed
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            && trimmed.bytes().any(|b| b.is_ascii_digit())
-        {
-            bail!(
-                "invalid Slack channel {trimmed:?}; use --events dm for direct messages instead of a DM ID"
-            );
-        } else if trimmed.len() >= 5
-            && (trimmed.starts_with('C') || trimmed.starts_with('G'))
-            && trimmed
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            && trimmed.bytes().any(|b| b.is_ascii_digit())
-        {
-            trimmed.to_owned()
-        } else if trimmed.len() <= 80
-            && trimmed
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            format!("#{}", trimmed.to_ascii_lowercase())
-        } else {
-            bail!(
-                "invalid Slack channel {trimmed:?}; use a channel name like #general or channel ID like C0123ABC"
-            );
-        };
+        let canonical = parse_single_watcher_channel(trimmed)?;
         if !out
             .iter()
             .any(|e: &String| e.eq_ignore_ascii_case(&canonical))
@@ -2078,6 +2091,14 @@ fn format_watcher(watcher: &Watcher) -> String {
     }
     if !watcher.channels.is_empty() {
         parts.push(format!("channels:{}", watcher.channels.join(",")));
+    } else if watcher.source == WatcherSource::Slack
+        && watcher
+            .events
+            .iter()
+            .any(|e| e == connectors::SLACK_EVENT_CHANNEL_MESSAGES)
+        && !filter_has_channel_selector(&watcher.filter)
+    {
+        parts.push("channels:all".to_owned());
     }
     if !watcher.filter.is_empty() {
         parts.push(format!("filter:{}", watcher.filter));
@@ -3845,17 +3866,21 @@ mod tests {
             Some(vec!["#comsec-shield".into(), "C0CBBSM0WB0".into()])
         );
 
-        // Validation catches unknown Slack events, channel_messages without channels, and DM IDs.
-        for bad in [
+        // Saving Slack channel_messages without channels (empty or omitted) monitors all accessible channels.
+        for ok_args in [
             &[
                 "watcher",
                 "save",
-                "bad-ev",
-                "Bad",
+                "all-ch",
+                "All Channels",
                 "--source",
                 "slack",
+                "--connector",
+                "comsec-slack",
                 "--events",
-                "reactions",
+                "dm,channel_messages",
+                "--channels",
+                "",
             ][..],
             &[
                 "watcher",
@@ -3870,16 +3895,6 @@ mod tests {
             &[
                 "watcher",
                 "save",
-                "bad-ch",
-                "Bad Ch",
-                "--source",
-                "slack",
-                "--channels",
-                "D0DM00001",
-            ],
-            &[
-                "watcher",
-                "save",
                 "loose-filter",
                 "Loose Filter",
                 "--source",
@@ -3890,11 +3905,183 @@ mod tests {
                 "keyword:channel",
             ],
         ] {
+            let Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+                ..
+            } = run_connector(&state, None, ok_args, &[], "").unwrap()
+            else {
+                panic!("expected UpsertWatcher for {ok_args:?}");
+            };
+            assert!(
+                cfg.events
+                    .as_deref()
+                    .is_some_and(|e| e.iter().any(|x| x == "channel_messages")),
+                "{ok_args:?}"
+            );
+            assert!(
+                cfg.channels.as_deref().unwrap_or(&[]).is_empty(),
+                "{ok_args:?}"
+            );
+        }
+
+        // Validation still catches unknown Slack events and DM IDs in --channels.
+        for bad in [
+            &[
+                "watcher",
+                "save",
+                "bad-ev",
+                "Bad",
+                "--source",
+                "slack",
+                "--events",
+                "reactions",
+            ][..],
+            &[
+                "watcher",
+                "save",
+                "bad-ch",
+                "Bad Ch",
+                "--source",
+                "slack",
+                "--channels",
+                "D0DM00001",
+            ],
+        ] {
             assert!(
                 run_connector(&state, None, bad, &[], "").is_err(),
                 "expected error for {bad:?}"
             );
         }
+
+        // `mh watcher list` displays `channels:all` for Slack channel_messages with no explicit channels
+        // or channel filter, explicit channels when configured, and omits channels when channel_messages is off.
+        let mut list_state = watcher_state();
+        list_state.connectors.watchers = vec![
+            Watcher {
+                id: "all-slack".into(),
+                name: "All Slack".into(),
+                enabled: true,
+                source: WatcherSource::Slack,
+                events: vec!["dm".into(), "channel_messages".into()],
+                channels: Vec::new(),
+                debounce_secs: 30,
+                ..Watcher::default()
+            },
+            Watcher {
+                id: "comsec-slack".into(),
+                name: "Comsec Slack".into(),
+                enabled: true,
+                source: WatcherSource::Slack,
+                events: vec!["dm".into(), "channel_messages".into()],
+                channels: vec!["#comsec-shield".into()],
+                debounce_secs: 30,
+                ..Watcher::default()
+            },
+            Watcher {
+                id: "paradigm-slack".into(),
+                name: "Paradigm Slack".into(),
+                enabled: true,
+                source: WatcherSource::Slack,
+                events: vec!["dm".into(), "mention".into()],
+                channels: Vec::new(),
+                debounce_secs: 30,
+                ..Watcher::default()
+            },
+            Watcher {
+                id: "filter-slack".into(),
+                name: "Filter Slack".into(),
+                enabled: true,
+                source: WatcherSource::Slack,
+                events: vec!["channel_messages".into()],
+                channels: Vec::new(),
+                filter: "event.channel:#comsec-shield".into(),
+                debounce_secs: 30,
+                ..Watcher::default()
+            },
+        ];
+        let Plan::Print(list_out) =
+            run_connector(&list_state, None, &["watcher", "list"], &[], "").unwrap()
+        else {
+            panic!("expected Print");
+        };
+        let lines: Vec<&str> = list_out.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(
+            lines[0].contains("events:dm,channel_messages") && lines[0].contains("channels:all"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("channels:#comsec-shield") && !lines[1].contains("channels:all"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].contains("events:dm,mention") && !lines[2].contains("channels:"),
+            "{}",
+            lines[2]
+        );
+        assert!(
+            lines[3].contains("filter:event.channel:#comsec-shield")
+                && !lines[3].contains("channels:all"),
+            "{}",
+            lines[3]
+        );
+
+        // Clearing an existing watcher's explicit channels with `--channels ""` sends Some([])
+        // and flips `mh watcher list` to `channels:all`.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cleared)),
+            ..
+        } = run_connector(
+            &list_state,
+            None,
+            &[
+                "watcher",
+                "save",
+                "comsec-slack",
+                "Comsec Slack",
+                "--events",
+                "dm,channel_messages",
+                "--channels",
+                "",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(
+            cleared.events,
+            Some(vec!["dm".into(), "channel_messages".into()])
+        );
+        assert_eq!(cleared.channels, Some(Vec::new()));
+
+        // filter_has_channel_selector matches runtime single-selector semantics (rejects commas & DM IDs).
+        assert!(filter_has_channel_selector("event.channel:#comsec-shield"));
+        assert!(filter_has_channel_selector(
+            "keyword:urgent AND event.channel == C0C9XKG44CX"
+        ));
+        assert!(!filter_has_channel_selector("event.channel:#a,#b"));
+        assert!(!filter_has_channel_selector("event.channel:D0DM00001"));
+        assert!(!filter_has_channel_selector("keyword:channel"));
+
+        // `mh watcher save --help` documents empty --channels behavior.
+        use clap::CommandFactory;
+        let mut cmd = crate::args::Cli::command();
+        let save_help = cmd
+            .find_subcommand_mut("watcher")
+            .unwrap()
+            .find_subcommand_mut("save")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(
+            save_help.contains("all accessible public and private channels"),
+            "{save_help}"
+        );
 
         // Passing --events "" resets to empty vec; omitting --events/--channels sends None.
         let Plan::Send {

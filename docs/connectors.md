@@ -241,14 +241,24 @@ For Slack:
 - `dm` polls direct messages and group DMs (`im,mpim`) from other human users (`event.type: "message"`).
 - `mention` polls public and private channel messages mentioning the owner (`<@owner_user_id>`,
   `event.type: "app_mention"`).
-- `channel_messages` polls all human messages in the configured `channels` (`--channels`, e.g.
-  `#comsec-shield`, `#comsec-shield-alerts`, or Slack channel ID `C0C9XKG44CX`), without requiring
-  an `@mention` and **including the owner's own messages** in those channels. Bot messages are
+- `channel_messages` polls all human messages in channels without requiring an `@mention` and
+  **including the owner's own messages**. When `channels` (`--channels`, e.g. `#general`, or Slack
+  channel ID `C0123ABC`) or channel selectors in `--filter` are configured, polling is restricted
+  to those channels. When `channels` is empty (and `--filter` has no channel selector), polling
+  discovers and reads all accessible non-archived public and private channels via
+  `slack_list_user_channels` (within existing pagination and per-poll limits). Bot messages are
   always ignored. Only enabled event sources are queried.
 
 Examples:
 
 ```sh
+# Listen to DMs and all accessible public/private channels (no explicit channel list)
+mh watcher save team-slack "Team Slack" \
+  --source slack \
+  --connector slack \
+  --events dm,channel_messages \
+  --channels ""
+
 # Listen to DMs, @mentions, AND all human messages in #comsec-shield
 mh watcher save comsec-slack "Comsec Slack" \
   --source slack \
@@ -274,9 +284,12 @@ Filter-based channel selectors (`event.channel:#name`, `event.channel_name:name`
 `event.channel:C...`, `channel:...`, `channel_name:...`) also remain supported for narrowing
 events with `--filter`.
 
-When `slack_search_public_and_private` is enabled, monitored channels are queried via
-`in:#<name>` / `in:<#<id>>` modifiers (including thread replies). When search is disabled, the
-poller falls back to `slack_list_user_channels` + `slack_read_channel`.
+When `slack_search_public_and_private` is enabled, explicitly configured channels are queried via
+`in:#<name>` / `in:<#<id>>` modifiers (including thread replies). When `channel_messages` monitors
+all accessible channels (or when search is disabled), the poller discovers non-archived public and
+private channels via `slack_list_user_channels` (up to 20 channels per poll) and reads them with
+`slack_read_channel` (falling back to per-channel `slack_search_public_and_private` if
+`slack_read_channel` is disabled).
 
 ## Tests
 

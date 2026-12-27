@@ -1845,16 +1845,6 @@
         }
       }
     },
-    "Channel names or IDs separated by commas. Includes your own messages; ignores bots.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nombres o IDs de canal separados por comas. Incluye tus mensajes; ignora bots."
-          }
-        }
-      }
-    },
     "Channels": {
       "localizations": {
         "es": {
@@ -3155,16 +3145,6 @@
         }
       }
     },
-    "Enter at least one channel (e.g. #general).": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escribe al menos un canal (ej. #general)."
-          }
-        }
-      }
-    },
     "Enter the folder path.": {
       "localizations": {
         "es": {
@@ -3931,6 +3911,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Déjalo vacío para escuchar todos los eventos."
+          }
+        }
+      }
+    },
+    "Leave empty to monitor all accessible public and private channels, or enter channel names or IDs separated by commas. Includes your own messages; ignores bots.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déjalo vacío para monitorear todos los canales públicos y privados accesibles, o escribe nombres o IDs separados por comas. Incluye tus mensajes; ignora bots."
           }
         }
       }
