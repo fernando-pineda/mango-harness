@@ -55,6 +55,7 @@ struct AgentList: View {
                 label: "Panel view",
                 options: [AppModel.AgentsTab.bots, AppModel.AgentsTab.deployed],
                 selection: app.agentsTab,
+                fullWidth: true,
                 title: { tab in
                     switch tab {
                     case .bots: Text("Bots \(botsCount)")

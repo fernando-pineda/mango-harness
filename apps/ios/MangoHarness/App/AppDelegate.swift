@@ -44,29 +44,52 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
 extension AppDelegate: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) ->
+            Void
+    ) {
         let userInfo = notification.request.content.userInfo
         let target = Push.Target(notification: userInfo)
         let gateRef = Push.GateRef(notification: userInfo)
         let identifier = notification.request.identifier
-        guard let target else { return [.banner, .sound] }
-        let shouldShow = await MainActor.run {
-            self.app.shouldPresent(target: target, gateRef: gateRef)
+        nonisolated(unsafe) let present = completionHandler
+        Self.onMain {
+            guard let target else {
+                present([.banner, .sound])
+                return
+            }
+            let shouldShow = self.app.shouldPresent(target: target, gateRef: gateRef)
+            if !shouldShow {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(
+                    withIdentifiers: [identifier])
+                present([])
+            } else {
+                present([.banner, .sound])
+            }
         }
-        if !shouldShow {
-            center.removeDeliveredNotifications(withIdentifiers: [identifier])
-            return []
-        }
-        return [.banner, .sound]
     }
 
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-    ) async {
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let target = Push.Target(notification: response.notification.request.content.userInfo)
-        if let target {
-            await MainActor.run { self.app.show(target) }
+        nonisolated(unsafe) let done = completionHandler
+        Self.onMain {
+            if let target { self.app.show(target) }
+            done()
+        }
+    }
+
+    private nonisolated static func onMain(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(work)
+            }
         }
     }
 }

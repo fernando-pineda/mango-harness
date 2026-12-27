@@ -19,7 +19,8 @@ use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::file_link::{
-    FileTarget, InlineFileMedia, MediaKind, contains_file_scheme, extract_file_media,
+    FileTarget, InlineFileMedia, InlineMediaSource, MediaKind, contains_inline_media_candidate,
+    extract_file_media,
 };
 use crate::ui::{self, Button, ButtonKind, ButtonSize, CloseSize, icons, mono, sans};
 
@@ -175,6 +176,7 @@ impl TileKind {
 pub enum MediaSource {
     Attachment { id: String, path: String },
     LocalFile { path: String },
+    RemoteUrl { url: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,16 +207,31 @@ impl MediaItem {
 
     pub fn from_file_media(file: &InlineFileMedia) -> Self {
         let name = file.display_name().to_owned();
-        let mime = guess_mime(file.target.file_name()).to_owned();
-        Self {
-            key: format!("file:{}", file.target.path),
-            name,
-            mime,
-            size: None,
-            kind: file.kind,
-            source: MediaSource::LocalFile {
-                path: file.target.path.clone(),
-            },
+        match &file.source {
+            InlineMediaSource::Local(target) => {
+                let mime = guess_mime(target.file_name()).to_owned();
+                Self {
+                    key: format!("file:{}", target.path),
+                    name,
+                    mime,
+                    size: None,
+                    kind: file.kind,
+                    source: MediaSource::LocalFile {
+                        path: target.path.clone(),
+                    },
+                }
+            }
+            InlineMediaSource::Remote(url) => {
+                let mime = guess_mime(url.split(['?', '#']).next().unwrap_or(url)).to_owned();
+                Self {
+                    key: format!("remote:{url}"),
+                    name,
+                    mime,
+                    size: None,
+                    kind: Some(MediaKind::Image),
+                    source: MediaSource::RemoteUrl { url: url.clone() },
+                }
+            }
         }
     }
 
@@ -236,6 +253,7 @@ impl MediaItem {
         match &self.source {
             MediaSource::Attachment { path, .. } => path.clone(),
             MediaSource::LocalFile { path } => fs_media_path(path),
+            MediaSource::RemoteUrl { url } => url.clone(),
         }
     }
 
@@ -259,13 +277,21 @@ impl MediaItem {
                 fs_preview_path(path, page.max(1))
             }
             (MediaSource::LocalFile { path }, _) => fs_media_path(path),
+            (MediaSource::RemoteUrl { url }, _) => url.clone(),
         }
     }
 
     pub fn local_file_path(&self) -> Option<&str> {
         match &self.source {
             MediaSource::LocalFile { path } => Some(path.as_str()),
-            MediaSource::Attachment { .. } => None,
+            MediaSource::Attachment { .. } | MediaSource::RemoteUrl { .. } => None,
+        }
+    }
+
+    pub fn remote_url(&self) -> Option<&str> {
+        match &self.source {
+            MediaSource::RemoteUrl { url } => Some(url.as_str()),
+            MediaSource::Attachment { .. } | MediaSource::LocalFile { .. } => None,
         }
     }
 
@@ -273,6 +299,10 @@ impl MediaItem {
         let raw_name = match &self.source {
             MediaSource::LocalFile { path } | MediaSource::Attachment { path, .. } => {
                 path.rsplit(['/', '\\']).next().unwrap_or(path)
+            }
+            MediaSource::RemoteUrl { url } => {
+                let clean = url.split(['?', '#']).next().unwrap_or(url);
+                clean.rsplit('/').next().unwrap_or(clean)
             }
         };
         let (_, ext) = raw_name.rsplit_once('.')?;
@@ -458,8 +488,8 @@ pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writ
     } else {
         text
     };
-    let has_file_url = contains_file_scheme(visible_text.as_bytes());
-    if attachments.is_empty() && !has_file_url {
+    let has_inline_media = contains_inline_media_candidate(visible_text.as_bytes());
+    if attachments.is_empty() && !has_inline_media {
         return 0;
     }
     let mut h = DefaultHasher::new();
@@ -512,7 +542,7 @@ pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writ
         let item = MediaItem::from_attachment(attachment);
         hash_item(&mut h, &item);
     }
-    if has_file_url {
+    if has_inline_media {
         for fm in extract_file_media(visible_text) {
             let item = MediaItem::from_file_media(&fm);
             hash_item(&mut h, &item);
@@ -1072,6 +1102,7 @@ fn inline_image(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
     let key = match &item.source {
         MediaSource::Attachment { id, .. } => format!("chat-img-{id}"),
         MediaSource::LocalFile { .. } => format!("chat-file-img-{}", item.key_slug()),
+        MediaSource::RemoteUrl { .. } => format!("chat-remote-img-{}", item.key_slug()),
     };
     let frame = el()
         .key(key)
@@ -1103,7 +1134,9 @@ fn inline_video(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
     let card_w = VIDEO_CARD_W.min(max_w.max(180.0));
     let key = match &item.source {
         MediaSource::Attachment { id, .. } => format!("chat-video-{id}"),
-        MediaSource::LocalFile { .. } => format!("chat-file-video-{}", item.key_slug()),
+        MediaSource::LocalFile { .. } | MediaSource::RemoteUrl { .. } => {
+            format!("chat-file-video-{}", item.key_slug())
+        }
     };
     let active_player = s
         .shell
@@ -1267,7 +1300,9 @@ fn audio_player_surface(
     };
     let key = match &item.source {
         MediaSource::Attachment { id, .. } => format!("chat-audio-{id}"),
-        MediaSource::LocalFile { .. } => format!("chat-file-audio-{}", item.key_slug()),
+        MediaSource::LocalFile { .. } | MediaSource::RemoteUrl { .. } => {
+            format!("chat-file-audio-{}", item.key_slug())
+        }
     };
     let active = s
         .shell
@@ -1414,7 +1449,9 @@ fn inline_pdf(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
     let card_w = PDF_CARD_W.min(max_w.max(180.0));
     let key = match &item.source {
         MediaSource::Attachment { id, .. } => format!("chat-pdf-{id}"),
-        MediaSource::LocalFile { .. } => format!("chat-file-pdf-{}", item.key_slug()),
+        MediaSource::LocalFile { .. } | MediaSource::RemoteUrl { .. } => {
+            format!("chat-file-pdf-{}", item.key_slug())
+        }
     };
     let preview_path = item.preview_fetch_path(1);
     let preview = load(s, &preview_path, card_w.max(PDF_PREVIEW_H));
@@ -1680,6 +1717,7 @@ fn file_chip(t: &Tokens, item: &MediaItem) -> El {
     let key = match &item.source {
         MediaSource::Attachment { id, .. } => format!("chat-file-{id}"),
         MediaSource::LocalFile { .. } => format!("chat-file-fallback-{}", item.key_slug()),
+        MediaSource::RemoteUrl { .. } => format!("chat-remote-fallback-{}", item.key_slug()),
     };
     let label = match item.size {
         Some(size) if size > 0 => format!("{} ({})", item.name, texts::format_size(size)),
@@ -1919,6 +1957,7 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
         .min(max_modal_w);
     let opened = item.clone();
     let copy_path_val = item.local_file_path().map(str::to_owned);
+    let copy_url_val = item.remote_url().map(str::to_owned);
     let header = row()
         .w_full()
         .h(HEADER_H)
@@ -1970,6 +2009,21 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
                                 }
                             });
                             s.notify(texts::PATH_COPIED.get(s.lang()), tx);
+                        })
+                }))
+                .children(copy_url_val.map(|u| {
+                    Button::new("lightbox-copy-url", texts::COPY.get(t.lang))
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Small)
+                        .leading_icon(&icons::COPY)
+                        .build(t)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            tx.copy_then(u.clone(), |s: &mut AppState, result, tx| {
+                                if let Err(rune::CopyError::Failed(error)) = result {
+                                    s.notify_error(texts::failed(s.lang(), &error), tx);
+                                }
+                            });
+                            s.notify(texts::COPIED.get(s.lang()), tx);
                         })
                 }))
                 .child(
@@ -2244,6 +2298,17 @@ fn open_media_or_viewer(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
 }
 
 fn open_media_externally(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
+    if let MediaSource::RemoteUrl { url } = &item.source {
+        let opened = tx.open_url_then(url, |s: &mut AppState, result, tx| {
+            if result.is_err() {
+                s.notify_error(crate::settings::NO_BROWSER.get(s.lang()), tx);
+            }
+        });
+        if opened.is_err() {
+            s.notify_error(crate::settings::NO_BROWSER.get(s.lang()), tx);
+        }
+        return;
+    }
     if s.client.endpoint().is_none()
         && let MediaSource::LocalFile { path } = &item.source
         && let Some(local) = canonical_offline_allowed(s, path)
@@ -2308,10 +2373,12 @@ fn cache_path(item: &MediaItem) -> PathBuf {
                 safe_id
             }
         }
-        MediaSource::LocalFile { .. } => match item.safe_extension() {
-            Some(ext) => format!("media-{}.{ext}", item.key_slug()),
-            None => format!("media-{}", item.key_slug()),
-        },
+        MediaSource::LocalFile { .. } | MediaSource::RemoteUrl { .. } => {
+            match item.safe_extension() {
+                Some(ext) => format!("media-{}.{ext}", item.key_slug()),
+                None => format!("media-{}", item.key_slug()),
+            }
+        }
     };
     std::env::temp_dir()
         .join("mango-harness-attachments")
@@ -2399,6 +2466,30 @@ fn open_image(s: &AppState, path: &str, pixels: u32) -> Image {
         let image = s.images.load(bytes.clone());
         image.wait().ok();
         return image;
+    }
+    if path
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || path
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    {
+        let online = s.client.endpoint().is_some();
+        let url = path.to_owned();
+        let fetch = move |max_bytes| {
+            if !online {
+                return Err(ImageError("offline".to_owned()));
+            }
+            mh_client::fetch_remote_url(&url, max_bytes)
+                .map(Into::into)
+                .map_err(|error| ImageError(error.to_string()))
+        };
+        return if pixels == WHOLE {
+            s.images.fetch_keyed(image_id(path), fetch)
+        } else {
+            s.images
+                .fetch_keyed_scaled(image_id(path), pixels as f32, 1.0, fetch)
+        };
     }
     let download = s.client.fetcher(path);
     let fetch = move |max_bytes| {

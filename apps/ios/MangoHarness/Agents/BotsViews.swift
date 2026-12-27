@@ -97,14 +97,15 @@ struct BotsPanelList: View {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                        .frame(width: 34, height: 34)
-                        .background(Theme.hover, in: .rect(cornerRadius: 9))
+                        .frame(width: 36, height: 36)
+                        .background(
+                            Board.backgroundTertiaryDefault, in: .rect(cornerRadius: 10))
                 }
                 .accessibilityLabel("Add")
             }
             .padding(.top, 12)
             .padding(.horizontal, 16)
-            .padding(.bottom, 6)
+            .padding(.bottom, 8)
 
             if isEmpty {
                 if !q.isEmpty {
@@ -141,7 +142,7 @@ struct BotsPanelList: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         sectionRows(pinnedItems, pinned: true, state: state)
                         if !pinnedItems.isEmpty && !unpinnedItems.isEmpty {
-                            Hairline().padding(.horizontal, 16).padding(.vertical, 4)
+                            Hairline().padding(.horizontal, 16).padding(.vertical, 6)
                         }
                         sectionRows(unpinnedItems, pinned: false, state: state)
 
@@ -157,9 +158,11 @@ struct BotsPanelList: View {
         }
         .sheet(item: $botEditor) { item in
             BotEditorSheet(bot: item.bot)
+                .preferredColorScheme(client.colorScheme)
         }
         .sheet(item: $groupEditor) { item in
             BotGroupEditorSheet(group: item.group)
+                .preferredColorScheme(client.colorScheme)
         }
         .alert(
             leaveAlertTitle,
@@ -182,37 +185,46 @@ struct BotsPanelList: View {
     }
 
     private var leaveDropFooter: some View {
-        Text("Drop here to remove from group")
-            .type(12, .medium)
-            .foregroundStyle(dropHighlightLeave ? Board.accent500 : Theme.text3)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(dropHighlightLeave ? Board.accent500.opacity(0.10) : .clear)
-                    .overlay(
+        ZStack {
+            if dropHighlightLeave {
+                Text("Drop here to remove from group")
+                    .type(12, .medium)
+                    .foregroundStyle(Board.accent500)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
                         RoundedRectangle(cornerRadius: 10)
-                            .stroke(
-                                dropHighlightLeave ? Board.accent500 : Board.separatorBorder,
-                                style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                            .fill(Board.accent500.opacity(0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(
+                                        Board.accent500,
+                                        style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                                    )
                             )
                     )
-            )
-            .opacity(dropHighlightLeave ? 1.0 : 0.55)
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .contentShape(.rect)
-            .dropDestination(for: String.self) { items, _ in
-                guard let raw = items.first,
-                    case .groupBot(let botId, let groupId) = BotDragPayload.decode(raw)
-                else { return false }
-                requestLeaveOrMove(
-                    botId: botId, groupId: groupId, targetGroupId: nil, targetPosition: nil)
-                return true
-            } isTargeted: { targeted in
-                dropHighlightLeave = targeted
+                    .transition(.opacity)
+            } else {
+                Color.clear
+                    .accessibilityHidden(true)
             }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .contentShape(.rect)
+        .animation(.easeOut(duration: 0.14), value: dropHighlightLeave)
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first,
+                case .groupBot(let botId, let groupId) = BotDragPayload.decode(raw)
+            else { return false }
+            requestLeaveOrMove(
+                botId: botId, groupId: groupId, targetGroupId: nil, targetPosition: nil)
+            return true
+        } isTargeted: { targeted in
+            dropHighlightLeave = targeted
+        }
     }
 
     @ViewBuilder
@@ -220,7 +232,6 @@ struct BotsPanelList: View {
         _ items: [Agents.BotListItem], pinned: Bool, state: Agents.State
     ) -> some View {
         ForEach(Array(items.enumerated()), id: \.element) { index, item in
-            if index > 0 { Hairline().padding(.horizontal, 16) }
             switch item {
             case .group(let groupId):
                 if let group = state.botGroups.first(where: { $0.id == groupId }) {
@@ -288,12 +299,12 @@ struct BotsPanelList: View {
                                 )
                             }
                         }
-                        .padding(.leading, 26)
+                        .padding(.leading, 32)
                         .overlay(alignment: .leading) {
                             Rectangle()
                                 .fill(Board.separatorBorder)
                                 .frame(width: 1)
-                                .padding(.leading, 22)
+                                .padding(.leading, 26)
                                 .padding(.top, 2)
                                 .padding(.bottom, 6)
                         }
@@ -552,18 +563,20 @@ struct BotsPanelList: View {
 private struct BotNextTaskLine: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
     let botId: String
 
     var body: some View {
         let state = client.workspace.agents
         let synced = client.workspace.settings.general.language
         let lang = synced.isEmpty ? app.language : synced
+        let now = frozenNow.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date()
         if let task = state.nextTaskForBot(botId) {
             HStack(spacing: 4) {
                 Image(systemName: "clock")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.text3)
-                Text(verbatim: BotScheduleFormatter.nextTaskCompact(task, lang: lang))
+                Text(verbatim: BotScheduleFormatter.nextTaskCompact(task, lang: lang, now: now))
                     .type(12)
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)
@@ -587,9 +600,17 @@ private struct BotRow: View {
     var body: some View {
         let pinned = bot.isBotPinned
 
+        let avatarColumnWidth = max(
+            46,
+            ceil(
+                GroupAvatarStackMetrics.totalWidth(
+                    memberCount: GroupAvatarStackMetrics.maxVisible,
+                    itemSize: 22,
+                    overlapRatio: 0.48)))
+
         HStack(spacing: 12) {
-            BotAvatarBadge(bot: bot, size: 36)
-                .frame(width: 44, alignment: .leading)
+            BotAvatarBadge(bot: bot, size: 34)
+                .frame(width: avatarColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: bot.name)
                     .type(15.5, .semibold)
@@ -603,9 +624,9 @@ private struct BotRow: View {
             } label: {
                 Image(systemName: pinned ? "pin.fill" : "pin")
                     .font(.system(size: 13))
-                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.35))
+                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.55))
                     .frame(width: 30, height: 30)
-                    .contentShape(.rect)
+                    .contentShape(.rect.inset(by: -7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(pinned ? "Unpin" : "Pin")
@@ -673,9 +694,17 @@ private struct BotGroupRow: View {
         let membersLine = members.map(\.name).joined(separator: " · ")
         let pinned = group.pinned
 
+        let avatarColumnWidth = max(
+            46,
+            ceil(
+                GroupAvatarStackMetrics.totalWidth(
+                    memberCount: GroupAvatarStackMetrics.maxVisible,
+                    itemSize: 22,
+                    overlapRatio: 0.48)))
+
         HStack(spacing: 12) {
-            GroupStack(group: group, size: 32)
-                .frame(width: 44, alignment: .leading)
+            GroupStack(group: group, size: 22, overlapRatio: 0.48)
+                .frame(width: avatarColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: group.name)
@@ -712,9 +741,9 @@ private struct BotGroupRow: View {
             } label: {
                 Image(systemName: pinned ? "pin.fill" : "pin")
                     .font(.system(size: 13))
-                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.35))
+                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.55))
                     .frame(width: 30, height: 30)
-                    .contentShape(.rect)
+                    .contentShape(.rect.inset(by: -7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(pinned ? "Unpin" : "Pin")
@@ -777,7 +806,7 @@ private struct NestedBotRow: View {
         let isSupervisor = group.matchesChief(bot)
 
         HStack(spacing: 10) {
-            BotAvatarBadge(bot: bot, size: 28)
+            BotAvatarBadge(bot: bot, size: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: bot.name)
@@ -788,6 +817,7 @@ private struct NestedBotRow: View {
                         Text("Supervisor")
                             .type(11, .medium)
                             .foregroundStyle(Board.accent500)
+                            .fixedSize()
                     }
                 }
                 BotNextTaskLine(botId: bot.id)
@@ -842,6 +872,7 @@ private struct BotAvatarBadge: View {
     let size: CGFloat
 
     var body: some View {
+        let dotSize: CGFloat = size >= 30 ? 9 : 7.5
         let dotColor: Color =
             if bot.isBotPaused {
                 Theme.text3
@@ -854,9 +885,10 @@ private struct BotAvatarBadge: View {
             ChiefAvatar(avatar: bot.botAvatar, size: size)
             Circle()
                 .fill(dotColor)
-                .frame(width: 9, height: 9)
+                .frame(width: dotSize, height: dotSize)
                 .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
         }
+        .frame(width: size, height: size)
     }
 }
 
@@ -912,7 +944,7 @@ struct BotDetailView: View {
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(isPresented: $isProviderOpen) {
                 ProviderPickerSheet(
-                    providers: client.workspace.providers.providers,
+                    providers: client.workspace.providers.deduplicated,
                     selectedProvider: bot.provider,
                     selectedModel: bot.model ?? "",
                     selectedEffort: bot.effort ?? "",
@@ -946,15 +978,19 @@ struct BotDetailView: View {
                                     effort: effort.isEmpty ? nil : effort)))
                     }
                 )
+                .preferredColorScheme(client.colorScheme)
             }
             .sheet(item: $botEditor) { item in
                 BotEditorSheet(bot: item.bot)
+                    .preferredColorScheme(client.colorScheme)
             }
             .sheet(item: $taskEditor) { item in
                 ScheduledTaskEditorSheet(target: item.target, task: item.task)
+                    .preferredColorScheme(client.colorScheme)
             }
             .sheet(item: $taskHistory) { item in
                 TaskHistorySheet(taskId: item.id)
+                    .preferredColorScheme(client.colorScheme)
             }
         } else {
             VStack(spacing: 14) {
@@ -985,7 +1021,8 @@ struct BotDetailView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Theme.text2)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
+                        .contentShape(.rect.inset(by: -5))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back to Bots")
@@ -997,7 +1034,10 @@ struct BotDetailView: View {
                             .type(16, .semibold)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
-                        FolderChip(folder: "#\(bot.folder)")
+                        if let tag = BotFormatting.folderTag(bot.folder) {
+                            FolderChip(folder: tag)
+                                .fixedSize()
+                        }
                     }
                     if let role = bot.bot?.role, !role.isEmpty {
                         Text(role)
@@ -1014,8 +1054,9 @@ struct BotDetailView: View {
                     Image(systemName: notifOn ? "bell.fill" : "bell.slash")
                         .font(.system(size: 14))
                         .foregroundStyle(notifOn ? Theme.text2 : Theme.text3)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
                         .background(notifOn ? Theme.hover : .clear, in: .rect(cornerRadius: 8))
+                        .contentShape(.rect.inset(by: -5))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Notifications")
@@ -1037,7 +1078,8 @@ struct BotDetailView: View {
                 } label: {
                     Icon("more", 16)
                         .foregroundStyle(Theme.text3)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
+                        .contentShape(.rect.inset(by: -5))
                 }
                 .accessibilityLabel("More options")
             }
@@ -1217,6 +1259,7 @@ struct BotDetailView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
@@ -1270,12 +1313,15 @@ struct BotGroupDetailView: View {
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(item: $groupEditor) { item in
                 BotGroupEditorSheet(group: item.group)
+                    .preferredColorScheme(client.colorScheme)
             }
             .sheet(item: $taskEditor) { item in
                 ScheduledTaskEditorSheet(target: item.target, task: item.task)
+                    .preferredColorScheme(client.colorScheme)
             }
             .sheet(item: $taskHistory) { item in
                 TaskHistorySheet(taskId: item.id)
+                    .preferredColorScheme(client.colorScheme)
             }
         } else {
             VStack(spacing: 14) {
@@ -1299,20 +1345,22 @@ struct BotGroupDetailView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.text2)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
+                    .contentShape(.rect.inset(by: -5))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to Bots")
 
-            GroupStack(group: group, size: 28)
+            GroupStack(group: group, size: 24, overlapRatio: 0.44)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(group.name)
                         .type(16, .semibold)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                    if let project = group.project, !project.isEmpty {
-                        FolderChip(folder: "#\(project)")
+                    if let project = group.project, let tag = BotFormatting.folderTag(project) {
+                        FolderChip(folder: tag)
+                            .fixedSize()
                     }
                 }
                 Text(group.members.count == 1 ? LocalizedStringKey("1 bot") : LocalizedStringKey("\(group.members.count) bots"))
@@ -1331,8 +1379,9 @@ struct BotGroupDetailView: View {
                 Image(systemName: group.notifications ? "bell.fill" : "bell.slash")
                     .font(.system(size: 14))
                     .foregroundStyle(group.notifications ? Theme.text2 : Theme.text3)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
                     .background(group.notifications ? Theme.hover : .clear, in: .rect(cornerRadius: 8))
+                    .contentShape(.rect.inset(by: -5))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Notifications")
@@ -1352,7 +1401,8 @@ struct BotGroupDetailView: View {
             } label: {
                 Icon("more", 16)
                     .foregroundStyle(Theme.text3)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
+                    .contentShape(.rect.inset(by: -5))
             }
             .accessibilityLabel("More options")
         }
@@ -1432,6 +1482,8 @@ struct BotGroupDetailView: View {
             }
             .padding(16)
         }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .onAppear {
             if rulesLoadedFor != group.id {
                 rulesDraft = group.rules
@@ -1490,8 +1542,15 @@ struct ScheduledRunNoticePill: View {
 
 private struct ScheduledTaskRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
     let task: Agents.ScheduledTask
     let onOpenHistory: () -> Void
+
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 11) {
@@ -1502,17 +1561,15 @@ private struct ScheduledTaskRow: View {
                 .background(Theme.chip, in: .rect(cornerRadius: 9))
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(task.name)
-                        .type(14.5, .semibold)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    Text(BotScheduleFormatter.summary(task.schedule, lang: app.language))
-                        .type(12)
-                        .foregroundStyle(Theme.text2)
-                        .lineLimit(1)
-                }
-                Text(task.prompt)
+                Text(verbatim: task.name)
+                    .type(14.5, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Text(verbatim: BotScheduleFormatter.summary(task.schedule, lang: lang))
+                    .type(12)
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                Text(verbatim: task.prompt)
                     .type(13)
                     .foregroundStyle(Theme.text3)
                     .lineLimit(2)
@@ -1531,7 +1588,7 @@ private struct ScheduledTaskRow: View {
                     .buttonStyle(.plain)
 
                     if task.enabled {
-                        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                        let nowMs = frozenNow ?? Int(Date().timeIntervalSince1970 * 1000)
                         if let nextTs = task.nextRunAt ?? task.schedule.nextRunAt(afterMs: nowMs) {
                             HStack(spacing: 4) {
                                 Text("Next:")
@@ -1542,7 +1599,7 @@ private struct ScheduledTaskRow: View {
                                         nextAt: nextTs,
                                         nowMs: nowMs,
                                         schedule: task.schedule,
-                                        lang: app.language)
+                                        lang: lang)
                                 )
                                 .type(12, .medium)
                                 .foregroundStyle(Theme.text2)
@@ -1567,7 +1624,7 @@ private struct ScheduledTaskRow: View {
             }
             Spacer(minLength: 4)
             BoardSwitch(
-                label: LocalizedStringKey(task.name),
+                label: "Scheduled task",
                 isOn: Binding(
                     get: { task.enabled },
                     set: { next in
@@ -1705,11 +1762,12 @@ struct BotEditorSheet: View {
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(Board.backgroundFull)
         .sheet(isPresented: $isProviderOpen) {
             ProviderPickerSheet(
-                providers: client.workspace.providers.providers,
+                providers: client.workspace.providers.deduplicated,
                 selectedProvider: provider,
                 selectedModel: model,
                 selectedEffort: effort,
@@ -1727,6 +1785,7 @@ struct BotEditorSheet: View {
                     effort = nextEffort
                 }
             )
+            .preferredColorScheme(client.colorScheme)
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -1838,13 +1897,17 @@ struct BotGroupEditorSheet: View {
                                 HStack(spacing: 10) {
                                     ChiefAvatar(avatar: bot.botAvatar, size: 26)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(bot.name)
+                                        Text(verbatim: bot.name)
                                             .type(14.5, .semibold)
                                             .foregroundStyle(Theme.text)
-                                        Text(verbatim: "\(bot.bot?.role ?? "") · #\(bot.folder)")
-                                            .type(12)
-                                            .foregroundStyle(Theme.text3)
-                                            .lineLimit(1)
+                                        let detail = BotFormatting.memberSubtitle(
+                                            role: bot.bot?.role, folder: bot.folder)
+                                        if !detail.isEmpty {
+                                            Text(verbatim: detail)
+                                                .type(12)
+                                                .foregroundStyle(Theme.text3)
+                                                .lineLimit(1)
+                                        }
                                     }
                                     Spacer()
                                     if on {
@@ -1893,6 +1956,7 @@ struct BotGroupEditorSheet: View {
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(Board.backgroundFull)
         .presentationDetents([.large])
@@ -1935,9 +1999,15 @@ struct ScheduledTaskEditorSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.frozenNow) private var frozenNow
 
     let target: Agents.TaskTarget
     let task: Agents.ScheduledTask?
+
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
 
     @State private var name: String
     @State private var prompt: String
@@ -1986,7 +2056,7 @@ struct ScheduledTaskEditorSheet: View {
 
     var body: some View {
         let presets: [Agents.SchedulePreset] = [.daily, .weekdays, .weekly, .monthly, .custom]
-        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let nowMs = frozenNow ?? Int(Date().timeIntervalSince1970 * 1000)
         let groupMembers: [Agents.Agent] = {
             guard case .group(let groupId, _) = target,
                 let grp = client.workspace.agents.botGroups.first(where: { $0.id == groupId })
@@ -2132,7 +2202,7 @@ struct ScheduledTaskEditorSheet: View {
                             BoardDateCalendar(
                                 year: viewYear,
                                 month: viewMonth,
-                                lang: app.language,
+                                lang: lang,
                                 selectedDays: selectedInMonth,
                                 clampedDays: clampedInMonth,
                                 today: (nowParts.year, nowParts.month, nowParts.day),
@@ -2199,7 +2269,7 @@ struct ScheduledTaskEditorSheet: View {
                                     Button {
                                         if on { days.remove(idx) } else { days.insert(idx) }
                                     } label: {
-                                        Text(BotScheduleFormatter.dayLetter(idx, lang: app.language))
+                                        Text(BotScheduleFormatter.dayLetter(idx, lang: lang))
                                             .type(12.5, .medium)
                                             .foregroundStyle(on ? Theme.text : Theme.text3)
                                             .frame(width: 32, height: 30)
@@ -2225,9 +2295,17 @@ struct ScheduledTaskEditorSheet: View {
                             displayName: { String(format: "%@:%02d", $0, minute) },
                             leading: { _ in EmptyView() }
                         )
+                        let baseTimezones = [
+                            "CDMX", "America/Mexico_City", "America/New_York",
+                            "America/Los_Angeles", "Europe/Madrid", "UTC",
+                        ]
+                        let tzOptions =
+                            (!timezone.isEmpty && !baseTimezones.contains(timezone))
+                            ? [timezone] + baseTimezones
+                            : baseTimezones
                         ChoiceField(
                             label: "Timezone",
-                            options: ["CDMX", "America/New_York", "America/Los_Angeles", "Europe/Madrid", "UTC"],
+                            options: tzOptions,
                             selection: $timezone,
                             leading: { _ in EmptyView() }
                         )
@@ -2260,7 +2338,7 @@ struct ScheduledTaskEditorSheet: View {
                                     .foregroundStyle(Theme.text3)
                                 Text(
                                     verbatim:
-                                        "\(BotScheduleFormatter.relativeNext(nextAt: nextTs, nowMs: nowMs, schedule: previewSchedule, lang: app.language)) (\(timezone))"
+                                        "\(BotScheduleFormatter.relativeNext(nextAt: nextTs, nowMs: nowMs, schedule: previewSchedule, lang: lang)) (\(timezone))"
                                 )
                                 .type(12.5, .medium)
                                 .foregroundStyle(Theme.text)
@@ -2269,7 +2347,7 @@ struct ScheduledTaskEditorSheet: View {
                         } else {
                             Text(
                                 verbatim:
-                                    "\(BotScheduleFormatter.summary(previewSchedule, lang: app.language)) (\(timezone))"
+                                    "\(BotScheduleFormatter.summary(previewSchedule, lang: lang)) (\(timezone))"
                             )
                             .type(12.5, .medium)
                             .foregroundStyle(Theme.text)
@@ -2308,6 +2386,7 @@ struct ScheduledTaskEditorSheet: View {
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(Board.backgroundFull)
         .presentationDetents([.large])
@@ -2378,17 +2457,22 @@ struct TaskHistorySheet: View {
 
     @State private var editing: TaskEditorPresentation?
 
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
+
     var body: some View {
         if let task = client.workspace.agents.scheduledTasks.first(where: { $0.id == taskId }) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(task.name)
+                        Text(verbatim: task.name)
                             .type(18, .bold)
                             .foregroundStyle(Theme.text)
                         Text(
                             verbatim:
-                                "\(BotScheduleFormatter.summary(task.schedule, lang: app.language)) (\(task.schedule.timezone))"
+                                "\(BotScheduleFormatter.summary(task.schedule, lang: lang)) (\(task.schedule.timezone))"
                         )
                         .type(12.5)
                         .foregroundStyle(Theme.text3)
@@ -2410,7 +2494,7 @@ struct TaskHistorySheet: View {
                     }
                     .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
                     BoardSwitch(
-                        label: LocalizedStringKey(task.name),
+                        label: "Scheduled task",
                         isOn: Binding(
                             get: { task.enabled },
                             set: { next in
@@ -2495,6 +2579,7 @@ struct TaskHistorySheet: View {
             .background(Board.backgroundFull)
             .sheet(item: $editing) { item in
                 ScheduledTaskEditorSheet(target: item.target, task: item.task)
+                    .preferredColorScheme(client.colorScheme)
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
@@ -2571,6 +2656,7 @@ struct RecurringTasksOverviewSheet: View {
                 label: "Filter tasks",
                 options: [Filter.all, Filter.bots, Filter.groups],
                 selection: filter,
+                fullWidth: true,
                 title: { item in
                     switch item {
                     case .all: Text("All")
@@ -2610,9 +2696,11 @@ struct RecurringTasksOverviewSheet: View {
         .background(Board.backgroundFull)
         .sheet(item: $history) { item in
             TaskHistorySheet(taskId: item.id)
+                .preferredColorScheme(client.colorScheme)
         }
         .sheet(item: $newTask) { item in
             ScheduledTaskEditorSheet(target: item.target, task: item.task)
+                .preferredColorScheme(client.colorScheme)
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

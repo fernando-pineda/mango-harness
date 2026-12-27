@@ -105,4 +105,72 @@ struct ParityTests {
             members: [sol, vera], query: "so", search: "")
         #expect(filtered.map(\.id) == ["bot-sol"])
     }
+
+    @Test func compactBotGroupAvatarStackFitsInsideRowColumn() {
+        let zero = GroupAvatarStackMetrics.totalWidth(
+            memberCount: 0, itemSize: 22, overlapRatio: 0.48)
+        let one = GroupAvatarStackMetrics.totalWidth(
+            memberCount: 1, itemSize: 22, overlapRatio: 0.48)
+        let three = GroupAvatarStackMetrics.totalWidth(
+            memberCount: 3, itemSize: 22, overlapRatio: 0.48)
+        let many = GroupAvatarStackMetrics.totalWidth(
+            memberCount: 7, itemSize: 22, overlapRatio: 0.48)
+        let headerThree = GroupAvatarStackMetrics.totalWidth(
+            memberCount: 3, itemSize: 24, overlapRatio: 0.44)
+        #expect(zero == 22)
+        #expect(one == 22)
+        #expect(three <= 46)
+        #expect(many == three)
+        #expect(headerThree > 50 && headerThree <= 52)
+    }
+
+    @Test func chatScrollStickinessDetectsBottomAndScrolledUpStates() {
+        // Short conversation shorter than viewport is always near bottom.
+        #expect(
+            ChatScrollStickiness.isNearBottom(
+                contentHeight: 200, contentInsetBottom: 0, offsetY: 0, containerHeight: 600))
+        // Tall conversation scrolled to bottom.
+        #expect(
+            ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: 1400, containerHeight: 600))
+        // Exact threshold boundary (64pt vs 64.01pt).
+        #expect(
+            ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: 1336, containerHeight: 600))
+        #expect(
+            !ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: 1335.99, containerHeight: 600))
+        // Non-zero bottom content inset shifts maxY down.
+        #expect(
+            !ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 80, offsetY: 1400, containerHeight: 600))
+        #expect(
+            ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 80, offsetY: 1440, containerHeight: 600))
+        // Overscroll at top (negative offsetY) in tall content is not near bottom.
+        #expect(
+            !ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: -40, containerHeight: 600))
+        // Zero-height container before initial layout.
+        #expect(
+            !ChatScrollStickiness.isNearBottom(
+                contentHeight: 500, contentInsetBottom: 0, offsetY: 0, containerHeight: 0))
+        // User scrolled up well past threshold should not be yanked back.
+        #expect(
+            !ChatScrollStickiness.isNearBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: 800, containerHeight: 600))
+    }
+
+    @Test func botFormattingAvoidsDoubleHashAndEmptyRoleDot() {
+        #expect(BotFormatting.folderTag("sonata") == "#sonata")
+        #expect(BotFormatting.folderTag("#sonata") == "#sonata")
+        #expect(BotFormatting.folderTag("#") == nil)
+        #expect(BotFormatting.folderTag("#   ") == nil)
+        #expect(BotFormatting.folderTag("   ") == nil)
+        #expect(
+            BotFormatting.memberSubtitle(role: "Growth analyst", folder: "sonata")
+                == "Growth analyst · #sonata")
+        #expect(BotFormatting.memberSubtitle(role: "", folder: "sonata") == "#sonata")
+        #expect(BotFormatting.memberSubtitle(role: nil, folder: "#shield") == "#shield")
+    }
 }

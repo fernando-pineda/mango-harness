@@ -94,6 +94,10 @@ INLINE_ASYNC_VIEW_CLOSURE = re.compile(
     r"\bCanvas(?:\s*\([^)]*\))?\s*\{|\.(?:containerRelativeFrame|alignmentGuide)\s*\([^)]*\)\s*\{"
 )
 FORCE_UNWRAPPED_UIIMAGE = re.compile(r"\bUIImage\s*\(\s*named\s*:[^)\n]*\)\s*!")
+ASYNC_NOTIFICATION_DELEGATE = re.compile(
+    r"\bfunc\s+userNotificationCenter\s*\([^)]*\)\s*async\b",
+    re.S,
+)
 TYPE_KEYWORD = re.compile(r"\b(?:enum|struct|class|actor|extension)\b")
 MEMBER_KEYWORD = re.compile(r"\b(?:func|init|var|let|subscript)\b")
 NONISOLATED_DECL = re.compile(r"\bnonisolated\b(?!\s*\()")
@@ -272,10 +276,34 @@ def async_swiftui_closures(ios=IOS):
                         pos = idx + 1
 
 
+def async_notification_delegates(ios=IOS):
+    """Ensure UNUserNotificationCenterDelegate uses completion handlers on main thread.
+
+    A `nonisolated func userNotificationCenter(...) async` wrapper in Swift 6 hops back
+    to the cooperative thread pool after `await MainActor.run` and invokes UIKit's
+    Objective-C completion handler off the main thread, aborting inside
+    `-[UIApplication _performBlockAfterCATransactionCommitSynchronizes:]`.
+    """
+    for folder in ("MangoHarness", "Shared", "Notifications"):
+        root = ios / folder
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*.swift")):
+            where = path.relative_to(ios)
+            cleaned = _strip_swift_trivia(path.read_text())
+            for match in ASYNC_NOTIFICATION_DELEGATE.finditer(cleaned):
+                lineno = cleaned.count("\n", 0, match.start()) + 1
+                yield (
+                    f"{where}:{lineno}: UNUserNotificationCenterDelegate method must use"
+                    " withCompletionHandler on the main thread instead of async"
+                )
+
+
 def sources(names=(), ios=IOS):
     names = (*NAMES, *names)
     yield from dynamic_colors(ios)
     yield from async_swiftui_closures(ios)
+    yield from async_notification_delegates(ios)
     for path in sorted(ios.rglob("*.swift")):
         where = path.relative_to(ios)
         if NOT_BUILT & set(where.parts):
