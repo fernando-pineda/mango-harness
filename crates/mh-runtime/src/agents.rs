@@ -359,28 +359,6 @@ impl Runtime {
             .ok_or(Refusal::NoGroup)
     }
 
-    fn group_chief_agent(&self, group: &Group, chief: &str) -> Option<Agent> {
-        let state = self.host.ctx.hub.snapshot().agents;
-        if let Some(agent) = state.group_chief_for(group) {
-            return Some(agent.clone());
-        }
-        let settings = self.host.settings();
-        let profile = settings
-            .agents
-            .iter()
-            .find(|profile| profile.id == chief || profile.name.eq_ignore_ascii_case(chief))?;
-        state
-            .agents
-            .iter()
-            .filter(|agent| {
-                agent.group.as_deref() == Some(group.id.as_str())
-                    && (agent.profile_id.as_deref() == Some(profile.id.as_str())
-                        || agent.name.eq_ignore_ascii_case(&profile.name))
-            })
-            .max_by_key(|agent| matches!(agent.status, Status::Planning | Status::Running))
-            .cloned()
-    }
-
     fn inherited_group(&self, agent: &Agent) -> Option<mh_protocol::GroupId> {
         let state = self.host.ctx.hub.snapshot().agents;
         state.agent_group(agent).map(|group| group.id.clone())
@@ -552,25 +530,7 @@ impl Runtime {
                     .map(|item| attachments::resolve(&self.host.ctx.data_dir, &item.id))
                     .collect::<Result<Vec<_>, _>>()?;
                 let handle = self.handle(&agent)?;
-                let group = match &sender {
-                    Sender::Agent(id) if id.as_str() != CHIEF => {
-                        let target = lock(&handle.desk).agent.clone();
-                        let state = self.host.ctx.hub.snapshot().agents;
-                        self.find_agent(id).ok().and_then(|sender_agent| {
-                            state
-                                .groups
-                                .iter()
-                                .find(|group| {
-                                    !group.is_bot_group
-                                        && state.agent_is_group_chief(&sender_agent, group)
-                                        && state.agent_in_group(group, &target)
-                                })
-                                .map(|group| group.id.clone())
-                        })
-                    }
-                    _ => None,
-                };
-                self.deliver_live_note(&handle, &sender, text, resolved, group)
+                self.deliver_live_note(&handle, &sender, text, resolved, None)
             }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
@@ -745,6 +705,11 @@ impl Runtime {
                 }
                 let now = now_ms();
                 let existing = id.as_deref().and_then(|gid| self.find_group(gid).ok());
+                let is_bot_group =
+                    is_bot_group || existing.as_ref().is_some_and(|g| g.is_bot_group);
+                if !is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
                 let chief = match chief {
                     Some(chief) if !chief.trim().is_empty() => {
                         let member = members
@@ -884,6 +849,9 @@ impl Runtime {
                     .map(|item| attachments::resolve(&self.host.ctx.data_dir, &item.id))
                     .collect::<Result<Vec<_>, _>>()?;
                 let group = self.find_group(&group)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
                 self.deliver_group_message(&sender, group, text, resolved)
                     .await
             }
@@ -894,8 +862,14 @@ impl Runtime {
             } => {
                 let voice = Voice::new(mime, data_b64)?;
                 let existing = self.find_group(&group)?;
+                if !existing.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
                 let text = self.listen(voice).await?;
                 let group = self.find_group(&existing.id)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
                 self.deliver_group_message(&sender, group, text, Vec::new())
                     .await
             }
@@ -998,6 +972,9 @@ impl Runtime {
             }
             Command::SetGroupPinned { id, pinned } => {
                 let mut group = self.find_group(&id)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
                 let was_pinned = group.pinned;
                 group.pinned = pinned;
                 group.updated_at = now_ms();
@@ -3054,7 +3031,10 @@ impl Runtime {
                 let _ = self.find_bot(bot_id)?;
             }
             TaskTarget::Group { group_id, .. } => {
-                let _ = self.find_group(group_id)?;
+                let group = self.find_group(group_id)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
             }
         }
         let mut schedule = input.schedule;
@@ -3222,10 +3202,9 @@ impl Runtime {
         text: String,
         attachments: Vec<Attachment>,
     ) -> Result<(), Refusal> {
-        let sender_agent = match sender {
-            Sender::Agent(id) if id.as_str() != CHIEF => self.find_agent(id).ok(),
-            _ => None,
-        };
+        if !group.is_bot_group {
+            return Err(Refusal::NotBotGroup);
+        }
         let msg = GroupMessage {
             id: unique("gm"),
             sender: match sender {
@@ -3251,72 +3230,7 @@ impl Runtime {
             group: group.id.clone(),
             message: Box::new(msg),
         });
-        if group.is_bot_group {
-            self.route_bot_group_message(&group, sender, text, attachments)?;
-            return Ok(());
-        }
-        let state = self.host.ctx.hub.snapshot().agents;
-        let sender_is_chief = sender_agent
-            .as_ref()
-            .is_some_and(|agent| state.agent_is_group_chief(agent, &group));
-        if !sender_is_chief && let Some(chief_id) = group.chief.as_deref() {
-            let prompt_text = if group.rules.trim().is_empty() {
-                format!("[Group: {}]\n{}", group.name, text)
-            } else {
-                format!(
-                    "[Group: {}]\n[Group rules: {}]\n{}",
-                    group.name,
-                    group.rules.trim(),
-                    text
-                )
-            };
-            if let Some(chief) = self.group_chief_agent(&group, chief_id)
-                && let Ok(handle) = self.handle(&chief.id)
-            {
-                let _ = self.deliver_live_note(
-                    &handle,
-                    sender,
-                    prompt_text,
-                    attachments,
-                    Some(group.id.clone()),
-                );
-            } else {
-                let settings = self.host.settings();
-                if let Some(profile) = settings
-                    .agents
-                    .iter()
-                    .find(|p| p.id == chief_id || p.name.eq_ignore_ascii_case(chief_id))
-                    && let Some(project) = group
-                        .project
-                        .as_deref()
-                        .and_then(|pid| mh_protocol::agents::find_project(&settings.projects, pid))
-                        .or_else(|| {
-                            profile
-                                .default_project
-                                .as_deref()
-                                .and_then(|pid| settings.projects.iter().find(|p| p.id == pid))
-                        })
-                        .or_else(|| settings.projects.first())
-                {
-                    let note = Note {
-                        attachments,
-                        group: Some(group.id.clone()),
-                        ..Note::new(sender, prompt_text)
-                    };
-                    let _ = self
-                        .dispatch(
-                            &project.id,
-                            note,
-                            None,
-                            None,
-                            None,
-                            Some(profile.id.clone()),
-                            None,
-                        )
-                        .await;
-                }
-            }
-        }
+        self.route_bot_group_message(&group, sender, text, attachments)?;
         Ok(())
     }
 

@@ -4,8 +4,7 @@ use mh_i18n::Text;
 use mh_protocol::agents::{Agent, Command as AgentsCommand, Group, GroupMessage, GroupSender};
 use mh_protocol::{Command as Workspace, GroupId, UnixMs};
 use rune::{
-    Align, Color, Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, Tx, auto_grow, col, el, icon,
-    memo, row, spacer, text,
+    Align, El, GrowthSpec, Icon, ScrollSpec, Side, Tx, auto_grow, col, el, memo, row, spacer, text,
 };
 
 use super::{
@@ -13,16 +12,15 @@ use super::{
     recording::{self, RecordingTarget},
     texts, time, working,
 };
-use crate::app::{ActiveChat, AppState};
+use crate::app::AppState;
 use crate::avatar;
 use crate::panel::{ProgressPopover, bots, progress, texts as panel_texts};
 use crate::theme::Tokens;
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem,
-    body_2_regular, body_medium, body_regular, context_menu, icons, mono, sans,
+    self, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem, body_regular,
+    context_menu, icons, mono, sans,
 };
 
-const CONTENT_W: f32 = 652.0;
 const PROSE_W: f32 = 632.0;
 const MAX_LINES: usize = 10;
 pub(crate) const GROUP_COMPOSER: &str = "group-composer-input";
@@ -37,16 +35,6 @@ pub(crate) struct GroupChatOptions {
 }
 
 impl GroupChatOptions {
-    pub fn full() -> Self {
-        Self {
-            max_w: Some(chat::COLUMN_W),
-            padding_x: chat::COLUMN_PX,
-            bottom_pad: 22.0,
-            top_pad: 28.0,
-            show_empty_welcome: true,
-        }
-    }
-
     pub fn bot_group() -> Self {
         Self {
             max_w: None,
@@ -56,27 +44,6 @@ impl GroupChatOptions {
             show_empty_welcome: false,
         }
     }
-}
-
-fn member_name(s: &AppState, id: &str) -> String {
-    let state = s.client.state();
-    state
-        .agents
-        .agents
-        .iter()
-        .find(|a| {
-            a.id == id || a.profile_id.as_deref() == Some(id) || a.name.eq_ignore_ascii_case(id)
-        })
-        .map(|a| a.name.clone())
-        .or_else(|| {
-            state
-                .settings
-                .agents
-                .iter()
-                .find(|p| p.id == id || p.name.eq_ignore_ascii_case(id))
-                .map(|p| p.name.clone())
-        })
-        .unwrap_or_else(|| id.to_owned())
 }
 
 pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
@@ -1092,197 +1059,4 @@ pub(crate) fn embedded_chat(
         })
         .child(stream)
         .child(dock)
-}
-
-pub fn view(s: &AppState, cx: &Cx<AppState>, group_id: &str, now: UnixMs) -> El {
-    let t = s.tokens();
-    let b = t.board;
-    let state = s.client.state();
-    let Some(group) = state.agents.groups.iter().find(|g| g.id == group_id) else {
-        return col().w_full().h_full().center().child(
-            Button::new("group-missing-back", texts::BACK_TO_CHIEF.get(t.lang))
-                .kind(ButtonKind::Secondary)
-                .size(ButtonSize::Small)
-                .build(&t)
-                .on_press(|s: &mut AppState| s.nav.active_chat = ActiveChat::Chief),
-        );
-    };
-
-    let gid_delete = group.id.clone();
-    let gid_edit = group.id.clone();
-    let gid_edit_btn = group.id.clone();
-    let lang = t.lang;
-    let chief_name = group.chief.as_deref().map(|id| member_name(s, id));
-    let chief_line = texts::group_chief_line(t.lang, chief_name.as_deref());
-
-    let back = row()
-        .key("group-back-to-chief")
-        .role("button")
-        .label(texts::BACK_TO_CHIEF.get(t.lang))
-        .center_y()
-        .gap(4.0)
-        .px(8.0)
-        .h(30.0)
-        .radius(8.0)
-        .cursor(Cursor::Pointer)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(b.background_primary_hover)
-        .child(
-            icon(&icons::BACK, 16.0)
-                .color(b.foreground_icon_secondary)
-                .a11y_hidden(),
-        )
-        .child(
-            text(texts::BACK_TO_CHIEF.get(t.lang))
-                .font(body_regular())
-                .color(b.text_secondary)
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut AppState| s.nav.active_chat = ActiveChat::Chief);
-
-    let edit_btn = ui::icon_button(
-        &t,
-        "group-header-edit",
-        texts::EDIT_GROUP.get(t.lang),
-        &icons::EDIT,
-        15.0,
-        28.0,
-    )
-    .on_press(move |s: &mut AppState| {
-        if let Some(group) = s
-            .client
-            .state()
-            .agents
-            .groups
-            .iter()
-            .find(|g| g.id == gid_edit_btn)
-            .cloned()
-        {
-            s.panel.group_modal.open_edit(&group);
-        }
-    });
-
-    let header = row()
-        .w_full()
-        .max_w(chat::COLUMN_W)
-        .px(chat::COLUMN_PX)
-        .pt(14.0)
-        .pb(10.0)
-        .center_y()
-        .justify_between()
-        .child(back)
-        .child(
-            row()
-                .center_y()
-                .gap(8.0)
-                .child(stacked_avatars(s, group, 22.0))
-                .child(
-                    col()
-                        .gap(1.0)
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(6.0)
-                                .child(
-                                    text(group.name.clone())
-                                        .font(body_medium())
-                                        .color(b.text_primary),
-                                )
-                                .children(group.project.as_deref().map(|project| {
-                                    text(format!("#{project}"))
-                                        .font(mono(10.0, 400.0, 14.0, -0.02))
-                                        .color(t.chip_text)
-                                        .px(5.0)
-                                        .py(1.0)
-                                        .radius(4.0)
-                                        .fill(t.chip)
-                                }))
-                                .child(
-                                    text(format!(
-                                        "· {}",
-                                        texts::group_members_count(t.lang, group.members.len())
-                                    ))
-                                    .font(body_2_regular())
-                                    .color(b.text_secondary),
-                                ),
-                        )
-                        .child(text(chief_line).font(body_2_regular()).color(
-                            if chief_name.is_some() {
-                                b.accent_500
-                            } else {
-                                b.text_secondary
-                            },
-                        )),
-                )
-                .child(edit_btn),
-        )
-        .on_secondary_press(move |s: &mut AppState, press, tx| {
-            let gid = gid_delete.clone();
-            let edit_gid = gid_edit.clone();
-            let entries = vec![
-                ContextEntry::item("back", texts::BACK_TO_CHIEF.get(lang)).icon(&icons::BACK),
-                ContextEntry::item("edit", texts::EDIT_GROUP.get(lang)).icon(&icons::EDIT),
-                ContextEntry::Separator,
-                ContextEntry::item("delete", texts::DELETE_GROUP.get(lang))
-                    .icon(&icons::DELETE)
-                    .symbol("trash")
-                    .destructive(),
-            ];
-            context_menu::open(
-                s,
-                press,
-                entries,
-                move |s, picked, _| match picked {
-                    "back" => s.nav.active_chat = ActiveChat::Chief,
-                    "edit" => {
-                        if let Some(group) = s
-                            .client
-                            .state()
-                            .agents
-                            .groups
-                            .iter()
-                            .find(|g| g.id == edit_gid)
-                            .cloned()
-                        {
-                            s.panel.group_modal.open_edit(&group);
-                        }
-                    }
-                    "delete" => {
-                        s.nav.active_chat = ActiveChat::Chief;
-                        s.client.send(Workspace::Agents(AgentsCommand::RemoveGroup {
-                            id: gid.clone(),
-                        }));
-                    }
-                    _ => {}
-                },
-                tx,
-            );
-        });
-
-    let _ = cx;
-    col()
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .items_center()
-        .child(header)
-        .children(group.chief.is_none().then(|| {
-            el().w_full()
-                .max_w(chat::COLUMN_W)
-                .px(chat::COLUMN_PX)
-                .pb(6.0)
-                .child(
-                    text(texts::NO_GROUP_CHIEF_HINT.get(t.lang))
-                        .font(body_2_regular())
-                        .color(t.board.status_dot_yellow),
-                )
-        }))
-        .child(embedded_chat(
-            s,
-            &t,
-            group,
-            now,
-            CONTENT_W,
-            GroupChatOptions::full(),
-        ))
 }

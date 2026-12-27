@@ -7,7 +7,7 @@ use mh_client::{Client, Config, ConfigError, Failure};
 use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::Theme;
-use mh_protocol::{AgentId, GroupId, UnixMs};
+use mh_protocol::{AgentId, UnixMs};
 use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
 
 use crate::keep_awake::Controller;
@@ -33,13 +33,6 @@ pub enum SettingsSection {
     Machines,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ActiveChat {
-    #[default]
-    Chief,
-    Group(GroupId),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drawer {
     Inspector(AgentId),
@@ -58,7 +51,6 @@ pub struct Nav {
     pub drawer: Option<Drawer>,
     pub browser: Option<AgentId>,
     pub journeys: Option<JourneysView>,
-    pub active_chat: ActiveChat,
 }
 
 type LoadConfig = fn() -> Result<Config, ConfigError>;
@@ -416,9 +408,7 @@ fn needs_live_animation(s: &AppState) -> bool {
         return false;
     }
     let state = s.client.state();
-    if matches!(s.nav.active_chat, ActiveChat::Chief)
-        && (state.chat.chief_busy || !state.learning.active_tasks.is_empty())
-    {
+    if state.chat.chief_busy || !state.learning.active_tasks.is_empty() {
         return true;
     }
     shell::working::has_visible_working_agent(s)
@@ -903,20 +893,6 @@ mod tests {
         let clock_after_chief = rt.state.avatar_live.clock();
         rt.state.edit_offline(|w| {
             w.chat.chief_busy = false;
-            w.agents.groups.push(mh_protocol::agents::Group {
-                id: "g1".into(),
-                name: "Crew".into(),
-                members: vec!["a1".into()],
-                chief: Some("a1".into()),
-                rules: String::new(),
-                project: None,
-                is_bot_group: false,
-                notifications: true,
-                pinned: false,
-                created_at: 0,
-                updated_at: 0,
-                messages: Vec::new(),
-            });
             w.agents.agents.push(mh_protocol::agents::Agent {
                 id: "a1".into(),
                 name: "Architect".into(),
@@ -939,7 +915,7 @@ mod tests {
                 },
                 inspector: None,
                 profile_id: Some("architect".into()),
-                group: Some("g1".into()),
+                group: None,
                 activity: None,
                 plan: Vec::new(),
                 archived: false,
@@ -949,18 +925,13 @@ mod tests {
             });
         });
 
-        rt.state.nav.active_chat = ActiveChat::Group("g1".into());
+        rt.state.nav.panel_open = false;
+        assert!(!needs_live_animation(&rt.state));
+        rt.state.nav.panel_open = true;
+        rt.state.panel.bots.tab = crate::panel::bots::PanelTab::Deployed;
         assert!(needs_live_animation(&rt.state));
         rt.frame(0.1);
         assert!(rt.state.avatar_live.clock() > clock_after_chief);
-
-        let clock_after_group = rt.state.avatar_live.clock();
-        rt.state.nav.active_chat = ActiveChat::Group("other".into());
-        assert!(!needs_live_animation(&rt.state));
-        rt.state.nav.panel_open = true;
-        assert!(needs_live_animation(&rt.state));
-        rt.frame(0.1);
-        assert!(rt.state.avatar_live.clock() > clock_after_group);
 
         let clock_after_panel = rt.state.avatar_live.clock();
         rt.state.nav.panel_open = false;

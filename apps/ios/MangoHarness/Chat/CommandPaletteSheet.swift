@@ -20,7 +20,7 @@ struct CommandPaletteSheet: View {
                     || $0.task.lowercased().contains(q)
             }
             .prefix(6)
-        let groups = workspace.agents.groups
+        let groups = workspace.agents.botGroups
             .filter { q.isEmpty || $0.name.lowercased().contains(q) }
             .prefix(6)
         let projects = workspace.settings.projects
@@ -84,7 +84,11 @@ struct CommandPaletteSheet: View {
                             ForEach(Array(agents)) { agent in
                                 Button {
                                     dismiss()
-                                    app.show(agent: agent.id)
+                                    if agent.isBot {
+                                        app.show(bot: agent.id)
+                                    } else {
+                                        app.show(agent: agent.id)
+                                    }
                                 } label: {
                                     HStack(spacing: 10) {
                                         DeployedAvatar(
@@ -111,7 +115,7 @@ struct CommandPaletteSheet: View {
                             ForEach(Array(groups)) { group in
                                 Button {
                                     dismiss()
-                                    app.show(group: group.id)
+                                    app.show(botGroup: group.id)
                                 } label: {
                                     HStack(spacing: 10) {
                                         GroupStack(group: group, size: 24)
@@ -119,7 +123,7 @@ struct CommandPaletteSheet: View {
                                             .type(15, .semibold)
                                             .foregroundStyle(Theme.text)
                                         Spacer(minLength: 0)
-                                        Text("\(group.members.count) agents")
+                                        Text("\(group.members.count) bots")
                                             .type(13)
                                             .foregroundStyle(Theme.muted)
                                     }

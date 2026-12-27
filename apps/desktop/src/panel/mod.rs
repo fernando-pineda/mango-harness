@@ -4,7 +4,6 @@ pub(crate) mod bots;
 mod browser;
 mod demo;
 pub(crate) mod drawer;
-mod group_modal;
 mod images;
 mod list;
 pub(crate) mod progress;
@@ -50,8 +49,6 @@ pub struct PanelState {
     pub(crate) agent_composers: HashMap<AgentId, TextEdit>,
     empty_composer: TextEdit,
     pub(crate) bots: bots::BotsState,
-    pub(crate) group_modal: group_modal::GroupModal,
-    expanded_groups: HashSet<GroupId>,
     hovered_message: Option<String>,
     focused_message: Option<String>,
     more: Option<String>,
@@ -159,7 +156,6 @@ pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .children(drawer_overlay)
         .children(browser::view(s, cx))
-        .children(group_modal::view(s, cx, &t))
         .child(bots::modals::overlays(s, cx, &t));
     behind_journeys(s, layers)
 }
@@ -200,10 +196,8 @@ pub fn count(lang: Lang, n: usize, en: [&str; 2], es: [&str; 2]) -> String {
 }
 
 pub mod scenes {
-    use mh_protocol::agents::{Group, GroupSender};
-
     use super::texts;
-    use crate::app::{ActiveChat, AppState, Drawer};
+    use crate::app::{AppState, Drawer};
 
     pub fn agent_pr_drawer(s: &mut AppState) {
         s.nav.panel_open = true;
@@ -227,107 +221,6 @@ pub mod scenes {
 
     pub fn browser_fullscreen(s: &mut AppState) {
         s.nav.browser = Some("nico".into());
-    }
-
-    fn group_demo(s: &mut AppState) {
-        s.nav.panel_open = true;
-        s.edit_offline(|state| {
-            let now = mh_fixtures::NOW_MS;
-            let milo = state
-                .agents
-                .agents
-                .iter()
-                .find(|agent| agent.id == "milo")
-                .cloned()
-                .expect("milo");
-            let mut messages = state
-                .agents
-                .groups
-                .iter()
-                .find(|group| group.id == "release-crew")
-                .map(|group| group.messages.clone())
-                .unwrap_or_default();
-            if let Some(last) = messages.last_mut()
-                && let GroupSender::Agent {
-                    id,
-                    name,
-                    folder,
-                    avatar,
-                } = &mut last.sender
-            {
-                *id = milo.id.clone();
-                *name = milo.name.clone();
-                *folder = milo.folder.clone();
-                *avatar = milo.avatar.clone();
-            }
-            state.agents.groups.insert(
-                0,
-                Group {
-                    id: "mango-harness".into(),
-                    name: "Mango Harness".into(),
-                    rules: String::new(),
-                    project: Some("mango-harness".into()),
-                    is_bot_group: false,
-                    notifications: true,
-                    pinned: false,
-                    members: vec![
-                        "milo".into(),
-                        "brisa".into(),
-                        "nori".into(),
-                        "tito".into(),
-                        "reviewer".into(),
-                    ],
-                    chief: Some("milo".into()),
-                    created_at: now - 7_200_000,
-                    updated_at: now - 90_000,
-                    messages,
-                },
-            );
-            let keep = ["milo", "brisa", "nori", "tito", "duna", "rolo"];
-            let crew = ["milo", "brisa", "nori", "tito"];
-            state
-                .agents
-                .agents
-                .retain(|agent| keep.contains(&agent.id.as_str()));
-            for agent in &mut state.agents.agents {
-                if crew.contains(&agent.id.as_str()) {
-                    agent.group = Some("mango-harness".into());
-                }
-                if agent.id == "tito" {
-                    agent.archived = false;
-                }
-                if agent.id == "duna" {
-                    agent.activity = Some(mh_protocol::chat::ChiefActivity {
-                        kind: mh_protocol::chat::ActivityKind::Thinking,
-                        target: None,
-                    });
-                }
-            }
-        });
-        s.panel.expanded_groups.insert("mango-harness".into());
-    }
-
-    pub fn group_chief(s: &mut AppState) {
-        group_demo(s);
-    }
-
-    pub fn group_chat(s: &mut AppState) {
-        group_demo(s);
-        s.nav.active_chat = ActiveChat::Group("mango-harness".into());
-    }
-
-    pub fn group_modal(s: &mut AppState) {
-        group_demo(s);
-        let group = s
-            .client
-            .state()
-            .agents
-            .groups
-            .iter()
-            .find(|group| group.id == "mango-harness")
-            .cloned()
-            .expect("group");
-        s.panel.group_modal.open_edit(&group);
     }
 
     fn seed_seamless_agents(s: &mut AppState) {

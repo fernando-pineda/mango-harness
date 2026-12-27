@@ -10,7 +10,7 @@ use rune::{
 };
 
 use super::{composer, texts};
-use crate::app::{ActiveChat, AppState, Drawer, JourneysView, SettingsSection};
+use crate::app::{AppState, Drawer, JourneysView, SettingsSection};
 use crate::avatar;
 use crate::settings;
 use crate::theme::Tokens;
@@ -260,7 +260,7 @@ fn compute_items(s: &AppState, lang: Lang, now: UnixMs, q: &str) -> Vec<PaletteI
             break;
         }
     }
-    for group in &state.agents.groups {
+    for group in state.agents.bot_groups() {
         if ag_count >= MAX_AGENTS + 2 {
             break;
         }
@@ -345,27 +345,43 @@ pub fn execute(s: &mut AppState, target: PaletteTarget, tx: &mut Tx) {
             settings::close(s);
             s.nav.journeys = None;
             s.nav.drawer = None;
-            s.nav.active_chat = ActiveChat::Chief;
             tx.focus(composer::COMPOSER, false);
         }
         PaletteTarget::Agent(id) => {
             settings::close(s);
             s.nav.journeys = None;
             s.nav.panel_open = true;
-            s.nav.drawer = Some(Drawer::Inspector(id));
-            tx.focus(crate::panel::drawer::CLOSE_KEY, false);
+            let is_bot = s
+                .client
+                .state()
+                .agents
+                .agents
+                .iter()
+                .any(|a| a.id == id && a.is_bot());
+            if is_bot {
+                s.nav.drawer = None;
+                s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+                s.panel.bots.joined = Some(crate::panel::bots::JoinedSelection::Bot(id));
+                s.panel.bots.bot_tab = crate::panel::bots::BotViewTab::Chat;
+            } else {
+                s.panel.bots.tab = crate::panel::bots::PanelTab::Deployed;
+                s.nav.drawer = Some(Drawer::Inspector(id));
+                tx.focus(crate::panel::drawer::CLOSE_KEY, false);
+            }
         }
         PaletteTarget::Group(id) => {
             settings::close(s);
             s.nav.journeys = None;
             s.nav.drawer = None;
-            s.nav.active_chat = ActiveChat::Group(id);
+            s.nav.panel_open = true;
+            s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+            s.panel.bots.joined = Some(crate::panel::bots::JoinedSelection::BotGroup(id));
+            s.panel.bots.group_tab = crate::panel::bots::BotGroupViewTab::Chat;
         }
         PaletteTarget::Project(id) => {
             settings::close(s);
             s.nav.journeys = None;
             s.nav.drawer = None;
-            s.nav.active_chat = ActiveChat::Chief;
             let token = format!("#{id} ");
             s.shell.composer.set_caret(s.shell.composer.text.len());
             s.shell.composer.insert(&token);
@@ -375,14 +391,8 @@ pub fn execute(s: &mut AppState, target: PaletteTarget, tx: &mut Tx) {
             settings::close(s);
             s.nav.journeys = None;
             s.nav.panel_open = true;
-            let default_project = s
-                .client
-                .state()
-                .settings
-                .projects
-                .first()
-                .map(|p| p.id.clone());
-            s.panel.group_modal.open_new(None, default_project);
+            s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+            crate::panel::bots::open_new_group_modal(s);
         }
         PaletteTarget::OpenJourneys => {
             settings::close(s);

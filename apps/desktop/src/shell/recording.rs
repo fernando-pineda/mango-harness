@@ -268,7 +268,7 @@ pub fn active_for<'a>(s: &'a AppState, target: &RecordingTarget) -> Option<&'a R
 
 fn is_target_visible(s: &AppState, target: &RecordingTarget) -> bool {
     match target {
-        RecordingTarget::Chief => matches!(s.nav.active_chat, crate::app::ActiveChat::Chief),
+        RecordingTarget::Chief => true,
         RecordingTarget::Agent(id) => {
             matches!(&s.nav.drawer, Some(crate::app::Drawer::Inspector(open)) if open == id)
                 || (s.nav.panel_open
@@ -280,14 +280,13 @@ fn is_target_visible(s: &AppState, target: &RecordingTarget) -> bool {
                     ))
         }
         RecordingTarget::Group(gid) => {
-            matches!(&s.nav.active_chat, crate::app::ActiveChat::Group(open) if open == gid)
-                || (s.nav.panel_open
-                    && s.panel.bots.tab == crate::panel::bots::PanelTab::Bots
-                    && s.panel.bots.group_tab == crate::panel::bots::BotGroupViewTab::Chat
-                    && matches!(
-                        &s.panel.bots.joined,
-                        Some(crate::panel::bots::JoinedSelection::BotGroup(open)) if open == gid
-                    ))
+            s.nav.panel_open
+                && s.panel.bots.tab == crate::panel::bots::PanelTab::Bots
+                && s.panel.bots.group_tab == crate::panel::bots::BotGroupViewTab::Chat
+                && matches!(
+                    &s.panel.bots.joined,
+                    Some(crate::panel::bots::JoinedSelection::BotGroup(open)) if open == gid
+                )
         }
     }
 }

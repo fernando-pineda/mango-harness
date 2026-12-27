@@ -83,22 +83,22 @@ struct AgentFilterTests {
         #expect(filter.apply(to: state).map(\.id) == ["milo", "tito"])
     }
 
-    @Test func groupedAgentsLeaveTheTopLevelListAndItsCounts() throws {
+    @Test func legacyNonBotGroupsNeverHideDeployedAgentsFromTopLevelList() throws {
         let json = #"""
             {"agents":{"agents":[
               {"id":"milo","name":"Milo","folder":"kinal-app","group":"g","provider":"google","status":"running"},
               {"id":"tito","name":"Tito","folder":"medstone-web","provider":"google","status":"done"}
             ],"groups":[
-              {"id":"g","name":"Group","members":["milo","reviewer"],"chief":"milo"}
+              {"id":"g","name":"Group","members":["milo","reviewer"],"chief":"milo","is_bot_group":false}
             ]}}
             """#
         let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
         let filter = AgentFilter()
-        #expect(filter.apply(to: state).map(\.id) == ["tito"])
-        #expect(AgentFilter.count(.all, in: state) == 1)
-        #expect(AgentFilter.count(provider: "google", in: state) == 1)
+        #expect(filter.apply(to: state).map(\.id) == ["milo", "tito"])
+        #expect(AgentFilter.count(.all, in: state) == 2)
+        #expect(AgentFilter.count(provider: "google", in: state) == 2)
         let group = try #require(state.groups.first)
-        #expect(GroupRoster.agents(in: group, of: state).map(\.id) == ["milo"])
+        #expect(GroupRoster.agents(in: group, of: state).isEmpty)
         #expect(GroupRoster.chiefName(for: group, state: state, profiles: []) == "Milo")
     }
 
@@ -155,7 +155,7 @@ struct AgentFilterTests {
               {"id":"milo","name":"Milo","folder":"kinal-app","group":"g","provider":"google","status":"done"},
               {"id":"duna","name":"Duna","folder":"kinal-app","parent":"milo","provider":"google","status":"running"}
             ],"groups":[
-              {"id":"g","name":"Group","members":["milo"],"chief":"milo"}
+              {"id":"g","name":"Group","members":["milo"],"chief":"milo","is_bot_group":true}
             ]}}
             """#
         let grouped = try Wire.decoder().decode(WorkspaceState.self, from: Data(groupJson.utf8))
