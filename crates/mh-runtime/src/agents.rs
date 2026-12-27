@@ -10,10 +10,10 @@ use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotMemory,
-    Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource, PullRequest,
-    RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun, TaskTarget,
-    VisualEvidence,
+    AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotListItem,
+    BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource,
+    PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun,
+    TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
 use mh_protocol::settings::{AgentProfile, Project};
@@ -785,6 +785,7 @@ impl Runtime {
                     }
                     None => None,
                 };
+                let previous_members = existing.as_ref().map(|g| g.members.clone());
                 let group = match existing {
                     Some(mut g) => {
                         g.name = name;
@@ -825,7 +826,42 @@ impl Runtime {
                         }
                     }
                 };
+                if group.is_bot_group
+                    && let Some(prev_members) = previous_members
+                {
+                    let snapshot = self.host.ctx.hub.snapshot().agents;
+                    let canonical_id = |member_ref: &str| -> String {
+                        snapshot
+                            .bots()
+                            .find(|b| b.id == member_ref || b.name.eq_ignore_ascii_case(member_ref))
+                            .map(|b| b.id.clone())
+                            .unwrap_or_else(|| member_ref.to_owned())
+                    };
+                    let current_ids: HashSet<String> =
+                        group.members.iter().map(|m| canonical_id(m)).collect();
+                    let mut removed_refs: Vec<String> = Vec::new();
+                    for prev in prev_members {
+                        let cid = canonical_id(&prev);
+                        if !current_ids.contains(&cid) {
+                            removed_refs.push(prev);
+                            if !removed_refs.iter().any(|r| r.eq_ignore_ascii_case(&cid)) {
+                                removed_refs.push(cid.clone());
+                            }
+                            if let Some(bot) = snapshot.bots().find(|b| b.id == cid)
+                                && !removed_refs
+                                    .iter()
+                                    .any(|r| r.eq_ignore_ascii_case(&bot.name))
+                            {
+                                removed_refs.push(bot.name.clone());
+                            }
+                        }
+                    }
+                    if !removed_refs.is_empty() {
+                        self.reconcile_group_tasks_after_member_removal(&group, &removed_refs, now);
+                    }
+                }
                 self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                self.agents.schedule_wake.notify_one();
                 Ok(())
             }
             Command::RemoveGroup { id } => {
@@ -873,31 +909,37 @@ impl Runtime {
             Command::UpsertBot(input) => self.upsert_bot(*input).await,
             Command::RemoveBot { id } => {
                 let bot = self.find_bot(&id)?;
+                let now = now_ms();
                 let snapshot = self.host.ctx.hub.snapshot().agents;
-                for mut task in snapshot.scheduled_tasks {
-                    match &mut task.target {
-                        TaskTarget::Bot { bot_id } if bot_id == &bot.id => {
-                            self.emit_agent(Event::ScheduledTaskRemoved { id: task.id });
-                        }
-                        TaskTarget::Group { assignees, .. }
-                            if assignees.iter().any(|a| a == &bot.id) =>
-                        {
-                            assignees.retain(|a| a != &bot.id);
-                            task.updated_at = now_ms();
-                            self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
-                        }
-                        _ => {}
+                for task in &snapshot.scheduled_tasks {
+                    if matches!(&task.target, TaskTarget::Bot { bot_id } if bot_id == &bot.id) {
+                        self.emit_agent(Event::ScheduledTaskRemoved {
+                            id: task.id.clone(),
+                        });
                     }
                 }
+                let removed_refs = [bot.id.clone(), bot.name.clone()];
                 for mut group in snapshot.groups {
-                    let had_member = group.members.iter().any(|m| m == &bot.id);
-                    let had_chief = group.chief.as_deref() == Some(bot.id.as_str());
+                    let had_member = group
+                        .members
+                        .iter()
+                        .any(|m| m == &bot.id || m.eq_ignore_ascii_case(&bot.name));
+                    let had_chief = group.matches_chief(&bot);
                     if had_member || had_chief {
-                        group.members.retain(|m| m != &bot.id);
+                        group
+                            .members
+                            .retain(|m| m != &bot.id && !m.eq_ignore_ascii_case(&bot.name));
                         if had_chief {
                             group.chief = None;
                         }
-                        group.updated_at = now_ms();
+                        group.updated_at = now;
+                        if group.is_bot_group {
+                            self.reconcile_group_tasks_after_member_removal(
+                                &group,
+                                &removed_refs,
+                                now,
+                            );
+                        }
                         self.emit_agent(Event::GroupUpserted(Box::new(group)));
                     }
                 }
@@ -940,6 +982,7 @@ impl Runtime {
             }
             Command::SetBotPinned { id, pinned } => {
                 let mut bot = self.find_bot(&id)?;
+                let was_pinned = bot.is_bot_pinned();
                 if let Some(cfg) = bot.bot.as_mut() {
                     cfg.pinned = pinned;
                 }
@@ -950,13 +993,157 @@ impl Runtime {
                         }
                     });
                 } else {
-                    self.emit_agent(Event::AgentUpserted(Box::new(bot)));
+                    self.emit_agent(Event::AgentUpserted(Box::new(bot.clone())));
+                }
+                if was_pinned != pinned {
+                    self.prune_item_from_section_order(
+                        was_pinned,
+                        &BotListItem::Bot { id: bot.id },
+                    );
                 }
                 Ok(())
             }
             Command::SetGroupPinned { id, pinned } => {
                 let mut group = self.find_group(&id)?;
+                let was_pinned = group.pinned;
                 group.pinned = pinned;
+                group.updated_at = now_ms();
+                let gid = group.id.clone();
+                self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                if was_pinned != pinned {
+                    self.prune_item_from_section_order(was_pinned, &BotListItem::Group { id: gid });
+                }
+                Ok(())
+            }
+            Command::ReorderBots { pinned, items } => {
+                let snapshot = self.host.ctx.hub.snapshot().agents;
+                let mut canonical: Vec<BotListItem> = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        BotListItem::Bot { id } => {
+                            let bot = snapshot
+                                .bots()
+                                .find(|b| b.id == id || b.name.eq_ignore_ascii_case(&id))
+                                .ok_or(Refusal::NoBot)?;
+                            if bot.is_bot_pinned() != pinned {
+                                return Err(Refusal::CrossSectionReorder);
+                            }
+                            if snapshot.bot_belongs_to_any_group(bot) {
+                                continue;
+                            }
+                            let entry = BotListItem::Bot { id: bot.id.clone() };
+                            if !canonical.contains(&entry) {
+                                canonical.push(entry);
+                            }
+                        }
+                        BotListItem::Group { id } => {
+                            let group = snapshot
+                                .groups
+                                .iter()
+                                .find(|g| g.id == id || g.name.eq_ignore_ascii_case(&id))
+                                .ok_or(Refusal::NoGroup)?;
+                            if !group.is_bot_group {
+                                return Err(Refusal::NotBotGroup);
+                            }
+                            if group.pinned != pinned {
+                                return Err(Refusal::CrossSectionReorder);
+                            }
+                            let entry = BotListItem::Group {
+                                id: group.id.clone(),
+                            };
+                            if !canonical.contains(&entry) {
+                                canonical.push(entry);
+                            }
+                        }
+                    }
+                }
+                for existing in snapshot.ordered_bot_items(pinned) {
+                    if !canonical.contains(&existing) {
+                        canonical.push(existing);
+                    }
+                }
+                self.emit_agent(Event::BotsOrderUpdated {
+                    pinned,
+                    items: canonical,
+                });
+                Ok(())
+            }
+            Command::AssignBotToGroup {
+                bot,
+                group,
+                position,
+            } => {
+                let bot = self.find_bot(&bot)?;
+                let mut group = self.find_group(&group)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
+                group
+                    .members
+                    .retain(|m| m != &bot.id && !m.eq_ignore_ascii_case(&bot.name));
+                let idx = position
+                    .map(|p| p.min(group.members.len()))
+                    .unwrap_or(group.members.len());
+                group.members.insert(idx, bot.id.clone());
+                group.updated_at = now_ms();
+                self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                self.prune_item_from_section_order(
+                    bot.is_bot_pinned(),
+                    &BotListItem::Bot { id: bot.id },
+                );
+                self.agents.schedule_wake.notify_one();
+                Ok(())
+            }
+            Command::RemoveBotFromGroup { bot, group } => {
+                let bot = self.find_bot(&bot)?;
+                let mut group = self.find_group(&group)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
+                let now = now_ms();
+                group
+                    .members
+                    .retain(|m| m != &bot.id && !m.eq_ignore_ascii_case(&bot.name));
+                if group.matches_chief(&bot) {
+                    group.chief = None;
+                }
+                group.updated_at = now;
+                self.reconcile_group_tasks_after_member_removal(
+                    &group,
+                    &[bot.id.clone(), bot.name.clone()],
+                    now,
+                );
+                self.emit_agent(Event::GroupUpserted(Box::new(group)));
+                self.agents.schedule_wake.notify_one();
+                Ok(())
+            }
+            Command::ReorderGroupMembers { group, members } => {
+                let mut group = self.find_group(&group)?;
+                if !group.is_bot_group {
+                    return Err(Refusal::NotBotGroup);
+                }
+                let snapshot = self.host.ctx.hub.snapshot().agents;
+                let mut reordered: Vec<AgentId> = Vec::with_capacity(group.members.len());
+                for wanted in members {
+                    let resolved = snapshot
+                        .bots()
+                        .find(|b| b.id == wanted || b.name.eq_ignore_ascii_case(&wanted));
+                    if let Some(member) = group.members.iter().find(|m| {
+                        **m == wanted
+                            || m.eq_ignore_ascii_case(&wanted)
+                            || resolved
+                                .is_some_and(|b| **m == b.id || m.eq_ignore_ascii_case(&b.name))
+                    }) && !reordered.iter().any(|seen| seen == member)
+                    {
+                        reordered.push(member.clone());
+                    }
+                }
+                for existing in &group.members {
+                    if !reordered.iter().any(|seen| seen == existing) {
+                        reordered.push(existing.clone());
+                    }
+                }
+                group.members = reordered;
                 group.updated_at = now_ms();
                 self.emit_agent(Event::GroupUpserted(Box::new(group)));
                 Ok(())
@@ -2952,6 +3139,68 @@ impl Runtime {
         self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
         self.agents.schedule_wake.notify_one();
         Ok(())
+    }
+
+    fn prune_item_from_section_order(&self, pinned: bool, item: &BotListItem) {
+        let snapshot = self.host.ctx.hub.snapshot().agents;
+        let current = if pinned {
+            &snapshot.pinned_bots_order
+        } else {
+            &snapshot.unpinned_bots_order
+        };
+        if current.iter().any(|entry| entry == item) {
+            let next: Vec<BotListItem> = current
+                .iter()
+                .filter(|entry| *entry != item)
+                .cloned()
+                .collect();
+            self.emit_agent(Event::BotsOrderUpdated {
+                pinned,
+                items: next,
+            });
+        }
+    }
+
+    fn reconcile_group_tasks_after_member_removal(
+        &self,
+        group: &Group,
+        removed_refs: &[String],
+        now: i64,
+    ) {
+        let snapshot = self.host.ctx.hub.snapshot().agents;
+        let group_now_empty = group.members.is_empty() && group.chief.is_none();
+        let matches_removed = |assignee: &str| {
+            removed_refs
+                .iter()
+                .any(|r| r == assignee || r.eq_ignore_ascii_case(assignee))
+        };
+        for mut task in snapshot.scheduled_tasks {
+            let TaskTarget::Group {
+                group_id,
+                assignees,
+            } = &mut task.target
+            else {
+                continue;
+            };
+            if group_id != &group.id {
+                continue;
+            }
+            let had_assignee = assignees.iter().any(|a| matches_removed(a));
+            if had_assignee {
+                assignees.retain(|a| !matches_removed(a));
+                if assignees.is_empty() {
+                    task.enabled = false;
+                    task.next_run_at = None;
+                }
+                task.updated_at = now;
+                self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
+            } else if group_now_empty && task.enabled {
+                task.enabled = false;
+                task.next_run_at = None;
+                task.updated_at = now;
+                self.emit_agent(Event::ScheduledTaskUpserted(Box::new(task)));
+            }
+        }
     }
 
     fn group_member_bots(&self, group: &Group) -> Vec<Agent> {

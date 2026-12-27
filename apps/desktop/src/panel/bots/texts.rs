@@ -1,7 +1,7 @@
 use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
 use mh_protocol::UnixMs;
-use mh_protocol::agents::{SchedulePreset, TaskSchedule};
+use mh_protocol::agents::{SchedulePreset, ScheduledTask, TaskSchedule};
 
 use crate::app::AppState;
 
@@ -52,6 +52,18 @@ pub const ADD_BOT: Text = Text::new("Add Bot", "Añadir Bot");
 pub const ADD_GROUP: Text = Text::new("Add Group", "Añadir Grupo");
 pub const PIN: Text = Text::new("Pin", "Fijar");
 pub const UNPIN: Text = Text::new("Unpin", "Desfijar");
+pub const SHOW_GROUP_BOTS: Text = Text::new("Show group bots", "Mostrar bots del grupo");
+pub const HIDE_GROUP_BOTS: Text = Text::new("Hide group bots", "Ocultar bots del grupo");
+pub const REMOVE_FROM_GROUP: Text = Text::new("Remove from group", "Sacar del grupo");
+pub const MOVE_BOT: Text = Text::new("Move bot", "Mover bot");
+pub const DROP_TO_REMOVE_FROM_GROUP: Text = Text::new(
+    "Drop here to remove from group",
+    "Suelta aquí para sacar del grupo",
+);
+pub const LEAVE_GROUP_SUB: Text = Text::new(
+    "Confirm before updating group roles and scheduled tasks.",
+    "Confirma antes de actualizar los roles y tareas programadas del grupo.",
+);
 pub const EDIT_BOT: Text = Text::new("Edit bot", "Editar bot");
 pub const NEW_GROUP: Text = Text::new("New group", "Nuevo grupo");
 pub const EDIT_BOT_GROUP: Text = Text::new("Edit bot group", "Editar grupo de bots");
@@ -624,5 +636,127 @@ pub fn format_relative_next(lang: Lang, next_at: i64, now: i64, schedule: &TaskS
                 format!("{td} {mon} · {time}")
             }
         }
+    }
+}
+
+pub fn format_next_task_compact(
+    s: &AppState,
+    lang: Lang,
+    task: &ScheduledTask,
+    now: UnixMs,
+) -> String {
+    let when = match task.next_run_at {
+        Some(next_at) => {
+            let local = s.local_time(next_at);
+            let time = format!("{}:{:02}", local.hour, local.minute);
+            let days = calendar_days_ahead(s, next_at, now);
+            let diff_ms = next_at - now;
+            if diff_ms > 0 && diff_ms < 2 * 3_600_000 {
+                let total_mins = (diff_ms / 60_000).max(1);
+                let h = total_mins / 60;
+                let m = total_mins % 60;
+                match (lang, h) {
+                    (En, 0) => format!("In {m} min"),
+                    (En, _) => format!("In {h} h {m} min"),
+                    (Es, 0) => format!("En {m} min"),
+                    (Es, _) => format!("En {h} h {m} min"),
+                }
+            } else if days == 0 {
+                match lang {
+                    En => format!("Today {time}"),
+                    Es => format!("Hoy {time}"),
+                }
+            } else if days == 1 {
+                match lang {
+                    En => format!("Tomorrow {time}"),
+                    Es => format!("Mañana {time}"),
+                }
+            } else if (2..7).contains(&days) {
+                let target_day = crate::shell::time::day(next_at, local);
+                let dow = (target_day + 3).rem_euclid(7) as u8;
+                format!("{} {time}", short_weekday_name(lang, dow))
+            } else {
+                format!("{} {time}", short_date(s, lang, next_at, now))
+            }
+        }
+        None => format_schedule(lang, &task.schedule),
+    };
+    format!("{} · {when}", task.name)
+}
+
+pub fn toggle_group_bots_label(lang: Lang, open: bool, count: usize, name: &str) -> String {
+    match (lang, open, count) {
+        (En, true, 1) => format!("Hide 1 bot in {name}"),
+        (En, true, n) => format!("Hide {n} bots in {name}"),
+        (En, false, 1) => format!("Show 1 bot in {name}"),
+        (En, false, n) => format!("Show {n} bots in {name}"),
+        (Es, true, 1) => format!("Ocultar 1 bot de {name}"),
+        (Es, true, n) => format!("Ocultar {n} bots de {name}"),
+        (Es, false, 1) => format!("Mostrar 1 bot de {name}"),
+        (Es, false, n) => format!("Mostrar {n} bots de {name}"),
+    }
+}
+
+pub fn leave_group_title(lang: Lang, bot_name: &str, group_name: &str) -> String {
+    match lang {
+        En => format!("Remove {bot_name} from {group_name}?"),
+        Es => format!("¿Sacar a {bot_name} de {group_name}?"),
+    }
+}
+
+pub fn leave_group_supervisor_impact(lang: Lang, bot_name: &str, group_name: &str) -> String {
+    match lang {
+        En => format!(
+            "{bot_name} is the Supervisor of {group_name}. Removing it will leave the group without a Supervisor."
+        ),
+        Es => format!(
+            "{bot_name} es el Supervisor de {group_name}. Al sacarlo, el grupo quedará sin Supervisor."
+        ),
+    }
+}
+
+pub fn leave_group_tasks_impact(lang: Lang, tasks: &[String], sole_tasks: &[String]) -> String {
+    let all = tasks.join(", ");
+    if sole_tasks.is_empty() {
+        match lang {
+            En => format!("Assigned to scheduled task(s): {all}. It will be unassigned."),
+            Es => {
+                format!("Tiene asignadas las tareas programadas: {all}. Se quitará como asignado.")
+            }
+        }
+    } else {
+        let paused = sole_tasks.join(", ");
+        match lang {
+            En => format!(
+                "Assigned to scheduled task(s): {all}. It will be unassigned and tasks with no remaining assignees will be paused ({paused})."
+            ),
+            Es => format!(
+                "Tiene asignadas las tareas programadas: {all}. Se quitará como asignado y las tareas sin otros asignados quedarán pausadas ({paused})."
+            ),
+        }
+    }
+}
+
+pub fn leave_group_last_member_impact(
+    lang: Lang,
+    bot_name: &str,
+    group_name: &str,
+    tasks: &[String],
+) -> String {
+    let list = tasks.join(", ");
+    match lang {
+        En => format!(
+            "{bot_name} is the last member of {group_name}. Active group tasks ({list}) will be paused."
+        ),
+        Es => format!(
+            "{bot_name} es el último miembro de {group_name}. Las tareas activas del grupo ({list}) quedarán pausadas."
+        ),
+    }
+}
+
+pub fn leave_group_move_impact(lang: Lang, bot_name: &str, dest_group: &str) -> String {
+    match lang {
+        En => format!("After leaving, {bot_name} will be added to {dest_group}."),
+        Es => format!("Al salir, {bot_name} se agregará a {dest_group}."),
     }
 }

@@ -91,6 +91,8 @@ pub enum Refusal {
     InvalidWeekday,
     EmptyMemory,
     NoGroup,
+    NotBotGroup,
+    CrossSectionReorder,
     EmptyGroupName,
     ChiefNotMember,
     NotGroupChief,

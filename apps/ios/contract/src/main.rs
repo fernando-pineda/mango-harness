@@ -431,6 +431,16 @@ fn agent_events() -> Vec<Event> {
         Event::Agents(agents::Event::ScheduledTaskRemoved {
             id: s("task-morning"),
         }),
+        Event::Agents(agents::Event::BotsOrderUpdated {
+            pinned: true,
+            items: vec![agents::BotListItem::Group {
+                id: s("bot-group-growth"),
+            }],
+        }),
+        Event::Agents(agents::Event::BotsOrderUpdated {
+            pinned: false,
+            items: vec![agents::BotListItem::Bot { id: s("bot-sol") }],
+        }),
         Event::Agents(agents::Event::AgentRemoved { id: s("milo") }),
         Event::Agents(agents::Event::AgentRemoved { id: s("missing") }),
     ]
@@ -952,6 +962,25 @@ fn commands() -> Vec<Command> {
             agents::Command::SetGroupPinned {
                 id: s("bot-group-growth"),
                 pinned: true,
+            },
+            agents::Command::ReorderBots {
+                pinned: true,
+                items: vec![agents::BotListItem::Group {
+                    id: s("bot-group-growth"),
+                }],
+            },
+            agents::Command::AssignBotToGroup {
+                bot: s("bot-sol"),
+                group: s("bot-group-growth"),
+                position: Some(0),
+            },
+            agents::Command::RemoveBotFromGroup {
+                bot: s("bot-sol"),
+                group: s("bot-group-growth"),
+            },
+            agents::Command::ReorderGroupMembers {
+                group: s("bot-group-growth"),
+                members: vec![s("bot-sol")],
             },
             agents::Command::SetBotProvider {
                 id: s("bot-sol"),

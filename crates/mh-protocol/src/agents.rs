@@ -776,6 +776,27 @@ impl Agent {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BotListItem {
+    Bot { id: AgentId },
+    Group { id: GroupId },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BotGroupRoles {
+    pub is_supervisor: bool,
+    pub assigned_tasks: Vec<String>,
+    pub sole_assignee_tasks: Vec<String>,
+    pub last_member_tasks: Vec<String>,
+}
+
+impl BotGroupRoles {
+    pub fn has_any(&self) -> bool {
+        self.is_supervisor || !self.assigned_tasks.is_empty() || !self.last_member_tasks.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub agents: Vec<Agent>,
@@ -783,6 +804,10 @@ pub struct State {
     pub groups: Vec<Group>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled_tasks: Vec<ScheduledTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_bots_order: Vec<BotListItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpinned_bots_order: Vec<BotListItem>,
 }
 
 impl State {
@@ -804,6 +829,140 @@ impl State {
         self.groups.iter().filter(|g| !g.is_bot_group)
     }
 
+    pub fn bot_belongs_to_group(&self, group: &Group, bot: &Agent) -> bool {
+        group.is_bot_group && bot.is_bot() && group.matches_member(bot)
+    }
+
+    pub fn bot_belongs_to_any_group(&self, bot: &Agent) -> bool {
+        bot.is_bot()
+            && self
+                .bot_groups()
+                .any(|group| self.bot_belongs_to_group(group, bot))
+    }
+
+    pub fn loose_bots(&self) -> impl Iterator<Item = &Agent> {
+        self.bots()
+            .filter(|bot| !self.bot_belongs_to_any_group(bot))
+    }
+
+    pub fn group_member_bots<'a>(&'a self, group: &'a Group) -> Vec<&'a Agent> {
+        let mut out: Vec<&'a Agent> = Vec::new();
+        let mut push_ref = |member_ref: &str| {
+            if let Some(bot) = self
+                .bots()
+                .find(|b| b.id == member_ref || b.name.eq_ignore_ascii_case(member_ref))
+                && !out.iter().any(|seen| seen.id == bot.id)
+            {
+                out.push(bot);
+            }
+        };
+        for member in &group.members {
+            push_ref(member);
+        }
+        if let Some(chief) = group.chief.as_deref() {
+            push_ref(chief);
+        }
+        out
+    }
+
+    pub fn ordered_bot_items(&self, pinned: bool) -> Vec<BotListItem> {
+        let mut available: Vec<BotListItem> = Vec::new();
+        for group in self.bot_groups().filter(|g| g.pinned == pinned) {
+            available.push(BotListItem::Group {
+                id: group.id.clone(),
+            });
+        }
+        for bot in self.loose_bots().filter(|b| b.is_bot_pinned() == pinned) {
+            available.push(BotListItem::Bot { id: bot.id.clone() });
+        }
+        let saved = if pinned {
+            &self.pinned_bots_order
+        } else {
+            &self.unpinned_bots_order
+        };
+        let mut ordered: Vec<BotListItem> = Vec::with_capacity(available.len());
+        for item in saved {
+            if available.contains(item) && !ordered.contains(item) {
+                ordered.push(item.clone());
+            }
+        }
+        for item in available {
+            if !ordered.contains(&item) {
+                ordered.push(item);
+            }
+        }
+        ordered
+    }
+
+    pub fn task_applies_to_bot(&self, task: &ScheduledTask, bot: &Agent) -> bool {
+        match &task.target {
+            TaskTarget::Bot { bot_id } => {
+                bot.id == *bot_id || bot.name.eq_ignore_ascii_case(bot_id)
+            }
+            TaskTarget::Group {
+                group_id,
+                assignees,
+            } => {
+                let Some(group) = self.bot_groups().find(|g| g.id == *group_id) else {
+                    return false;
+                };
+                if !self.bot_belongs_to_group(group, bot) {
+                    return false;
+                }
+                assignees.is_empty()
+                    || assignees
+                        .iter()
+                        .any(|a| a == &bot.id || a.eq_ignore_ascii_case(&bot.name))
+            }
+        }
+    }
+
+    pub fn bot_group_roles(&self, group_id: &str, bot_id: &str) -> BotGroupRoles {
+        let Some(group) = self.bot_groups().find(|g| g.id == group_id) else {
+            return BotGroupRoles::default();
+        };
+        let Some(bot) = self
+            .bots()
+            .find(|b| b.id == bot_id || b.name.eq_ignore_ascii_case(bot_id))
+        else {
+            return BotGroupRoles::default();
+        };
+        if !self.bot_belongs_to_group(group, bot) {
+            return BotGroupRoles::default();
+        }
+        let is_supervisor = group.matches_chief(bot);
+        let members = self.group_member_bots(group);
+        let is_last_member = members.len() == 1 && members[0].id == bot.id;
+        let mut assigned_tasks = Vec::new();
+        let mut sole_assignee_tasks = Vec::new();
+        let mut last_member_tasks = Vec::new();
+        for task in self.tasks_for_group(&group.id) {
+            let TaskTarget::Group { assignees, .. } = &task.target else {
+                continue;
+            };
+            let assigned = assignees
+                .iter()
+                .any(|a| a == &bot.id || a.eq_ignore_ascii_case(&bot.name));
+            if assigned {
+                assigned_tasks.push(task.name.clone());
+                let other_assignees = assignees
+                    .iter()
+                    .any(|a| a != &bot.id && !a.eq_ignore_ascii_case(&bot.name));
+                if !other_assignees && task.enabled {
+                    sole_assignee_tasks.push(task.name.clone());
+                }
+            } else if is_last_member && task.enabled {
+                last_member_tasks.push(task.name.clone());
+            }
+        }
+        BotGroupRoles {
+            is_supervisor,
+            assigned_tasks,
+            sole_assignee_tasks,
+            last_member_tasks,
+        }
+    }
+
     pub fn tasks_for_bot<'a>(&'a self, bot_id: &'a str) -> impl Iterator<Item = &'a ScheduledTask> {
         self.scheduled_tasks
             .iter()
@@ -820,6 +979,16 @@ impl State {
     }
 
     pub fn next_task_for_bot(&self, bot_id: &str) -> Option<&ScheduledTask> {
+        if let Some(bot) = self
+            .bots()
+            .find(|b| b.id == bot_id || b.name.eq_ignore_ascii_case(bot_id))
+        {
+            return self
+                .scheduled_tasks
+                .iter()
+                .filter(|t| t.enabled && self.task_applies_to_bot(t, bot))
+                .min_by_key(|t| t.next_run_at.unwrap_or(i64::MAX));
+        }
         self.scheduled_tasks
             .iter()
             .filter(|t| {
@@ -970,16 +1139,25 @@ impl State {
                     m.text.push_str(text);
                 }
             }
-            Event::AgentRemoved { id } => self
-                .agents
-                .retain(|a| &a.id != id && a.parent.as_ref() != Some(id)),
+            Event::AgentRemoved { id } => {
+                self.agents
+                    .retain(|a| &a.id != id && a.parent.as_ref() != Some(id));
+                let entry = BotListItem::Bot { id: id.clone() };
+                self.pinned_bots_order.retain(|item| item != &entry);
+                self.unpinned_bots_order.retain(|item| item != &entry);
+            }
             Event::GroupUpserted(group) => {
                 match self.groups.iter_mut().find(|g| g.id == group.id) {
                     Some(existing) => *existing = (**group).clone(),
                     None => self.groups.push((**group).clone()),
                 }
             }
-            Event::GroupRemoved { id } => self.groups.retain(|g| &g.id != id),
+            Event::GroupRemoved { id } => {
+                self.groups.retain(|g| &g.id != id);
+                let entry = BotListItem::Group { id: id.clone() };
+                self.pinned_bots_order.retain(|item| item != &entry);
+                self.unpinned_bots_order.retain(|item| item != &entry);
+            }
             Event::GroupMessageUpserted { group, message } => {
                 if let Some(g) = self.groups.iter_mut().find(|g| &g.id == group) {
                     g.updated_at = g.updated_at.max(message.at);
@@ -1004,6 +1182,13 @@ impl State {
             }
             Event::ScheduledTaskRemoved { id } => {
                 self.scheduled_tasks.retain(|t| &t.id != id);
+            }
+            Event::BotsOrderUpdated { pinned, items } => {
+                if *pinned {
+                    self.pinned_bots_order = items.clone();
+                } else {
+                    self.unpinned_bots_order = items.clone();
+                }
             }
         }
     }
@@ -1146,6 +1331,24 @@ pub enum Command {
         id: GroupId,
         pinned: bool,
     },
+    ReorderBots {
+        pinned: bool,
+        items: Vec<BotListItem>,
+    },
+    AssignBotToGroup {
+        bot: AgentId,
+        group: GroupId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<usize>,
+    },
+    RemoveBotFromGroup {
+        bot: AgentId,
+        group: GroupId,
+    },
+    ReorderGroupMembers {
+        group: GroupId,
+        members: Vec<AgentId>,
+    },
     SetBotProvider {
         id: AgentId,
         provider: String,
@@ -1221,6 +1424,10 @@ pub enum Event {
     ScheduledTaskUpserted(Box<ScheduledTask>),
     ScheduledTaskRemoved {
         id: String,
+    },
+    BotsOrderUpdated {
+        pinned: bool,
+        items: Vec<BotListItem>,
     },
 }
 
@@ -1599,5 +1806,257 @@ mod tests {
             id: "task-1".into(),
         });
         assert!(state.scheduled_tasks.is_empty());
+    }
+
+    #[test]
+    fn bot_ordering_nesting_next_task_and_group_roles_work() {
+        let mut state = State::default();
+        let make_bot = |id: &str, name: &str, pinned: bool| {
+            let mut b = match agent(id, None) {
+                Event::AgentUpserted(a) => *a,
+                _ => unreachable!(),
+            };
+            b.name = name.into();
+            b.bot = Some(BotConfig {
+                pinned,
+                ..BotConfig::default()
+            });
+            b
+        };
+
+        for b in [
+            make_bot("bot-sol", "Sol", true),
+            make_bot("bot-vera", "Vera", false),
+            make_bot("bot-kira", "Kira", false),
+            make_bot("bot-nova", "Nova", true),
+        ] {
+            state.apply(&Event::AgentUpserted(Box::new(b)));
+        }
+
+        state.apply(&Event::GroupUpserted(Box::new(Group {
+            id: "grp-growth".into(),
+            name: "Growth".into(),
+            members: vec!["bot-sol".into(), "bot-vera".into()],
+            chief: Some("bot-sol".into()),
+            rules: String::new(),
+            project: Some("sonata".into()),
+            is_bot_group: true,
+            notifications: true,
+            pinned: true,
+            created_at: 1,
+            updated_at: 1,
+            messages: Vec::new(),
+        })));
+        state.apply(&Event::GroupUpserted(Box::new(Group {
+            id: "grp-product".into(),
+            name: "Product".into(),
+            members: vec!["bot-vera".into()],
+            chief: None,
+            rules: String::new(),
+            project: Some("sonata".into()),
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 2,
+            updated_at: 2,
+            messages: Vec::new(),
+        })));
+
+        // Grouped bots (Sol, Vera) are NOT loose; only Kira and Nova are loose.
+        let loose_ids: Vec<&str> = state.loose_bots().map(|b| b.id.as_str()).collect();
+        assert_eq!(loose_ids, ["bot-kira", "bot-nova"]);
+
+        // Pinned top-level items: grp-growth + bot-nova (Sol is grouped, so NOT top-level!)
+        assert_eq!(
+            state.ordered_bot_items(true),
+            vec![
+                BotListItem::Group {
+                    id: "grp-growth".into()
+                },
+                BotListItem::Bot {
+                    id: "bot-nova".into()
+                },
+            ]
+        );
+        // Unpinned top-level items: grp-product + bot-kira
+        assert_eq!(
+            state.ordered_bot_items(false),
+            vec![
+                BotListItem::Group {
+                    id: "grp-product".into()
+                },
+                BotListItem::Bot {
+                    id: "bot-kira".into()
+                },
+            ]
+        );
+
+        // Reordering unpinned does NOT change pinned order
+        state.apply(&Event::BotsOrderUpdated {
+            pinned: false,
+            items: vec![
+                BotListItem::Bot {
+                    id: "bot-kira".into(),
+                },
+                BotListItem::Group {
+                    id: "grp-product".into(),
+                },
+            ],
+        });
+        assert_eq!(
+            state.ordered_bot_items(false),
+            vec![
+                BotListItem::Bot {
+                    id: "bot-kira".into()
+                },
+                BotListItem::Group {
+                    id: "grp-product".into()
+                },
+            ]
+        );
+        assert_eq!(
+            state.ordered_bot_items(true),
+            vec![
+                BotListItem::Group {
+                    id: "grp-growth".into()
+                },
+                BotListItem::Bot {
+                    id: "bot-nova".into()
+                },
+            ]
+        );
+
+        // Next task considers bot tasks, group tasks with assignees, and group tasks for everyone
+        let mk_task =
+            |id: &str, name: &str, target: TaskTarget, next: i64, enabled: bool| ScheduledTask {
+                id: id.into(),
+                name: name.into(),
+                prompt: "Run".into(),
+                target,
+                schedule: TaskSchedule::default(),
+                enabled,
+                notify: true,
+                next_run_at: Some(next),
+                last_run_at: None,
+                runs: Vec::new(),
+                created_at: 1,
+                updated_at: 1,
+            };
+        state.apply(&Event::ScheduledTaskUpserted(Box::new(mk_task(
+            "t-sol-direct",
+            "Sol direct",
+            TaskTarget::Bot {
+                bot_id: "bot-sol".into(),
+            },
+            500,
+            true,
+        ))));
+        state.apply(&Event::ScheduledTaskUpserted(Box::new(mk_task(
+            "t-grp-sol",
+            "Growth pulse",
+            TaskTarget::Group {
+                group_id: "grp-growth".into(),
+                assignees: vec!["bot-sol".into()],
+            },
+            300,
+            true,
+        ))));
+        state.apply(&Event::ScheduledTaskUpserted(Box::new(mk_task(
+            "t-grp-all",
+            "Growth standup",
+            TaskTarget::Group {
+                group_id: "grp-growth".into(),
+                assignees: Vec::new(),
+            },
+            400,
+            true,
+        ))));
+        state.apply(&Event::ScheduledTaskUpserted(Box::new(mk_task(
+            "t-grp-disabled",
+            "Paused early",
+            TaskTarget::Bot {
+                bot_id: "bot-kira".into(),
+            },
+            100,
+            false,
+        ))));
+
+        // Sol gets earliest across direct (500), assigned group (300), and everyone group (400) -> 300
+        assert_eq!(
+            state.next_task_for_bot("bot-sol").map(|t| t.id.as_str()),
+            Some("t-grp-sol")
+        );
+        // Vera is in Growth, not assigned to t-grp-sol, so gets everyone task t-grp-all (400)
+        assert_eq!(
+            state.next_task_for_bot("bot-vera").map(|t| t.id.as_str()),
+            Some("t-grp-all")
+        );
+        // Kira only has a disabled task -> None
+        assert_eq!(state.next_task_for_bot("bot-kira"), None);
+
+        // Group roles: Sol is Supervisor + sole assignee of Growth pulse
+        let sol_roles = state.bot_group_roles("grp-growth", "bot-sol");
+        assert!(sol_roles.has_any());
+        assert!(sol_roles.is_supervisor);
+        assert_eq!(sol_roles.assigned_tasks, ["Growth pulse"]);
+        assert_eq!(sol_roles.sole_assignee_tasks, ["Growth pulse"]);
+
+        // Vera in Growth has no supervisor role and no explicit assignment -> no role
+        let vera_growth_roles = state.bot_group_roles("grp-growth", "bot-vera");
+        assert!(!vera_growth_roles.has_any());
+
+        // Vera in Product with an enabled group-wide task is last member -> has role
+        state.apply(&Event::ScheduledTaskUpserted(Box::new(mk_task(
+            "t-prod-all",
+            "Product weekly",
+            TaskTarget::Group {
+                group_id: "grp-product".into(),
+                assignees: Vec::new(),
+            },
+            600,
+            true,
+        ))));
+        let vera_prod_roles = state.bot_group_roles("grp-product", "bot-vera");
+        assert!(vera_prod_roles.has_any());
+        assert_eq!(vera_prod_roles.last_member_tasks, ["Product weekly"]);
+
+        // Removing agent/group cleans order vectors
+        state.apply(&Event::AgentRemoved {
+            id: "bot-kira".into(),
+        });
+        assert!(!state.unpinned_bots_order.contains(&BotListItem::Bot {
+            id: "bot-kira".into()
+        }));
+        state.apply(&Event::GroupRemoved {
+            id: "grp-product".into(),
+        });
+        assert!(!state.unpinned_bots_order.contains(&BotListItem::Group {
+            id: "grp-product".into()
+        }));
+
+        // Non-empty order JSON round-trip
+        state.apply(&Event::BotsOrderUpdated {
+            pinned: true,
+            items: vec![
+                BotListItem::Bot {
+                    id: "bot-nova".into(),
+                },
+                BotListItem::Group {
+                    id: "grp-growth".into(),
+                },
+            ],
+        });
+        let encoded = serde_json::to_string(&state).unwrap();
+        let decoded: State = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.pinned_bots_order, state.pinned_bots_order);
+
+        // 0.0.6 compat: old state without order fields loads cleanly and omits empty fields
+        let old_json = r#"{"agents":[],"groups":[]}"#;
+        let restored: State = serde_json::from_str(old_json).unwrap();
+        assert!(restored.pinned_bots_order.is_empty());
+        assert!(restored.unpinned_bots_order.is_empty());
+        let val = serde_json::to_value(&restored).unwrap();
+        assert!(val.get("pinned_bots_order").is_none());
+        assert!(val.get("unpinned_bots_order").is_none());
     }
 }
