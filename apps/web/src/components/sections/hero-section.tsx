@@ -39,7 +39,7 @@ export function HeroSection({
             transition={{ duration: 0.5, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
             className="mt-5 max-w-lg text-lg text-muted-foreground text-pretty"
           >
-            One Chief, deployed agents per project, scheduled bots and groups, journeys, watchers, connectors, and self-learning memory — synced across macOS, Linux, and iPhone over Tailscale.
+            One Chief, deployed agents per project, scheduled bots and bot groups, journeys, watchers, connectors, and self-learning memory — synced across macOS, Linux, and iPhone over Tailscale.
           </motion.p>
 
           <motion.div

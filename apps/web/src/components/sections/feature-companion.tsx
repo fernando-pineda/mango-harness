@@ -33,7 +33,7 @@ const CHIPS: readonly ChipItem[] = [
 
 const SCREEN_SHORT_LABELS: Record<string, string> = {
   "ios-agents": "Deployed Agents",
-  "ios-group-chat": "Group Chat",
+  "ios-group-chat": "Bot Group Chat",
   "ios-bot-chat": "Bot Chat",
   "ios-bots": "Bots & Runs",
   "ios-providers": "Providers",
