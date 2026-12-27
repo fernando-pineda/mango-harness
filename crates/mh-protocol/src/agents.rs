@@ -1121,6 +1121,11 @@ pub enum Command {
         #[serde(default)]
         attachments: Vec<Attachment>,
     },
+    SendGroupAudio {
+        group: GroupId,
+        mime: String,
+        data_b64: String,
+    },
     UpsertBot(Box<BotInput>),
     RemoveBot {
         id: AgentId,

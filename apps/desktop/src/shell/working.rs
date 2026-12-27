@@ -80,14 +80,53 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
         return false;
     }
     let state = s.client.state();
-    if s.nav.panel_open
-        && state
-            .agents
-            .agents
-            .iter()
-            .any(|a| a.is_active_in_panel() && is_agent_working(a))
-    {
-        return true;
+    if s.nav.panel_open {
+        match s.panel.bots.tab {
+            crate::panel::bots::PanelTab::Deployed => {
+                if state
+                    .agents
+                    .agents
+                    .iter()
+                    .any(|a| !a.is_bot() && a.is_active_in_panel() && is_agent_working(a))
+                {
+                    return true;
+                }
+            }
+            crate::panel::bots::PanelTab::Bots => {
+                if let Some(joined) = &s.panel.bots.joined {
+                    match joined {
+                        crate::panel::bots::JoinedSelection::Bot(id)
+                            if s.panel.bots.bot_tab == crate::panel::bots::BotViewTab::Chat =>
+                        {
+                            if state
+                                .agents
+                                .bots()
+                                .any(|b| &b.id == id && is_agent_working(b))
+                            {
+                                return true;
+                            }
+                        }
+                        crate::panel::bots::JoinedSelection::BotGroup(gid)
+                            if s.panel.bots.group_tab
+                                == crate::panel::bots::BotGroupViewTab::Chat =>
+                        {
+                            if let Some(group) = state.agents.bot_groups().find(|g| &g.id == gid)
+                                && group.members.iter().any(|mid| {
+                                    state
+                                        .agents
+                                        .bots()
+                                        .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
+                                        .is_some_and(is_agent_working)
+                                })
+                            {
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
     if let Some(Drawer::Inspector(id)) = &s.nav.drawer
         && state

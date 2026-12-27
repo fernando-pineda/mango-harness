@@ -1,4 +1,5 @@
 use mh_i18n::Text;
+use mh_protocol::AgentId;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
     Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status,
@@ -11,10 +12,14 @@ use rune::{
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use super::{ProgressPopover, actions, agent_cards, list, options, progress, texts};
+use super::{ProgressPopover, actions, agent_cards, bots, list, options, progress, texts};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
-use crate::shell::{attachments, mentions, picker, recording, texts as words, working};
+use crate::shell::{
+    attachments, mentions, picker,
+    recording::{self, RecordingTarget},
+    texts as words, working,
+};
 use crate::theme::{TOPBAR_H, Tokens};
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
@@ -26,7 +31,7 @@ pub const CLOSE_KEY: &str = "drawer-close";
 const WIDTH: f32 = 640.0;
 const BODY_PX: f32 = 28.0;
 const MAX_LINES: usize = 10;
-const COMPOSER_KEY: &str = "agent-chat-composer";
+pub(crate) const COMPOSER_KEY: &str = "agent-chat-composer";
 const AGENT_PROVIDER_TRIGGER: &str = "agent-composer-provider";
 const AGENT_PROVIDER_MENU: &str = "agent-composer-provider-menu";
 const AGENT_MODEL_SEARCH: &str = "agent-composer-model-search";
@@ -35,6 +40,75 @@ const AGENT_SEND_KEY: &str = "agent-composer-send";
 const AGENT_PROGRESS_KEY: &str = "agent-composer-progress";
 const AGENT_PROGRESS_POPOVER_KEY: &str = "agent-progress-popover";
 const JOINED_RADIUS: f32 = 18.0;
+
+pub(crate) struct ChatOptions {
+    pub show_provider_picker: bool,
+    pub show_cards: bool,
+    pub show_task_fallback: bool,
+    pub padding_x: f32,
+    pub top_notice: Option<El>,
+}
+
+impl ChatOptions {
+    pub fn deployed() -> Self {
+        Self {
+            show_provider_picker: true,
+            show_cards: true,
+            show_task_fallback: true,
+            padding_x: BODY_PX,
+            top_notice: None,
+        }
+    }
+
+    pub fn bot(top_notice: Option<El>) -> Self {
+        Self {
+            show_provider_picker: false,
+            show_cards: false,
+            show_task_fallback: false,
+            padding_x: 22.0,
+            top_notice,
+        }
+    }
+}
+
+pub(crate) fn embedded_chat(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    content_w: f32,
+    options: ChatOptions,
+) -> El {
+    let target = attachments::ComposerTarget::Agent(agent.id.clone());
+    let target_drop = target.clone();
+    let target_paste = target;
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .on_drop_files(move |s: &mut AppState, paths, tx| {
+            attachments::attach_paths_for(&target_drop, s, paths, tx);
+        })
+        .on_paste_content(move |s: &mut AppState, content, tx| {
+            attachments::on_paste_for(&target_paste, s, content, tx);
+        })
+        .child(conversation(
+            s,
+            t,
+            agent,
+            content_w,
+            options.show_cards,
+            options.show_task_fallback,
+            options.padding_x,
+        ))
+        .child(composer(
+            s,
+            t,
+            agent,
+            options.show_provider_picker,
+            options.top_notice,
+            options.padding_x,
+        ))
+}
 
 pub fn agent(s: &AppState) -> Option<&Agent> {
     let Drawer::Inspector(id) = s.nav.drawer.as_ref()?;
@@ -58,16 +132,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w(width)
         .on_escape(actions::close_drawer)
         .child(head(&t, s, agent))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .on_drop_files(attachments::attach_paths)
-                .on_paste_content(attachments::on_paste)
-                .child(conversation(s, &t, agent, content_w))
-                .child(composer(s, &t, agent)),
-        );
+        .child(embedded_chat(
+            s,
+            &t,
+            agent,
+            content_w,
+            ChatOptions::deployed(),
+        ));
     let backdrop = ui::drawer_backdrop("drawer-scrim")
         .on_press(actions::close_drawer)
         .focusable(false)
@@ -106,16 +177,13 @@ pub fn joined_view(s: &AppState, cx: &mut Cx<AppState>, agent: &Agent) -> El {
         .transition(slide.fade_last(0.01))
         .transition_motion(sheet_curve, sheet_curve)
         .child(head(&t, s, agent))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .on_drop_files(attachments::attach_paths)
-                .on_paste_content(attachments::on_paste)
-                .child(conversation(s, &t, agent, content_w))
-                .child(composer(s, &t, agent)),
-        )
+        .child(embedded_chat(
+            s,
+            &t,
+            agent,
+            content_w,
+            ChatOptions::deployed(),
+        ))
 }
 
 fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
@@ -211,6 +279,7 @@ struct Line<'a> {
     text: &'a str,
     attachments: &'a [Attachment],
     error: Option<&'a str>,
+    scheduled_run: Option<&'a mh_protocol::agents::ScheduledRunNotice>,
 }
 
 struct Chat<'a> {
@@ -225,8 +294,13 @@ struct Chat<'a> {
 impl Chat<'_> {
     fn item(&self, line: Line<'_>, index: usize, total: usize) -> El {
         let (s, t, agent) = (self.s, self.t, self.agent);
+        if let Some(notice) = line.scheduled_run {
+            let time_str = bots::texts::clock(s, notice.at);
+            return bots::pane::run_notice_pill(t, notice, false, time_str);
+        }
         let lang = t.lang;
         let id = line.id;
+        let agent_id = agent.id.clone();
         let gap = match line.sender {
             AgentMessageSender::Owner => 2.0,
             _ if index + 1 < total => 6.0,
@@ -245,6 +319,7 @@ impl Chat<'_> {
         let hover = id.to_owned();
         let focus = id.to_owned();
         let ctx = id.to_owned();
+        let ctx_agent = agent_id.clone();
         let item = col()
             .key(format!("agent-msg-{id}"))
             .role("listitem")
@@ -261,6 +336,7 @@ impl Chat<'_> {
             })
             .on_secondary_press(move |s: &mut AppState, press, tx| {
                 let picked = ctx.clone();
+                let picked_agent = ctx_agent.clone();
                 let entries = vec![
                     ContextEntry::item("copy", words::COPY.get(lang))
                         .icon(&icons::COPY)
@@ -274,9 +350,9 @@ impl Chat<'_> {
                     press,
                     entries,
                     move |s, picked_id, tx| match picked_id {
-                        "copy" => copy_line(s, &picked, tx),
+                        "copy" => copy_line(s, &picked_agent, &picked, tx),
                         "reuse" => {
-                            reuse_line(s, &picked);
+                            reuse_line(s, &picked_agent, &picked);
                             tx.focus(COMPOSER_KEY, false);
                         }
                         _ => {}
@@ -302,7 +378,7 @@ impl Chat<'_> {
                     .pb(gap)
                     .child(col().items_end().gap(6.0).children(media).children(bubble))
                     .children(failure(t, id, line.error, self.content_w))
-                    .child(actions_slot(shown, || self.actions(id)))
+                    .child(actions_slot(shown, || self.actions(&agent_id, id)))
             }
             sender => {
                 let writing = self.working && self.last_agent == Some(id);
@@ -316,15 +392,16 @@ impl Chat<'_> {
                     .children(media)
                     .children(body)
                     .children(failure(t, id, line.error, self.content_w))
-                    .child(actions_slot(shown, || self.actions(id)))
+                    .child(actions_slot(shown, || self.actions(&agent_id, id)))
             }
         }
     }
 
-    fn actions(&self, id: &str) -> El {
+    fn actions(&self, agent_id: &str, id: &str) -> El {
         let (s, t) = (self.s, self.t);
         let lang = t.lang;
         let copy = id.to_owned();
+        let copy_agent = agent_id.to_owned();
         let mut group = row()
             .key(format!("agent-msg-{id}-actions"))
             .role("group")
@@ -334,10 +411,9 @@ impl Chat<'_> {
             .px(6.0)
             .center_y()
             .gap(12.0)
-            .child(
-                action(t, id, "copy", words::COPY, &icons::COPY)
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| copy_line(s, &copy, tx)),
-            );
+            .child(action(t, id, "copy", words::COPY, &icons::COPY).on_press(
+                move |s: &mut AppState, tx: &mut Tx| copy_line(s, &copy_agent, &copy, tx),
+            ));
         group = group.child(
             action(t, id, "reply", words::REPLY, &icons::REPLY)
                 .on_press(|_: &mut AppState, tx: &mut Tx| tx.focus(COMPOSER_KEY, false)),
@@ -363,7 +439,7 @@ impl Chat<'_> {
             }
         });
         if s.panel.more.as_deref() == Some(id) {
-            trigger = trigger.portal(ui::POPOVERS, more_menu(t, &more_key, id));
+            trigger = trigger.portal(ui::POPOVERS, more_menu(t, &more_key, agent_id, id));
         }
         group.child(trigger)
     }
@@ -376,6 +452,7 @@ fn head_line(s: &AppState, t: &Tokens, agent: &Agent, sender: AgentMessageSender
             let chief = &state.settings.chief;
             (avatar::chief(&chief.avatar, 20.0), chief.name.clone())
         }
+        _ if agent.is_bot() => (avatar::chief(&agent.bot_avatar(), 20.0), agent.name.clone()),
         _ => (
             avatar::deployed(agent, &state.settings, 20.0),
             agent.name.clone(),
@@ -442,9 +519,11 @@ fn action(t: &Tokens, id: &str, name: &str, label: Text, glyph: &'static Icon) -
         .px(4.0)
 }
 
-fn more_menu(t: &Tokens, trigger: &str, id: &str) -> El {
+fn more_menu(t: &Tokens, trigger: &str, agent_id: &str, id: &str) -> El {
     let quote = id.to_owned();
     let reuse = id.to_owned();
+    let quote_agent = agent_id.to_owned();
+    let reuse_agent = agent_id.to_owned();
     let item = |key: &str, label: Text| {
         MenuItem::new(key, label.get(t.lang))
             .build(t)
@@ -454,7 +533,7 @@ fn more_menu(t: &Tokens, trigger: &str, id: &str) -> El {
         .child(item("agent-msg-more-quote", words::COPY_QUOTE).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
                 s.panel.close_agent_more(true);
-                let text = line_text(s, &quote);
+                let text = line_text(s, &quote_agent, &quote);
                 if !text.is_empty() {
                     copy_text(s, quoted(&text), tx);
                 }
@@ -463,7 +542,7 @@ fn more_menu(t: &Tokens, trigger: &str, id: &str) -> El {
         .child(item("agent-msg-more-reuse", words::REUSE).on_press(
             move |s: &mut AppState, tx: &mut Tx| {
                 s.panel.close_agent_more(false);
-                reuse_line(s, &reuse);
+                reuse_line(s, &reuse_agent, &reuse);
                 tx.focus(COMPOSER_KEY, false);
             },
         ));
@@ -485,17 +564,14 @@ fn copy_text(s: &mut AppState, text: String, tx: &mut Tx) {
     s.notify(words::COPIED.get(s.lang()), tx);
 }
 
-fn copy_line(s: &mut AppState, id: &str, tx: &mut Tx) {
-    let text = line_text(s, id);
+fn copy_line(s: &mut AppState, agent_id: &str, id: &str, tx: &mut Tx) {
+    let text = line_text(s, agent_id, id);
     copy_text(s, text, tx);
 }
 
-fn reuse_line(s: &mut AppState, id: &str) {
-    let Some(agent_id) = agent(s).map(|a| a.id.clone()) else {
-        return;
-    };
-    let text = line_text(s, id);
-    add_below(s.panel.agent_composer_mut(&agent_id), &text);
+fn reuse_line(s: &mut AppState, agent_id: &str, id: &str) {
+    let text = line_text(s, agent_id, id);
+    add_below(s.panel.agent_composer_mut(agent_id), &text);
 }
 
 fn add_below(edit: &mut TextEdit, content: &str) {
@@ -515,8 +591,15 @@ fn quoted(content: &str) -> String {
         .join("\n")
 }
 
-fn line_text(s: &AppState, id: &str) -> String {
-    let Some(agent) = agent(s) else {
+fn line_text(s: &AppState, agent_id: &str, id: &str) -> String {
+    let Some(agent) = s
+        .client
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == agent_id)
+    else {
         return String::new();
     };
     if let Some(message) = agent.messages.iter().find(|m| m.id == id) {
@@ -571,7 +654,10 @@ fn task_is_in_messages(agent: &Agent) -> bool {
         || note_repeats_answer(&agent.task, &first.text))
 }
 
-fn row_layout(agent: &Agent) -> (bool, bool, Option<&str>, usize) {
+fn row_layout(agent: &Agent, show_task_fallback: bool) -> (bool, bool, Option<&str>, usize) {
+    if !show_task_fallback {
+        return (false, false, None, agent.messages.len());
+    }
     let show_task = !agent.task.trim().is_empty() && !task_is_in_messages(agent);
     let show_answer = !agent.answer.trim().is_empty()
         && !agent
@@ -590,8 +676,8 @@ fn row_layout(agent: &Agent) -> (bool, bool, Option<&str>, usize) {
     (show_task, show_answer, note, total)
 }
 
-fn row_id_at(agent: &Agent, index: usize) -> &str {
-    let (show_task, show_answer, note, _) = row_layout(agent);
+fn row_id_at(agent: &Agent, show_task_fallback: bool, index: usize) -> &str {
+    let (show_task, show_answer, note, _) = row_layout(agent, show_task_fallback);
     if show_task {
         if index == 0 {
             return "task-0";
@@ -638,6 +724,13 @@ fn row_hash(
     std::mem::discriminant(&line.sender).hash(&mut h);
     line.text.hash(&mut h);
     line.error.hash(&mut h);
+    if let Some(notice) = line.scheduled_run {
+        notice.task_id.hash(&mut h);
+        notice.task_name.hash(&mut h);
+        notice.run_id.hash(&mut h);
+        notice.at.hash(&mut h);
+        std::mem::discriminant(&notice.status).hash(&mut h);
+    }
     line.attachments.len().hash(&mut h);
     for a in line.attachments {
         a.id.hash(&mut h);
@@ -664,6 +757,9 @@ fn row_hash(
         agent.profile_id.hash(&mut h);
         agent.avatar.shape.hash(&mut h);
         agent.avatar.color.hash(&mut h);
+        if let Some(bot) = &agent.bot {
+            bot.expression.hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -684,24 +780,44 @@ fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
 
 const EST_MSG_H: f32 = 96.0;
 
-fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
-    let (show_task, show_answer, note, total) = row_layout(agent);
-    let version = (agent.id.as_str(), show_task, show_answer, note.is_some());
-    let cards = agent_cards::cards_for(s, agent);
+fn conversation(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    content_w: f32,
+    show_cards: bool,
+    show_task_fallback: bool,
+    padding_x: f32,
+) -> El {
+    let (show_task, show_answer, note, total) = row_layout(agent, show_task_fallback);
+    let version = (
+        agent.id.as_str(),
+        show_task,
+        show_answer,
+        note.is_some(),
+        show_task_fallback,
+    );
+    let cards = if show_cards {
+        agent_cards::cards_for(s, agent)
+    } else {
+        Vec::new()
+    };
     let cards_el = (!cards.is_empty()).then(|| {
-        let mut card_col = col().w_full().px(BODY_PX).gap(4.0).pb(8.0);
+        let mut card_col = col().w_full().px(padding_x).gap(4.0).pb(8.0);
         for card in &cards {
             card_col = card_col.child(agent_cards::view(s, t, card));
         }
         card_col
     });
+    let aid_key: AgentId = agent.id.clone();
+    let aid_build: AgentId = agent.id.clone();
     let list = col()
         .key(format!("agent-chat-messages-{}", agent.id))
         .role("list")
         .label(words::CONVERSATION.get(t.lang))
         .focus_group()
         .w_full()
-        .px(BODY_PX)
+        .px(padding_x)
         .pt(16.0)
         .pb(8.0)
         .growth(GrowthSpec::default())
@@ -709,19 +825,33 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
         .virtual_rows_key_with(
             total,
             EST_MSG_H,
-            |s: &AppState, index, emit| {
-                if let Some(agent) = super::drawer::agent(s) {
-                    format_agent_row_key(row_id_at(agent, index), emit);
+            move |s: &AppState, index, emit| {
+                if let Some(agent) = s
+                    .client
+                    .state()
+                    .agents
+                    .agents
+                    .iter()
+                    .find(|a| a.id == aid_key)
+                {
+                    format_agent_row_key(row_id_at(agent, show_task_fallback, index), emit);
                 } else {
                     emit("");
                 }
             },
             move |s: &AppState, index| {
-                let Some(agent) = super::drawer::agent(s) else {
+                let Some(agent) = s
+                    .client
+                    .state()
+                    .agents
+                    .agents
+                    .iter()
+                    .find(|a| a.id == aid_build)
+                else {
                     return el();
                 };
                 let t = s.tokens();
-                let (show_task, show_answer, note, total) = row_layout(agent);
+                let (show_task, show_answer, note, total) = row_layout(agent, show_task_fallback);
                 let is_working = matches!(agent.status, Status::Planning | Status::Running);
                 let last_agent = if note.is_some() {
                     Some("task-note")
@@ -743,6 +873,7 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
                         text: &agent.task,
                         attachments: &[],
                         error: None,
+                        scheduled_run: None,
                     }
                 } else if let Some(message) = agent.messages.get(msg_idx) {
                     Line {
@@ -751,6 +882,7 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
                         text: &message.text,
                         attachments: &message.attachments,
                         error: message.error.as_deref(),
+                        scheduled_run: message.scheduled_run.as_ref(),
                     }
                 } else if show_answer && msg_idx == agent.messages.len() {
                     Line {
@@ -759,6 +891,7 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
                         text: &agent.answer,
                         attachments: &[],
                         error: None,
+                        scheduled_run: None,
                     }
                 } else if let Some(note_text) = note {
                     Line {
@@ -767,6 +900,7 @@ fn conversation(s: &AppState, t: &Tokens, agent: &Agent, content_w: f32) -> El {
                         text: if failed_note.is_some() { "" } else { note_text },
                         attachments: &[],
                         error: failed_note,
+                        scheduled_run: None,
                     }
                 } else {
                     return el();
@@ -956,11 +1090,19 @@ fn status_progress_row(s: &AppState, t: &Tokens, agent: &Agent, is_working: bool
     )
 }
 
-fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
+fn composer(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    show_provider_picker: bool,
+    top_notice: Option<El>,
+    padding_x: f32,
+) -> El {
     let b = t.board;
     let is_working = matches!(agent.status, Status::Planning | Status::Running);
     let ph = texts::message_agent_placeholder(t.lang, &agent.name);
     let target = attachments::ComposerTarget::Agent(agent.id.clone());
+    let rec_target = RecordingTarget::Agent(agent.id.clone());
     let has_draft = !s.panel.agent_composer(&agent.id).text.trim().is_empty()
         || !s.shell.attachments.ready(&target).is_empty();
     let aid_edit = agent.id.clone();
@@ -971,97 +1113,132 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     let target_add = target.clone();
     let target_drop = target.clone();
     let target_col_paste = target.clone();
+    let rec_target_start = rec_target.clone();
     let picker_target = picker::PickerTarget::Agent(agent.id.clone());
     let p_change = picker_target.clone();
     let p_caret = picker_target.clone();
     let p_key = picker_target.clone();
     let p_focus = picker_target.clone();
-    let edit_state = s.panel.agent_composer(&agent.id);
-    let prompt = ui::input(
-        t,
-        edit_state,
-        body_regular(),
-        words::MESSAGE.get(t.lang),
-        "",
-    )
-    .key(COMPOSER_KEY)
-    .placeholder(ph, b.text_tertiary)
-    .caret_color(b.accent_500)
-    .active_descendant(picker::lit_row_for(s, &picker_target))
-    .wrap_anywhere()
-    .w_full()
-    .on_edit(move |s: &mut AppState| s.panel.agent_composer_mut(&aid_edit))
-    .on_input_paste(move |s: &mut AppState, content, tx| {
-        attachments::on_input_paste_for(&target_paste, s, content, tx)
-    })
-    .on_input_change(move |s: &mut AppState, _: &mut Tx| picker::refresh_for(s, p_change.clone()))
-    .on_input_selection(move |s: &mut AppState, _: &mut Tx| {
-        picker::follow_caret_for(s, p_caret.clone())
-    })
-    .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| picker::on_key_for(s, &p_key, ev, tx))
-    .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
-        picker::follow_focus_for(s, p_focus.clone(), tx)
-    })
-    .on_submit(move |s: &mut AppState, tx: &mut Tx| send_agent_chat(s, aid_submit.clone(), tx));
-    let prompt = ui::with_tokens(t, prompt, edit_state);
-    let mut card = ui::composer_card(t).key("agent-composer-card").child(
-        col()
-            .pt(2.0)
-            .gap(16.0)
-            .children(attachments::composer_strip_for(s, t, &target))
-            .child(
-                row()
-                    .w_full()
-                    .px(4.0)
-                    .child(auto_grow(prompt, 1, MAX_LINES)),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(
-                        ui::composer_add(t, "agent-composer-add", words::ATTACH_FILES.get(t.lang))
-                            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                                attachments::pick_files_for(target_add.clone(), s, tx);
-                            }),
-                    )
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(6.0)
-                            .child(agent_provider_trigger(s, t, agent))
-                            .child(
-                                ui::composer_mic(
-                                    t,
-                                    "agent-composer-mic",
-                                    words::SEND_AUDIO.get(t.lang),
-                                )
-                                .on_press(recording::start),
+    let mut card = if let Some(active) = recording::active_for(s, &rec_target) {
+        ui::composer_card(t).key("agent-composer-card").child(
+            col()
+                .pt(2.0)
+                .gap(16.0)
+                .child(recording::strip(t, active))
+                .child(recording::footer(t)),
+        )
+    } else {
+        let edit_state = s.panel.agent_composer(&agent.id);
+        let prompt = ui::input(
+            t,
+            edit_state,
+            body_regular(),
+            words::MESSAGE.get(t.lang),
+            "",
+        )
+        .key(COMPOSER_KEY)
+        .placeholder(ph, b.text_tertiary)
+        .caret_color(b.accent_500)
+        .active_descendant(picker::lit_row_for(s, &picker_target))
+        .wrap_anywhere()
+        .w_full()
+        .on_edit(move |s: &mut AppState| s.panel.agent_composer_mut(&aid_edit))
+        .on_input_paste(move |s: &mut AppState, content, tx| {
+            attachments::on_input_paste_for(&target_paste, s, content, tx)
+        })
+        .on_input_change(move |s: &mut AppState, _: &mut Tx| {
+            picker::refresh_for(s, p_change.clone())
+        })
+        .on_input_selection(move |s: &mut AppState, _: &mut Tx| {
+            picker::follow_caret_for(s, p_caret.clone())
+        })
+        .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| {
+            picker::on_key_for(s, &p_key, ev, tx)
+        })
+        .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
+            picker::follow_focus_for(s, p_focus.clone(), tx)
+        })
+        .on_submit(move |s: &mut AppState, tx: &mut Tx| send_agent_chat(s, aid_submit.clone(), tx));
+        let prompt = ui::with_tokens(t, prompt, edit_state);
+        ui::composer_card(t).key("agent-composer-card").child(
+            col()
+                .pt(2.0)
+                .gap(16.0)
+                .children(attachments::composer_strip_for(s, t, &target))
+                .child(
+                    row()
+                        .w_full()
+                        .px(4.0)
+                        .child(auto_grow(prompt, 1, MAX_LINES)),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .gap(8.0)
+                        .child(
+                            ui::composer_add(
+                                t,
+                                "agent-composer-add",
+                                words::ATTACH_FILES.get(t.lang),
                             )
-                            .children(is_working.then(|| {
-                                ui::composer_stop(t, AGENT_STOP_KEY, texts::STOP.get(t.lang), false)
-                                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                                        actions::stop(s, aid_stop.clone(), tx);
-                                    })
-                            }))
-                            .children((!is_working || has_draft).then(|| {
-                                ui::composer_send(
-                                    t,
-                                    AGENT_SEND_KEY,
-                                    words::SEND_MESSAGE.get(t.lang),
-                                    false,
+                            .on_press(
+                                move |s: &mut AppState, tx: &mut Tx| {
+                                    attachments::pick_files_for(target_add.clone(), s, tx);
+                                },
+                            ),
+                        )
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(6.0)
+                                .children(
+                                    show_provider_picker
+                                        .then(|| agent_provider_trigger(s, t, agent)),
                                 )
-                                .on_press(
-                                    move |s: &mut AppState, tx: &mut Tx| {
-                                        send_agent_chat(s, aid_send.clone(), tx)
-                                    },
+                                .child(
+                                    ui::composer_mic(
+                                        t,
+                                        "agent-composer-mic",
+                                        words::SEND_AUDIO.get(t.lang),
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState, tx: &mut Tx| {
+                                            recording::start_for(rec_target_start.clone(), s, tx);
+                                        },
+                                    ),
                                 )
-                            })),
-                    ),
-            ),
-    );
+                                .children(is_working.then(|| {
+                                    ui::composer_stop(
+                                        t,
+                                        AGENT_STOP_KEY,
+                                        texts::STOP.get(t.lang),
+                                        false,
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState, tx: &mut Tx| {
+                                            actions::stop(s, aid_stop.clone(), tx);
+                                        },
+                                    )
+                                }))
+                                .children((!is_working || has_draft).then(|| {
+                                    ui::composer_send(
+                                        t,
+                                        AGENT_SEND_KEY,
+                                        words::SEND_MESSAGE.get(t.lang),
+                                        false,
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState, tx: &mut Tx| {
+                                            send_agent_chat(s, aid_send.clone(), tx)
+                                        },
+                                    )
+                                })),
+                        ),
+                ),
+        )
+    };
     if let Some(open) = s
         .shell
         .picker
@@ -1077,7 +1254,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     col()
         .key("drawer-composer")
         .w_full()
-        .px(BODY_PX)
+        .px(padding_x)
         .pt(6.0)
         .pb(16.0)
         .on_drop_files(move |s: &mut AppState, paths, tx| {
@@ -1086,6 +1263,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent) -> El {
         .on_paste_content(move |s: &mut AppState, content, tx| {
             attachments::on_paste_for(&target_col_paste, s, content, tx);
         })
+        .children(top_notice)
         .children(status_progress_row(s, t, agent, is_working))
         .child(card)
 }

@@ -85,6 +85,28 @@ pub struct Client {
     backend: Backend,
 }
 
+pub fn upload_attachment(
+    endpoint: &Endpoint,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> anyhow::Result<mh_protocol::chat::Attachment> {
+    let url = endpoint.url("/v1/chat/attachments");
+    let encoded = percent_encode_header(name);
+    let content_type = if mime.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        mime
+    };
+    let body = mh_update::http::post_bytes(
+        &url,
+        Some(&endpoint.token),
+        &[("Content-Type", content_type), ("X-Filename", &encoded)],
+        bytes,
+    )?;
+    serde_json::from_slice(&body).context("unreadable attachment response")
+}
+
 impl Client {
     pub fn offline(state: WorkspaceState) -> Self {
         Self::new(state, Backend::Offline { sent: Vec::new() })
@@ -217,24 +239,10 @@ impl Client {
     + Send
     + 'static
     + use<> {
-        let request = self
-            .endpoint()
-            .map(|endpoint| (endpoint.url("/v1/chat/attachments"), endpoint.token.clone()));
+        let endpoint = self.endpoint().cloned();
         move |name, mime, bytes| {
-            let (url, token) = request.context("no daemon to upload the file to")?;
-            let encoded = percent_encode_header(&name);
-            let content_type = if mime.trim().is_empty() {
-                "application/octet-stream"
-            } else {
-                mime.as_str()
-            };
-            let body = mh_update::http::post_bytes(
-                &url,
-                Some(&token),
-                &[("Content-Type", content_type), ("X-Filename", &encoded)],
-                &bytes,
-            )?;
-            serde_json::from_slice(&body).context("unreadable attachment response")
+            let endpoint = endpoint.context("no daemon to upload the file to")?;
+            upload_attachment(&endpoint, &name, &mime, &bytes)
         }
     }
 

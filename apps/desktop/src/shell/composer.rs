@@ -160,7 +160,7 @@ fn composer(s: &AppState, t: &Tokens) -> El {
         .key(COMPOSER_BOX)
         .children(reply_strip(s, t));
     let content = col().pt(2.0).gap(16.0);
-    if let Some(active) = &s.shell.recording {
+    if let Some(active) = recording::active_for(s, &recording::RecordingTarget::Chief) {
         return card.child(
             content
                 .child(recording::strip(t, active))

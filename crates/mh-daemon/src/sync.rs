@@ -422,7 +422,10 @@ impl Request {
     fn is_heard(&self) -> bool {
         matches!(
             self.command,
-            Command::Agents(agents::Command::RequestChangesAudio { .. })
+            Command::Agents(
+                agents::Command::RequestChangesAudio { .. }
+                    | agents::Command::SendGroupAudio { .. }
+            )
         )
     }
 

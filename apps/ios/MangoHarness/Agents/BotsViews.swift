@@ -307,7 +307,6 @@ struct BotDetailView: View {
     let id: String
 
     @State private var tab: Tab = .chat
-    @State private var draft = ""
     @State private var memoryDraft = ""
     @State private var editingMemoryId: String?
     @State private var editingMemoryText = ""
@@ -498,90 +497,13 @@ struct BotDetailView: View {
     }
 
     private func botChatTab(_ bot: Agents.Agent, nextTask: Agents.ScheduledTask?) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(bot.messages) { msg in
-                        if let notice = msg.scheduledRun {
-                            ScheduledRunNoticePill(notice: notice, isGroup: false)
-                        } else if msg.sender == .owner {
-                            HStack {
-                                Spacer(minLength: 40)
-                                Text(msg.text)
-                                    .type(14.5)
-                                    .foregroundStyle(Theme.text)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 9)
-                                    .background(Theme.bubble, in: .rect(cornerRadius: 15))
-                            }
-                        } else {
-                            HStack(alignment: .top, spacing: 9) {
-                                ChiefAvatar(avatar: bot.botAvatar, size: 24)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(bot.name)
-                                        .type(12.5, .semibold)
-                                        .foregroundStyle(Theme.text)
-                                    if !msg.text.isEmpty {
-                                        MarkdownText(source: msg.text, isArriving: false)
-                                    }
-                                    if let err = msg.error,
-                                        !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    {
-                                        Text(err)
-                                            .type(13)
-                                            .foregroundStyle(Theme.red)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-
-            if let nextTask {
-                let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-                let when: String =
-                    if let nextTs = nextTask.nextRunAt ?? nextTask.schedule.nextRunAt(afterMs: nowMs)
-                    {
-                        BotScheduleFormatter.relativeNext(
-                            nextAt: nextTs,
-                            nowMs: nowMs,
-                            schedule: nextTask.schedule,
-                            lang: app.language)
-                    } else {
-                        BotScheduleFormatter.shortTime(nextTask.schedule)
-                    }
-                HStack(spacing: 6) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.text3)
-                    Text("Next:")
-                        .type(12)
-                        .foregroundStyle(Theme.text3)
-                    Text(verbatim: "\(when) · \(nextTask.name)")
-                        .type(12, .medium)
-                        .foregroundStyle(Theme.text2)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 6)
-            }
-
-            BotSimpleComposer(
-                prompt: "Message \(bot.name)...",
-                text: $draft
-            ) {
-                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return }
-                draft = ""
-                app.perform(.agents(.sendMessage(agent: bot.id, text: text)))
-            }
-        }
+        AgentChatBody(
+            agent: bot,
+            showProviderPicker: false,
+            showTaskFallback: false,
+            nextTask: nextTask
+        )
+        .id(bot.id)
     }
 
     private func botTasksTab(_ bot: Agents.Agent, tasks: [Agents.ScheduledTask]) -> some View {
@@ -745,7 +667,6 @@ struct BotGroupDetailView: View {
     let id: String
 
     @State private var tab: Tab = .chat
-    @State private var draft = ""
     @State private var rulesDraft = ""
     @State private var rulesLoadedFor: String?
     @State private var groupEditor: BotGroupEditorPresentation?
@@ -755,11 +676,6 @@ struct BotGroupDetailView: View {
     var body: some View {
         let state = client.workspace.agents
         if let group = state.botGroups.first(where: { $0.id == id }) {
-            let memberBots = group.members.compactMap { mid in
-                state.bots.first {
-                    $0.id == mid || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
-                }
-            }
             let tasks = state.tasksForGroup(group.id)
 
             VStack(spacing: 0) {
@@ -778,37 +694,9 @@ struct BotGroupDetailView: View {
                 )
                 .padding(.horizontal, 12)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(memberBots) { bot in
-                            Button {
-                                app.agentPath.append(.bot(bot.id))
-                            } label: {
-                                HStack(spacing: 5) {
-                                    ChiefAvatar(avatar: bot.botAvatar, size: 18)
-                                    Text(bot.name)
-                                        .type(12, .medium)
-                                        .foregroundStyle(Theme.text2)
-                                    Dot(
-                                        color: bot.isBotPaused
-                                            ? Theme.text3 : (bot.isActive ? Theme.amber : Theme.green),
-                                        size: 6)
-                                }
-                                .padding(.leading, 5)
-                                .padding(.trailing, 9)
-                                .frame(height: 28)
-                                .background(Theme.chip, in: .rect(cornerRadius: 8))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-
                 switch tab {
                 case .chat:
-                    groupChatTab(group, members: memberBots)
+                    groupChatTab(group)
                 case .scheduled:
                     groupTasksTab(group, tasks: tasks)
                 case .rules:
@@ -910,121 +798,9 @@ struct BotGroupDetailView: View {
         .padding(.bottom, 6)
     }
 
-    private func groupChatTab(_ group: Agents.Group, members: [Agents.Agent]) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(group.messages) { msg in
-                        if let notice = msg.scheduledRun {
-                            ScheduledRunNoticePill(notice: notice, isGroup: true)
-                        } else {
-                            groupMessageRow(group, msg: msg)
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-
-            if draft.hasSuffix("@"), !members.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(members) { bot in
-                            Button {
-                                draft = String(draft.dropLast()) + "@\(bot.name) "
-                            } label: {
-                                HStack(spacing: 5) {
-                                    ChiefAvatar(avatar: bot.botAvatar, size: 18)
-                                    Text(verbatim: "@\(bot.name)")
-                                        .type(12.5, .medium)
-                                        .foregroundStyle(Theme.text)
-                                }
-                                .padding(.horizontal, 9)
-                                .frame(height: 28)
-                                .background(Theme.selected, in: .rect(cornerRadius: 8))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 6)
-                }
-            }
-
-            BotSimpleComposer(
-                prompt: "Message \(group.name)... Use @ to mention a bot",
-                text: $draft
-            ) {
-                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return }
-                draft = ""
-                app.perform(.agents(.sendGroupMessage(group: group.id, text: text)))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func groupMessageRow(_ group: Agents.Group, msg: Agents.GroupMessage) -> some View {
-        switch msg.sender {
-        case .owner:
-            HStack {
-                Spacer(minLength: 40)
-                Text(msg.text)
-                    .type(14.5)
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(Theme.bubble, in: .rect(cornerRadius: 15))
-            }
-        case .chief:
-            HStack(alignment: .top, spacing: 9) {
-                ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 24)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(client.workspace.settings.chief.name)
-                        .type(12.5, .semibold)
-                        .foregroundStyle(Theme.text)
-                    MarkdownText(source: msg.text, isArriving: false)
-                }
-            }
-        case .agent(let senderId, let name, _, let av):
-            let botAv =
-                client.workspace.agents.bots.first(where: { $0.id == senderId })?.botAvatar
-                ?? Settings.Avatar(expression: "neutral", shape: av.shape, color: av.color)
-            let isSupervisor =
-                group.chief.map {
-                    $0 == senderId || $0.compare(name, options: .caseInsensitive) == .orderedSame
-                } ?? false
-            HStack(alignment: .top, spacing: 9) {
-                ChiefAvatar(avatar: botAv, size: 24)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(name)
-                            .type(12.5, .semibold)
-                            .foregroundStyle(Theme.text)
-                        if isSupervisor {
-                            Text("Supervises")
-                                .type(10.5, .medium)
-                                .foregroundStyle(Theme.blue)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Theme.chip, in: .rect(cornerRadius: 5))
-                        }
-                    }
-                    if !msg.text.isEmpty {
-                        MarkdownText(source: msg.text, isArriving: false)
-                    }
-                    if let err = msg.error,
-                        !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    {
-                        Text(err)
-                            .type(13)
-                            .foregroundStyle(Theme.red)
-                    }
-                }
-            }
-        }
+    private func groupChatTab(_ group: Agents.Group) -> some View {
+        GroupChatBody(group: group, showEmptyWelcome: false)
+            .id(group.id)
     }
 
     private func groupTasksTab(_ group: Agents.Group, tasks: [Agents.ScheduledTask]) -> some View {
@@ -1107,7 +883,7 @@ struct BotGroupDetailView: View {
 
 // MARK: - Shared Rows & Composer
 
-private struct ScheduledRunNoticePill: View {
+struct ScheduledRunNoticePill: View {
     let notice: Agents.ScheduledRunNotice
     let isGroup: Bool
 
@@ -1243,40 +1019,6 @@ private struct ScheduledTaskRow: View {
         .padding(.vertical, 12)
         .contentShape(.rect)
         .onTapGesture(perform: onOpenHistory)
-    }
-}
-
-private struct BotSimpleComposer: View {
-    let prompt: LocalizedStringKey
-    @Binding var text: String
-    let onSend: () -> Void
-
-    var body: some View {
-        let canSend = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField(prompt, text: $text, axis: .vertical)
-                .type(15)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1...6)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-            Button(action: onSend) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(canSend ? Theme.panel : Theme.text3)
-                    .frame(width: 30, height: 30)
-                    .background(canSend ? Theme.text : Theme.hover, in: .circle)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .padding(.trailing, 6)
-            .padding(.bottom, 6)
-            .accessibilityLabel("Send")
-        }
-        .background(Theme.composer, in: .rect(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.composerBorder, lineWidth: 1))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
     }
 }
 
@@ -2318,7 +2060,7 @@ struct RecurringTasksOverviewSheet: View {
 
 // MARK: - Formatting Helpers
 
-private enum BotScheduleFormatter {
+enum BotScheduleFormatter {
     static func shortTime(_ schedule: Agents.TaskSchedule) -> String {
         String(format: "%d:%02d", schedule.hour, schedule.minute)
     }

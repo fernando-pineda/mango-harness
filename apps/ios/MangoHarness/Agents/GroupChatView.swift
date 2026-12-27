@@ -9,25 +9,13 @@ struct GroupChatView: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     let id: String
-    @State private var draft = ""
-    @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
-    @State private var isPhotoPickerOpen = false
-    @State private var isFileImporterOpen = false
-    @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var isPickerOpen = false
-    @State private var pickerKind: ComposerPicker.Kind = .project
-    @State private var pickerSearch = ""
     @State private var editor: GroupEditor?
-    @FocusState private var focus: ChatField?
 
     var body: some View {
         let state = client.workspace.agents
         let profiles = client.workspace.settings.agents
         if let group = state.groups.first(where: { $0.id == id }) {
             let chief = GroupRoster.chiefName(for: group, state: state, profiles: profiles)
-            let agents = GroupRoster.agents(in: group, of: state)
-            let working = agents.filter(\.isActive)
-            let activeProvider = groupProviderId(group)
             VStack(spacing: 0) {
                 header(group, chief: chief)
                 if group.chief == nil {
@@ -38,108 +26,13 @@ struct GroupChatView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 6)
                 }
-                ScrollView {
-                    if group.messages.isEmpty {
-                        Text(
-                            "Start the group conversation. The Group Chief answers and coordinates the team."
-                        )
-                        .type(15)
-                        .foregroundStyle(Theme.text3)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                        .padding(.top, 64)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            ForEach(group.messages) { message in
-                                GroupMessageRow(
-                                    message: message,
-                                    group: group,
-                                    onCopy: { text in
-                                        UIPasteboard.general.string = text
-                                        app.notify("Copied")
-                                    },
-                                    onReuse: { text in
-                                        appendDraft(text)
-                                        focus = .message
-                                    })
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 18)
-                    }
-                }
-                .defaultScrollAnchor(.bottom)
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .accessibilityLabel("Group conversation")
-                VStack(spacing: 4) {
-                    ForEach(working) { agent in
-                        AgentWorkingLine(name: agent.name, activity: agent.activity)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 6)
-                    }
-                    composer
-                }
-                .overlay(alignment: .top) {
-                    if isPickerOpen {
-                        ComposerPickerOverlay(
-                            kind: pickerKind,
-                            draft: draft,
-                            providerId: activeProvider,
-                            search: $pickerSearch,
-                            focus: $focus,
-                            onChooseProject: { folder in
-                                draft = ComposerPicker.insertProject(folder, in: draft)
-                                isPickerOpen = false
-                                focus = .message
-                            },
-                            onChooseMention: { name in
-                                draft = ComposerPicker.insertMention(name, in: draft)
-                                isPickerOpen = false
-                                focus = .message
-                            },
-                            onChooseCommand: { name in
-                                draft = ComposerPicker.insertCommand(name, in: draft)
-                                isPickerOpen = false
-                                focus = .message
-                            }
-                        )
-                        .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-                .onChange(of: focus) { _, next in
-                    if next == nil { isPickerOpen = false }
-                }
-                .animation(.easeOut(duration: 0.16), value: isPickerOpen)
+                GroupChatBody(group: group, showEmptyWelcome: true)
+                    .id(group.id)
             }
             .background(Theme.canvas)
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(item: $editor) { editor in
                 GroupModalSheet(draft: editor.draft)
-            }
-            .photosPicker(
-                isPresented: $isPhotoPickerOpen,
-                selection: $photoSelection,
-                maxSelectionCount: 10,
-                matching: .any(of: [.images, .videos])
-            )
-            .onChange(of: photoSelection) { _, items in
-                guard !items.isEmpty else { return }
-                photoSelection = []
-                Task { await importPhotos(items) }
-            }
-            .fileImporter(
-                isPresented: $isFileImporterOpen,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case .success(let urls): Task { await importFiles(urls) }
-                case .failure: app.notify("Could not open the selected file.")
-                }
             }
         } else {
             VStack(spacing: 16) {
@@ -153,21 +46,6 @@ struct GroupChatView: View {
             .background(Theme.canvas)
             .toolbarVisibility(.hidden, for: .navigationBar)
         }
-    }
-
-    private func groupProviderId(_ group: Agents.Group) -> String {
-        let state = client.workspace.agents
-        if let agent = state.groupChief(for: group), !agent.provider.isEmpty {
-            return agent.provider
-        }
-        if let chief = group.chief,
-            let profile = client.workspace.settings.agents.first(where: {
-                $0.id == chief || $0.name.compare(chief, options: .caseInsensitive) == .orderedSame
-            }), !profile.provider.isEmpty
-        {
-            return profile.provider
-        }
-        return client.workspace.settings.chief.provider
     }
 
     private func header(_ group: Agents.Group, chief: String?) -> some View {
@@ -212,51 +90,285 @@ struct GroupChatView: View {
         .padding(.trailing, 8)
         .frame(minHeight: 62)
     }
+}
+
+struct GroupChatBody: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+
+    let group: Agents.Group
+    let showEmptyWelcome: Bool
+
+    @State private var draft = ""
+    @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
+    @State private var isPhotoPickerOpen = false
+    @State private var isFileImporterOpen = false
+    @State private var photoSelection: [PhotosPickerItem] = []
+    @State private var isPickerOpen = false
+    @State private var pickerKind: ComposerPicker.Kind = .mention
+    @State private var pickerSearch = ""
+    @State private var openProgressAgentId: String?
+    @State private var isSending = false
+    @State private var recorder = Recorder()
+    @State private var pendingAudio: (mime: String, dataB64: String, durationMs: Int)?
+    @FocusState private var focus: ChatField?
+
+    var body: some View {
+        let state = client.workspace.agents
+        let members = groupMembers(in: state)
+        let activeProvider = groupProviderId(group)
+        let statusMembers = members.compactMap { member -> (Agents.Agent, AgentProgressModel?)? in
+            let model = AgentProgressModel.build(for: member)
+            if member.isActive || model != nil {
+                return (member, model)
+            }
+            return nil
+        }
+        let openProgressModel: AgentProgressModel? = openProgressAgentId.flatMap { aid in
+            statusMembers.first(where: { $0.0.id == aid })?.1
+        }
+
+        VStack(spacing: 0) {
+            ScrollView {
+                if group.messages.isEmpty, showEmptyWelcome {
+                    Text(
+                        "Start the group conversation. The Group Chief answers and coordinates the team."
+                    )
+                    .type(15)
+                    .foregroundStyle(Theme.text3)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 64)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(group.messages) { message in
+                            if let notice = message.scheduledRun {
+                                ScheduledRunNoticePill(notice: notice, isGroup: true)
+                            } else {
+                                GroupMessageRow(
+                                    message: message,
+                                    group: group,
+                                    onCopy: { text in
+                                        UIPasteboard.general.string = text
+                                        app.notify("Copied")
+                                    },
+                                    onReuse: { text in
+                                        appendDraft(text)
+                                        focus = .message
+                                    })
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 18)
+                }
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityLabel("Group conversation")
+
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(statusMembers, id: \.0.id) { member, progressModel in
+                    HStack(spacing: 8) {
+                        if member.isActive {
+                            AgentWorkingLine(name: member.name, activity: member.activity)
+                        }
+                        Spacer(minLength: 4)
+                        if let progressModel {
+                            AgentProgressPill(
+                                model: progressModel,
+                                isOpen: openProgressAgentId == member.id
+                            ) {
+                                if openProgressAgentId == member.id {
+                                    openProgressAgentId = nil
+                                } else {
+                                    openProgressAgentId = member.id
+                                    isPickerOpen = false
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                composer
+            }
+            .overlay(alignment: .top) {
+                Group {
+                    if isPickerOpen {
+                        ComposerPickerOverlay(
+                            kind: pickerKind,
+                            draft: draft,
+                            providerId: activeProvider,
+                            botGroupMembers: group.isBotGroup ? members : nil,
+                            search: $pickerSearch,
+                            focus: $focus,
+                            onChooseProject: { folder in
+                                draft = ComposerPicker.insertProject(folder, in: draft)
+                                isPickerOpen = false
+                                focus = .message
+                            },
+                            onChooseMention: { name in
+                                draft = ComposerPicker.insertMention(name, in: draft)
+                                isPickerOpen = false
+                                focus = .message
+                            },
+                            onChooseCommand: { name in
+                                draft = ComposerPicker.insertCommand(name, in: draft)
+                                isPickerOpen = false
+                                focus = .message
+                            }
+                        )
+                    } else if let openProgressModel {
+                        AgentProgressPopover(model: openProgressModel) {
+                            openProgressAgentId = nil
+                        }
+                    }
+                }
+                .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .onChange(of: focus) { _, next in
+                if next == nil { isPickerOpen = false }
+            }
+            .animation(.easeOut(duration: 0.16), value: isPickerOpen)
+            .animation(.easeOut(duration: 0.16), value: openProgressAgentId != nil)
+        }
+        .onDisappear {
+            if recorder.isRecording { recorder.cancel() }
+        }
+        .photosPicker(
+            isPresented: $isPhotoPickerOpen,
+            selection: $photoSelection,
+            maxSelectionCount: 10,
+            matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: photoSelection) { _, items in
+            guard !items.isEmpty else { return }
+            photoSelection = []
+            Task { await importPhotos(items) }
+        }
+        .fileImporter(
+            isPresented: $isFileImporterOpen,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls): Task { await importFiles(urls) }
+            case .failure: app.notify("Could not open the selected file.")
+            }
+        }
+    }
+
+    private func groupMembers(in state: Agents.State) -> [Agents.Agent] {
+        if group.isBotGroup {
+            return group.members.compactMap { mid in
+                state.bots.first {
+                    $0.id == mid
+                        || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
+                }
+            }
+        }
+        return GroupRoster.agents(in: group, of: state)
+    }
+
+    private func groupProviderId(_ group: Agents.Group) -> String {
+        let state = client.workspace.agents
+        if group.isBotGroup, let firstBot = groupMembers(in: state).first, !firstBot.provider.isEmpty
+        {
+            return firstBot.provider
+        }
+        if let agent = state.groupChief(for: group), !agent.provider.isEmpty {
+            return agent.provider
+        }
+        if let chief = group.chief,
+            let profile = client.workspace.settings.agents.first(where: {
+                $0.id == chief || $0.name.compare(chief, options: .caseInsensitive) == .orderedSame
+            }), !profile.provider.isEmpty
+        {
+            return profile.provider
+        }
+        return client.workspace.settings.chief.provider
+    }
 
     private var composer: some View {
-        BoardComposerCard(isActive: focus == .message) {
-            if !stagedAttachments.isEmpty {
-                StagedAttachmentStrip(items: stagedAttachments) { rid in
-                    stagedAttachments.removeAll { $0.id == rid }
+        let prompt: LocalizedStringKey =
+            group.isBotGroup
+            ? "Message \(group.name)... Use @ to mention a bot"
+            : "Message the group"
+        return BoardComposerCard(isActive: focus == .message || recorder.isRecording) {
+            if recorder.isRecording {
+                RecordingBar(recorder: recorder) {
+                    sendRecording()
                 }
-            }
-            TextField(
-                "Message the group", text: $draft,
-                prompt: Text("Message the group").foregroundStyle(Board.textTertiary),
-                axis: .vertical
-            )
-            .type(16)
-            .foregroundStyle(Board.textPrimary)
-            .lineLimit(1...6)
-            .focused($focus, equals: .message)
-            .padding(.trailing, 8)
-            .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
+            } else if let pending = pendingAudio {
+                HStack {
+                    VoiceLength(seconds: pending.durationMs / 1000)
+                    Spacer(minLength: 0)
+                    if !isSending {
+                        IconButton(icon: "close", label: "Discard recording", size: 14) {
+                            pendingAudio = nil
+                        }
+                    }
+                    BoardComposerSendButton(
+                        size: 36, disabled: isSending || client.isReadOnly,
+                        action: retryPendingAudio)
+                }
+                .frame(minHeight: 36)
+            } else {
+                if !stagedAttachments.isEmpty {
+                    StagedAttachmentStrip(items: stagedAttachments) { rid in
+                        stagedAttachments.removeAll { $0.id == rid }
+                    }
+                }
+                TextField(
+                    prompt, text: $draft,
+                    prompt: Text(prompt).foregroundStyle(Board.textTertiary),
+                    axis: .vertical
+                )
+                .type(16)
+                .foregroundStyle(Board.textPrimary)
+                .lineLimit(1...6)
+                .focused($focus, equals: .message)
+                .disabled(isSending)
+                .padding(.trailing, 8)
+                .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
 
-            HStack(spacing: 0) {
-                Menu {
-                    Button {
-                        isPhotoPickerOpen = true
+                HStack(spacing: 4) {
+                    Menu {
+                        Button {
+                            isPhotoPickerOpen = true
+                        } label: {
+                            Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
+                        }
+                        Button {
+                            isFileImporterOpen = true
+                        } label: {
+                            Label("Files", systemImage: "doc")
+                        }
                     } label: {
-                        Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
+                        Icon("plus", 18)
+                            .foregroundStyle(Board.foregroundIconSecondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(.circle.inset(by: -4))
                     }
-                    Button {
-                        isFileImporterOpen = true
-                    } label: {
-                        Label("Files", systemImage: "doc")
+                    .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
+                    .accessibilityLabel("Attach files")
+                    .padding(.leading, -8)
+
+                    Spacer(minLength: 0)
+
+                    MicButton(recorder: recorder) {
+                        focus = nil
+                        isPickerOpen = false
                     }
-                } label: {
-                    Icon("plus", 18)
-                        .foregroundStyle(Board.foregroundIconSecondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(.circle.inset(by: -4))
+                    BoardComposerSendButton(
+                        size: 36, disabled: isSending || client.isReadOnly, action: send)
                 }
-                .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
-                .accessibilityLabel("Attach files")
-                .padding(.leading, -8)
-                Spacer(minLength: 0)
-                BoardComposerSendButton(size: 36, disabled: client.isReadOnly, action: send)
+                .frame(height: 36)
             }
-            .frame(height: 36)
         }
         .disabled(client.isReadOnly)
     }
@@ -273,6 +385,7 @@ struct GroupChatView: View {
         if justTyped {
             pickerSearch = ""
             isPickerOpen = true
+            openProgressAgentId = nil
         }
     }
 
@@ -298,14 +411,44 @@ struct GroupChatView: View {
             if case .ready(let attachment) = item.state { attachment } else { nil }
         }
         guard !text.isEmpty || !ready.isEmpty else { return }
+        isSending = true
         Task {
             if await app.attempt(
-                .agents(.sendGroupMessage(group: id, text: text, attachments: ready)))
+                .agents(.sendGroupMessage(group: group.id, text: text, attachments: ready)))
             {
                 draft = ""
                 stagedAttachments = []
                 isPickerOpen = false
             }
+            isSending = false
+        }
+    }
+
+    private func sendRecording() {
+        do {
+            guard case .audio(let mime, let data, let durationMs) = try recorder.finish() else {
+                return
+            }
+            let encoded = data.base64EncodedString()
+            pendingAudio = (mime: mime, dataB64: encoded, durationMs: durationMs)
+            retryPendingAudio()
+        } catch {
+            app.notify("Could not read the recording.")
+        }
+    }
+
+    private func retryPendingAudio() {
+        guard let pending = pendingAudio, !isSending else { return }
+        isSending = true
+        Task {
+            if await app.attempt(
+                .agents(
+                    .sendGroupAudio(
+                        group: group.id, mime: pending.mime, dataB64: pending.dataB64)))
+            {
+                pendingAudio = nil
+            }
+            isSending = false
         }
     }
 
@@ -397,15 +540,30 @@ private struct GroupMessageRow: View {
                 senderRow(
                     name: client.workspace.settings.chief.displayName,
                     folder: nil,
+                    isSupervisor: false,
                     avatar: AnyView(
                         ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 22)),
                     text: message.text)
             case .agent(let id, let name, let folder, let avatar):
                 let profiles = client.workspace.settings.agents
                 let live = client.workspace.agents.agents.first(where: { $0.id == id })
+                let isSupervisor =
+                    group.isBotGroup
+                    && (group.chief.map {
+                        $0 == id
+                            || $0.compare(name, options: .caseInsensitive) == .orderedSame
+                    } ?? false)
                 let avatarView: AnyView =
-                    if let live {
+                    if let live, live.isBot {
+                        AnyView(ChiefAvatar(avatar: live.botAvatar, size: 22))
+                    } else if let live {
                         AnyView(DeployedAvatar(agent: live, profiles: profiles, size: 22))
+                    } else if group.isBotGroup {
+                        AnyView(
+                            ChiefAvatar(
+                                avatar: Settings.Avatar(
+                                    expression: "neutral", shape: avatar.shape, color: avatar.color),
+                                size: 22))
                     } else if let profile = profiles.first(where: {
                         $0.id == id
                             || $0.name.compare(name, options: .caseInsensitive) == .orderedSame
@@ -414,7 +572,12 @@ private struct GroupMessageRow: View {
                     } else {
                         AnyView(AgentAvatar(shape: avatar.shape, size: 22))
                     }
-                senderRow(name: name, folder: folder, avatar: avatarView, text: message.text)
+                senderRow(
+                    name: name,
+                    folder: group.isBotGroup ? nil : folder,
+                    isSupervisor: isSupervisor,
+                    avatar: avatarView,
+                    text: message.text)
             }
         }
         .contentShape(.rect)
@@ -431,13 +594,21 @@ private struct GroupMessageRow: View {
     }
 
     private func senderRow(
-        name: String, folder: String?, avatar: AnyView, text: String
+        name: String, folder: String?, isSupervisor: Bool, avatar: AnyView, text: String
     ) -> some View {
         HStack(alignment: .top, spacing: 10) {
             avatar
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(name).type(14, .semibold).foregroundStyle(Theme.text)
+                    if isSupervisor {
+                        Text("Supervises")
+                            .type(10.5, .medium)
+                            .foregroundStyle(Theme.blue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.chip, in: .rect(cornerRadius: 5))
+                    }
                     if let folder, !folder.isEmpty {
                         FolderChip(folder: folder)
                     }

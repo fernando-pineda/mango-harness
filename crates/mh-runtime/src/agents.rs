@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 use crate::acp::Response as AcpResponse;
+use crate::attachments;
 use crate::chief::Voice;
 use crate::context::{
     Speaker, agent_system_with_group, bot_system, collapse, first_words, truncate,
@@ -551,6 +552,10 @@ impl Runtime {
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Refusal::EmptyNote);
                 }
+                let resolved = attachments
+                    .iter()
+                    .map(|item| attachments::resolve(&self.host.ctx.data_dir, &item.id))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let handle = self.handle(&agent)?;
                 let group = match &sender {
                     Sender::Agent(id) if id.as_str() != CHIEF => {
@@ -571,7 +576,7 @@ impl Runtime {
                     }
                     _ => None,
                 };
-                self.deliver_live_note(&handle, &sender, text, attachments, group)
+                self.deliver_live_note(&handle, &sender, text, resolved, group)
             }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
@@ -599,10 +604,19 @@ impl Runtime {
                 let voice = Voice::new(mime, data_b64)?;
                 let handle = self.handle(&agent)?;
                 let epoch = *handle.stop.borrow();
-                let live_note = gate.is_none() && lock(&handle.desk).papers.gate.is_none();
-                if !live_note {
-                    self.reviewed(&lock(&handle.desk), &sender, gate.as_deref())?;
-                }
+                let live_note = {
+                    let desk = lock(&handle.desk);
+                    if desk.dismissed {
+                        return Err(Refusal::NoAgent);
+                    }
+                    let live = gate.is_none() && desk.papers.gate.is_none();
+                    if !live {
+                        self.reviewed(&desk, &sender, gate.as_deref())?;
+                    } else if desk.agent.is_bot_paused() {
+                        return Err(Refusal::BotPaused);
+                    }
+                    live
+                };
                 let note = self.listen(voice).await?;
                 if live_note {
                     if *handle.stop.borrow() != epoch {
@@ -835,113 +849,26 @@ impl Runtime {
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Refusal::EmptyMessage);
                 }
+                let resolved = attachments
+                    .iter()
+                    .map(|item| attachments::resolve(&self.host.ctx.data_dir, &item.id))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let group = self.find_group(&group)?;
-                let sender_agent = match &sender {
-                    Sender::Agent(id) if id.as_str() != CHIEF => self.find_agent(id).ok(),
-                    _ => None,
-                };
-                if let Sender::Agent(id) = &sender
-                    && id.as_str() != CHIEF
-                    && !group.is_bot_group
-                    && !sender_agent.as_ref().is_some_and(|agent| {
-                        agent.group.as_deref() == Some(group.id.as_str())
-                            && group.matches_chief(agent)
-                    })
-                {
-                    return Err(Refusal::NotGroupChief);
-                }
-                let msg = GroupMessage {
-                    id: unique("gm"),
-                    sender: match &sender {
-                        Sender::Owner => GroupSender::Owner,
-                        Sender::Agent(id) if id == CHIEF => GroupSender::Chief,
-                        Sender::Agent(id) => match self.find_agent(id) {
-                            Ok(a) => GroupSender::Agent {
-                                id: a.id,
-                                name: a.name,
-                                folder: a.folder,
-                                avatar: a.avatar,
-                            },
-                            Err(_) => GroupSender::Chief,
-                        },
-                    },
-                    text: text.clone(),
-                    at: now_ms(),
-                    attachments: attachments.clone(),
-                    error: None,
-                    scheduled_run: None,
-                };
-                self.emit_agent(Event::GroupMessageUpserted {
-                    group: group.id.clone(),
-                    message: Box::new(msg),
-                });
-                if group.is_bot_group {
-                    self.route_bot_group_message(&group, &sender, text, attachments)?;
-                    return Ok(());
-                }
-                let sender_is_chief = sender_agent.as_ref().is_some_and(|agent| {
-                    agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
-                });
-                if !sender_is_chief && let Some(chief_id) = group.chief.as_deref() {
-                    let prompt_text = if group.rules.trim().is_empty() {
-                        format!("[Group: {}]\n{}", group.name, text)
-                    } else {
-                        format!(
-                            "[Group: {}]\n[Group rules: {}]\n{}",
-                            group.name,
-                            group.rules.trim(),
-                            text
-                        )
-                    };
-                    if let Some(chief) = self.group_chief_agent(&group, chief_id)
-                        && let Ok(handle) = self.handle(&chief.id)
-                    {
-                        let _ = self.deliver_live_note(
-                            &handle,
-                            &sender,
-                            prompt_text,
-                            attachments,
-                            Some(group.id.clone()),
-                        );
-                    } else {
-                        let settings = self.host.settings();
-                        if let Some(profile) = settings
-                            .agents
-                            .iter()
-                            .find(|p| p.id == chief_id || p.name.eq_ignore_ascii_case(chief_id))
-                            && let Some(project) = group
-                                .project
-                                .as_deref()
-                                .and_then(|pid| {
-                                    mh_protocol::agents::find_project(&settings.projects, pid)
-                                })
-                                .or_else(|| {
-                                    profile.default_project.as_deref().and_then(|pid| {
-                                        settings.projects.iter().find(|p| p.id == pid)
-                                    })
-                                })
-                                .or_else(|| settings.projects.first())
-                        {
-                            let note = Note {
-                                attachments,
-                                group: Some(group.id.clone()),
-                                ..Note::new(&sender, prompt_text)
-                            };
-                            let _ = self
-                                .dispatch(
-                                    &project.id,
-                                    note,
-                                    None,
-                                    None,
-                                    None,
-                                    Some(profile.id.clone()),
-                                    None,
-                                )
-                                .await;
-                        }
-                    }
-                }
-                Ok(())
+                self.deliver_group_message(&sender, group, text, resolved)
+                    .await
+            }
+            Command::SendGroupAudio {
+                group,
+                mime,
+                data_b64,
+            } => {
+                let voice = Voice::new(mime, data_b64)?;
+                let existing = self.find_group(&group)?;
+                self.check_group_sender(&sender, &existing)?;
+                let text = self.listen(voice).await?;
+                let group = self.find_group(&existing.id)?;
+                self.deliver_group_message(&sender, group, text, Vec::new())
+                    .await
             }
             Command::UpsertBot(input) => self.upsert_bot(*input).await,
             Command::RemoveBot { id } => {
@@ -2045,11 +1972,21 @@ impl Worker {
                 attachments.extend(note.attachments.clone());
             }
             let id = ids.last().cloned().unwrap_or_default();
+            let mut prompt_text = texts.join("\n\n");
+            if !attachments.is_empty() {
+                let files = attachments::list(&self.runtime.host.ctx.data_dir, &attachments);
+                let trimmed = prompt_text.trim_end();
+                prompt_text = if trimmed.is_empty() {
+                    files
+                } else {
+                    format!("{trimmed}\n\n{files}")
+                };
+            }
             return Some(Next::Turn(Box::new(TurnPlan {
                 asked: Some(Input::Say {
                     id,
                     speaker,
-                    text: texts.join("\n\n"),
+                    text: prompt_text,
                     attachments,
                 }),
                 heard: ids,
@@ -3032,6 +2969,124 @@ impl Runtime {
                     .cloned()
             })
             .collect()
+    }
+
+    fn check_group_sender(&self, sender: &Sender, group: &Group) -> Result<Option<Agent>, Refusal> {
+        let sender_agent = match sender {
+            Sender::Agent(id) if id.as_str() != CHIEF => self.find_agent(id).ok(),
+            _ => None,
+        };
+        if let Sender::Agent(id) = sender
+            && id.as_str() != CHIEF
+            && !group.is_bot_group
+            && !sender_agent.as_ref().is_some_and(|agent| {
+                agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
+            })
+        {
+            return Err(Refusal::NotGroupChief);
+        }
+        Ok(sender_agent)
+    }
+
+    async fn deliver_group_message(
+        self: &Arc<Self>,
+        sender: &Sender,
+        group: Group,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Result<(), Refusal> {
+        let sender_agent = self.check_group_sender(sender, &group)?;
+        let msg = GroupMessage {
+            id: unique("gm"),
+            sender: match sender {
+                Sender::Owner => GroupSender::Owner,
+                Sender::Agent(id) if id == CHIEF => GroupSender::Chief,
+                Sender::Agent(id) => match self.find_agent(id) {
+                    Ok(a) => GroupSender::Agent {
+                        id: a.id,
+                        name: a.name,
+                        folder: a.folder,
+                        avatar: a.avatar,
+                    },
+                    Err(_) => GroupSender::Chief,
+                },
+            },
+            text: text.clone(),
+            at: now_ms(),
+            attachments: attachments.clone(),
+            error: None,
+            scheduled_run: None,
+        };
+        self.emit_agent(Event::GroupMessageUpserted {
+            group: group.id.clone(),
+            message: Box::new(msg),
+        });
+        if group.is_bot_group {
+            self.route_bot_group_message(&group, sender, text, attachments)?;
+            return Ok(());
+        }
+        let sender_is_chief = sender_agent.as_ref().is_some_and(|agent| {
+            agent.group.as_deref() == Some(group.id.as_str()) && group.matches_chief(agent)
+        });
+        if !sender_is_chief && let Some(chief_id) = group.chief.as_deref() {
+            let prompt_text = if group.rules.trim().is_empty() {
+                format!("[Group: {}]\n{}", group.name, text)
+            } else {
+                format!(
+                    "[Group: {}]\n[Group rules: {}]\n{}",
+                    group.name,
+                    group.rules.trim(),
+                    text
+                )
+            };
+            if let Some(chief) = self.group_chief_agent(&group, chief_id)
+                && let Ok(handle) = self.handle(&chief.id)
+            {
+                let _ = self.deliver_live_note(
+                    &handle,
+                    sender,
+                    prompt_text,
+                    attachments,
+                    Some(group.id.clone()),
+                );
+            } else {
+                let settings = self.host.settings();
+                if let Some(profile) = settings
+                    .agents
+                    .iter()
+                    .find(|p| p.id == chief_id || p.name.eq_ignore_ascii_case(chief_id))
+                    && let Some(project) = group
+                        .project
+                        .as_deref()
+                        .and_then(|pid| mh_protocol::agents::find_project(&settings.projects, pid))
+                        .or_else(|| {
+                            profile
+                                .default_project
+                                .as_deref()
+                                .and_then(|pid| settings.projects.iter().find(|p| p.id == pid))
+                        })
+                        .or_else(|| settings.projects.first())
+                {
+                    let note = Note {
+                        attachments,
+                        group: Some(group.id.clone()),
+                        ..Note::new(sender, prompt_text)
+                    };
+                    let _ = self
+                        .dispatch(
+                            &project.id,
+                            note,
+                            None,
+                            None,
+                            None,
+                            Some(profile.id.clone()),
+                            None,
+                        )
+                        .await;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn route_bot_group_message(

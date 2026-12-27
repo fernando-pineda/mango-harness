@@ -151,6 +151,7 @@ fn refusal_to_deployed(
         Command::ApproveGate { .. }
         | Command::RequestChanges { .. }
         | Command::RequestChangesAudio { .. }
+        | Command::SendGroupAudio { .. }
         | Command::SetEffort { .. }
         | Command::Stop { .. }
         | Command::Resume { .. }
@@ -328,6 +329,11 @@ mod tests {
             to_agents(agents::Command::RequestChangesAudio {
                 agent: agent(),
                 gate: None,
+                mime: "audio/wav".into(),
+                data_b64: String::new(),
+            }),
+            to_agents(agents::Command::SendGroupAudio {
+                group: "bg-1".into(),
                 mime: "audio/wav".into(),
                 data_b64: String::new(),
             }),

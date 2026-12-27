@@ -44,6 +44,25 @@ async fn main() -> anyhow::Result<()> {
                     link.run(command).await?;
                     println!("{done}");
                 }
+                Plan::SendWithAttachments {
+                    mut command,
+                    files,
+                    done,
+                } => {
+                    let mut uploaded = Vec::with_capacity(files.len());
+                    for path in &files {
+                        uploaded.push(link.upload_file(path)?);
+                    }
+                    if let mh_protocol::Command::Agents(
+                        mh_protocol::agents::Command::SendMessage { attachments, .. }
+                        | mh_protocol::agents::Command::SendGroupMessage { attachments, .. },
+                    ) = &mut command
+                    {
+                        *attachments = uploaded;
+                    }
+                    link.run(command).await?;
+                    println!("{done}");
+                }
                 Plan::AddConnector {
                     command,
                     name,

@@ -37,6 +37,11 @@ pub enum Plan {
         command: AnyCommand,
         done: String,
     },
+    SendWithAttachments {
+        command: AnyCommand,
+        files: Vec<PathBuf>,
+        done: String,
+    },
     AddConnector {
         command: AnyCommand,
         name: String,
@@ -52,6 +57,26 @@ fn send(command: Command, done: impl Into<String>) -> Plan {
     Plan::Send {
         command: AnyCommand::Agents(command),
         done: done.into(),
+    }
+}
+
+fn format_chat_line(
+    who: &str,
+    text: &str,
+    attachments: &[mh_protocol::chat::Attachment],
+) -> String {
+    if attachments.is_empty() {
+        return format!("{who}: {text}");
+    }
+    let names = attachments
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if text.trim().is_empty() {
+        format!("{who}: [attachments: {names}]")
+    } else {
+        format!("{who}: {text} [attachments: {names}]")
     }
 }
 
@@ -455,21 +480,35 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 ),
             ))
         }
-        GroupVerb::Send { group, text } => {
+        GroupVerb::Send {
+            group,
+            text,
+            attachments,
+        } => {
+            if text.trim().is_empty() && attachments.is_empty() {
+                bail!("message text or at least one --attach file is required");
+            }
             let found = state
                 .agents
                 .groups
                 .iter()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
                 .with_context(|| format!("there is no group {group}"))?;
-            Ok(send(
-                Command::SendGroupMessage {
-                    group: found.id.clone(),
-                    text,
-                    attachments: Vec::new(),
-                },
-                format!("Message sent to group {}.", found.name),
-            ))
+            let command = Command::SendGroupMessage {
+                group: found.id.clone(),
+                text,
+                attachments: Vec::new(),
+            };
+            let done = format!("Message sent to group {}.", found.name);
+            if attachments.is_empty() {
+                Ok(send(command, done))
+            } else {
+                Ok(Plan::SendWithAttachments {
+                    command: AnyCommand::Agents(command),
+                    files: attachments,
+                    done,
+                })
+            }
         }
         GroupVerb::Messages { group } => {
             let found = state
@@ -493,7 +532,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                         mh_protocol::agents::GroupSender::Chief => "Chief",
                         mh_protocol::agents::GroupSender::Agent { name, .. } => name.as_str(),
                     };
-                    format!("{who}: {}", m.text)
+                    format_chat_line(who, &m.text, &m.attachments)
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -836,16 +875,30 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                 format!("Provider updated for {}.", found.name),
             ))
         }
-        BotVerb::Send { bot, text } => {
+        BotVerb::Send {
+            bot,
+            text,
+            attachments,
+        } => {
+            if text.trim().is_empty() && attachments.is_empty() {
+                bail!("message text or at least one --attach file is required");
+            }
             let found = find_bot_cli(state, &bot)?;
-            Ok(send(
-                Command::SendMessage {
-                    agent: found.id.clone(),
-                    text,
-                    attachments: Vec::new(),
-                },
-                format!("Message sent to {}.", found.name),
-            ))
+            let command = Command::SendMessage {
+                agent: found.id.clone(),
+                text,
+                attachments: Vec::new(),
+            };
+            let done = format!("Message sent to {}.", found.name);
+            if attachments.is_empty() {
+                Ok(send(command, done))
+            } else {
+                Ok(Plan::SendWithAttachments {
+                    command: AnyCommand::Agents(command),
+                    files: attachments,
+                    done,
+                })
+            }
         }
         BotVerb::Messages { bot } => {
             let found = find_bot_cli(state, &bot)?;
@@ -864,7 +917,7 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                             mh_protocol::agents::AgentMessageSender::Chief => "chief",
                             mh_protocol::agents::AgentMessageSender::Agent => found.name.as_str(),
                         };
-                        format!("{who}: {}", m.text)
+                        format_chat_line(who, &m.text, &m.attachments)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -5125,5 +5178,95 @@ mod tests {
                 ..
             }) if id == "bot-group-growth"
         ));
+
+        let Plan::SendWithAttachments {
+            command: bot_att_cmd,
+            files: bot_files,
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["bot", "send", "bot-sol", "--attach", "/tmp/report.pdf"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected SendWithAttachments for bot send");
+        };
+        assert_eq!(bot_files, vec![PathBuf::from("/tmp/report.pdf")]);
+        assert_eq!(
+            bot_att_cmd,
+            AnyCommand::Agents(Command::SendMessage {
+                agent: "bot-sol".into(),
+                text: String::new(),
+                attachments: Vec::new(),
+            })
+        );
+
+        let Plan::SendWithAttachments {
+            command: grp_att_cmd,
+            files: grp_files,
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "group",
+                "send",
+                "Growth",
+                "check",
+                "--attach",
+                "/tmp/shot.png",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected SendWithAttachments for group send");
+        };
+        assert_eq!(grp_files, vec![PathBuf::from("/tmp/shot.png")]);
+        assert_eq!(
+            grp_att_cmd,
+            AnyCommand::Agents(Command::SendGroupMessage {
+                group: "bot-group-growth".into(),
+                text: "check".into(),
+                attachments: Vec::new(),
+            })
+        );
+
+        state.agents.groups[0]
+            .messages
+            .push(mh_protocol::agents::GroupMessage {
+                id: "gm-1".into(),
+                sender: mh_protocol::agents::GroupSender::Owner,
+                text: "see".into(),
+                at: 1,
+                attachments: vec![mh_protocol::chat::Attachment {
+                    id: "a1.png".into(),
+                    kind: mh_protocol::chat::AttachmentKind::Image,
+                    name: "shot.png".into(),
+                    mime: "image/png".into(),
+                    size: 100,
+                    path: "/v1/chat/attachments/a1.png".into(),
+                }],
+                error: None,
+                scheduled_run: None,
+            });
+        let Plan::Print(grp_msgs) = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "messages", "Growth"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected group messages print");
+        };
+        assert!(
+            grp_msgs.contains("[attachments: shot.png]"),
+            "expected attachments summary in group messages: {grp_msgs}"
+        );
     }
 }
