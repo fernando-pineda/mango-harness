@@ -452,7 +452,7 @@ private struct WatcherEditorSheet: View {
                         LineField(label: "Channels", text: $channels, isCode: true)
                         Help(
                             text:
-                                "Channel names or IDs separated by commas. Includes your own messages; ignores bots."
+                                "Leave empty to monitor all accessible public and private channels, or enter channel names or IDs separated by commas. Includes your own messages; ignores bots."
                         )
                     }
                 }
@@ -604,12 +604,6 @@ private struct WatcherEditorSheet: View {
         case .slack:
             guard !events.isEmpty else {
                 app.notify("Select at least one event to listen to.")
-                return
-            }
-            if events.contains("channel_messages") && parsedChannels.isEmpty
-                && !filterHasChannelSelector(trimmedFilter)
-            {
-                app.notify("Enter at least one channel (e.g. #general).")
                 return
             }
             finalEvents = events

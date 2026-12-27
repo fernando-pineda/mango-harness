@@ -370,12 +370,31 @@ fn matches_configured_events(watcher: &Watcher, payload: &Value) -> bool {
                 .iter()
                 .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
             {
-                let channel_match = watcher
-                    .channels
-                    .iter()
-                    .any(|ch| matches_channel_term(payload, ch));
-                if channel_match {
-                    return true;
+                if !watcher.channels.is_empty() {
+                    if watcher
+                        .channels
+                        .iter()
+                        .any(|ch| matches_channel_term(payload, ch))
+                    {
+                        return true;
+                    }
+                } else {
+                    let filter_channels =
+                        crate::watcher_poll::extract_monitored_slack_channels(&watcher.filter);
+                    if !filter_channels.is_empty() {
+                        if filter_channels.iter().any(|sel| match sel {
+                            crate::watcher_poll::SlackChannelSelector::Id(id) => {
+                                matches_channel_term(payload, id)
+                            }
+                            crate::watcher_poll::SlackChannelSelector::Name(name) => {
+                                matches_channel_term(payload, name)
+                            }
+                        }) {
+                            return true;
+                        }
+                    } else if matches!(event_type, "" | "message" | "app_mention") {
+                        return true;
+                    }
                 }
             }
             false
@@ -790,6 +809,14 @@ fn triage_prompt(watcher: &Watcher, events: &[Value]) -> String {
     }
     if !watcher.channels.is_empty() {
         lines.push_str(&format!("Channels: {}\n", watcher.channels.join(", ")));
+    } else if watcher.source == WatcherSource::Slack
+        && watcher
+            .events
+            .iter()
+            .any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
+        && crate::watcher_poll::extract_monitored_slack_channels(&watcher.filter).is_empty()
+    {
+        lines.push_str("Channels: all\n");
     }
     lines.push_str(&format!("Filter: {}\n", watcher.filter));
     if let Some(target) = &watcher.target_project {
@@ -904,15 +931,6 @@ impl Runtime {
             }
         };
         let filter = config.filter.trim().to_owned();
-        if config.source == WatcherSource::Slack
-            && events.iter().any(|e| e == SLACK_EVENT_CHANNEL_MESSAGES)
-            && channels.is_empty()
-            && crate::watcher_poll::extract_monitored_slack_channels(&filter).is_empty()
-        {
-            return Err(DomainError::Invalid(
-                "channel_messages requires at least one channel (e.g. #general)".to_owned(),
-            ));
-        }
         let poll_secs = match config.poll_secs {
             Some(secs) => secs.min(MAX_POLL_SECS),
             None => existing.map_or(DEFAULT_WATCHER_POLL_SECS, |r| r.watcher.poll_secs),
@@ -1406,6 +1424,47 @@ mod tests {
         assert!(!matches_configured_events(
             &watcher,
             &json!({ "event": { "type": "message", "subtype": "bot_message", "channel": "C0C9XKG44CX", "channel_name": "#comsec-shield", "text": "deploy" } })
+        ));
+
+        // All-accessible channel_messages (empty channels + no filter channel selector) accepts
+        // any non-DM human channel message, rejects bots and non-message events.
+        let all_channels = Watcher {
+            id: "all-ch".into(),
+            source: WatcherSource::Slack,
+            events: vec!["dm".into(), "channel_messages".into()],
+            channels: Vec::new(),
+            filter: String::new(),
+            ..Watcher::default()
+        };
+        assert!(matches_configured_events(
+            &all_channels,
+            &json!({ "event": { "type": "message", "channel": "C04BJFW1K24", "channel_name": "#general", "user": "U0ALICE01", "text": "hello all" } })
+        ));
+        assert!(!matches_configured_events(
+            &all_channels,
+            &json!({ "event": { "type": "reaction_added", "channel": "C04BJFW1K24", "user": "U0ALICE01" } })
+        ));
+        assert!(!matches_configured_events(
+            &all_channels,
+            &json!({ "event": { "type": "message", "subtype": "bot_message", "channel": "C04BJFW1K24", "text": "bot" } })
+        ));
+
+        // Filter channel selector restricts even when channels vec is empty.
+        let filter_only = Watcher {
+            id: "filter-ch".into(),
+            source: WatcherSource::Slack,
+            events: vec!["channel_messages".into()],
+            channels: Vec::new(),
+            filter: "event.channel:#comsec-shield".into(),
+            ..Watcher::default()
+        };
+        assert!(matches_configured_events(
+            &filter_only,
+            &json!({ "event": { "type": "message", "channel": "C0C9XKG44CX", "channel_name": "#comsec-shield", "user": "U0ALICE01", "text": "ok" } })
+        ));
+        assert!(!matches_configured_events(
+            &filter_only,
+            &json!({ "event": { "type": "message", "channel": "C04BJFW1K24", "channel_name": "#general", "user": "U0ALICE01", "text": "skip" } })
         ));
     }
 

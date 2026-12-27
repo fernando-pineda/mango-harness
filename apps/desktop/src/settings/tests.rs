@@ -2001,4 +2001,21 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
                 && cfg.events.as_deref() == Some(&["mention".to_owned(), "channel_messages".to_owned()][..])
                 && cfg.channels.as_deref() == Some(&["#alerts".to_owned()][..])
     )));
+
+    // Clearing channels while `channel_messages` is enabled saves cleanly (all accessible channels).
+    click(&mut rt, "watcher-row-slack-alerts");
+    assert!(shows(&rt, texts::WATCHER_CHANNELS_ABOUT.get(Lang::En)));
+    rt.state.settings.watchers.draft_channels = TextEdit::default();
+    rt.invalidate();
+    rt.frame(STEP.into());
+    rt.update(|_, tx| tx.scroll_into_view("watcher-save-slack-alerts"));
+    rt.frame(STEP.into());
+    click(&mut rt, "watcher-save-slack-alerts");
+    assert!(sent(&rt).iter().any(|cmd| matches!(
+        cmd,
+        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
+            if cfg.id == "slack-alerts"
+                && cfg.events.as_deref().is_some_and(|e| e.iter().any(|x| x == "channel_messages"))
+                && cfg.channels.as_deref() == Some(&[][..])
+    )));
 }

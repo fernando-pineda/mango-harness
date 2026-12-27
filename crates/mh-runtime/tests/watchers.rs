@@ -498,8 +498,10 @@ struct MockMcpState {
     channel_results_by_filter: Mutex<std::collections::HashMap<String, String>>,
     channels_md: Mutex<String>,
     public_private_channels_md: Mutex<String>,
+    public_private_channels_pages: Mutex<Vec<(String, Option<String>)>>,
     channel_history_md: Mutex<String>,
     channel_histories_by_id: Mutex<std::collections::HashMap<String, String>>,
+    read_channel_ids_seen: Mutex<Vec<String>>,
     search_filters_seen: Mutex<Vec<String>>,
     fail_calls: AtomicBool,
     delay_ms: Mutex<u64>,
@@ -597,17 +599,36 @@ async fn mock_mcp_handler(
             })
         } else if name.ends_with("__slack_list_user_channels") {
             let types = args.get("types").and_then(Value::as_str).unwrap_or("");
-            let pub_priv = state.public_private_channels_md.lock().unwrap().clone();
-            let md = if (types.contains("public_channel") || types.contains("private_channel"))
-                && !pub_priv.is_empty()
+            let cursor = args.get("cursor").and_then(Value::as_str).unwrap_or("");
+            let pages = state.public_private_channels_pages.lock().unwrap().clone();
+            if (types.contains("public_channel") || types.contains("private_channel"))
+                && !pages.is_empty()
             {
-                pub_priv
+                let page_idx = cursor.parse::<usize>().unwrap_or(0);
+                let (md, next) = pages.get(page_idx).cloned().unwrap_or_default();
+                let mut payload = json!({ "result": md });
+                if let Some(next_cur) = next {
+                    payload["next_cursor"] = json!(next_cur);
+                }
+                payload
             } else {
-                state.channels_md.lock().unwrap().clone()
-            };
-            json!({ "result": md })
+                let pub_priv = state.public_private_channels_md.lock().unwrap().clone();
+                let md = if (types.contains("public_channel") || types.contains("private_channel"))
+                    && !pub_priv.is_empty()
+                {
+                    pub_priv
+                } else {
+                    state.channels_md.lock().unwrap().clone()
+                };
+                json!({ "result": md })
+            }
         } else if name.ends_with("__slack_read_channel") {
             let channel_id = args.get("channel_id").and_then(Value::as_str).unwrap_or("");
+            state
+                .read_channel_ids_seen
+                .lock()
+                .unwrap()
+                .push(channel_id.to_owned());
             let by_id = state
                 .channel_histories_by_id
                 .lock()
@@ -2447,7 +2468,7 @@ async fn slack_watcher_event_selection_configures_dms_mentions_channels_and_vali
         slack_server("comsec-slack", true, true),
     );
 
-    // Validation rejects unknown Slack event, channel_messages without channels, and DM IDs.
+    // Validation rejects unknown Slack event and DM IDs, while allowing channel_messages with empty channels.
     let bad_event = watchers
         .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
             id: "bad-ev".into(),
@@ -2467,10 +2488,10 @@ async fn slack_watcher_event_selection_configures_dms_mentions_channels_and_vali
         "{bad_event}"
     );
 
-    let missing_ch = watchers
+    watchers
         .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
-            id: "no-ch".into(),
-            name: "No Ch".into(),
+            id: "all-ch".into(),
+            name: "All Channels".into(),
             enabled: true,
             source: WatcherSource::Slack,
             connector: "comsec-slack".into(),
@@ -2479,13 +2500,22 @@ async fn slack_watcher_event_selection_configures_dms_mentions_channels_and_vali
             ..WatcherConfig::default()
         })))
         .await
-        .unwrap_err();
-    assert!(
-        missing_ch
-            .to_string()
-            .contains("channel_messages requires at least one channel"),
-        "{missing_ch}"
-    );
+        .unwrap();
+    let all_ch = hub
+        .snapshot()
+        .connectors
+        .watchers
+        .into_iter()
+        .find(|w| w.id == "all-ch")
+        .unwrap();
+    assert_eq!(all_ch.events, vec!["channel_messages"]);
+    assert!(all_ch.channels.is_empty());
+    watchers
+        .handle(Command::RemoveWatcher {
+            id: "all-ch".into(),
+        })
+        .await
+        .unwrap();
 
     let bad_ch = watchers
         .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
@@ -2829,6 +2859,386 @@ Text:
     assert!(
         matches!(failed, PollOutcome::Failed(ref msg) if msg.contains("slack_search_public_and_private")),
         "{failed:?}"
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slack_mcp_poll_monitors_all_accessible_channels_respecting_limits_dedupe_and_cursors() {
+    static CLOCK: AtomicI64 = AtomicI64::new(1_799_100_000_000);
+    fn clock() -> i64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+    CLOCK.store(1_799_100_000_000, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMcpState::new("U08S4ATG0DT");
+    *mock.public_private_channels_md.lock().unwrap() = "\
+## My Channels (showing 4)
+
+### #general
+- **ID:** C04BJFW1K24
+- **Type:** Public Channel
+- **Archived:** No
+
+### #comsec-shield
+- **ID:** C0C9XKG44CX
+- **Type:** Private Channel
+- **Archived:** No
+
+### #old-archived
+- **ID:** C0ARCH0001
+- **Type:** Public Channel
+- **Archived:** Yes
+
+### DM with Alice
+- **ID:** D0ALICE001
+- **Type:** Direct Message
+- **Archived:** No
+"
+    .to_owned();
+
+    let (gateway_url, server_handle) = start_mock_mcp(mock.clone()).await;
+    let (hub, watchers) = setup_with_clock(dir.path(), clock);
+
+    publish_connector(
+        &hub,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("team-slack", true, true),
+    );
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "team-all".into(),
+            name: "Team Slack".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            connector: "team-slack".into(),
+            filter: String::new(),
+            events: Some(vec!["dm".into(), "channel_messages".into()]),
+            channels: Some(Vec::new()),
+            debounce_secs: 60,
+            poll_secs: None, // defaults to 30s
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert_eq!(hub.snapshot().connectors.watchers[0].poll_secs, 30);
+
+    assert_eq!(
+        watchers.poll_once("team-all").await,
+        PollOutcome::Initialized {
+            owner_user_id: Some("U08S4ATG0DT".into()),
+            cursor_ts: "1799100000.000000".into(),
+        }
+    );
+
+    CLOCK.store(1_799_100_030_000, Ordering::SeqCst);
+    *mock.dm_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 2
+Channel: DM (ID: D0DM00001)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1799100005.000001
+Text:
+> dm check
+
+---
+
+### Result 2 of 2
+Channel: DM (ID: D0DM00001)
+From: Fernando (ID: U08S4ATG0DT)
+Message_ts: 1799100006.000001
+Text:
+> owner dm ignored
+
+---
+"
+    .to_owned();
+
+    let mut histories = std::collections::HashMap::new();
+    histories.insert(
+        "C04BJFW1K24".to_owned(),
+        "\
+Channel: #general (C04BJFW1K24)
+
+=== Message from Farbod <farbod@example.com> (U04B7E41QV7) at 2026-12-26 10:00:10 CST ===
+Message TS: 1799100010.000001
+> public channel update
+
+=== Message from AlertBot (B0BOT9999, bot) at 2026-12-26 10:00:11 CST ===
+Message TS: 1799100011.000001
+> bot message ignored
+"
+        .to_owned(),
+    );
+    histories.insert(
+        "C0C9XKG44CX".to_owned(),
+        "\
+Channel: #comsec-shield (C0C9XKG44CX)
+
+=== Message from Fernando <fernando@example.com> (U08S4ATG0DT) at 2026-12-26 10:00:15 CST ===
+Message TS: 1799100015.000001
+> owner message in private channel
+"
+        .to_owned(),
+    );
+    histories.insert(
+        "C0ARCH0001".to_owned(),
+        "\
+Channel: #old-archived (C0ARCH0001)
+
+=== Message from Farbod (U04B7E41QV7) at 2026-12-26 10:00:16 CST ===
+Message TS: 1799100016.000001
+> archived channel must never be read
+"
+        .to_owned(),
+    );
+    *mock.channel_histories_by_id.lock().unwrap() = histories;
+    mock.read_channel_ids_seen.lock().unwrap().clear();
+    mock.search_filters_seen.lock().unwrap().clear();
+
+    assert_eq!(
+        watchers.poll_once("team-all").await,
+        PollOutcome::Polled {
+            emitted: 3,
+            skipped_duplicates: 0,
+            cursor_ts: "1799100015.000001".into(),
+        }
+    );
+
+    // Only non-archived public and private channels were read (never archived or DM).
+    let read_ids = mock.read_channel_ids_seen.lock().unwrap().clone();
+    assert_eq!(read_ids, vec!["C04BJFW1K24", "C0C9XKG44CX"]);
+    // Only the DM search ran; no mention search ran since `mention` was not enabled.
+    assert_eq!(mock.search_filters_seen.lock().unwrap().len(), 1);
+
+    let (_updated, _) = watchers
+        .flush_with("team-all", |_w, batch| {
+            assert_eq!(batch.len(), 3);
+            assert_eq!(batch[0]["event"]["channel"], "D0DM00001");
+            assert_eq!(batch[0]["event"]["text"], "dm check");
+            assert_eq!(batch[1]["event"]["channel"], "C04BJFW1K24");
+            assert_eq!(batch[1]["event"]["channel_name"], "#general");
+            assert_eq!(batch[1]["event"]["text"], "public channel update");
+            assert_eq!(batch[2]["event"]["channel"], "C0C9XKG44CX");
+            assert_eq!(batch[2]["event"]["channel_name"], "#comsec-shield");
+            assert_eq!(batch[2]["event"]["user"], "U08S4ATG0DT");
+            assert_eq!(
+                batch[2]["event"]["text"],
+                "owner message in private channel"
+            );
+            Ok(TriageDecision {
+                actionable: false,
+                summary: "Triaged all-channels batch".into(),
+                project: None,
+            })
+        })
+        .await
+        .unwrap();
+
+    // Repeat poll skips all 3 already-seen messages cleanly.
+    assert_eq!(
+        watchers.poll_once("team-all").await,
+        PollOutcome::Polled {
+            emitted: 0,
+            skipped_duplicates: 3,
+            cursor_ts: "1799100015.000001".into(),
+        }
+    );
+
+    // Cursor survives daemon restart: only newly arrived channel message is emitted.
+    drop(watchers);
+    drop(hub);
+    CLOCK.store(1_799_100_060_000, Ordering::SeqCst);
+    mock.channel_histories_by_id.lock().unwrap().insert(
+        "C04BJFW1K24".to_owned(),
+        "\
+Channel: #general (C04BJFW1K24)
+
+=== Message from Farbod (U04B7E41QV7) at 2026-12-26 10:00:10 CST ===
+Message TS: 1799100010.000001
+> public channel update
+
+=== Message from Parag (U091RBGQRSL) at 2026-12-26 10:00:45 CST ===
+Message TS: 1799100045.000001
+> new message after restart
+"
+        .to_owned(),
+    );
+
+    let (hub2, watchers2) = setup_with_clock(dir.path(), clock);
+    watchers2.load().unwrap();
+    publish_connector(
+        &hub2,
+        &gateway_url,
+        GatewayStatus::Ready,
+        slack_server("team-slack", true, true),
+    );
+    assert_eq!(
+        watchers2.poll_once("team-all").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 3,
+            cursor_ts: "1799100045.000001".into(),
+        }
+    );
+
+    // Respects MAX_MONITORED_CHANNELS (20) cap when workspace has more than 20 accessible channels.
+    let mut many_md = String::from("## My Channels (showing 22)\n\n");
+    let mut many_hist = std::collections::HashMap::new();
+    for idx in 1..=22u32 {
+        let id = format!("C0MANY{idx:04}");
+        many_md.push_str(&format!(
+            "### #chan-{idx}\n- **ID:** {id}\n- **Type:** Public Channel\n- **Archived:** No\n\n"
+        ));
+        many_hist.insert(id, String::new());
+    }
+    *mock.public_private_channels_md.lock().unwrap() = many_md;
+    *mock.channel_histories_by_id.lock().unwrap() = many_hist;
+    mock.read_channel_ids_seen.lock().unwrap().clear();
+
+    assert_eq!(
+        watchers2.poll_once("team-all").await,
+        PollOutcome::Polled {
+            emitted: 0,
+            skipped_duplicates: 1, // DM from earlier still in dm_results_md
+            cursor_ts: "1799100045.000001".into(),
+        }
+    );
+    assert_eq!(
+        mock.read_channel_ids_seen.lock().unwrap().len(),
+        20,
+        "all-accessible channel polling must respect MAX_MONITORED_CHANNELS"
+    );
+
+    // Multi-page `slack_list_user_channels` pagination + cross-page dedupe.
+    *mock.public_private_channels_pages.lock().unwrap() = vec![
+        (
+            "\
+## My Channels (page 1)
+
+### #page-one
+- **ID:** C0PAGE0001
+- **Type:** Public Channel
+- **Archived:** No
+"
+            .to_owned(),
+            Some("1".to_owned()),
+        ),
+        (
+            "\
+## My Channels (page 2)
+
+### #page-one-dup
+- **ID:** C0PAGE0001
+- **Type:** Public Channel
+- **Archived:** No
+
+### #page-two
+- **ID:** C0PAGE0002
+- **Type:** Private Channel
+- **Archived:** No
+"
+            .to_owned(),
+            None,
+        ),
+    ];
+    let mut paged_hist = std::collections::HashMap::new();
+    paged_hist.insert("C0PAGE0001".to_owned(), String::new());
+    paged_hist.insert(
+        "C0PAGE0002".to_owned(),
+        "\
+Channel: #page-two (C0PAGE0002)
+
+=== Message from Parag (U091RBGQRSL) at 2026-12-26 10:01:30 CST ===
+Message TS: 1799100090.000001
+> discovered on page two
+"
+        .to_owned(),
+    );
+    *mock.channel_histories_by_id.lock().unwrap() = paged_hist;
+    mock.read_channel_ids_seen.lock().unwrap().clear();
+    CLOCK.store(1_799_100_095_000, Ordering::SeqCst);
+    assert_eq!(
+        watchers2.poll_once("team-all").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 1,
+            cursor_ts: "1799100090.000001".into(),
+        }
+    );
+    assert_eq!(
+        *mock.read_channel_ids_seen.lock().unwrap(),
+        vec!["C0PAGE0001", "C0PAGE0002"],
+        "pagination should discover page 2 and dedupe repeated channel IDs"
+    );
+
+    // Search fallback when `slack_read_channel` is disabled but `slack_list_user_channels` + search are enabled.
+    mock.public_private_channels_pages.lock().unwrap().clear();
+    *mock.public_private_channels_md.lock().unwrap() = "\
+## My Channels (showing 1)
+
+### #ops
+- **ID:** C0OPS0001
+- **Type:** Private Channel
+- **Archived:** No
+"
+    .to_owned();
+    *mock.channel_results_md.lock().unwrap() = "\
+# Search Results for:
+
+### Result 1 of 1
+Channel: #ops (ID: C0OPS0001)
+From: Parag (ID: U091RBGQRSL)
+Message_ts: 1799100120.000001
+Text:
+> ops message via search fallback
+
+---
+"
+    .to_owned();
+    let mut no_read_server = slack_server("team-slack", true, true);
+    for t in &mut no_read_server.tools {
+        if t.name == "slack_read_channel" {
+            t.enabled = false;
+        }
+    }
+    publish_connector(&hub2, &gateway_url, GatewayStatus::Ready, no_read_server);
+    mock.search_filters_seen.lock().unwrap().clear();
+    CLOCK.store(1_799_100_125_000, Ordering::SeqCst);
+    assert_eq!(
+        watchers2.poll_once("team-all").await,
+        PollOutcome::Polled {
+            emitted: 1,
+            skipped_duplicates: 1,
+            cursor_ts: "1799100120.000001".into(),
+        }
+    );
+    assert!(
+        mock.search_filters_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f.starts_with("in:<#C0OPS0001> after:")),
+        "expected per-channel search fallback when slack_read_channel is disabled"
+    );
+
+    // Missing `slack_list_user_channels` fails cleanly with a clear error.
+    let mut no_list_server = slack_server("team-slack", true, true);
+    for t in &mut no_list_server.tools {
+        if t.name == "slack_list_user_channels" {
+            t.enabled = false;
+        }
+    }
+    publish_connector(&hub2, &gateway_url, GatewayStatus::Ready, no_list_server);
+    let missing_list = watchers2.poll_once("team-all").await;
+    assert!(
+        matches!(missing_list, PollOutcome::Failed(ref msg) if msg.contains("slack_list_user_channels")),
+        "{missing_list:?}"
     );
 
     server_handle.abort();
