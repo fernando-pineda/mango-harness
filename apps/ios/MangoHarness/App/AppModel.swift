@@ -216,6 +216,7 @@ final class AppModel {
     }
 
     func show(agent: String) {
+        agentsTab = .deployed
         agentPath = [.agent(agent)]
         sheet = .agents
     }

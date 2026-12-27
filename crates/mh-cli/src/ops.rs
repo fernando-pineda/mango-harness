@@ -57,6 +57,22 @@ struct PushStatusSummary {
     told_gates: Vec<(String, String)>,
     held_gates: Vec<(String, String)>,
     in_flight_gates: Vec<(String, String)>,
+    notifying_bots: Vec<String>,
+    muted_bots: Vec<String>,
+    notifying_groups: Vec<String>,
+    muted_groups: Vec<String>,
+}
+
+fn parse_string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_gate_list(value: &Value) -> Vec<(String, String)> {
@@ -98,7 +114,18 @@ fn parse_push_status(body: &str) -> anyhow::Result<PushStatusSummary> {
         told_gates: parse_gate_list(&parsed["told_gates"]),
         held_gates: parse_gate_list(&parsed["held_gates"]),
         in_flight_gates: parse_gate_list(&parsed["in_flight_gates"]),
+        notifying_bots: parse_string_list(&parsed["notifying_bots"]),
+        muted_bots: parse_string_list(&parsed["muted_bots"]),
+        notifying_groups: parse_string_list(&parsed["notifying_groups"]),
+        muted_groups: parse_string_list(&parsed["muted_groups"]),
     })
+}
+
+fn format_string_list(items: &[String]) -> String {
+    if items.is_empty() {
+        return "none".to_owned();
+    }
+    items.join(", ")
 }
 
 fn format_gate_list(gates: &[(String, String)]) -> String {
@@ -140,6 +167,16 @@ fn format_push_status(status: &PushStatusSummary) -> String {
             "in_flight_gates: {}",
             format_gate_list(&status.in_flight_gates)
         ),
+        format!(
+            "notifying_bots: {}",
+            format_string_list(&status.notifying_bots)
+        ),
+        format!("muted_bots: {}", format_string_list(&status.muted_bots)),
+        format!(
+            "notifying_groups: {}",
+            format_string_list(&status.notifying_groups)
+        ),
+        format!("muted_groups: {}", format_string_list(&status.muted_groups)),
     ]
     .join("\n")
 }
@@ -621,7 +658,11 @@ mod tests {
             "open_gates": [["sonata-1", "g-1"]],
             "told_gates": [["sonata-1", "g-1"]],
             "held_gates": [],
-            "in_flight_gates": []
+            "in_flight_gates": [],
+            "notifying_bots": ["bot-ops", "bot-luna"],
+            "muted_bots": ["bot-quiet"],
+            "notifying_groups": ["grp-growth"],
+            "muted_groups": []
         }"#;
         let parsed = parse_push_status(body).unwrap();
         let out = format_push_status(&parsed);
@@ -631,5 +672,9 @@ mod tests {
         assert!(out.contains("told_gates: sonata-1/g-1"));
         assert!(out.contains("held_gates: none"));
         assert!(out.contains("in_flight_gates: none"));
+        assert!(out.contains("notifying_bots: bot-ops, bot-luna"));
+        assert!(out.contains("muted_bots: bot-quiet"));
+        assert!(out.contains("notifying_groups: grp-growth"));
+        assert!(out.contains("muted_groups: none"));
     }
 }

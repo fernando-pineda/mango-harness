@@ -407,5 +407,254 @@ async fn push_status_endpoint_reports_state_without_leaking_tokens() {
     let after_json: Value = serde_json::from_slice(&after_body).unwrap();
     assert_eq!(after_json["open_gates"], json!([]));
     assert_eq!(after_json["told_gates"], json!([]));
+    assert!(after_json["notifying_bots"].is_array());
+    assert!(after_json["muted_bots"].is_array());
+    assert!(after_json["notifying_groups"].is_array());
+    assert!(after_json["muted_groups"].is_array());
     service.stop().await;
+}
+
+fn sample_bot(
+    id: &str,
+    name: &str,
+    shape: &str,
+    color: &str,
+    notifications: bool,
+) -> agents::Agent {
+    agents::Agent {
+        id: id.into(),
+        name: name.into(),
+        folder: "ops".into(),
+        provider: "anthropic".into(),
+        model: None,
+        effort: None,
+        task: "Ops".into(),
+        status: Status::Running,
+        started_at: 1,
+        finished_at: None,
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: agents::AgentAvatar {
+            shape: shape.into(),
+            color: color.into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        bot: Some(agents::BotConfig {
+            role: "Operations".into(),
+            expression: "worried".into(),
+            notifications,
+            ..agents::BotConfig::default()
+        }),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggles() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = workspace();
+    let ops = sample_bot("bot-ops", "Ops", "star", "#f29191", true);
+    let luna = sample_bot("bot-luna", "Luna", "flower", "#b494f0", true);
+    let designer = sample_bot("bot-design", "Designer", "petal", "#a3e0df", true);
+    let muted = sample_bot("bot-quiet", "Quiet", "cloud", "#8fb3f5", false);
+    let group = agents::Group {
+        id: "grp-growth".into(),
+        name: "Growth".into(),
+        members: vec!["bot-luna".into(), "bot-design".into()],
+        chief: Some("bot-luna".into()),
+        rules: String::new(),
+        project: Some("ops".into()),
+        is_bot_group: true,
+        notifications: true,
+        pinned: false,
+        created_at: 1,
+        updated_at: 1,
+        messages: Vec::new(),
+    };
+    {
+        let mut state = hub.state.lock().unwrap();
+        state.settings.general.language = "en".into();
+        state.agents.agents.push(ops.clone());
+        state.agents.agents.push(luna.clone());
+        state.agents.agents.push(designer.clone());
+        state.agents.agents.push(muted.clone());
+        state.agents.groups.push(group);
+    }
+
+    let (relay, mut received) = relay(vec![StatusCode::OK, StatusCode::OK]).await;
+    let service = started(&hub, dir.path(), relay).await;
+    service.handle(register("phone", "aa11")).await.unwrap();
+
+    // Direct bot message streams and settles -> notifies with full bot avatar and "needs you" title.
+    hub.emit(Event::Agents(agents::Event::AgentMessageUpserted {
+        agent: "bot-ops".into(),
+        message: Box::new(agents::AgentMessage {
+            id: "am-1".into(),
+            sender: agents::AgentMessageSender::Agent,
+            text: "Pay Olmo Paper $4,820?".into(),
+            at: 2,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }),
+    }));
+    let mut ops_done = ops.clone();
+    ops_done.status = Status::Done;
+    hub.emit(Event::Agents(agents::Event::AgentUpserted(Box::new(
+        ops_done,
+    ))));
+
+    let first = received.recv().await.unwrap();
+    assert_eq!(first["payload"]["aps"]["alert"]["title"], "Ops needs you");
+    assert_eq!(
+        first["payload"]["aps"]["alert"]["body"],
+        "Pay Olmo Paper $4,820?"
+    );
+    assert_eq!(first["payload"]["open"]["bot"], "bot-ops");
+    assert_eq!(first["payload"]["sender"]["bot"]["shape"], "star");
+    assert_eq!(first["payload"]["sender"]["bot"]["color"], "#f29191");
+    assert_eq!(first["payload"]["sender"]["bot"]["expression"], "worried");
+
+    // Muted bot does not notify.
+    hub.emit(Event::Agents(agents::Event::AgentMessageUpserted {
+        agent: "bot-quiet".into(),
+        message: Box::new(agents::AgentMessage {
+            id: "am-q1".into(),
+            sender: agents::AgentMessageSender::Agent,
+            text: "Should be silent".into(),
+            at: 3,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }),
+    }));
+    let mut quiet_done = muted.clone();
+    quiet_done.status = Status::Done;
+    hub.emit(Event::Agents(agents::Event::AgentUpserted(Box::new(
+        quiet_done,
+    ))));
+
+    // Supervised group: internal @Designer handoff and non-supervisor reply are suppressed.
+    hub.emit(Event::Agents(agents::Event::GroupMessageUpserted {
+        group: "grp-growth".into(),
+        message: Box::new(agents::GroupMessage {
+            id: "gm-1".into(),
+            sender: agents::GroupSender::Agent {
+                id: luna.id.clone(),
+                name: luna.name.clone(),
+                folder: luna.folder.clone(),
+                avatar: luna.avatar.clone(),
+            },
+            text: "@Designer prepare the PDF brief".into(),
+            at: 4,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }),
+    }));
+    hub.emit(Event::Agents(agents::Event::GroupMessageUpserted {
+        group: "grp-growth".into(),
+        message: Box::new(agents::GroupMessage {
+            id: "gm-2".into(),
+            sender: agents::GroupSender::Agent {
+                id: designer.id.clone(),
+                name: designer.name.clone(),
+                folder: designer.folder.clone(),
+                avatar: designer.avatar.clone(),
+            },
+            text: "Draft uploaded".into(),
+            at: 5,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }),
+    }));
+
+    // Supervisor announces brief ready -> single group push (and no duplicate direct push on settle).
+    hub.emit(Event::Agents(agents::Event::AgentMessageUpserted {
+        agent: "bot-luna".into(),
+        message: Box::new(agents::AgentMessage {
+            id: "am-l1".into(),
+            sender: agents::AgentMessageSender::Agent,
+            text: "The PDF brief is ready for review".into(),
+            at: 6,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }),
+    }));
+    hub.emit(Event::Agents(agents::Event::GroupMessageUpserted {
+        group: "grp-growth".into(),
+        message: Box::new(agents::GroupMessage {
+            id: "gm-3".into(),
+            sender: agents::GroupSender::Agent {
+                id: luna.id.clone(),
+                name: luna.name.clone(),
+                folder: luna.folder.clone(),
+                avatar: luna.avatar.clone(),
+            },
+            text: "The PDF brief is ready for review".into(),
+            at: 6,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }),
+    }));
+    let mut luna_done = luna.clone();
+    luna_done.status = Status::Done;
+    hub.emit(Event::Agents(agents::Event::AgentUpserted(Box::new(
+        luna_done,
+    ))));
+
+    let second = received.recv().await.unwrap();
+    assert_eq!(second["payload"]["aps"]["alert"]["title"], "Luna needs you");
+    assert_eq!(
+        second["payload"]["aps"]["alert"]["body"],
+        "Growth · The PDF brief is ready for review"
+    );
+    assert_eq!(second["payload"]["open"]["bot_group"], "grp-growth");
+    assert_eq!(second["payload"]["sender"]["bot"]["group"], "grp-growth");
+    assert_eq!(second["payload"]["sender"]["bot"]["group_name"], "Growth");
+    assert_eq!(second["payload"]["sender"]["bot"]["shape"], "flower");
+
+    // Status endpoint reflects notifying vs muted bots and groups.
+    let status = service
+        .routes()
+        .oneshot(Request::get("/v1/push/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status_body = axum::body::to_bytes(status.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let status_json: Value = serde_json::from_slice(&status_body).unwrap();
+    assert!(
+        status_json["notifying_bots"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bot-ops"))
+    );
+    assert!(
+        status_json["muted_bots"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bot-quiet"))
+    );
+    assert!(
+        status_json["notifying_groups"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("grp-growth"))
+    );
+
+    service.stop().await;
+    assert!(received.try_recv().is_err());
 }

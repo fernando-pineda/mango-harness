@@ -1044,6 +1044,81 @@ struct AgentAvatar: View {
     }
 }
 
+struct BotAvatar: View {
+    let avatar: Settings.Avatar
+    let size: CGFloat
+    var isAnimated: Bool = false
+
+    var body: some View {
+        ChiefAvatar(avatar: avatar, size: size, isAnimated: isAnimated)
+    }
+}
+
+struct NotificationAttentionMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        Canvas(renderer: Self.makeRenderer())
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    nonisolated private static func makeRenderer() -> (inout GraphicsContext, CGSize) -> Void {
+        { context, canvasSize in
+            let w = Double(canvasSize.width)
+            let h = Double(canvasSize.height)
+            guard w > 0, h > 0 else { return }
+            let scale = min(w, h) / 24.0
+            context.translateBy(x: w * 0.5, y: h * 0.5)
+            context.rotate(by: .degrees(16))
+            context.scaleBy(x: scale, y: scale)
+
+            let stem = Path(roundedRect: CGRect(x: -2.6, y: -10.5, width: 5.2, height: 13.0), cornerRadius: 2.6)
+            let dot = Path(ellipseIn: CGRect(x: -2.7, y: 4.6, width: 5.4, height: 5.4))
+            let halo = Color.white.opacity(0.92)
+            let ink = Color(hex: 0x171717)
+
+            context.stroke(
+                stem, with: .color(halo),
+                style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
+            context.stroke(
+                dot, with: .color(halo),
+                style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
+            context.fill(stem, with: .color(ink))
+            context.fill(dot, with: .color(ink))
+        }
+    }
+}
+
+struct NotificationPortrait: View {
+    let sender: Push.Sender
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                switch sender {
+                case .agent(let shape, let avatar):
+                    if let avatar, !avatar.shape.isEmpty || !avatar.color.isEmpty {
+                        ChiefAvatar(avatar: avatar, size: 52)
+                    } else {
+                        AgentAvatar(shape: shape, size: 50)
+                    }
+                case .chief(let avatar):
+                    ChiefAvatar(avatar: avatar, size: 52)
+                case .bot(let bot):
+                    BotAvatar(avatar: bot.avatar, size: 52)
+                }
+            }
+            .frame(width: 64, height: 64)
+            .offset(x: -2, y: 2)
+
+            NotificationAttentionMark(size: 18)
+                .offset(x: -5, y: 5)
+        }
+        .frame(width: 64, height: 64)
+    }
+}
+
 struct DeployedAvatar: View {
     let agent: Agents.Agent
     let profiles: [Settings.AgentProfile]

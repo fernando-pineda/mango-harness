@@ -1,5 +1,7 @@
 use mh_i18n::Text;
 
+pub const NEEDS_YOU: Text = Text::new("needs you", "te necesita");
+pub const AGENT_FALLBACK: Text = Text::new("Agent", "Agente");
 pub const NEEDS_APPROVAL: Text = Text::new("needs your approval", "pide tu aprobación");
 pub const FAILED: Text = Text::new("Could not reply", "No pudo responder");
 pub const NOT_PAIRED: Text =

@@ -243,6 +243,30 @@ impl Domain for Service {
                         .into_iter()
                         .map(|(id, environment)| json!({ "id": id, "environment": environment }))
                         .collect();
+                    let notifying_bots: Vec<&str> = state
+                        .agents
+                        .bots()
+                        .filter(|b| b.bot.as_ref().is_some_and(|c| c.notifications))
+                        .map(|b| b.id.as_str())
+                        .collect();
+                    let muted_bots: Vec<&str> = state
+                        .agents
+                        .bots()
+                        .filter(|b| b.bot.as_ref().is_some_and(|c| !c.notifications))
+                        .map(|b| b.id.as_str())
+                        .collect();
+                    let notifying_groups: Vec<&str> = state
+                        .agents
+                        .bot_groups()
+                        .filter(|g| g.notifications)
+                        .map(|g| g.id.as_str())
+                        .collect();
+                    let muted_groups: Vec<&str> = state
+                        .agents
+                        .bot_groups()
+                        .filter(|g| !g.notifications)
+                        .map(|g| g.id.as_str())
+                        .collect();
                     (
                         StatusCode::OK,
                         Json(json!({
@@ -252,6 +276,10 @@ impl Domain for Service {
                             "told_gates": told_gates,
                             "held_gates": held_gates,
                             "in_flight_gates": in_flight_gates,
+                            "notifying_bots": notifying_bots,
+                            "muted_bots": muted_bots,
+                            "notifying_groups": notifying_groups,
+                            "muted_groups": muted_groups,
                         })),
                     )
                 }
@@ -361,7 +389,10 @@ impl Post {
             _ => {}
         }
         let here = self.hub.owner_is_here();
-        let notice = self.watch.event(event, here, self.clock.now());
+        let hub = &self.hub;
+        let notice = self
+            .watch
+            .event(event, here, self.clock.now(), || hub.snapshot());
         self.sync_held();
         notice.into_iter().collect()
     }
@@ -399,7 +430,7 @@ impl Post {
             let lang = Lang::from_code(&settings.general.language);
             let push = Arc::new(Push {
                 id: notice.id(),
-                payload: payload::payload(&notice, &settings.chief, lang),
+                payload: payload::payload(&notice, &settings, lang),
             });
             for phone in self.registry.phones().into_values() {
                 let (relay, registry, hub) =

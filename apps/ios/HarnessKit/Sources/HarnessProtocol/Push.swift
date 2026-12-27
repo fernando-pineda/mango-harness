@@ -67,7 +67,10 @@ public enum Push {
         gateRef: GateRef?,
         in agents: Agents.State,
         hasState: Bool,
-        viewingAgent: String?
+        viewingAgent: String?,
+        viewingBot: String? = nil,
+        viewingBotGroup: String? = nil,
+        viewingGroup: String? = nil
     ) -> Bool {
         switch target {
         case .chat:
@@ -80,16 +83,34 @@ public enum Push {
                 return false
             }
             return true
+        case .bot(let botID):
+            return viewingBot != botID
+        case .botGroup(let groupID):
+            return viewingBotGroup != groupID
+        case .group(let groupID):
+            return viewingGroup != groupID && viewingBotGroup != groupID
         }
     }
 
     public enum Target: Equatable, Sendable {
         case agent(String)
+        case bot(String)
+        case botGroup(String)
+        case group(String)
         case chat
 
         public init?(notification: [AnyHashable: Any]) {
             guard let open = notification["open"] as? [String: Any] else { return nil }
-            if let agent = open["agent"] as? String {
+            if let botGroup = open["bot_group"] as? String {
+                guard !botGroup.isEmpty else { return nil }
+                self = .botGroup(botGroup)
+            } else if let group = open["group"] as? String {
+                guard !group.isEmpty else { return nil }
+                self = .group(group)
+            } else if let bot = open["bot"] as? String {
+                guard !bot.isEmpty else { return nil }
+                self = .bot(bot)
+            } else if let agent = open["agent"] as? String {
                 guard !agent.isEmpty else { return nil }
                 self = .agent(agent)
             } else {
@@ -98,18 +119,77 @@ public enum Push {
         }
     }
 
-    public enum Sender: Decodable, Equatable, Sendable {
-        case agent(shape: String)
-        case chief(Settings.Avatar)
+    public struct BotSender: Decodable, Equatable, Sendable {
+        public let id: String?
+        public let name: String?
+        public let avatar: Settings.Avatar
+        public let group: String?
+        public let groupName: String?
+
+        public init(
+            id: String? = nil,
+            name: String? = nil,
+            avatar: Settings.Avatar,
+            group: String? = nil,
+            groupName: String? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.avatar = avatar
+            self.group = group
+            self.groupName = groupName
+        }
 
         private enum Key: CodingKey {
-            case agent, chief
+            case id, name, avatar, shape, color, expression, group, groupName
         }
 
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
-            if let shape = try container.decodeIfPresent(String.self, forKey: .agent) {
-                self = .agent(shape: shape)
+            id = try container.decodeIfPresent(String.self, forKey: .id)
+            name = try container.decodeIfPresent(String.self, forKey: .name)
+            group = try container.decodeIfPresent(String.self, forKey: .group)
+            groupName = try container.decodeIfPresent(String.self, forKey: .groupName)
+            if let nested = try container.decodeIfPresent(Settings.Avatar.self, forKey: .avatar) {
+                avatar = Settings.Avatar(
+                    expression: nested.expression.isEmpty ? "neutral" : nested.expression,
+                    shape: nested.shape.isEmpty ? "flower" : nested.shape,
+                    color: nested.color.isEmpty ? "#b494f0" : nested.color)
+            } else {
+                let shape = try container.decodeIfPresent(String.self, forKey: .shape)
+                let color = try container.decodeIfPresent(String.self, forKey: .color)
+                let expression = try container.decodeIfPresent(String.self, forKey: .expression)
+                if shape == nil && color == nil && expression == nil {
+                    throw DecodingError.keyNotFound(
+                        Key.shape,
+                        .init(
+                            codingPath: decoder.codingPath,
+                            debugDescription: "bot sender requires avatar fields"))
+                }
+                avatar = Settings.Avatar(
+                    expression: (expression?.isEmpty == false ? expression : nil) ?? "neutral",
+                    shape: (shape?.isEmpty == false ? shape : nil) ?? "flower",
+                    color: (color?.isEmpty == false ? color : nil) ?? "#b494f0")
+            }
+        }
+    }
+
+    public enum Sender: Decodable, Equatable, Sendable {
+        case agent(shape: String, avatar: Settings.Avatar? = nil)
+        case chief(Settings.Avatar)
+        case bot(BotSender)
+
+        private enum Key: CodingKey {
+            case agent, avatar, chief, bot
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            if let bot = try container.decodeIfPresent(BotSender.self, forKey: .bot) {
+                self = .bot(bot)
+            } else if let shape = try container.decodeIfPresent(String.self, forKey: .agent) {
+                let avatar = try container.decodeIfPresent(Settings.Avatar.self, forKey: .avatar)
+                self = .agent(shape: shape, avatar: avatar)
             } else {
                 self = .chief(try container.decode(Settings.Avatar.self, forKey: .chief))
             }
@@ -121,6 +201,25 @@ public enum Push {
                 let decoded = try? Wire.decoder().decode(Self.self, from: data)
             else { return nil }
             self = decoded
+        }
+
+        public var personIdentifier: String {
+            switch self {
+            case .chief(let avatar):
+                "chief:\(avatar.shape):\(avatar.color):\(avatar.expression)"
+            case .agent(let shape, let avatar):
+                if let avatar {
+                    "agent:\(shape):\(avatar.shape):\(avatar.color):\(avatar.expression)"
+                } else {
+                    "agent:\(shape)"
+                }
+            case .bot(let bot):
+                if let id = bot.id, !id.isEmpty {
+                    "bot:\(id):\(bot.avatar.shape):\(bot.avatar.color):\(bot.avatar.expression)"
+                } else {
+                    "bot:\(bot.avatar.shape):\(bot.avatar.color):\(bot.avatar.expression)"
+                }
+            }
         }
     }
 }

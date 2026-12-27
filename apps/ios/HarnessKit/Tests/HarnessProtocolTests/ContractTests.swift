@@ -278,6 +278,73 @@ struct ContractTests {
             #expect(try Wire.decoder().decode(WorkspaceState.self, from: saved) == workspace.state)
         }
     }
+
+    @Test func pushContractPayloadsDecodeOnIOS() throws {
+        let raw = try Self.object(Self.contract("push"))
+        let cases = try #require(raw["cases"] as? [[String: Any]])
+        #expect(cases.count >= 6)
+        var names: Set<String> = []
+        for entry in cases {
+            let name = try #require(entry["name"] as? String)
+            names.insert(name)
+            let target = try #require(Push.Target(notification: entry), "target for \(name)")
+            let sender = try #require(Push.Sender(notification: entry), "sender for \(name)")
+            switch name {
+            case "chief_reply":
+                #expect(target == .chat)
+                guard case .chief(let avatar) = sender else {
+                    Issue.record("expected chief sender")
+                    continue
+                }
+                #expect(avatar.shape == "bean")
+            case "agent_gate":
+                #expect(target == .agent("nori"))
+                #expect(Push.GateRef(notification: entry) == Push.GateRef(agent: "nori", gate: "g-1"))
+                #expect(sender == .agent(shape: "nori", avatar: nil))
+            case "agent_gate_profile":
+                #expect(target == .agent("builder-1"))
+                guard case .agent(let shape, let avatar) = sender else {
+                    Issue.record("expected profiled agent sender")
+                    continue
+                }
+                #expect(shape == "tito")
+                #expect(avatar?.shape == "pocket")
+                #expect(avatar?.color == "#a3e0df")
+            case "bot_direct":
+                #expect(target == .bot("bot-ops"))
+                guard case .bot(let bot) = sender else {
+                    Issue.record("expected direct bot sender")
+                    continue
+                }
+                #expect(bot.id == "bot-ops")
+                #expect(bot.avatar.shape == "star")
+                #expect(bot.avatar.color == "#f29191")
+                #expect(bot.avatar.expression == "worried")
+                #expect(bot.group == nil)
+            case "bot_group":
+                #expect(target == .botGroup("grp-growth"))
+                guard case .bot(let bot) = sender else {
+                    Issue.record("expected group bot sender")
+                    continue
+                }
+                #expect(bot.id == "bot-luna")
+                #expect(bot.group == "grp-growth")
+                #expect(bot.groupName == "Growth")
+                #expect(bot.avatar.shape == "flower")
+                #expect(bot.avatar.color == "#b494f0")
+                #expect(bot.avatar.expression == "happy")
+            case "deployed_group":
+                #expect(target == .group("release-crew"))
+            default:
+                break
+            }
+        }
+        #expect(
+            names.isSuperset(of: [
+                "chief_reply", "agent_gate", "agent_gate_profile", "bot_direct", "bot_group",
+                "deployed_group",
+            ]))
+    }
 }
 
 struct LeniencyTests {
