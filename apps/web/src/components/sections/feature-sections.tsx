@@ -29,7 +29,6 @@ export function FeatureChief(props: FeatureSectionProps) {
       views={[
         { id: "workspace", label: "Chief & deployed agents", asset: DESKTOP_SCREENSHOTS.workspace },
         { id: "providers", label: "Providers & usage", asset: DESKTOP_SCREENSHOTS.providers },
-        { id: "groups", label: "Agent groups", asset: DESKTOP_SCREENSHOTS.groups },
       ]}
     />
   )
@@ -40,8 +39,8 @@ export function FeatureBots(props: FeatureSectionProps) {
     <FeatureShowcase
       {...props}
       id="bots"
-      heading="Reusable agents, groups, and scheduled bots"
-      body="Save reusable specialist agents with custom shapes, colors, 16 idle eye expressions, provider defaults, and instructions. Coordinate multi-agent groups under a Group Chief, or run persistent bots and bot groups with @mentions, dedicated memory, and recurring interval, daily, weekly, or monthly tasks."
+      heading="Reusable agents, bots, and bot groups"
+      body="Save reusable specialist agents with custom shapes, colors, 16 idle eye expressions, provider defaults, and instructions. Run persistent bots and bot groups with a supervisor, @mentions, dedicated memory, and recurring interval, daily, weekly, or monthly tasks."
       ctaLabel="Inspect Bots & Groups"
       chips={[
         { label: "Bots & Groups", tab: "bots", tone: "violet", icon: <Layers size={11} /> },

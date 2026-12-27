@@ -75,7 +75,7 @@ export const DESKTOP_SCREENSHOTS = {
     title: "Chief & deployed agents",
     subtitle: "Chief · Live worktrees · Multi-provider",
     caption:
-      "Talk to Chief using #project folders. Chief dispatches work to isolated git worktrees while you follow every deployed agent, live checklist, and group in the same window.",
+      "Talk to Chief using #project folders. Chief dispatches work to isolated git worktrees while you follow every deployed agent and live checklist in the same window.",
     alt: "Mango Harness desktop showing the Chief chat on the left, deployed agent Nori executing steps in the center, and the Bots and Deployed agents sidebar on the right",
   }),
   providers: desktopAsset("providers", {
@@ -84,13 +84,6 @@ export const DESKTOP_SCREENSHOTS = {
     caption:
       "Run your existing coding CLIs untouched with live usage windows for supported providers. Use Claude Code, Codex, Antigravity, OpenCode — including Nexus Auto via OpenCode — and ZCode.",
     alt: "Mango Harness Settings Providers panel showing Claude Code, Antigravity, Codex, OpenCode, and ZCode with live availability and usage bars",
-  }),
-  groups: desktopAsset("groups", {
-    title: "Coordinated agent groups",
-    subtitle: "Group Chief · Nested specialists",
-    caption:
-      "Organize deployed agents into a group led by a Group Chief. Every specialist reports back into one thread while its worktree status stays nested in the sidebar.",
-    alt: "Mango Harness desktop showing a coordinated agent group chat with Reviewer, UI designer, and Milo reporting under their Group Chief",
   }),
   bots: desktopAsset("bots", {
     title: "Persistent bots & bot groups",
@@ -103,8 +96,8 @@ export const DESKTOP_SCREENSHOTS = {
     title: "Scheduled recurring tasks",
     subtitle: "Interval · Daily · Weekly · Monthly",
     caption:
-      "Track every recurring task across your bots and groups ordered by next run, toggle schedules on or off, and trigger any run immediately.",
-    alt: "Mango Harness desktop Recurring tasks modal listing scheduled bot and group tasks for Today, Tomorrow, Upcoming, and Paused",
+      "Track every recurring task across your bots and bot groups ordered by next run, toggle schedules on or off, and trigger any run immediately.",
+    alt: "Mango Harness desktop Recurring tasks modal listing scheduled bot and bot group tasks for Today, Tomorrow, Upcoming, and Paused",
   }),
   agents: desktopAsset("agents", {
     title: "Reusable agent templates",
@@ -152,15 +145,15 @@ export const DESKTOP_SCREENSHOTS = {
 
 export const IOS_SCREENS = {
   agents: iosAsset("agents", {
-    title: "Deployed agents & groups",
+    title: "Deployed agents",
     subtitle: "Anthropic · Google · OpenAI · OpenCode",
     caption:
-      "Monitor every deployed agent and group live from your iPhone, see which provider runs each task, and jump into any conversation.",
-    alt: "Mango Harness iPhone app showing the Deployed agents sheet with active tasks across OpenAI, Google, Anthropic, OpenCode, and agent groups",
+      "Monitor every deployed agent live from your iPhone, see which provider runs each task, and jump into any conversation.",
+    alt: "Mango Harness iPhone app showing the Deployed agents sheet with active tasks across OpenAI, Google, Anthropic, and OpenCode",
   }),
   bots: iosAsset("bots", {
     title: "Bots & scheduled runs",
-    subtitle: "Pinned groups · Next run timers",
+    subtitle: "Pinned bot groups · Next run timers",
     caption:
       "Browse your persistent bots and bot groups with upcoming schedule timers and instant push notifications when a bot needs your decision.",
     alt: "Mango Harness iPhone app showing the Bots tab with Growth and Product bot groups and upcoming scheduled run times",
@@ -218,9 +211,9 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       "On macOS, the signed Apple Silicon .dmg bundles Mango Harness.app together with the local mango-harnessd daemon, mh CLI, and mcpjungle so you can drag to Applications and start immediately. On Linux, run mango-harnessd on your workstation or VPS (with optional voxl browser streaming). Pair the iPhone app from TestFlight with a one-time QR code or link over your private Tailscale network — no accounts and no central server.",
   },
   {
-    question: "What are reusable agents, groups, and persistent bots?",
+    question: "What are reusable agents, bots, and bot groups?",
     answer:
-      "Reusable agents are saved templates with custom avatars, provider/model defaults, and instructions you can dispatch by name. Groups let a Group Chief coordinate multiple deployed specialists in one thread. Persistent bots and bot groups stay alive with their own memory, @mentions, and scheduled recurring tasks (interval, daily, weekly, or monthly).",
+      "Reusable agents are saved templates with custom avatars, provider/model defaults, and instructions you can dispatch by name. Persistent bots and bot groups stay alive with a supervisor, their own memory, @mentions, and scheduled recurring tasks (interval, daily, weekly, or monthly).",
   },
   {
     question: "How do Watchers and Connectors work?",
@@ -242,7 +235,7 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
 export function answerMangoQuestion(rawQuery: string): string {
   const q = rawQuery.toLowerCase()
   if (/\b(ios|iphone|mobile|testflight|phone)\b/.test(q)) {
-    return "The native SwiftUI iPhone companion is available on public TestFlight (testflight.apple.com/join/8fYm1BuX). Pair it with a one-time QR code from Settings over Tailscale — no accounts or central server. It syncs Chief chat, deployed agents, bots, groups, journeys, live browsers, and push notifications."
+    return "The native SwiftUI iPhone companion is available on public TestFlight (testflight.apple.com/join/8fYm1BuX). Pair it with a one-time QR code from Settings over Tailscale — no accounts or central server. It syncs Chief chat, deployed agents, bots, bot groups, journeys, live browsers, and push notifications."
   }
   if (/\b(nexus|opencode|claude|codex|antigravity|providers?|models?)\b/.test(q)) {
     return "Mango Harness supports Claude Code (Anthropic), Codex (OpenAI), Antigravity (Google), OpenCode (including Nexus Auto via OpenCode), and ZCode. Each CLI runs untouched with your local sign-in, and Mango Harness tracks live usage windows for supported providers."
@@ -254,7 +247,7 @@ export function answerMangoQuestion(rawQuery: string): string {
     return "Every client connects to your own mango-harnessd daemon over one event-sourced WebSocket inside your private Tailscale tailnet (or HTTPS reverse proxy). Pair your iPhone in seconds with a one-time QR code or link from Settings."
   }
   if (/\b(bots?|groups?|schedul\w*|recurring|reusable)\b/.test(q)) {
-    return "Save reusable agent templates with custom shapes, colors, 16 idle eye expressions, and instructions. Run coordinated Groups with a Group Chief, or keep persistent Bots and Bot Groups with @mentions, dedicated memory, and interval, daily, weekly, or monthly scheduled tasks."
+    return "Save reusable agent templates with custom shapes, colors, 16 idle eye expressions, and instructions. Keep persistent bots and bot groups with a supervisor, @mentions, dedicated memory, and interval, daily, weekly, or monthly scheduled tasks."
   }
   if (/\b(watchers?|slack|sentry|webhooks?)\b/.test(q)) {
     return "Watchers monitor external sources like Slack channels, Sentry errors, or webhooks, debounce incoming bursts, and run a lightweight triage session with your custom instructions before escalating actionable items to Chief."
@@ -274,5 +267,5 @@ export function answerMangoQuestion(rawQuery: string): string {
   if (/\b(price|pricing|cost|free|self-hosted|license)\b/.test(q) || q.includes("open source")) {
     return "Mango Harness is self-hosted on your own Mac or Linux machine (github.com/fernando-pineda/mango-harness). There are no accounts and no central cloud storing your conversations or code."
   }
-  return "Mango Harness pairs a thin Rust daemon (mango-harnessd) with a native Rune desktop app for macOS and Linux and a SwiftUI iPhone companion over Tailscale. Talk to one Chief, dispatch agents across Claude Code, Codex, Antigravity, and OpenCode (including Nexus Auto), and manage bots, groups, journeys, watchers, connectors, and self-learning memory."
+  return "Mango Harness pairs a thin Rust daemon (mango-harnessd) with a native Rune desktop app for macOS and Linux and a SwiftUI iPhone companion over Tailscale. Talk to one Chief, dispatch agents across Claude Code, Codex, Antigravity, and OpenCode (including Nexus Auto), and manage bots, bot groups, journeys, watchers, connectors, and self-learning memory."
 }
