@@ -16,7 +16,9 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
             let picture = Self.portrait(of: sender)
         else { return finish(with: request.content) }
         let content = request.content
-        finish(with: Self.message(content, picture) ?? Self.attach(picture, to: content) ?? content)
+        finish(
+            with: Self.message(content, picture, sender: sender)
+                ?? Self.attach(picture, to: content) ?? content)
     }
 
     override func serviceExtensionTimeWillExpire() {
@@ -30,8 +32,9 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
 
     private static func portrait(of sender: Push.Sender) -> Data? {
         let draw = { @MainActor in
-            let renderer = ImageRenderer(content: Portrait(sender: sender))
+            let renderer = ImageRenderer(content: NotificationPortrait(sender: sender))
             renderer.scale = 3
+            renderer.isOpaque = false
             return renderer.uiImage?.pngData()
         }
         if Thread.isMainThread { return MainActor.assumeIsolated(draw) }
@@ -39,18 +42,20 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     }
 
     private static func message(
-        _ content: UNNotificationContent, _ picture: Data
+        _ content: UNNotificationContent, _ picture: Data, sender: Push.Sender
     ) -> UNNotificationContent? {
         guard let content = content.mutableCopy() as? UNMutableNotificationContent else {
             return nil
         }
         content.body = [content.subtitle, content.body].filter { !$0.isEmpty }.joined(
             separator: "\n")
+        content.subtitle = ""
         let thread = content.threadIdentifier
+        let senderHandle = sender.personIdentifier
         let person = INPerson(
-            personHandle: INPersonHandle(value: thread, type: .unknown), nameComponents: nil,
+            personHandle: INPersonHandle(value: senderHandle, type: .unknown), nameComponents: nil,
             displayName: content.title, image: INImage(imageData: picture),
-            contactIdentifier: nil, customIdentifier: thread)
+            contactIdentifier: nil, customIdentifier: senderHandle)
         let intent = INSendMessageIntent(
             recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body,
             speakableGroupName: nil, conversationIdentifier: thread, serviceName: nil,
@@ -71,20 +76,5 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
         else { return nil }
         content.attachments = [attachment]
         return content
-    }
-}
-
-private struct Portrait: View {
-    let sender: Push.Sender
-
-    var body: some View {
-        Group {
-            switch sender {
-            case .agent(let shape): AgentAvatar(shape: shape, size: 44)
-            case .chief(let avatar): ChiefAvatar(avatar: avatar, size: 44)
-            }
-        }
-        .frame(width: 64, height: 64)
-        .background(Color(hex: 0x262626))
     }
 }

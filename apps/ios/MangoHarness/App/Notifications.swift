@@ -55,17 +55,31 @@ extension AppModel {
         browser = nil
         switch target {
         case .agent(let id): show(agent: id)
+        case .bot(let id): show(bot: id)
+        case .botGroup(let id): show(botGroup: id)
+        case .group(let id):
+            if client?.workspace.agents.groups.first(where: { $0.id == id })?.isBotGroup == true {
+                show(botGroup: id)
+            } else {
+                show(group: id)
+            }
         case .chat: (sheet, pages) = (nil, [])
         }
     }
 
     func shouldPresent(target: Push.Target, gateRef: Push.GateRef?) -> Bool {
-        let viewingAgent: String? =
-            if browser == nil, sheet == .agents, case .agent(let id) = agentPath.last {
-                id
-            } else {
-                nil
+        var viewingAgent: String?
+        var viewingBot: String?
+        var viewingBotGroup: String?
+        var viewingGroup: String?
+        if browser == nil, sheet == .agents, let current = agentPath.last {
+            switch current {
+            case .agent(let id): viewingAgent = id
+            case .bot(let id): viewingBot = id
+            case .botGroup(let id): viewingBotGroup = id
+            case .group(let id): viewingGroup = id
             }
+        }
         let agents = client?.workspace.agents ?? .defaultValue
         let hasState = client?.hasState ?? false
         return Push.shouldPresent(
@@ -73,7 +87,10 @@ extension AppModel {
             gateRef: gateRef,
             in: agents,
             hasState: hasState,
-            viewingAgent: viewingAgent
+            viewingAgent: viewingAgent,
+            viewingBot: viewingBot,
+            viewingBotGroup: viewingBotGroup,
+            viewingGroup: viewingGroup
         )
     }
 

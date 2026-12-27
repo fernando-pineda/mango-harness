@@ -1,0 +1,91 @@
+{
+  "cases": [
+    {
+      "name": "chief_reply",
+      "open": {
+        "message": "m-1"
+      },
+      "sender": {
+        "chief": {
+          "expression": "feliz",
+          "shape": "bean",
+          "color": "durazno"
+        }
+      }
+    },
+    {
+      "name": "agent_gate",
+      "open": {
+        "agent": "nori",
+        "gate": "g-1"
+      },
+      "sender": {
+        "agent": "nori"
+      }
+    },
+    {
+      "name": "agent_gate_profile",
+      "open": {
+        "agent": "builder-1",
+        "gate": "g-2"
+      },
+      "sender": {
+        "agent": "tito",
+        "avatar": {
+          "expression": "focused",
+          "shape": "pocket",
+          "color": "#a3e0df"
+        }
+      }
+    },
+    {
+      "name": "bot_direct",
+      "open": {
+        "bot": "bot-ops",
+        "message": "am-1"
+      },
+      "sender": {
+        "bot": {
+          "id": "bot-ops",
+          "name": "Ops",
+          "shape": "star",
+          "color": "#f29191",
+          "expression": "worried"
+        }
+      }
+    },
+    {
+      "name": "bot_group",
+      "open": {
+        "bot_group": "grp-growth",
+        "bot": "bot-luna",
+        "message": "gm-1"
+      },
+      "sender": {
+        "bot": {
+          "id": "bot-luna",
+          "name": "Luna",
+          "shape": "flower",
+          "color": "#b494f0",
+          "expression": "happy",
+          "group": "grp-growth",
+          "group_name": "Growth"
+        }
+      }
+    },
+    {
+      "name": "deployed_group",
+      "open": {
+        "group": "release-crew",
+        "message": "gm-2"
+      },
+      "sender": {
+        "chief": {
+          "expression": "neutral",
+          "shape": "bean",
+          "color": "durazno"
+        }
+      }
+    }
+  ]
+}

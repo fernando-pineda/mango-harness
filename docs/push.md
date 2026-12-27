@@ -1,7 +1,9 @@
 # Notifications
 
 The daemon decides what to tell the owner and sends it to a small relay, which holds the Apple key and
-passes it on to Apple. The phone shows it with the avatar of who sent it.
+passes it on to Apple. The phone shows a rounded Communication Notification card with the sender's real
+avatar on the left, a localized `"<Name> needs you"` / `"<Name> te necesita"` title, and a short message
+body.
 
 ```
 daemon (crates/mh-push)  --https, bearer token-->  relay (crates/mh-push-relay)  --APNs-->  iPhone
@@ -11,11 +13,21 @@ daemon (crates/mh-push)  --https, bearer token-->  relay (crates/mh-push-relay) 
 
 | Event | Notification |
 |---|---|
-| An agent opens a gate | The agent's name, its folder and the title of the gate. Opens that agent |
-| The Chief finishes or fails a reply | The Chief's name and the text, or why it failed. Opens the chat |
-| A turn of the Chief that an agent started ends with text for the owner | Same as a reply |
+| An agent opens a gate | `"<Agent> needs you"` / `"<Agent> te necesita"` and the gate title, with the agent's avatar. Opens that agent |
+| The Chief finishes or fails a reply | `"<Chief> needs you"` / `"<Chief> te necesita"` and the reply or failure, with the Chief's avatar. Opens the Chief chat |
+| A turn of the Chief that an agent started ends with text for the owner | Same as a Chief reply |
+| A persistent bot finishes or fails a direct reply (with `bot.notifications` enabled) | `"<Bot> needs you"` / `"<Bot> te necesita"` and the reply or failure, with the bot's full avatar (`shape`, `color`, `expression`). Opens that bot's chat |
+| A relevant bot message in a Bot Group (with `group.notifications` and `bot.notifications` enabled) | `"<Bot> needs you"` / `"<Bot> te necesita"` and `"<Group> · <message>"`, with the bot's full avatar. Opens that bot group's chat |
 
-Never: raw reports of agents, agents that finish or wait, stopped turns, empty replies and app updates.
+Never:
+- Raw reports of deployed agents, agents that finish or wait, stopped turns, empty replies and app updates.
+- `[NO_REPLY]` / `NO_REPLY` bot responses.
+- Internal bot-to-bot noise in Bot Groups: leading `@<other_bot>` handoffs, `[Internal]` / `[Handoff]`
+  markers, intermediate non-supervisor chatter when a group has an active supervisor (except scheduled tasks
+  explicitly assigned without the supervisor), or mirrored direct-chat copies of group turns.
+- Scheduled task runs whose task has `notify = false`.
+- Bots with `bot.notifications = false` or Bot Groups with `group.notifications = false` (toggled in UI or
+  via `mh bot notifications <bot> on|off` and `mh group notifications <group> on|off`).
 
 Nothing is sent while the owner is using any client (`Hub::owner_is_here`). The exception is a gate that is
 still open after 60 seconds, which is sent anyway. Texts use the language in `settings.general.language`.
@@ -30,9 +42,9 @@ still open after 60 seconds, which is sent anyway. Texts use the language in `se
   gates it already told, so a restart does not repeat them. Resolved, closed or removed gates are
   pruned immediately, and any held timer or in-flight retry for a resolved gate is cancelled so an
   already-decided gate is never sent again. `GET /v1/push/status` (and `mh push status`) inspects
-  relay availability, registered device environments (without raw tokens), and gate push state. A
-  revoked phone is removed. A token is removed only when Apple says it is dead: 410, or 400 with
-  `BadDeviceToken` or `Unregistered`.
+  relay availability, registered device environments (without raw tokens), gate push state, and
+  notifying/muted bots and bot groups. A revoked phone is removed. A token is removed only when Apple
+  says it is dead: 410, or 400 with `BadDeviceToken` or `Unregistered`.
 - `environment` is `sandbox` or `production`. The app reads it from `aps-environment` in its own
   `embedded.mobileprovision`, because a TestFlight build with the wrong one gets `BadDeviceToken`.
 - A phone that pairs with another daemon unregisters from the previous one first, if that one answers
@@ -93,22 +105,78 @@ curl -fsS http://127.0.0.1:8788/health
 
 ## The app
 
-- `AppDelegate` receives Apple's token directly and opens what a tapped notification points to.
-- With the app open only still-open gates not currently on screen show a banner; resolved gates are
-  suppressed and pruned from Notification Center as soon as state syncs. Opening the app clears the
-  delivered notifications.
-- The `Notifications` extension draws the avatar and turns the notification into a message from that
-  agent (`INSendMessageIntent`). If iOS refuses, it attaches the picture instead.
+- `AppDelegate` receives Apple's token directly and opens what a tapped notification points to (Chief chat,
+  deployed agent, persistent bot chat, or bot group chat).
+- With the app open, still-open gates and bot/group chats not currently on screen show a banner; resolved
+  gates and chats already on screen are suppressed, and resolved gates are pruned from Notification Center
+  as soon as state syncs. Opening the app clears delivered notifications.
+- The `Notifications` extension (`NotificationService`) draws the sender's real avatar (`BotAvatar`,
+  `ChiefAvatar`, or `AgentAvatar` + attention mark on a transparent background) and turns the notification
+  into a Communication Notification (`INSendMessageIntent`). If iOS refuses, it attaches the picture instead.
+- Older iOS builds remain compatible: `sender` keeps `"chief"` and `"agent"` intact, and unknown `"bot"`
+  senders fall back cleanly to a plain alert notification without crashing.
 - The target needs Push Notifications and Communication Notifications. The extension needs nothing, and
   there is no app group: the avatars are in `apps/ios/Shared`, compiled into both.
 
-A payload, for `xcrun simctl push`. On the iOS 27.2 simulator that command showed the app icon and not the
-avatar, so check the extension on an iPhone:
+## Payload examples
+
+For `xcrun simctl push` (check the Communication Notification avatar rendering on a real iPhone as iOS
+simulators may show the app icon instead):
+
+Bot direct chat:
 
 ```json
 {
   "aps": {
-    "alert": { "title": "Nori", "subtitle": "web · needs your approval", "body": "Audit policies" },
+    "alert": { "title": "Ops needs you", "subtitle": "", "body": "Pay Olmo Paper $4,820?" },
+    "sound": "default",
+    "mutable-content": 1,
+    "thread-id": "bot:bot-ops"
+  },
+  "open": { "bot": "bot-ops", "message": "am-1" },
+  "sender": {
+    "bot": {
+      "id": "bot-ops",
+      "name": "Ops",
+      "shape": "star",
+      "color": "#f29191",
+      "expression": "worried"
+    }
+  }
+}
+```
+
+Bot group chat (supervisor alert):
+
+```json
+{
+  "aps": {
+    "alert": { "title": "Luna needs you", "subtitle": "", "body": "Growth · The PDF brief is ready for review" },
+    "sound": "default",
+    "mutable-content": 1,
+    "thread-id": "bot-group:grp-growth"
+  },
+  "open": { "bot_group": "grp-growth", "bot": "bot-luna", "message": "gm-3" },
+  "sender": {
+    "bot": {
+      "id": "bot-luna",
+      "name": "Luna",
+      "shape": "flower",
+      "color": "#b494f0",
+      "expression": "happy",
+      "group": "grp-growth",
+      "group_name": "Growth"
+    }
+  }
+}
+```
+
+Agent gate:
+
+```json
+{
+  "aps": {
+    "alert": { "title": "Nori needs you", "subtitle": "", "body": "Audit policies" },
     "sound": "default",
     "mutable-content": 1,
     "thread-id": "nori"

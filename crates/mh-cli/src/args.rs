@@ -405,6 +405,12 @@ pub enum GroupVerb {
     Pin { group: String },
     /// Unpin a group from the top of the Bots list
     Unpin { group: String },
+    /// Toggle push notifications for a group
+    Notifications {
+        group: String,
+        /// on / off / true / false
+        state: String,
+    },
     /// Send a message to a group (delivered to members even while working)
     Send { group: String, text: String },
     /// Read messages in a group chat

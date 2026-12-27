@@ -177,6 +177,16 @@
         }
       }
     },
+    "%@ needs you": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ te necesita"
+          }
+        }
+      }
+    },
     "%@ window": {
       "localizations": {
         "es": {

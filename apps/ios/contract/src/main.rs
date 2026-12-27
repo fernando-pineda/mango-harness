@@ -54,6 +54,18 @@ struct Reducers {
     steps: Vec<Step>,
 }
 
+#[derive(Serialize)]
+struct PushCase {
+    name: String,
+    open: push::Target,
+    sender: push::Sender,
+}
+
+#[derive(Serialize)]
+struct PushContract {
+    cases: Vec<PushCase>,
+}
+
 fn s(text: &str) -> String {
     text.to_owned()
 }
@@ -1270,5 +1282,103 @@ fn main() {
     save(
         "reducers.json",
         serde_json::to_string(&Reducers { start, steps }).expect("reducers"),
+    );
+    let push_cases = PushContract {
+        cases: vec![
+            PushCase {
+                name: s("chief_reply"),
+                open: push::Target::Chat {
+                    message: Some(s("m-1")),
+                },
+                sender: push::Sender::Chief {
+                    chief: settings::Avatar {
+                        expression: s("feliz"),
+                        shape: s("bean"),
+                        color: s("durazno"),
+                    },
+                },
+            },
+            PushCase {
+                name: s("agent_gate"),
+                open: push::Target::Agent {
+                    agent: s("nori"),
+                    gate: Some(s("g-1")),
+                },
+                sender: push::Sender::Agent {
+                    agent: s("nori"),
+                    avatar: None,
+                },
+            },
+            PushCase {
+                name: s("agent_gate_profile"),
+                open: push::Target::Agent {
+                    agent: s("builder-1"),
+                    gate: Some(s("g-2")),
+                },
+                sender: push::Sender::Agent {
+                    agent: s("tito"),
+                    avatar: Some(settings::Avatar {
+                        expression: s("focused"),
+                        shape: s("pocket"),
+                        color: s("#a3e0df"),
+                    }),
+                },
+            },
+            PushCase {
+                name: s("bot_direct"),
+                open: push::Target::Bot {
+                    bot: s("bot-ops"),
+                    message: Some(s("am-1")),
+                },
+                sender: push::Sender::Bot {
+                    bot: push::BotSender {
+                        id: Some(s("bot-ops")),
+                        name: Some(s("Ops")),
+                        shape: s("star"),
+                        color: s("#f29191"),
+                        expression: s("worried"),
+                        group: None,
+                        group_name: None,
+                    },
+                },
+            },
+            PushCase {
+                name: s("bot_group"),
+                open: push::Target::BotGroup {
+                    bot_group: s("grp-growth"),
+                    bot: Some(s("bot-luna")),
+                    message: Some(s("gm-1")),
+                },
+                sender: push::Sender::Bot {
+                    bot: push::BotSender {
+                        id: Some(s("bot-luna")),
+                        name: Some(s("Luna")),
+                        shape: s("flower"),
+                        color: s("#b494f0"),
+                        expression: s("happy"),
+                        group: Some(s("grp-growth")),
+                        group_name: Some(s("Growth")),
+                    },
+                },
+            },
+            PushCase {
+                name: s("deployed_group"),
+                open: push::Target::Group {
+                    group: s("release-crew"),
+                    message: Some(s("gm-2")),
+                },
+                sender: push::Sender::Chief {
+                    chief: settings::Avatar {
+                        expression: s("neutral"),
+                        shape: s("bean"),
+                        color: s("durazno"),
+                    },
+                },
+            },
+        ],
+    };
+    save(
+        "push.json",
+        serde_json::to_string_pretty(&push_cases).expect("push contract"),
     );
 }

@@ -429,6 +429,32 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 format!("Group {} unpinned.", found.name),
             ))
         }
+        GroupVerb::Notifications { group, state: raw } => {
+            let found = state
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no group {group}"))?;
+            let on = parse_toggle_state(&raw)?;
+            Ok(send(
+                Command::UpsertGroup {
+                    id: Some(found.id.clone()),
+                    name: found.name.clone(),
+                    members: found.members.clone(),
+                    chief: found.chief.clone(),
+                    rules: (!found.rules.is_empty()).then(|| found.rules.clone()),
+                    project: found.project.clone(),
+                    is_bot_group: found.is_bot_group,
+                    notifications: Some(on),
+                },
+                format!(
+                    "Notifications for group {} {}.",
+                    found.name,
+                    if on { "enabled" } else { "muted" }
+                ),
+            ))
+        }
         GroupVerb::Send { group, text } => {
             let found = state
                 .agents
@@ -4645,5 +4671,29 @@ mod tests {
                 pinned: false,
             })
         );
+        let Plan::Send {
+            command: mute_grp,
+            done: mute_done,
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "notifications", "Growth", "off"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertGroup notifications off");
+        };
+        assert_eq!(mute_done, "Notifications for group Growth muted.");
+        assert!(matches!(
+            mute_grp,
+            AnyCommand::Agents(Command::UpsertGroup {
+                id: Some(ref id),
+                is_bot_group: true,
+                notifications: Some(false),
+                ..
+            }) if id == "bot-group-growth"
+        ));
     }
 }
