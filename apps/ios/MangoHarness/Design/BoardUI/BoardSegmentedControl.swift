@@ -8,6 +8,7 @@ struct BoardSegmentedControl<Value: Hashable>: View {
     let label: LocalizedStringKey
     let options: [Value]
     let selection: Value
+    var fullWidth: Bool = false
     var icon: ((Value) -> String?)? = nil
     let title: (Value) -> Text
     let onSelect: (Value) -> Void
@@ -41,7 +42,7 @@ struct BoardSegmentedControl<Value: Hashable>: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .frame(minHeight: 30)
+                    .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 30)
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 6)
@@ -57,6 +58,7 @@ struct BoardSegmentedControl<Value: Hashable>: View {
             }
         }
         .padding(4)
+        .frame(maxWidth: fullWidth ? .infinity : nil)
         .background(Board.segmentedControlBackground, in: .rect(cornerRadius: 10))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)

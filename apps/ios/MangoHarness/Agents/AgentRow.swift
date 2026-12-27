@@ -9,9 +9,18 @@ struct AgentRow: View {
     let agent: Agents.Agent
 
     var body: some View {
+        let avatarColumnWidth = max(
+            46,
+            ceil(
+                GroupAvatarStackMetrics.totalWidth(
+                    memberCount: GroupAvatarStackMetrics.maxVisible,
+                    itemSize: 22,
+                    overlapRatio: 0.48)))
         HStack(spacing: 12) {
             AvatarWithStatus(
-                agent: agent, profiles: client.workspace.settings.agents, size: 38)
+                agent: agent, profiles: client.workspace.settings.agents, size: 38
+            )
+            .frame(width: avatarColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(agent.task)

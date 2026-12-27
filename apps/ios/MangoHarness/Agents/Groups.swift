@@ -24,16 +24,18 @@ struct GroupStack: View {
     @Environment(SyncClient.self) private var client
     let group: Agents.Group
     let size: CGFloat
+    var overlapRatio: CGFloat = 0.28
 
     var body: some View {
         let entries = stackEntries()
-        HStack(spacing: -size * 0.28) {
+        HStack(spacing: -size * overlapRatio) {
             if entries.isEmpty {
                 ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: size)
             } else {
                 ForEach(entries) { entry in entry.avatar }
             }
         }
+        .fixedSize()
     }
 
     private func stackEntries() -> [StackEntry] {
@@ -96,9 +98,17 @@ struct GroupRow: View {
             .filter { member in group.chief.map { $0 != member } ?? true }
             .map { GroupRoster.memberName($0, state: state, profiles: profiles) }
             .joined(separator: " · ")
+        let avatarColumnWidth = max(
+            46,
+            ceil(
+                GroupAvatarStackMetrics.totalWidth(
+                    memberCount: GroupAvatarStackMetrics.maxVisible,
+                    itemSize: 22,
+                    overlapRatio: 0.48)))
         VStack(spacing: 0) {
-            HStack(spacing: 13) {
-                GroupStack(group: group, size: 36)
+            HStack(spacing: 12) {
+                GroupStack(group: group, size: 22, overlapRatio: 0.48)
+                    .frame(width: avatarColumnWidth, alignment: .leading)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 7) {
                         Text(group.name).type(16, .bold).foregroundStyle(Theme.text).lineLimit(1)

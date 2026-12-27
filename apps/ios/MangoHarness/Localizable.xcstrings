@@ -4260,7 +4260,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Escribe en %@... Usa @ para mencionar un bot"
+            "value": "Escribe en %@... Usa @ para mencionar"
           }
         }
       }
@@ -6161,6 +6161,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Buscar agentes..."
+          }
+        }
+      }
+    },
+    "Search bots...": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar bots..."
           }
         }
       }

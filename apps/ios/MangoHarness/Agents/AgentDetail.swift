@@ -115,8 +115,11 @@ struct AgentDetail: View {
 }
 
 struct AgentChatBody: View {
+    private static let bottomAnchorId = "__agent-chat-bottom__"
+
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
 
     let agent: Agents.Agent
     let showProviderPicker: Bool
@@ -133,7 +136,18 @@ struct AgentChatBody: View {
     @State private var isPickerOpen = false
     @State private var pickerKind: ComposerPicker.Kind = .project
     @State private var pickerSearch = ""
+    private struct ScrollSnapshot: Equatable {
+        let isNearBottom: Bool
+        let containerHeight: CGFloat
+    }
+
     @State private var isSending = false
+    @State private var isPinnedToBottom = true
+    @State private var isUserScrolling = false
+    @State private var lastNearBottom = true
+    @State private var lastContainerHeight: CGFloat = 0
+    @State private var scrollToBottomTrigger = 0
+    @State private var scrollTask: Task<Void, Never>?
     @State private var recorder = Recorder()
     @State private var pendingAudio: (mime: String, dataB64: String, durationMs: Int)?
     @FocusState private var focus: ChatField?
@@ -147,6 +161,8 @@ struct AgentChatBody: View {
             if next == nil { isPickerOpen = false }
         }
         .onDisappear {
+            scrollTask?.cancel()
+            scrollTask = nil
             if recorder.isRecording { recorder.cancel() }
         }
         .photosPicker(
@@ -195,36 +211,127 @@ struct AgentChatBody: View {
 
     private func agentConversation(_ agent: Agents.Agent) -> some View {
         let lines = buildLines(for: agent)
+        let lastLine = lines.last
         let lastAgentId = lines.last { $0.sender == .agent }?.id
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                ForEach(lines) { line in
-                    if let notice = line.scheduledRun {
-                        ScheduledRunNoticePill(notice: notice, isGroup: false)
-                    } else {
-                        AgentMessageRow(
-                            line: line,
-                            agent: agent,
-                            isArriving: agent.isActive && line.id == lastAgentId,
-                            onCopy: { text in
-                                UIPasteboard.general.string = text
-                                app.notify("Copied")
-                            },
-                            onReuse: { text in
-                                appendDraft(text)
-                                focus = .message
-                            })
+        let lastLineTextCount = lastLine?.text.count ?? 0
+
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(lines) { line in
+                            Group {
+                                if let notice = line.scheduledRun {
+                                    ScheduledRunNoticePill(notice: notice, isGroup: false)
+                                } else {
+                                    AgentMessageRow(
+                                        line: line,
+                                        agent: agent,
+                                        isArriving: agent.isActive && line.id == lastAgentId,
+                                        onCopy: { text in
+                                            UIPasteboard.general.string = text
+                                            app.notify("Copied")
+                                        },
+                                        onReuse: { text in
+                                            appendDraft(text)
+                                            focus = .message
+                                        })
+                                }
+                            }
+                            .id(line.id)
+                        }
                     }
+                    .scrollTargetLayout()
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomAnchorId)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 18)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { _, newPhase in
+                switch newPhase {
+                case .interacting, .decelerating:
+                    isUserScrolling = true
+                    scrollTask?.cancel()
+                case .idle:
+                    if isUserScrolling {
+                        isPinnedToBottom = lastNearBottom
+                        isUserScrolling = false
+                    }
+                default:
+                    break
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 18)
+            .onScrollGeometryChange(for: ScrollSnapshot.self) { geo in
+                ScrollSnapshot(
+                    isNearBottom: ChatScrollStickiness.isNearBottom(
+                        contentHeight: geo.contentSize.height,
+                        contentInsetBottom: geo.contentInsets.bottom,
+                        offsetY: geo.contentOffset.y,
+                        containerHeight: geo.containerSize.height),
+                    containerHeight: geo.containerSize.height)
+            } action: { _, snap in
+                let shrunk =
+                    lastContainerHeight > 0 && snap.containerHeight < lastContainerHeight - 1
+                lastContainerHeight = snap.containerHeight
+                lastNearBottom = snap.isNearBottom
+                if snap.isNearBottom || isUserScrolling {
+                    isPinnedToBottom = snap.isNearBottom
+                }
+                if shrunk && isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy)
+                }
+            }
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                isPinnedToBottom = true
+                scrollToBottom(proxy: proxy)
+            }
+            .onChange(of: lines.count) { oldCount, newCount in
+                guard newCount > oldCount else { return }
+                if isPinnedToBottom || lastLine?.sender == .owner {
+                    isPinnedToBottom = true
+                    scrollToBottom(proxy: proxy)
+                }
+            }
+            .onChange(of: lastLine?.id) { _, _ in
+                if isPinnedToBottom || lastLine?.sender == .owner {
+                    isPinnedToBottom = true
+                    scrollToBottom(proxy: proxy)
+                }
+            }
+            .onChange(of: lastLineTextCount) { _, _ in
+                if isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy)
+                }
+            }
+            .onChange(of: agent.isActive) { _, _ in
+                if isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy)
+                }
+            }
         }
-        .defaultScrollAnchor(.bottom)
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
         .accessibilityLabel("Conversation")
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy) {
+        scrollTask?.cancel()
+        if !isUserScrolling {
+            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        }
+        scrollTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        }
     }
 
     private func agentComposerDock(_ agent: Agents.Agent) -> some View {
@@ -247,7 +354,9 @@ struct AgentChatBody: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             if let nextTask {
-                let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                let syncedLang = client.workspace.settings.general.language
+                let lang = syncedLang.isEmpty ? app.language : syncedLang
+                let nowMs = frozenNow ?? Int(Date().timeIntervalSince1970 * 1000)
                 let when: String =
                     if let nextTs = nextTask.nextRunAt ?? nextTask.schedule.nextRunAt(afterMs: nowMs)
                     {
@@ -255,7 +364,7 @@ struct AgentChatBody: View {
                             nextAt: nextTs,
                             nowMs: nowMs,
                             schedule: nextTask.schedule,
-                            lang: app.language)
+                            lang: lang)
                     } else {
                         BotScheduleFormatter.shortTime(nextTask.schedule)
                     }
@@ -329,7 +438,6 @@ struct AgentChatBody: View {
                     .foregroundStyle(Board.textPrimary)
                     .lineLimit(1...7)
                     .focused($focus, equals: .message)
-                    .disabled(isSending)
                     .frame(minHeight: 24)
                     .padding(.trailing, 8)
                     .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
@@ -518,16 +626,20 @@ struct AgentChatBody: View {
     }
 
     private func send(to agent: Agents.Agent) {
+        guard !isSending else { return }
         if stagedAttachments.contains(where: {
             if case .uploading = $0.state { true } else { false }
         }) {
             app.notify("Wait for attachments to finish uploading.")
             return
         }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ready = stagedAttachments.compactMap { item -> Chat.Attachment? in
-            if case .ready(let attachment) = item.state { attachment } else { nil }
+        let sentDraft = draft
+        let text = sentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let readyItems = stagedAttachments.compactMap { item -> (UUID, Chat.Attachment)? in
+            if case .ready(let attachment) = item.state { (item.id, attachment) } else { nil }
         }
+        let ready = readyItems.map(\.1)
+        let sentAttachmentIds = Set(readyItems.map(\.0))
         guard !text.isEmpty || !ready.isEmpty else {
             focus = .message
             return
@@ -537,9 +649,12 @@ struct AgentChatBody: View {
             if await app.attempt(
                 .agents(.sendMessage(agent: agent.id, text: text, attachments: ready)))
             {
-                draft = ""
-                stagedAttachments = []
-                isPickerOpen = false
+                if draft == sentDraft {
+                    draft = ""
+                    isPickerOpen = false
+                }
+                stagedAttachments.removeAll { sentAttachmentIds.contains($0.id) }
+                scrollToBottomTrigger += 1
             }
             isSending = false
         }
@@ -568,6 +683,7 @@ struct AgentChatBody: View {
                         agent: agent.id, gate: nil, mime: pending.mime, dataB64: pending.dataB64)))
             {
                 pendingAudio = nil
+                scrollToBottomTrigger += 1
             }
             isSending = false
         }

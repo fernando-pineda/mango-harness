@@ -487,7 +487,7 @@ struct ComposerPickerOverlay: View {
     private var searchPrompt: LocalizedStringKey {
         switch kind {
         case .project: "Search projects..."
-        case .mention: "Search agents..."
+        case .mention: botGroupMembers != nil ? "Search bots..." : "Search agents..."
         case .command: "Search commands..."
         }
     }

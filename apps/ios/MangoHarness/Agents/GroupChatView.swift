@@ -53,7 +53,7 @@ struct GroupChatView: View {
             IconButton(icon: "back", label: "Back to Deployed agents", size: 19, width: 38) {
                 app.agentPath = []
             }
-            GroupStack(group: group, size: 26)
+            GroupStack(group: group, size: 24, overlapRatio: 0.44)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(group.name).type(17, .bold).foregroundStyle(Theme.text)
@@ -93,6 +93,8 @@ struct GroupChatView: View {
 }
 
 struct GroupChatBody: View {
+    private static let bottomAnchorId = "__group-chat-bottom__"
+
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
 
@@ -108,7 +110,18 @@ struct GroupChatBody: View {
     @State private var pickerKind: ComposerPicker.Kind = .mention
     @State private var pickerSearch = ""
     @State private var openProgressAgentId: String?
+    private struct ScrollSnapshot: Equatable {
+        let isNearBottom: Bool
+        let containerHeight: CGFloat
+    }
+
     @State private var isSending = false
+    @State private var isPinnedToBottom = true
+    @State private var isUserScrolling = false
+    @State private var lastNearBottom = true
+    @State private var lastContainerHeight: CGFloat = 0
+    @State private var scrollToBottomTrigger = 0
+    @State private var scrollTask: Task<Void, Never>?
     @State private var recorder = Recorder()
     @State private var pendingAudio: (mime: String, dataB64: String, durationMs: Int)?
     @FocusState private var focus: ChatField?
@@ -128,45 +141,123 @@ struct GroupChatBody: View {
             statusMembers.first(where: { $0.0.id == aid })?.1
         }
 
+        let lastMessage = group.messages.last
+        let lastMessageIsOwner: Bool =
+            if case .owner = lastMessage?.sender { true } else { false }
+        let lastMessageTextCount = lastMessage?.text.count ?? 0
+
         VStack(spacing: 0) {
-            ScrollView {
-                if group.messages.isEmpty, showEmptyWelcome {
-                    Text(
-                        "Start the group conversation. The Group Chief answers and coordinates the team."
-                    )
-                    .type(15)
-                    .foregroundStyle(Theme.text3)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-                    .padding(.top, 64)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(group.messages) { message in
-                            if let notice = message.scheduledRun {
-                                ScheduledRunNoticePill(notice: notice, isGroup: true)
-                            } else {
-                                GroupMessageRow(
-                                    message: message,
-                                    group: group,
-                                    onCopy: { text in
-                                        UIPasteboard.general.string = text
-                                        app.notify("Copied")
-                                    },
-                                    onReuse: { text in
-                                        appendDraft(text)
-                                        focus = .message
-                                    })
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if group.messages.isEmpty, showEmptyWelcome {
+                        Text(
+                            "Start the group conversation. The Group Chief answers and coordinates the team."
+                        )
+                        .type(15)
+                        .foregroundStyle(Theme.text3)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                        .padding(.top, 64)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            LazyVStack(alignment: .leading, spacing: 18) {
+                                ForEach(group.messages) { message in
+                                    Group {
+                                        if let notice = message.scheduledRun {
+                                            ScheduledRunNoticePill(notice: notice, isGroup: true)
+                                        } else {
+                                            GroupMessageRow(
+                                                message: message,
+                                                group: group,
+                                                onCopy: { text in
+                                                    UIPasteboard.general.string = text
+                                                    app.notify("Copied")
+                                                },
+                                                onReuse: { text in
+                                                    appendDraft(text)
+                                                    focus = .message
+                                                })
+                                        }
+                                    }
+                                    .id(message.id)
+                                }
                             }
+                            .scrollTargetLayout()
+                            Color.clear
+                                .frame(height: 1)
+                                .id(Self.bottomAnchorId)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 18)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 18)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, newPhase in
+                    switch newPhase {
+                    case .interacting, .decelerating:
+                        isUserScrolling = true
+                        scrollTask?.cancel()
+                    case .idle:
+                        if isUserScrolling {
+                            isPinnedToBottom = lastNearBottom
+                            isUserScrolling = false
+                        }
+                    default:
+                        break
+                    }
+                }
+                .onScrollGeometryChange(for: ScrollSnapshot.self) { geo in
+                    ScrollSnapshot(
+                        isNearBottom: ChatScrollStickiness.isNearBottom(
+                            contentHeight: geo.contentSize.height,
+                            contentInsetBottom: geo.contentInsets.bottom,
+                            offsetY: geo.contentOffset.y,
+                            containerHeight: geo.containerSize.height),
+                        containerHeight: geo.containerSize.height)
+                } action: { _, snap in
+                    let shrunk =
+                        lastContainerHeight > 0 && snap.containerHeight < lastContainerHeight - 1
+                    lastContainerHeight = snap.containerHeight
+                    lastNearBottom = snap.isNearBottom
+                    if snap.isNearBottom || isUserScrolling {
+                        isPinnedToBottom = snap.isNearBottom
+                    }
+                    if shrunk && isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy)
+                    }
+                }
+                .onChange(of: scrollToBottomTrigger) { _, _ in
+                    isPinnedToBottom = true
+                    scrollToBottom(proxy: proxy)
+                }
+                .onChange(of: group.messages.count) { oldCount, newCount in
+                    guard newCount > oldCount else { return }
+                    if isPinnedToBottom || lastMessageIsOwner {
+                        isPinnedToBottom = true
+                        scrollToBottom(proxy: proxy)
+                    }
+                }
+                .onChange(of: lastMessage?.id) { _, _ in
+                    if isPinnedToBottom || lastMessageIsOwner {
+                        isPinnedToBottom = true
+                        scrollToBottom(proxy: proxy)
+                    }
+                }
+                .onChange(of: lastMessageTextCount) { _, _ in
+                    if isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy)
+                    }
+                }
+                .onChange(of: statusMembers.count) { _, _ in
+                    if isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy)
+                    }
                 }
             }
-            .defaultScrollAnchor(.bottom)
-            .scrollIndicators(.hidden)
-            .scrollDismissesKeyboard(.interactively)
             .accessibilityLabel("Group conversation")
 
             VStack(alignment: .leading, spacing: 4) {
@@ -237,6 +328,8 @@ struct GroupChatBody: View {
             .animation(.easeOut(duration: 0.16), value: openProgressAgentId != nil)
         }
         .onDisappear {
+            scrollTask?.cancel()
+            scrollTask = nil
             if recorder.isRecording { recorder.cancel() }
         }
         .photosPicker(
@@ -332,7 +425,6 @@ struct GroupChatBody: View {
                 .foregroundStyle(Board.textPrimary)
                 .lineLimit(1...6)
                 .focused($focus, equals: .message)
-                .disabled(isSending)
                 .padding(.trailing, 8)
                 .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
 
@@ -399,26 +491,51 @@ struct GroupChatBody: View {
         }
     }
 
+    private func scrollToBottom(proxy: ScrollViewProxy) {
+        scrollTask?.cancel()
+        if !isUserScrolling {
+            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        }
+        scrollTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        }
+    }
+
     private func send() {
+        guard !isSending else { return }
         if stagedAttachments.contains(where: {
             if case .uploading = $0.state { true } else { false }
         }) {
             app.notify("Wait for attachments to finish uploading.")
             return
         }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ready = stagedAttachments.compactMap { item -> Chat.Attachment? in
-            if case .ready(let attachment) = item.state { attachment } else { nil }
+        let sentDraft = draft
+        let text = sentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let readyItems = stagedAttachments.compactMap { item -> (UUID, Chat.Attachment)? in
+            if case .ready(let attachment) = item.state { (item.id, attachment) } else { nil }
         }
-        guard !text.isEmpty || !ready.isEmpty else { return }
+        let ready = readyItems.map(\.1)
+        let sentAttachmentIds = Set(readyItems.map(\.0))
+        guard !text.isEmpty || !ready.isEmpty else {
+            focus = .message
+            return
+        }
         isSending = true
         Task {
             if await app.attempt(
                 .agents(.sendGroupMessage(group: group.id, text: text, attachments: ready)))
             {
-                draft = ""
-                stagedAttachments = []
-                isPickerOpen = false
+                if draft == sentDraft {
+                    draft = ""
+                    isPickerOpen = false
+                }
+                stagedAttachments.removeAll { sentAttachmentIds.contains($0.id) }
+                scrollToBottomTrigger += 1
             }
             isSending = false
         }
@@ -447,6 +564,7 @@ struct GroupChatBody: View {
                         group: group.id, mime: pending.mime, dataB64: pending.dataB64)))
             {
                 pendingAudio = nil
+                scrollToBottomTrigger += 1
             }
             isSending = false
         }

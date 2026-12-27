@@ -168,3 +168,48 @@ public enum GroupRoster {
         return list
     }
 }
+
+public enum GroupAvatarStackMetrics {
+    public static let maxVisible = 3
+
+    public static func totalWidth(
+        memberCount: Int, itemSize: Double, overlapRatio: Double
+    ) -> Double {
+        let count = max(1, min(memberCount, maxVisible))
+        let step = itemSize * (1.0 - overlapRatio)
+        return itemSize + step * Double(count - 1)
+    }
+}
+
+public enum ChatScrollStickiness {
+    public static func isNearBottom(
+        contentHeight: Double,
+        contentInsetBottom: Double,
+        offsetY: Double,
+        containerHeight: Double,
+        threshold: Double = 64
+    ) -> Bool {
+        let maxY = contentHeight + contentInsetBottom
+        if maxY <= containerHeight + 16 { return true }
+        let visibleBottom = offsetY + containerHeight
+        return (maxY - visibleBottom) <= threshold
+    }
+}
+
+public enum BotFormatting {
+    public static func folderTag(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped =
+            trimmed.hasPrefix("#")
+            ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        guard !stripped.isEmpty else { return nil }
+        return "#\(stripped)"
+    }
+
+    public static func memberSubtitle(role: String?, folder: String) -> String {
+        let cleanRole = (role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let tag = folderTag(folder) ?? ""
+        return [cleanRole, tag].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
