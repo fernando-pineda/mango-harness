@@ -639,46 +639,9 @@ pub fn format_relative_next(lang: Lang, next_at: i64, now: i64, schedule: &TaskS
     }
 }
 
-pub fn format_next_task_compact(
-    s: &AppState,
-    lang: Lang,
-    task: &ScheduledTask,
-    now: UnixMs,
-) -> String {
-    let when = match task.next_run_at {
-        Some(next_at) => {
-            let local = s.local_time(next_at);
-            let time = format!("{}:{:02}", local.hour, local.minute);
-            let days = calendar_days_ahead(s, next_at, now);
-            let diff_ms = next_at - now;
-            if diff_ms > 0 && diff_ms < 2 * 3_600_000 {
-                let total_mins = (diff_ms / 60_000).max(1);
-                let h = total_mins / 60;
-                let m = total_mins % 60;
-                match (lang, h) {
-                    (En, 0) => format!("In {m} min"),
-                    (En, _) => format!("In {h} h {m} min"),
-                    (Es, 0) => format!("En {m} min"),
-                    (Es, _) => format!("En {h} h {m} min"),
-                }
-            } else if days == 0 {
-                match lang {
-                    En => format!("Today {time}"),
-                    Es => format!("Hoy {time}"),
-                }
-            } else if days == 1 {
-                match lang {
-                    En => format!("Tomorrow {time}"),
-                    Es => format!("Mañana {time}"),
-                }
-            } else if (2..7).contains(&days) {
-                let target_day = crate::shell::time::day(next_at, local);
-                let dow = (target_day + 3).rem_euclid(7) as u8;
-                format!("{} {time}", short_weekday_name(lang, dow))
-            } else {
-                format!("{} {time}", short_date(s, lang, next_at, now))
-            }
-        }
+pub fn format_next_task_compact(lang: Lang, task: &ScheduledTask, now: UnixMs) -> String {
+    let when = match task.next_run_at.or_else(|| task.schedule.next_run_at(now)) {
+        Some(next_at) => format_relative_next(lang, next_at, now, &task.schedule),
         None => format_schedule(lang, &task.schedule),
     };
     format!("{} · {when}", task.name)
