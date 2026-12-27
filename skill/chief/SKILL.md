@@ -38,6 +38,9 @@ mh connector add "Name" --command CMD [--arg ARG] [--var-env NAME=ENV] [--expose
 mh connector connect SERVER [--token-env ENV|--token-stdin] [--header-env NAME=ENV] [--var-env NAME=ENV]
 mh connector expose SERVER                 expose a connector to agents
 mh connector hide SERVER                   hide a connector from agents
+mh connector tools SERVER                  list tools discovered on a connector
+mh connector enable-tool SERVER TOOL       enable a tool on a connector
+mh connector disable-tool SERVER TOOL      disable a tool on a connector
 mh connector remove SERVER                 remove a custom connector or disconnect a catalog one
 mh watcher list                            list event watchers (no secrets shown)
 mh watcher save ID "Name" [--source webhook|github|sentry|slack] [--connector C] [--events LIST] [--channels LIST] [--filter EXPR] [--debounce SECS] [--poll-secs SECS] [--provider P] [--model M] [--effort E] [--project '#folder'] [--route notify_chief_if_actionable|always_notify_chief|dispatch_to_project] [--instructions "..."|--instructions-stdin] [--enabled true|false] [--secret-env ENV|--secret-stdin]

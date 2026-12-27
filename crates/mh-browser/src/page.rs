@@ -13,7 +13,6 @@ use crate::host::Host;
 use crate::keys::Key;
 use crate::layout::{HEIGHT, Slot, WIDTH};
 use crate::outline::{self, Node};
-use crate::slack::{REFUSE_SCRIPT, is_slack};
 
 const LOADING: Duration = Duration::from_secs(30);
 const PLACING: Duration = Duration::from_secs(10);
@@ -85,7 +84,6 @@ impl Page {
     }
 
     async fn call_both(&self, method: &str, params: [Value; 2]) -> Result<()> {
-        self.unless_slack().await?;
         self.host
             .cdp
             .call_both(Some(&self.session), method, params)
@@ -95,35 +93,6 @@ impl Page {
     pub async fn frames(&self) -> Result<Vec<Value>> {
         let mut answer = self.call("Page.getFrameTree", json!({})).await?;
         Ok(frames_of(answer["frameTree"].take()))
-    }
-
-    pub async fn origin(&self) -> Result<String> {
-        let frame = json!({ "frameId": self.target });
-        match self.call("Storage.getStorageKey", frame).await {
-            Ok(key) => Ok(string(&key["storageKey"])),
-            Err(Error::Protocol { message, .. }) if message.contains("opaque origin") => {
-                Ok(String::new())
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn unless_slack(&self) -> Result<()> {
-        let embedded = json!({ "filter": [{ "type": "iframe" }] });
-        let (origin, frames, embedded) = tokio::try_join!(
-            self.origin(),
-            self.frames(),
-            self.host.cdp.call(None, "Target.getTargets", embedded),
-        )?;
-        let embedded = embedded["targetInfos"].as_array().into_iter().flatten();
-        let mut places = frames
-            .iter()
-            .flat_map(|frame| [&frame["url"], &frame["securityOrigin"]])
-            .chain(embedded.map(|target| &target["url"]));
-        if is_slack(&origin) || places.any(|place| place.as_str().is_some_and(is_slack)) {
-            return Err(Error::Slack);
-        }
-        Ok(())
     }
 
     pub async fn place(&self, slot: Slot) -> Result<()> {
@@ -218,8 +187,7 @@ impl Page {
     }
 
     pub async fn run(&self, script: &str) -> Result<Value> {
-        self.unless_slack().await?;
-        self.evaluate(&format!("{REFUSE_SCRIPT}{script}")).await
+        self.evaluate(script).await
     }
 
     pub async fn navigate(&self, url: &str) -> Result<()> {
@@ -357,14 +325,12 @@ impl Page {
     }
 
     pub async fn focus(&self, node: i64) -> Result<()> {
-        self.unless_slack().await?;
         self.call("DOM.focus", json!({ "backendNodeId": node }))
             .await?;
         Ok(())
     }
 
     pub async fn insert(&self, text: &str) -> Result<()> {
-        self.unless_slack().await?;
         self.call("Input.insertText", json!({ "text": text }))
             .await?;
         Ok(())
@@ -383,7 +349,6 @@ impl Page {
         let object = self
             .call("DOM.resolveNode", json!({ "backendNodeId": node }))
             .await?;
-        self.unless_slack().await?;
         let answer = self
             .call(
                 "Runtime.callFunctionOn",
@@ -404,7 +369,6 @@ impl Page {
     }
 
     pub async fn upload(&self, node: i64, files: &[PathBuf]) -> Result<()> {
-        self.unless_slack().await?;
         self.call(
             "DOM.setFileInputFiles",
             json!({ "backendNodeId": node, "files": files }),

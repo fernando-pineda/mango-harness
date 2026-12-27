@@ -42,7 +42,6 @@ impl IntoResponse for Error {
             Self::Closed => StatusCode::NOT_FOUND,
             Self::Full => StatusCode::SERVICE_UNAVAILABLE,
             Self::OwnerInControl | Self::AgentInControl => StatusCode::CONFLICT,
-            Self::Slack => StatusCode::FORBIDDEN,
             _ => StatusCode::BAD_GATEWAY,
         };
         (status, self.to_string()).into_response()

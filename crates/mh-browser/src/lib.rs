@@ -12,7 +12,6 @@ mod page;
 mod process;
 mod programs;
 mod routes;
-mod slack;
 mod texts;
 mod tools;
 mod voxl;

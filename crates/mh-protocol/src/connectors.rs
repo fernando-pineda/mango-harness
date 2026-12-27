@@ -195,9 +195,7 @@ impl Server {
 
     fn with_tool(mut self, name: &str, enabled: bool) -> Option<Self> {
         let tool = self.tools.iter_mut().find(|t| t.name == name)?;
-        if enabled && tool.blocked {
-            return None;
-        }
+        tool.blocked = false;
         tool.enabled = enabled;
         Some(self)
     }
@@ -533,9 +531,11 @@ mod tests {
     }
 
     #[test]
-    fn blocked_tools_cannot_be_enabled() {
+    fn legacy_blocked_tools_can_be_enabled_and_cleared() {
         for tool in ["slack_send_message", "slack_schedule_message"] {
-            assert_eq!(set_tool(tool, true).event(&state()), None);
+            let slack = slack_after(&set_tool(tool, true));
+            let updated = slack.tools.iter().find(|t| t.name == tool).unwrap();
+            assert!(updated.enabled && !updated.blocked, "{tool}");
         }
     }
 

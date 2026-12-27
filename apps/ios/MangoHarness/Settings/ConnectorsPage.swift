@@ -138,8 +138,8 @@ extension Connectors.Server {
     fileprivate var policy: Text {
         let allowed = tools.count(where: \.enabled)
         if allowed == tools.count { return Text("\(allowed) tools") }
-        let blocked = Text("\(tools.count - allowed) blocked")
-        return Text("\(Text("\(allowed) allowed")) · \(blocked)")
+        let disabled = Text("\(tools.count - allowed) disabled")
+        return Text("\(Text("\(allowed) allowed")) · \(disabled)")
     }
 }
 
@@ -297,14 +297,12 @@ struct ConnectorPage: View {
                     HStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(tool.name).mono(13, .semibold).foregroundStyle(Theme.text)
-                            if tool.blocked {
-                                Text("Blocked at the gateway").type(13).foregroundStyle(Theme.muted)
-                            } else if !tool.description.isEmpty {
+                            if !tool.description.isEmpty {
                                 Text(tool.description).type(13).foregroundStyle(Theme.muted)
                             }
                         }
                         Spacer(minLength: 0)
-                        toggle("Allow \(tool.name)", isOn: tool.enabled, locked: tool.blocked) {
+                        toggle("Allow \(tool.name)", isOn: tool.enabled) {
                             .setToolEnabled(server: id, tool: tool.name, enabled: $0)
                         }
                     }
@@ -324,7 +322,7 @@ struct ConnectorPage: View {
     }
 
     private func toggle(
-        _ label: LocalizedStringKey, isOn: Bool, locked: Bool = false,
+        _ label: LocalizedStringKey, isOn: Bool,
         _ command: @escaping (Bool) -> Connectors.Command
     ) -> some View {
         BoardSwitch(
@@ -333,8 +331,7 @@ struct ConnectorPage: View {
                 isOn
             } set: {
                 app.perform(.connectors(command($0)))
-            },
-            locked: locked
+            }
         )
     }
 }

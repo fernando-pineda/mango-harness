@@ -34,7 +34,6 @@ use url::Url;
 use credentials::Vault;
 use gateway::Process;
 use jungle::{Jungle, Registration, ServerInput};
-use policy::Rule;
 use relay::{Access, Route};
 use session::{Refusal, Session};
 use store::{Record, Store};
@@ -293,7 +292,10 @@ impl Inner {
 
     async fn load(&self) -> Result<(), Text> {
         let loaded = self.store.load();
-        let mut loaded = loaded.map_err(|e| failed(texts::NOT_READ, e))?;
+        let (mut loaded, migrated) = loaded.map_err(|e| failed(texts::NOT_READ, e))?;
+        if migrated && let Err(e) = self.store.save(&loaded) {
+            tracing::warn!("connectors migration save: {e}");
+        }
         self.wanted
             .send_replace(loaded.iter().any(|r| r.connected || r.restore));
         if let Err(e) = self.vault.keep_only(loaded.iter()) {
@@ -940,11 +942,7 @@ impl Inner {
         if record.is_some_and(|r| r.allows(tool)) {
             return None;
         }
-        let slack = record.is_some_and(Record::is_slack);
-        Some(match policy::rule(tool, slack) {
-            Rule::Blocked => policy::BLOCKED_REASON.into(),
-            Rule::On | Rule::Off => format!("{tool}: tool not available"),
-        })
+        Some(format!("{tool}: tool not available"))
     }
 
     fn route(&self, record: &Record, credentials: &Credentials, session: Option<Session>) {

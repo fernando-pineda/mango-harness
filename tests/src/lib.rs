@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use literals::Literal;
-use mh_connectors::policy::{Rule, named_for_slack, rule};
 
 const NOT_SOURCES: [&str; 4] = ["target", ".build", "tests", "Tests"];
 
@@ -224,17 +223,14 @@ fn sentences_and_names_read_as_text_and_keys_do_not() {
 }
 
 #[test]
-fn the_fixtures_enable_nothing_the_gateway_blocks() {
-    let mut blocked = 0;
+fn no_fixture_tool_is_blocked() {
     for server in mh_fixtures::demo().connectors.servers {
-        let slack = server.endpoint.contains("slack.com")
-            || server.tools.iter().any(|t| named_for_slack(&t.name));
         for tool in server.tools {
-            if rule(&tool.name, slack) == Rule::Blocked {
-                blocked += 1;
-                assert!(!tool.enabled, "{} is enabled in mh-fixtures", tool.name);
-            }
+            assert!(
+                !tool.blocked,
+                "{} is marked blocked in mh-fixtures",
+                tool.name
+            );
         }
     }
-    assert!(blocked > 0, "the fixtures show no blocked tool");
 }

@@ -18,8 +18,6 @@ pub enum Error {
     Closed,
     #[error("the owner has control of this browser, so agent input is refused")]
     OwnerInControl,
-    #[error("only the owner can act on Slack: agents can open and read its pages, nothing else")]
-    Slack,
     #[error("take control first")]
     AgentInControl,
     #[error("the browser closed the connection")]

@@ -10,8 +10,7 @@ use crate::theme::Tokens;
 use crate::ui::{
     Button, ButtonKind, ButtonSize, ChipColor, DotTone, FieldSize, LinkButton, LinkKind,
     body_2_medium, body_2_regular, body_medium, breadcrumb, breadcrumb_current, breadcrumb_link,
-    chip, field_label, icons, locked_switch, search_field, status_dot, tab_list, text_field,
-    underline_tab,
+    chip, field_label, icons, search_field, status_dot, tab_list, text_field, underline_tab,
 };
 
 pub fn view(s: &AppState, t: &Tokens) -> El {
@@ -371,7 +370,7 @@ fn summary(lang: Lang, server: &Server) -> String {
         _ if server.id == CUSTOM_SERVER => texts::CUSTOM_ABOUT.get(lang).into(),
         _ if total == 0 => String::new(),
         0 => texts::tools(lang, total),
-        blocked => texts::policy(lang, allowed, blocked),
+        disabled => texts::policy(lang, allowed, disabled),
     }
 }
 
@@ -383,19 +382,15 @@ fn endpoint_of(lang: Lang, server: &Server) -> &str {
     }
 }
 
-fn describe(lang: Lang, tool: &Tool) -> &str {
-    if tool.blocked {
-        texts::BLOCKED.get(lang)
-    } else {
-        &tool.description
-    }
+fn describe(tool: &Tool) -> &str {
+    &tool.description
 }
 
 fn haystack(lang: Lang, server: &Server) -> String {
     let (endpoint, summary) = (endpoint_of(lang, server), summary(lang, server));
     let mut text = format!("{} {endpoint} {summary}", server.name);
     for tool in &server.tools {
-        text.push_str(&format!(" {} {}", tool.name, describe(lang, tool)));
+        text.push_str(&format!(" {} {}", tool.name, describe(tool)));
     }
     text.to_lowercase()
 }
@@ -746,19 +741,15 @@ fn tools(t: &Tokens, server: &Server) -> El {
 fn tool(t: &Tokens, server: &str, tool: &Tool) -> El {
     let name = texts::allow(t.lang, &tool.name);
     let key = format!("tool-{}", tool.name);
-    let description = describe(t.lang, tool);
-    let control = if tool.blocked {
-        locked_switch(t, key, name, false)
-    } else {
-        let command = Command::SetToolEnabled {
-            server: server.into(),
-            tool: tool.name.clone(),
-            enabled: !tool.enabled,
-        };
-        toggle(t, &key, &name, tool.enabled, move |s| {
-            send(s, command.clone());
-        })
+    let description = describe(tool);
+    let command = Command::SetToolEnabled {
+        server: server.into(),
+        tool: tool.name.clone(),
+        enabled: !tool.enabled,
     };
+    let control = toggle(t, &key, &name, tool.enabled, move |s| {
+        send(s, command.clone());
+    });
     let detail = (!description.is_empty()).then(|| description.into());
     item(t, &tool.name, detail, control)
 }

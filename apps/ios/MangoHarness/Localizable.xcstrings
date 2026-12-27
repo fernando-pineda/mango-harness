@@ -443,46 +443,6 @@
         }
       }
     },
-    "%lld blocked": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld blocked"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld blocked"
-                }
-              }
-            }
-          }
-        },
-        "es": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld bloqueada"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld bloqueadas"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld bots": {
       "localizations": {
         "es": {
@@ -499,6 +459,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "hace %lld d"
+          }
+        }
+      }
+    },
+    "%lld disabled": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld disabled"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld disabled"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld desactivada"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld desactivadas"
+                }
+              }
+            }
           }
         }
       }
@@ -1691,16 +1691,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se puede previsualizar un archivo binario."
-          }
-        }
-      }
-    },
-    "Blocked at the gateway": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bloqueada en gateway"
           }
         }
       }

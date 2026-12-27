@@ -43,26 +43,17 @@ any agent gets access. If `mcpjungle.db` is lost, the daemon registers the serve
 tried again on every start. One that needs OAuth waits for the owner to connect it, and so does one
 that never answers, because a hung registration restarts the gateway.
 
-## Policy
+## Tool toggles (no tool blocking)
 
-`src/policy.rs` puts every tool in one of three groups:
+Mango Harness does **not** block any tool from any MCP server by name or pattern (owner decision).
+Every discovered tool is available by default (`enabled: true`, `blocked: false`) and can be
+enabled or disabled freely with the normal per-tool toggles in Settings > Connectors or via
+`mh connector tools|enable-tool|disable-tool`.
 
-| Group | On any server | Also on Slack servers |
-|---|---|---|
-| Blocked, cannot be turned on | Send, schedule, post, reply to, forward or publish messages, send an existing draft, merge pull requests or turn on their automatic merge | Upload or share files, because Slack can post a message with the file. Also edit messages, comment, and any other tool with a sending verb |
-| Off, the owner may turn it on | | Every other tool that changes something (canvases, lists, to-dos, reactions, pins, new channels) and every tool that appears after the first connection |
-| On | Everything else, including tools that only create or edit drafts | Tools that read, search, list or get, and `slack_send_message_draft` |
-
-`SetToolEnabled` rejects a blocked tool. Tool descriptions come from the server itself. The state has no
-text for the owner: clients write the summary and the reason of a blocked tool in the owner's language.
-A catalog row has no tools until its first connection.
-
-A Slack server is one whose URL is on `slack.com`, or that has a tool named `slack_*` or
-`chat_postMessage`. Its row name does not matter.
-
-The rules read names. On a server that is not Slack they can miss a tool with an unusual name, such
-as `send_file`, `message_user` or `create_email`. Review the tools of a custom server when you add
-it.
+Any legacy `connectors.json` entries saved with `blocked: true` are automatically unlocked and
+migrated to `blocked: false, enabled: true` on load, while explicit manual toggles set by the owner
+(`enabled: false`) are preserved. Tool descriptions come from the server itself. A catalog row has
+no tools until its first connection.
 
 MCPJungle's own toggles are not enough. In 0.4.7, `POST /api/v0/tools/invoke` runs disabled tools,
 development mode has no authentication, and registering a server enables all its tools. The daemon
@@ -71,16 +62,15 @@ closes those gaps:
 1. `mcpjungle` runs in enterprise mode and only the daemon holds its tokens.
 2. The agents' endpoint serves `/mcp` but not MCPJungle's admin API, and rejects requests from
    non-local web pages.
-3. A new server stays outside the agents' allow-list until its tools are off. Only then are the
-   allowed ones turned on.
-4. The endpoint reads every request and only lets through calls to tools that are on in
+3. A new server stays outside the agents' allow-list until its configured toggles are applied.
+4. The endpoint reads every request and only lets through calls to tools that are enabled in
    `connectors.json`, whatever MCPJungle's state is. It also refuses batches and ambiguous messages.
 
 Hiding a server (`SetExposed`) also hides its prompts and resources. If a change cannot be applied or
 saved, it is undone and the command fails.
 
-A process running as the same user can still read the files above. The policy protects against what
-agents do through the gateway, not against a hostile local process.
+A process running as the same user can still read the files above. Per-tool toggles control what
+agents can invoke through the gateway, not a hostile local process.
 
 ## Add a server
 

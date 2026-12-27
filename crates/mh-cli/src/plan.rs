@@ -1596,6 +1596,34 @@ fn connector_plan(
                 done: format!("Connector {} hidden.", found.name),
             })
         }
+        ConnectorVerb::Tools { server } => {
+            let found = find_connector(state, &server)?;
+            Ok(Plan::Print(format_connector_tools(found)))
+        }
+        ConnectorVerb::EnableTool { server, tool } => {
+            let found = find_connector(state, &server)?;
+            let matched = find_connector_tool(found, &tool)?;
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::SetToolEnabled {
+                    server: found.id.clone(),
+                    tool: matched.name.clone(),
+                    enabled: true,
+                }),
+                done: format!("Tool {} enabled on {}.", matched.name, found.name),
+            })
+        }
+        ConnectorVerb::DisableTool { server, tool } => {
+            let found = find_connector(state, &server)?;
+            let matched = find_connector_tool(found, &tool)?;
+            Ok(Plan::Send {
+                command: AnyCommand::Connectors(connectors::Command::SetToolEnabled {
+                    server: found.id.clone(),
+                    tool: matched.name.clone(),
+                    enabled: false,
+                }),
+                done: format!("Tool {} disabled on {}.", matched.name, found.name),
+            })
+        }
         ConnectorVerb::Remove { server } => {
             let found = find_connector(state, &server)?;
             let done = if found.added {
@@ -1848,6 +1876,41 @@ fn find_connector<'a>(state: &'a WorkspaceState, wanted: &str) -> anyhow::Result
         .find(|s| s.id == wanted)
         .or_else(|| servers.iter().find(|s| s.name.eq_ignore_ascii_case(wanted)))
         .with_context(|| format!("there is no connector {wanted}; see mh connector list"))
+}
+
+fn find_connector_tool<'a>(
+    server: &'a Server,
+    wanted: &str,
+) -> anyhow::Result<&'a connectors::Tool> {
+    server
+        .tools
+        .iter()
+        .find(|t| t.name == wanted)
+        .with_context(|| {
+            format!(
+                "there is no tool {wanted} on {}; see mh connector tools {}",
+                server.id, server.id
+            )
+        })
+}
+
+fn format_connector_tools(server: &Server) -> String {
+    if server.tools.is_empty() {
+        return format!("No tools discovered on {}.", server.name);
+    }
+    server
+        .tools
+        .iter()
+        .map(|tool| {
+            let status = if tool.enabled { "enabled" } else { "disabled" };
+            if tool.description.is_empty() {
+                format!("{}  {status}", tool.name)
+            } else {
+                format!("{}  {status}  {}", tool.name, tool.description)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn format_connector(server: &Server) -> String {
@@ -3631,7 +3694,20 @@ mod tests {
             connected: true,
             exposed: true,
             summary: String::new(),
-            tools: Vec::new(),
+            tools: vec![
+                connectors::Tool {
+                    name: "slack_send_message".to_owned(),
+                    description: "Send a Slack message".to_owned(),
+                    enabled: true,
+                    blocked: false,
+                },
+                connectors::Tool {
+                    name: "slack_read_channel".to_owned(),
+                    description: String::new(),
+                    enabled: false,
+                    blocked: false,
+                },
+            ],
             authorization_url: Some("https://slack.example/auth?state=secret-state".to_owned()),
             credentials: vec![connectors::Credential::Token],
             missing: Vec::new(),
@@ -3706,6 +3782,71 @@ mod tests {
             panic!("expected print plan");
         };
         assert_eq!(empty, "No connectors configured.");
+
+        let Plan::Print(tools_out) = run_connector(
+            &connector_state(),
+            Some("chief"),
+            &["connector", "tools", "slack"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected tools list output");
+        };
+        assert_eq!(
+            tools_out,
+            "slack_send_message  enabled  Send a Slack message\nslack_read_channel  disabled"
+        );
+
+        let Plan::Send { command, done } = run_connector(
+            &connector_state(),
+            Some("chief"),
+            &["connector", "disable-tool", "slack", "slack_send_message"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected disable-tool send");
+        };
+        assert_eq!(
+            command,
+            AnyCommand::Connectors(connectors::Command::SetToolEnabled {
+                server: "slack".to_owned(),
+                tool: "slack_send_message".to_owned(),
+                enabled: false,
+            })
+        );
+        assert_eq!(done, "Tool slack_send_message disabled on Slack.");
+
+        let Plan::Send { command, done } = run_connector(
+            &connector_state(),
+            None,
+            &["connector", "enable-tool", "slack", "slack_read_channel"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected enable-tool send");
+        };
+        assert_eq!(
+            command,
+            AnyCommand::Connectors(connectors::Command::SetToolEnabled {
+                server: "slack".to_owned(),
+                tool: "slack_read_channel".to_owned(),
+                enabled: true,
+            })
+        );
+        assert_eq!(done, "Tool slack_read_channel enabled on Slack.");
+        assert!(
+            run_connector(
+                &connector_state(),
+                Some("chief"),
+                &["connector", "enable-tool", "slack", "missing"],
+                &[],
+                "",
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -3723,6 +3864,9 @@ mod tests {
             &["connector", "connect", "slack"],
             &["connector", "expose", "postgres"],
             &["connector", "hide", "slack"],
+            &["connector", "tools", "slack"],
+            &["connector", "enable-tool", "slack", "slack_send_message"],
+            &["connector", "disable-tool", "slack", "slack_send_message"],
             &["connector", "remove", "postgres"],
         ] {
             assert!(run_connector(&state, Some("nori-1"), args, &[], "").is_ok());

@@ -28,7 +28,7 @@ The connector tests download the pinned MCPJungle binary once and need `python3`
 |---|---|---|
 | The protocol behind the providers has no name in the app | Every string in the Rust and Swift sources. A desktop test also looks at every scene as it is drawn, in both languages | Say Provider or Proveedor |
 | A translated area keeps its texts in `texts.rs` | Strings that read as text in any folder of `apps/desktop/src` that has a `texts.rs`, so an area is covered from the day it gets one | Move the text, see `docs/i18n.md` |
-| No connector tool that the gateway blocks is on, such as a Slack send | The demo state, with the policy of `mh-connectors` | Turn it off in `mh-fixtures` |
+| No connector tool is marked blocked in fixtures | The demo state in `mh-fixtures` | Set `blocked: false` in `mh-fixtures` |
 
 An exception is an exact string with its reason, in `tests/src/lib.rs`. A folder or a file cannot be an
 exception, and an exception that nothing uses fails too.
