@@ -330,6 +330,7 @@ pub const MONTHLY_END_OF_MONTH_HINT: Text = Text::new(
     "Days 29–31 run on the last day of shorter months.",
     "Los días 29–31 se ejecutan el último día en meses más cortos.",
 );
+pub const LONGER_MONTHS_DAYS: Text = Text::new("Longer months:", "Meses más largos:");
 pub const NEEDS_MONTHLY_DAYS: Text = Text::new(
     "Pick at least one day of the month",
     "Elige al menos un día del mes",

@@ -1638,6 +1638,8 @@ struct ScheduledTaskEditorSheet: View {
     @State private var prompt: String
     @State private var preset: Agents.SchedulePreset
     @State private var days: Set<Int>
+    @State private var calendarYear: Int?
+    @State private var calendarMonth: Int?
     @State private var hour: Int
     @State private var minute: Int
     @State private var intervalHours: Int?
@@ -1679,6 +1681,7 @@ struct ScheduledTaskEditorSheet: View {
 
     var body: some View {
         let presets: [Agents.SchedulePreset] = [.daily, .weekdays, .weekly, .monthly, .custom]
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
         let groupMembers: [Agents.Agent] = {
             guard case .group(let groupId, _) = target,
                 let grp = client.workspace.agents.botGroups.first(where: { $0.id == groupId })
@@ -1795,9 +1798,19 @@ struct ScheduledTaskEditorSheet: View {
                     }
 
                     if preset == .monthly {
+                        let nowParts = Agents.TaskSchedule.localParts(
+                            atMs: nowMs, timezone: timezone)
+                        let viewYear = calendarYear ?? nowParts.year
+                        let viewMonth = calendarMonth ?? nowParts.month
+                        let lastDay = Agents.TaskSchedule.daysInMonth(
+                            year: viewYear, month: viewMonth)
                         let selectedMonthly = days.filter { (1...31).contains($0) }.sorted()
-                        let gridCols = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
-                        VStack(alignment: .leading, spacing: 6) {
+                        let selectedInMonth = Set(days.filter { $0 >= 1 && $0 <= lastDay })
+                        let clampedInMonth: Set<Int> =
+                            (days.contains { $0 > lastDay } && !selectedInMonth.contains(lastDay))
+                            ? [lastDay] : []
+
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 FieldLabel(text: "Days of month")
                                 Spacer()
@@ -1811,24 +1824,61 @@ struct ScheduledTaskEditorSheet: View {
                                     .lineLimit(1)
                                 }
                             }
-                            LazyVGrid(columns: gridCols, spacing: 6) {
-                                ForEach(1...31, id: \.self) { day in
-                                    let on = days.contains(day)
-                                    Button {
-                                        if on { days.remove(day) } else { days.insert(day) }
-                                    } label: {
-                                        Text(verbatim: "\(day)")
-                                            .type(12.5, .medium)
-                                            .monospacedDigit()
-                                            .foregroundStyle(on ? Theme.text : Theme.text3)
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: 30)
-                                            .background(
-                                                on ? Theme.selected : Theme.chip,
-                                                in: .rect(cornerRadius: 8))
+                            BoardDateCalendar(
+                                year: viewYear,
+                                month: viewMonth,
+                                lang: app.language,
+                                selectedDays: selectedInMonth,
+                                clampedDays: clampedInMonth,
+                                today: (nowParts.year, nowParts.month, nowParts.day),
+                                showToday: true,
+                                fullWidth: true,
+                                onPrevMonth: {
+                                    let next = BoardDateCalendar.shiftMonth(
+                                        year: viewYear, month: viewMonth, delta: -1)
+                                    calendarYear = next.year
+                                    calendarMonth = next.month
+                                },
+                                onNextMonth: {
+                                    let next = BoardDateCalendar.shiftMonth(
+                                        year: viewYear, month: viewMonth, delta: 1)
+                                    calendarYear = next.year
+                                    calendarMonth = next.month
+                                },
+                                onToggleDay: { day in
+                                    if days.contains(day) {
+                                        days.remove(day)
+                                    } else {
+                                        days.insert(day)
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityAddTraits(on ? .isSelected : [])
+                                }
+                            )
+                            if lastDay < 31 {
+                                Flow(spacing: 6) {
+                                    Text("Longer months:")
+                                        .type(11.5)
+                                        .foregroundStyle(Theme.text3)
+                                        .frame(height: 32)
+                                    ForEach((lastDay + 1)...31, id: \.self) { day in
+                                        let on = days.contains(day)
+                                        Button {
+                                            if on { days.remove(day) } else { days.insert(day) }
+                                        } label: {
+                                            Text(verbatim: "\(day)")
+                                                .boardFont(.bodyMedium)
+                                                .monospacedDigit()
+                                                .foregroundStyle(Board.textPrimary)
+                                                .frame(width: 32, height: 32)
+                                                .background(
+                                                    on
+                                                        ? Board.dateRangeEdgeBackground
+                                                        : Board.backgroundSecondaryDefault,
+                                                    in: RoundedRectangle(
+                                                        cornerRadius: 8, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(on ? .isSelected : [])
+                                    }
                                 }
                             }
                             Text("Days 29–31 run on the last day of shorter months.")
@@ -1890,7 +1940,6 @@ struct ScheduledTaskEditorSheet: View {
                         windowEndHour: preset == .custom ? windowEndHour : nil,
                         timezone: timezone
                     )
-                    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
                     HStack(spacing: 8) {
                         Image(systemName: "clock")
                             .font(.system(size: 13))

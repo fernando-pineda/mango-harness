@@ -4035,6 +4035,16 @@
         }
       }
     },
+    "Longer months:": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meses más largos:"
+          }
+        }
+      }
+    },
     "Low": {
       "localizations": {
         "es": {
@@ -4471,6 +4481,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nuevo watcher"
+          }
+        }
+      }
+    },
+    "Next month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mes siguiente"
           }
         }
       }
@@ -5341,6 +5361,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Vista previa recortada por tamaño."
+          }
+        }
+      }
+    },
+    "Previous month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mes anterior"
           }
         }
       }

@@ -3,6 +3,7 @@ mod button;
 mod chip;
 mod composer;
 pub mod context_menu;
+mod date_calendar;
 mod drawer;
 mod effort;
 mod field;
@@ -52,6 +53,7 @@ pub use composer::{
     composer_add, composer_card, composer_mic, composer_send, composer_stop, with_tokens,
 };
 pub use context_menu::{ContextEntry, ContextMenuState};
+pub use date_calendar::{DateCalendar, shift_month};
 use drawer::drawer_shape;
 pub use drawer::{DRAWER_INSET, drawer, drawer_backdrop};
 pub use effort::{effort_label, effort_levels, effort_slider};

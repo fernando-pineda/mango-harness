@@ -18,8 +18,9 @@ use crate::settings::chief::{self, AvatarTarget};
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, CloseSize, FieldSize, Select, body_regular, close_button,
-    icons, modal, modal_backdrop, mono, sans, search_field, switch, text_area, text_field,
+    self, Button, ButtonKind, ButtonSize, CloseSize, DateCalendar, FieldSize, Select, body_medium,
+    body_regular, close_button, icons, modal, modal_backdrop, mono, sans, search_field,
+    shift_month, switch, text_area, text_field,
 };
 
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> El {
@@ -978,62 +979,128 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
             })
     }));
 
+    let now = s.now_ms(cx);
+    let (today_y, today_m, today_d, _, _, _) =
+        mh_protocol::agents::TaskSchedule::local_parts(now, &te.timezone);
+
     let day_letters = texts::day_letters(t.lang);
     let monthly_grid = (te.preset == SchedulePreset::Monthly).then(|| {
+        let (view_year, view_month) = te.calendar_month.unwrap_or((today_y, today_m));
+        let last_day =
+            mh_protocol::agents::TaskSchedule::days_in_month(view_year, view_month) as u8;
         let selected_list: Vec<u8> = te.days.iter().copied().collect();
         let selected_summary = texts::monthly_days_csv(&selected_list);
         let opt_label = (!selected_summary.is_empty()).then_some(selected_summary);
-        let mut grid = col().w_full().gap(4.0);
-        for week in 0..5u8 {
-            let start = week * 7 + 1;
-            let mut r = row().w_full().gap(4.0);
-            for offset in 0..7u8 {
-                let day = start + offset;
-                if day <= 31 {
-                    let on = te.days.contains(&day);
-                    r = r.child(
-                        el().key(format!("task-dom-{day}"))
-                            .role("checkbox")
-                            .checked(on)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .h(26.0)
-                            .center()
-                            .radius(7.0)
-                            .fill(if on { t.selected } else { t.chip })
-                            .border(
-                                if on { 1.0 } else { 0.0 },
-                                if on { t.line } else { Color::TRANSPARENT },
-                            )
-                            .cursor(Cursor::Pointer)
-                            .child(
-                                text(day.to_string())
-                                    .font(sans(11.5, 500.0, 15.0, 0.0))
-                                    .color(if on { t.text } else { t.text_3 }),
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if !s.panel.bots.task_editor.days.remove(&day) {
-                                    s.panel.bots.task_editor.days.insert(day);
-                                }
-                            }),
-                    );
-                } else {
-                    r = r.child(el().grow(1.0).min_w(0.0).h(26.0).a11y_hidden());
-                }
-            }
-            grid = grid.child(r);
+
+        let selected_in_month: std::collections::HashSet<u8> = te
+            .days
+            .iter()
+            .copied()
+            .filter(|&d| d >= 1 && d <= last_day)
+            .collect();
+        let mut clamped_in_month = std::collections::HashSet::new();
+        if te.days.iter().any(|&d| d > last_day) && !selected_in_month.contains(&last_day) {
+            clamped_in_month.insert(last_day);
         }
+
+        let calendar = DateCalendar::new("task-monthly-calendar", view_year, view_month)
+            .day_key_prefix("task-dom")
+            .selected_days(selected_in_month)
+            .clamped_days(clamped_in_month)
+            .today(Some((today_y, today_m, today_d)))
+            .show_today(true)
+            .full_width(true)
+            .compact(true)
+            .on_prev(move |s: &mut AppState| {
+                let (cy, cm) = s
+                    .panel
+                    .bots
+                    .task_editor
+                    .calendar_month
+                    .unwrap_or((today_y, today_m));
+                s.panel.bots.task_editor.calendar_month = Some(shift_month(cy, cm, -1));
+            })
+            .on_next(move |s: &mut AppState| {
+                let (cy, cm) = s
+                    .panel
+                    .bots
+                    .task_editor
+                    .calendar_month
+                    .unwrap_or((today_y, today_m));
+                s.panel.bots.task_editor.calendar_month = Some(shift_month(cy, cm, 1));
+            })
+            .on_day(|s: &mut AppState, day| {
+                if !s.panel.bots.task_editor.days.remove(&day) {
+                    s.panel.bots.task_editor.days.insert(day);
+                }
+            })
+            .build(t);
+
+        let extra_days_row = (last_day < 31).then(|| {
+            row()
+                .key("task-ed-extra-days")
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(texts::LONGER_MONTHS_DAYS.get(t.lang))
+                        .font(sans(11.0, 400.0, 15.0, 0.0))
+                        .color(t.text_3),
+                )
+                .children(((last_day + 1)..=31).map(|day| {
+                    let on = te.days.contains(&day);
+                    let mut pill = el()
+                        .key(format!("task-dom-{day}"))
+                        .role("checkbox")
+                        .checked(on)
+                        .label(day.to_string())
+                        .size(32.0, 32.0)
+                        .center()
+                        .radius(8.0)
+                        .focusable(true)
+                        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                        .fill(if on {
+                            t.board.date_range_edge_background
+                        } else {
+                            t.board.background_secondary_default
+                        })
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            text(day.to_string())
+                                .font(body_medium())
+                                .color(t.board.text_primary)
+                                .a11y_hidden(),
+                        )
+                        .on_press(move |s: &mut AppState| {
+                            if !s.panel.bots.task_editor.days.remove(&day) {
+                                s.panel.bots.task_editor.days.insert(day);
+                            }
+                        });
+                    if !on {
+                        let hover_curve =
+                            rune::Curve::tween(0.15, rune::Easing::cubic(0.4, 0.0, 0.2, 1.0));
+                        pill = pill
+                            .hover_fill(t.board.background_secondary_hover)
+                            .hover_motion(hover_curve, hover_curve);
+                    }
+                    pill
+                }))
+        });
+
         col()
+            .key("task-ed-monthly-section")
             .w_full()
-            .gap(5.0)
+            .gap(6.0)
             .child(field_col(
                 t,
                 texts::FIELD_DAYS_OF_MONTH.get(t.lang),
                 opt_label.as_deref(),
-                grid,
+                calendar,
             ))
+            .children(extra_days_row)
             .child(
                 text(texts::MONTHLY_END_OF_MONTH_HINT.get(t.lang))
+                    .key("task-ed-monthly-hint")
                     .font(sans(11.0, 400.0, 15.0, 0.0))
                     .color(t.text_3),
             )
@@ -1107,7 +1174,6 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
     .menu_width(160.0)
     .build(t);
 
-    let now = s.now_ms(cx);
     let draft_schedule = te.schedule();
     let preview_str = if te.preset == SchedulePreset::Monthly && draft_schedule.days.is_empty() {
         texts::PICK_MONTHLY_DAY.get(t.lang).to_owned()
@@ -1310,7 +1376,6 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                 .min_h(0.0)
                 .padding(22.0)
                 .gap(12.0)
-                .scroll(ScrollSpec::default())
                 .child(modal_head(
                     t,
                     title,
@@ -1320,80 +1385,95 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                         s.panel.bots.task_editor.close();
                     },
                 ))
-                .child(field_col(
-                    t,
-                    texts::FIELD_NAME.get(t.lang),
-                    None,
-                    name_input,
-                ))
-                .children(assignees_field)
                 .child(
                     col()
+                        .key("task-ed-scroll-body")
                         .w_full()
-                        .gap(4.0)
-                        .child(field_col(
+                        .min_h(0.0)
+                        .gap(12.0)
+                        .scroll(ScrollSpec::default())
+                        .child(el().key("task-ed-name-field").w_full().child(field_col(
                             t,
-                            texts::FIELD_PROMPT.get(t.lang),
+                            texts::FIELD_NAME.get(t.lang),
                             None,
-                            prompt_input,
-                        ))
+                            name_input,
+                        )))
+                        .children(
+                            assignees_field
+                                .map(|f| el().key("task-ed-assignees").w_full().child(f)),
+                        )
                         .child(
-                            text(texts::task_prompt_help(t.lang, &target_name))
+                            col()
+                                .key("task-ed-prompt-field")
+                                .w_full()
+                                .gap(4.0)
+                                .child(field_col(
+                                    t,
+                                    texts::FIELD_PROMPT.get(t.lang),
+                                    None,
+                                    prompt_input,
+                                ))
+                                .child(
+                                    text(texts::task_prompt_help(t.lang, &target_name))
+                                        .font(sans(11.0, 400.0, 15.0, 0.0))
+                                        .color(t.text_3),
+                                ),
+                        )
+                        .child(el().key("task-ed-repeat-field").w_full().child(field_col(
+                            t,
+                            texts::FIELD_REPEAT.get(t.lang),
+                            None,
+                            preset_pills,
+                        )))
+                        .children(monthly_grid)
+                        .child(if let Some(days_el) = weekday_control {
+                            row()
+                                .key("task-ed-schedule-row-weekdays")
+                                .w_full()
+                                .gap(10.0)
+                                .child(el().grow(1.2).min_w(0.0).child(field_col(
+                                    t,
+                                    texts::FIELD_DAYS.get(t.lang),
+                                    None,
+                                    days_el,
+                                )))
+                                .child(el().grow(0.8).min_w(0.0).child(field_col(
+                                    t,
+                                    texts::FIELD_TIME.get(t.lang),
+                                    None,
+                                    time_select,
+                                )))
+                                .child(el().grow(0.8).min_w(0.0).child(field_col(
+                                    t,
+                                    texts::FIELD_TIMEZONE.get(t.lang),
+                                    None,
+                                    tz_select,
+                                )))
+                        } else {
+                            row()
+                                .key("task-ed-schedule-row-monthly")
+                                .w_full()
+                                .gap(10.0)
+                                .child(el().grow(1.0).min_w(0.0).child(field_col(
+                                    t,
+                                    texts::FIELD_TIME.get(t.lang),
+                                    None,
+                                    time_select,
+                                )))
+                                .child(el().grow(1.0).min_w(0.0).child(field_col(
+                                    t,
+                                    texts::FIELD_TIMEZONE.get(t.lang),
+                                    None,
+                                    tz_select,
+                                )))
+                        })
+                        .child(preview_bar.key("task-ed-preview"))
+                        .child(
+                            text(texts::task_notify_sub(t.lang, &target_name))
+                                .key("task-ed-notify-sub")
                                 .font(sans(11.0, 400.0, 15.0, 0.0))
                                 .color(t.text_3),
                         ),
-                )
-                .child(field_col(
-                    t,
-                    texts::FIELD_REPEAT.get(t.lang),
-                    None,
-                    preset_pills,
-                ))
-                .children(monthly_grid)
-                .child(if let Some(days_el) = weekday_control {
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .child(el().grow(1.2).min_w(0.0).child(field_col(
-                            t,
-                            texts::FIELD_DAYS.get(t.lang),
-                            None,
-                            days_el,
-                        )))
-                        .child(el().grow(0.8).min_w(0.0).child(field_col(
-                            t,
-                            texts::FIELD_TIME.get(t.lang),
-                            None,
-                            time_select,
-                        )))
-                        .child(el().grow(0.8).min_w(0.0).child(field_col(
-                            t,
-                            texts::FIELD_TIMEZONE.get(t.lang),
-                            None,
-                            tz_select,
-                        )))
-                } else {
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .child(el().grow(1.0).min_w(0.0).child(field_col(
-                            t,
-                            texts::FIELD_TIME.get(t.lang),
-                            None,
-                            time_select,
-                        )))
-                        .child(el().grow(1.0).min_w(0.0).child(field_col(
-                            t,
-                            texts::FIELD_TIMEZONE.get(t.lang),
-                            None,
-                            tz_select,
-                        )))
-                })
-                .child(preview_bar)
-                .child(
-                    text(texts::task_notify_sub(t.lang, &target_name))
-                        .font(sans(11.0, 400.0, 15.0, 0.0))
-                        .color(t.text_3),
                 )
                 .child(footer),
         );

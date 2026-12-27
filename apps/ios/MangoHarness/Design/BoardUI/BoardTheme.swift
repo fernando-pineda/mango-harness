@@ -91,6 +91,8 @@ enum Board {
     static let tabCountSelectedBackground = color(\.tabCountSelectedBackground)
     static let pillTabBlueSelectedBackground = color(\.pillTabBlueSelectedBackground)
     static let pillTabBlueHoverBackground = color(\.pillTabBlueHoverBackground)
+    static let dateRangeBackground = color(\.dateRangeBackground)
+    static let dateRangeEdgeBackground = color(\.dateRangeEdgeBackground)
 
     static let notificationInformationBackground = color(\.notificationInformationBackground)
     static let notificationInformationForeground = color(\.notificationInformationForeground)

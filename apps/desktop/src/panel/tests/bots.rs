@@ -221,12 +221,29 @@ fn monthly_task_editor_selects_multiple_days_including_30_31_and_matches_schedul
         s.panel.bots.task_editor.prompt = rune::TextEdit::new("Run payroll check");
     });
 
-    // Switch to Monthly preset -> shows 1..=31 multi-day grid, defaults to day 1
+    // Switch to Monthly preset -> shows BoardUI DateCalendar with nav and 1..=31 days
     ui.click("task-preset-Monthly");
+    assert!(ui.shows("task-monthly-calendar"));
+    assert!(ui.shows("task-monthly-calendar-prev"));
+    assert!(ui.shows("task-monthly-calendar-next"));
     assert!(ui.shows("task-dom-1"));
     assert!(ui.shows("task-dom-15"));
     assert!(ui.shows("task-dom-30"));
     assert!(ui.shows("task-dom-31"));
+
+    // Navigate calendar forward into February (28 days) -> extra end-of-month pills 29, 30, 31 still shown
+    ui.click("task-monthly-calendar-next"); // Jan 2027
+    ui.click("task-monthly-calendar-next"); // Feb 2027 (28 days)
+    assert_eq!(
+        ui.state().panel.bots.task_editor.calendar_month,
+        Some((2027, 2))
+    );
+    assert!(ui.shows("task-dom-28"));
+    assert!(ui.shows("task-dom-29"));
+    assert!(ui.shows("task-dom-30"));
+    assert!(ui.shows("task-dom-31"));
+    ui.click("task-monthly-calendar-prev");
+    ui.click("task-monthly-calendar-prev");
 
     // Select days 15 and 30, deselect default day 1
     ui.click("task-dom-15");
