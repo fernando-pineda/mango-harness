@@ -6,13 +6,13 @@ use mh_protocol::agents::{
 };
 use mh_protocol::chat::Attachment;
 use rune::{
-    Align, Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el,
-    icon, memo, row, spacer, text,
+    Align, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, memo, row,
+    spacer, text,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use super::{ProgressPopover, actions, agent_cards, bots, list, options, progress, texts};
+use super::{ProgressPopover, actions, agent_cards, bots, list, progress, texts};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::shell::{
@@ -187,7 +187,6 @@ pub fn joined_view(s: &AppState, cx: &mut Cx<AppState>, agent: &Agent) -> El {
 }
 
 fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
-    let is_finished = matches!(agent.status, Status::Done | Status::Failed);
     let browser_pill = s
         .client
         .state()
@@ -205,35 +204,6 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 actions::open_browser(s, aid.clone(), tx);
             })
         });
-    let aid_close = agent.id.clone();
-    let name_close = agent.name.clone();
-    let manual_close = is_finished.then(|| {
-        row()
-            .key("drawer-manual-close")
-            .role("button")
-            .label(texts::close_agent(t.lang, &agent.name))
-            .h(26.0)
-            .px(10.0)
-            .gap(5.0)
-            .center_y()
-            .radius(8.0)
-            .fill(t.hover)
-            .hover_fill(t.selected)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .press_on_return()
-            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                actions::remove(s, aid_close.clone(), &name_close, tx);
-            })
-            .child(icon(&icons::CLOSE, 12.0).color(t.text_2).a11y_hidden())
-            .child(
-                text(texts::CLOSE.get(t.lang))
-                    .font(sans(12.0, 500.0, 16.0, 0.0))
-                    .color(t.text_2)
-                    .a11y_hidden(),
-            )
-    });
     row()
         .h(54.0)
         .pl(24.0)
@@ -260,16 +230,10 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 .child(list::folder(t, &agent.folder, 10.0)),
         )
         .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .children(browser_pill)
-                .children(manual_close)
-                .children(options::button(t, s, agent))
-                .child(
-                    ui::close_button(t, CLOSE_KEY, texts::CLOSE_CHAT.get(t.lang), CloseSize::Sm)
-                        .on_press(actions::close_drawer),
-                ),
+            row().gap(8.0).center_y().children(browser_pill).child(
+                ui::close_button(t, CLOSE_KEY, texts::CLOSE_CHAT.get(t.lang), CloseSize::Sm)
+                    .on_press(actions::close_drawer),
+            ),
         )
 }
 

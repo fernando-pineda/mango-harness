@@ -7,7 +7,6 @@ pub(crate) mod drawer;
 mod group_modal;
 mod images;
 mod list;
-mod options;
 pub(crate) mod progress;
 pub(crate) mod texts;
 mod time;
@@ -52,7 +51,6 @@ pub struct PanelState {
     empty_composer: TextEdit,
     pub(crate) bots: bots::BotsState,
     pub(crate) group_modal: group_modal::GroupModal,
-    acting: Option<options::Acting>,
     expanded_groups: HashSet<GroupId>,
     hovered_message: Option<String>,
     focused_message: Option<String>,

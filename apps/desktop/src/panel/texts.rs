@@ -53,13 +53,6 @@ pub fn chat(lang: Lang, agent: &str) -> String {
     }
 }
 
-pub fn options_of(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Options for {agent}"),
-        Es => format!("Opciones de {agent}"),
-    }
-}
-
 pub const STOP: Text = Text::new("Stop", "Detener");
 pub const REMOVE: Text = Text::new("Remove", "Quitar");
 
@@ -74,17 +67,6 @@ pub fn close_agent(lang: Lang, agent: &str) -> String {
     match lang {
         En => format!("Close {agent}"),
         Es => format!("Cerrar a {agent}"),
-    }
-}
-pub const REMOVE_ABOUT: Text = Text::new(
-    "Its worktree is deleted. Its branch stays, and so does a worktree with uncommitted changes.",
-    "Se borra su worktree. Su rama se conserva, y también un worktree con cambios sin commit.",
-);
-
-pub fn removes(lang: Lang, agent: &str) -> String {
-    match lang {
-        En => format!("Remove {agent}?"),
-        Es => format!("¿Quitar a {agent}?"),
     }
 }
 

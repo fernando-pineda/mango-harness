@@ -3,7 +3,6 @@ use mh_protocol::browser::{Command as BrowserCommand, Controller, Navigation};
 use mh_protocol::{AgentId, Command};
 use rune::Tx;
 
-use super::options::{self, Acting};
 use super::{browser, drawer, list, texts};
 use crate::app::{AppState, Drawer};
 use crate::ui::UNFOLD;
@@ -44,34 +43,12 @@ pub fn close_drawer(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-pub fn open_options(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
-    s.panel.acting = Some(Acting {
-        agent,
-        removes: false,
-    });
-    tx.focus_when_shown(options::ACTION_KEY, tx.by_keys());
-}
-
-pub fn close_options(s: &mut AppState, _: &mut Tx) {
-    s.panel.acting = None;
-}
-
 pub fn stop(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
-    s.panel.acting = None;
     s.client.send(Command::Agents(AgentCommand::Stop { agent }));
     warn_offline(s, tx);
 }
 
-pub fn ask_to_remove(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
-    s.panel.acting = Some(Acting {
-        agent,
-        removes: true,
-    });
-    tx.focus_when_shown(options::CANCEL_KEY, tx.by_keys());
-}
-
 pub fn remove(s: &mut AppState, agent: AgentId, name: &str, tx: &mut Tx) {
-    s.panel.acting = None;
     s.client
         .send(Command::Agents(AgentCommand::Dismiss { agent }));
     close_drawer(s, tx);
