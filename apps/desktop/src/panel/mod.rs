@@ -535,6 +535,12 @@ pub mod scenes {
         }
     }
 
+    pub fn bot_task_editor_monthly(s: &mut AppState) {
+        bot_task_editor(s);
+        s.panel.bots.task_editor.preset = mh_protocol::agents::SchedulePreset::Monthly;
+        s.panel.bots.task_editor.days = [15, 30].into_iter().collect();
+    }
+
     pub fn bot_task_history(s: &mut AppState) {
         bot_tasks(s);
         s.panel.bots.task_history = Some("task-sol-morning".into());

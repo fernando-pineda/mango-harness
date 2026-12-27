@@ -595,16 +595,8 @@ fn bot_chat_body(s: &AppState, t: &Tokens, bot: &Agent, content_w: f32, now: i64
     let status_row = next_task.map(|task| {
         let when = task
             .next_run_at
-            .map(|ts| {
-                texts::format_relative_next(
-                    s,
-                    t.lang,
-                    ts,
-                    now,
-                    task.schedule.hour,
-                    task.schedule.minute,
-                )
-            })
+            .or_else(|| task.schedule.next_run_at(now))
+            .map(|ts| texts::format_relative_next(t.lang, ts, now, &task.schedule))
             .unwrap_or_else(|| texts::format_schedule(t.lang, &task.schedule));
         row()
             .key("bot-next-task-status")
@@ -901,16 +893,8 @@ pub fn task_row(
 
     let next_text = task.enabled.then(|| {
         task.next_run_at
-            .map(|ts| {
-                texts::format_relative_next(
-                    s,
-                    t.lang,
-                    ts,
-                    now,
-                    task.schedule.hour,
-                    task.schedule.minute,
-                )
-            })
+            .or_else(|| task.schedule.next_run_at(now))
+            .map(|ts| texts::format_relative_next(t.lang, ts, now, &task.schedule))
             .unwrap_or_else(|| sched_str.clone())
     });
 

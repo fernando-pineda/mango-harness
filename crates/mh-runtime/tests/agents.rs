@@ -2302,6 +2302,91 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
         "scheduled run notice should appear in bot chat"
     );
 
+    // Monthly multi-day task validates days (1..=31) and preserves configured days sorted/deduped
+    let bad_monthly_err = world
+        .agents(Command::UpsertScheduledTask(Box::new(
+            mh_protocol::agents::ScheduledTaskInput {
+                id: Some("task-bad-monthly".into()),
+                name: "Bad monthly".into(),
+                prompt: "Run".into(),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-sol".into(),
+                },
+                schedule: mh_protocol::agents::TaskSchedule {
+                    preset: mh_protocol::agents::SchedulePreset::Monthly,
+                    days: vec![0, 32],
+                    ..Default::default()
+                },
+                enabled: true,
+                notify: true,
+            },
+        )))
+        .await
+        .unwrap_err();
+    assert!(
+        bad_monthly_err.to_string().contains("1 and 31"),
+        "{bad_monthly_err}"
+    );
+    let bad_weekday_err = world
+        .agents(Command::UpsertScheduledTask(Box::new(
+            mh_protocol::agents::ScheduledTaskInput {
+                id: Some("task-bad-weekday".into()),
+                name: "Bad weekday".into(),
+                prompt: "Run".into(),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-sol".into(),
+                },
+                schedule: mh_protocol::agents::TaskSchedule {
+                    preset: mh_protocol::agents::SchedulePreset::Weekly,
+                    days: vec![7],
+                    ..Default::default()
+                },
+                enabled: true,
+                notify: true,
+            },
+        )))
+        .await
+        .unwrap_err();
+    assert!(
+        bad_weekday_err.to_string().contains("0 and 6"),
+        "{bad_weekday_err}"
+    );
+    world
+        .agents(Command::UpsertScheduledTask(Box::new(
+            mh_protocol::agents::ScheduledTaskInput {
+                id: Some("task-sol-payroll".into()),
+                name: "Payroll".into(),
+                prompt: "!say Payroll checked.".into(),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-sol".into(),
+                },
+                schedule: mh_protocol::agents::TaskSchedule {
+                    preset: mh_protocol::agents::SchedulePreset::Monthly,
+                    days: vec![30, 15, 30],
+                    hour: 9,
+                    minute: 0,
+                    interval_hours: None,
+                    window_start_hour: None,
+                    window_end_hour: None,
+                    timezone: "America/Mexico_City".into(),
+                },
+                enabled: true,
+                notify: true,
+            },
+        )))
+        .await
+        .unwrap();
+    let payroll = world
+        .state()
+        .agents
+        .scheduled_tasks
+        .iter()
+        .find(|t| t.id == "task-sol-payroll")
+        .unwrap()
+        .clone();
+    assert_eq!(payroll.schedule.days, vec![15, 30]);
+    assert!(payroll.next_run_at.is_some());
+
     // Pause bot -> direct messages refused
     world
         .agents(Command::SetBotPaused {

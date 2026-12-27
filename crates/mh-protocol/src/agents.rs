@@ -258,6 +258,231 @@ impl Default for TaskSchedule {
     }
 }
 
+impl TaskSchedule {
+    pub fn resolve_timezone_offset_secs(timezone: &str) -> i32 {
+        let tz = timezone.trim();
+        match tz.to_ascii_lowercase().as_str() {
+            "" | "cdmx" | "america/mexico_city" | "america/merida" | "cst" | "america/chicago" => {
+                -6 * 3600
+            }
+            "utc" | "gmt" | "europe/london" => 0,
+            "america/new_york" | "est" | "america/bogota" | "america/lima" => -5 * 3600,
+            "america/los_angeles" | "pst" => -8 * 3600,
+            "america/denver" | "mst" => -7 * 3600,
+            "america/sao_paulo" | "america/argentina/buenos_aires" => -3 * 3600,
+            "europe/madrid" | "europe/paris" | "europe/berlin" | "cet" => 3600,
+            "asia/tokyo" => 9 * 3600,
+            other => parse_utc_offset_secs(other).unwrap_or(-6 * 3600),
+        }
+    }
+
+    pub fn days_in_month(year: i32, month: u32) -> u32 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => {
+                let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+                if leap { 29 } else { 28 }
+            }
+            _ => 30,
+        }
+    }
+
+    pub fn normalized_monthly_days(&self) -> Vec<u8> {
+        let mut days: Vec<u8> = self.days.iter().map(|&d| d.clamp(1, 31)).collect();
+        days.sort_unstable();
+        days.dedup();
+        days
+    }
+
+    pub fn effective_monthly_days(&self, year: i32, month: u32, fallback_day: u32) -> Vec<u32> {
+        let last = Self::days_in_month(year, month);
+        let mut out: Vec<u32> = if self.days.is_empty() {
+            vec![fallback_day.clamp(1, 31).min(last)]
+        } else {
+            self.days
+                .iter()
+                .map(|&d| u32::from(d).clamp(1, 31).min(last))
+                .collect()
+        };
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    pub fn local_day_number(at_ms: UnixMs, timezone: &str) -> i64 {
+        let offset_ms = i64::from(Self::resolve_timezone_offset_secs(timezone)) * 1_000;
+        at_ms.saturating_add(offset_ms).div_euclid(86_400_000)
+    }
+
+    /// Returns `(year, month, day, hour, minute, weekday)` where `month` is `1..=12`,
+    /// `day` is `1..=31`, and `weekday` is `0=Mon..6=Sun`.
+    pub fn local_parts(at_ms: UnixMs, timezone: &str) -> (i32, u32, u32, u8, u8, u8) {
+        let offset_ms = i64::from(Self::resolve_timezone_offset_secs(timezone)) * 1_000;
+        let local_ms = at_ms.saturating_add(offset_ms);
+        let local_day = local_ms.div_euclid(86_400_000);
+        let ms_of_day = local_ms.rem_euclid(86_400_000);
+        let (year, month, day) = civil_from_days(local_day);
+        let hour = (ms_of_day / 3_600_000) as u8;
+        let minute = ((ms_of_day % 3_600_000) / 60_000) as u8;
+        let weekday = (local_day + 3).rem_euclid(7) as u8;
+        (year, month, day, hour, minute, weekday)
+    }
+
+    pub fn next_run_at(&self, after_ms: UnixMs) -> Option<UnixMs> {
+        let offset_secs = Self::resolve_timezone_offset_secs(&self.timezone);
+        let offset_ms = i64::from(offset_secs) * 1_000;
+        let local_ms = after_ms.checked_add(offset_ms)?;
+        let start_day = local_ms.div_euclid(86_400_000);
+        let (start_year, start_month, start_dom) = civil_from_days(start_day);
+        let hour = i64::from(self.hour.min(23));
+        let minute = i64::from(self.minute.min(59));
+
+        let ts_for_day = |day_num: i64, h: i64, m: i64| -> Option<UnixMs> {
+            day_num
+                .checked_mul(86_400_000)?
+                .checked_add((h * 3_600 + m * 60) * 1_000)?
+                .checked_sub(offset_ms)
+        };
+
+        if self.preset != SchedulePreset::Monthly
+            && let Some(interval) = self.interval_hours.filter(|&h| h > 0)
+        {
+            let step = i64::from(interval.min(24));
+            let start_h = i64::from(self.window_start_hour.unwrap_or(0).min(23));
+            let end_h = i64::from(self.window_end_hour.unwrap_or(23).min(23));
+            let allowed_days: Vec<u8> = if self.days.is_empty() {
+                vec![0, 1, 2, 3, 4, 5, 6]
+            } else {
+                self.days.clone()
+            };
+            for day_offset in 0..=8 {
+                let day_num = start_day + day_offset;
+                let dow = (day_num + 3).rem_euclid(7) as u8;
+                if !allowed_days.contains(&dow) {
+                    continue;
+                }
+                let mut h = start_h;
+                while h <= end_h {
+                    if let Some(ts) = ts_for_day(day_num, h, minute)
+                        && ts > after_ms
+                    {
+                        return Some(ts);
+                    }
+                    match h.checked_add(step) {
+                        Some(next_h) if next_h <= 23 => h = next_h,
+                        _ => break,
+                    }
+                }
+            }
+            return None;
+        }
+
+        match self.preset {
+            SchedulePreset::Monthly => {
+                let mut year = start_year;
+                let mut month = start_month;
+                for _ in 0..14 {
+                    for dom in self.effective_monthly_days(year, month, start_dom) {
+                        let day_num = days_from_civil(year, month, dom);
+                        if let Some(ts) = ts_for_day(day_num, hour, minute)
+                            && ts > after_ms
+                        {
+                            return Some(ts);
+                        }
+                    }
+                    if month == 12 {
+                        year += 1;
+                        month = 1;
+                    } else {
+                        month += 1;
+                    }
+                }
+                None
+            }
+            SchedulePreset::Daily
+            | SchedulePreset::Weekdays
+            | SchedulePreset::Weekly
+            | SchedulePreset::Custom => {
+                let allowed_days: Vec<u8> = match self.preset {
+                    SchedulePreset::Daily => vec![0, 1, 2, 3, 4, 5, 6],
+                    SchedulePreset::Weekdays => vec![0, 1, 2, 3, 4],
+                    SchedulePreset::Weekly | SchedulePreset::Custom => {
+                        if self.days.is_empty() {
+                            vec![0]
+                        } else {
+                            self.days.clone()
+                        }
+                    }
+                    SchedulePreset::Monthly => unreachable!(),
+                };
+                for day_offset in 0..=8 {
+                    let day_num = start_day + day_offset;
+                    let dow = (day_num + 3).rem_euclid(7) as u8;
+                    if !allowed_days.contains(&dow) {
+                        continue;
+                    }
+                    if let Some(ts) = ts_for_day(day_num, hour, minute)
+                        && ts > after_ms
+                    {
+                        return Some(ts);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
+fn parse_utc_offset_secs(raw: &str) -> Option<i32> {
+    let stripped = raw
+        .strip_prefix("utc")
+        .or_else(|| raw.strip_prefix("gmt"))
+        .unwrap_or(raw)
+        .trim();
+    if stripped.is_empty() {
+        return Some(0);
+    }
+    let sign = if let Some(rest) = stripped.strip_prefix('+') {
+        (1, rest)
+    } else {
+        let rest = stripped.strip_prefix('-')?;
+        (-1, rest)
+    };
+    let (h, m) = match sign.1.split_once(':') {
+        Some((hs, ms)) => (hs.parse::<i32>().ok()?, ms.parse::<i32>().ok()?),
+        None => (sign.1.parse::<i32>().ok()?, 0),
+    };
+    if h < 0 || m < 0 || h > 14 || m >= 60 || (h == 14 && m > 0) {
+        return None;
+    }
+    Some(sign.0 * (h * 3600 + m * 60))
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+    (year, m as u32, d as u32)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskTarget {

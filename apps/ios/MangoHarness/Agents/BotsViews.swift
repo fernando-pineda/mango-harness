@@ -543,6 +543,18 @@ struct BotDetailView: View {
             .scrollDismissesKeyboard(.interactively)
 
             if let nextTask {
+                let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                let when: String =
+                    if let nextTs = nextTask.nextRunAt ?? nextTask.schedule.nextRunAt(afterMs: nowMs)
+                    {
+                        BotScheduleFormatter.relativeNext(
+                            nextAt: nextTs,
+                            nowMs: nowMs,
+                            schedule: nextTask.schedule,
+                            lang: app.language)
+                    } else {
+                        BotScheduleFormatter.shortTime(nextTask.schedule)
+                    }
                 HStack(spacing: 6) {
                     Image(systemName: "clock")
                         .font(.system(size: 11))
@@ -550,13 +562,10 @@ struct BotDetailView: View {
                     Text("Next:")
                         .type(12)
                         .foregroundStyle(Theme.text3)
-                    Text(
-                        verbatim:
-                            "\(BotScheduleFormatter.shortTime(nextTask.schedule)) · \(nextTask.name)"
-                    )
-                    .type(12, .medium)
-                    .foregroundStyle(Theme.text2)
-                    .lineLimit(1)
+                    Text(verbatim: "\(when) · \(nextTask.name)")
+                        .type(12, .medium)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
                     Spacer()
                 }
                 .padding(.horizontal, 16)
@@ -1168,7 +1177,7 @@ private struct ScheduledTaskRow: View {
                     .type(13)
                     .foregroundStyle(Theme.text3)
                     .lineLimit(2)
-                HStack(spacing: 10) {
+                Flow(spacing: 8) {
                     Button {
                         app.perform(
                             .agents(.runScheduledTaskNow(id: task.id)), done: "Task started")
@@ -1181,6 +1190,27 @@ private struct ScheduledTaskRow: View {
                             .background(Theme.hover, in: .rect(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
+
+                    if task.enabled {
+                        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                        if let nextTs = task.nextRunAt ?? task.schedule.nextRunAt(afterMs: nowMs) {
+                            HStack(spacing: 4) {
+                                Text("Next:")
+                                    .type(12)
+                                    .foregroundStyle(Theme.text3)
+                                Text(
+                                    verbatim: BotScheduleFormatter.relativeNext(
+                                        nextAt: nextTs,
+                                        nowMs: nowMs,
+                                        schedule: task.schedule,
+                                        lang: app.language)
+                                )
+                                .type(12, .medium)
+                                .foregroundStyle(Theme.text2)
+                                .lineLimit(1)
+                            }
+                        }
+                    }
 
                     if let last = task.runs.first {
                         Text(
@@ -1608,8 +1638,13 @@ struct ScheduledTaskEditorSheet: View {
     @State private var prompt: String
     @State private var preset: Agents.SchedulePreset
     @State private var days: Set<Int>
+    @State private var calendarYear: Int?
+    @State private var calendarMonth: Int?
     @State private var hour: Int
     @State private var minute: Int
+    @State private var intervalHours: Int?
+    @State private var windowStartHour: Int?
+    @State private var windowEndHour: Int?
     @State private var timezone: String
     @State private var notify: Bool
     @State private var assignees: Set<String>
@@ -1617,12 +1652,24 @@ struct ScheduledTaskEditorSheet: View {
     init(target: Agents.TaskTarget, task: Agents.ScheduledTask?) {
         self.target = target
         self.task = task
+        let initialPreset = task?.schedule.preset ?? .weekdays
+        let initialDays: Set<Int> =
+            if let schedule = task?.schedule {
+                initialPreset == .monthly
+                    ? Set(schedule.normalizedMonthlyDays)
+                    : Set(schedule.days.filter { (0...6).contains($0) })
+            } else {
+                [0, 1, 2, 3, 4]
+            }
         _name = State(initialValue: task?.name ?? "")
         _prompt = State(initialValue: task?.prompt ?? "")
-        _preset = State(initialValue: task?.schedule.preset ?? .weekdays)
-        _days = State(initialValue: Set(task?.schedule.days ?? [0, 1, 2, 3, 4]))
+        _preset = State(initialValue: initialPreset)
+        _days = State(initialValue: initialDays)
         _hour = State(initialValue: task?.schedule.hour ?? 9)
         _minute = State(initialValue: task?.schedule.minute ?? 0)
+        _intervalHours = State(initialValue: task?.schedule.intervalHours)
+        _windowStartHour = State(initialValue: task?.schedule.windowStartHour)
+        _windowEndHour = State(initialValue: task?.schedule.windowEndHour)
         _timezone = State(initialValue: task?.schedule.timezone ?? "CDMX")
         _notify = State(initialValue: task?.notify ?? true)
         if case .group(_, let list) = (task?.target ?? target) {
@@ -1634,6 +1681,7 @@ struct ScheduledTaskEditorSheet: View {
 
     var body: some View {
         let presets: [Agents.SchedulePreset] = [.daily, .weekdays, .weekly, .monthly, .custom]
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
         let groupMembers: [Agents.Agent] = {
             guard case .group(let groupId, _) = target,
                 let grp = client.workspace.agents.botGroups.first(where: { $0.id == groupId })
@@ -1698,6 +1746,7 @@ struct ScheduledTaskEditorSheet: View {
                                             in: .rect(cornerRadius: 8))
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityAddTraits(on ? .isSelected : [])
                                 }
                             }
                         }
@@ -1711,13 +1760,27 @@ struct ScheduledTaskEditorSheet: View {
                             ForEach(presets, id: \.self) { item in
                                 let on = preset == item
                                 Button {
+                                    let prevPreset = preset
                                     preset = item
+                                    if item != .custom {
+                                        intervalHours = nil
+                                        windowStartHour = nil
+                                        windowEndHour = nil
+                                    }
                                     switch item {
                                     case .daily: days = [0, 1, 2, 3, 4, 5, 6]
                                     case .weekdays: days = [0, 1, 2, 3, 4]
                                     case .weekly: days = [0]
-                                    case .monthly: days = [1]
-                                    case .custom: break
+                                    case .monthly:
+                                        if prevPreset != .monthly || days.isEmpty {
+                                            days = [1]
+                                        }
+                                    case .custom:
+                                        if prevPreset == .monthly {
+                                            days = [0, 1, 2, 3, 4]
+                                        } else {
+                                            days = Set(days.filter { (0...6).contains($0) })
+                                        }
                                     }
                                 } label: {
                                     Text(BotScheduleFormatter.presetTitle(item))
@@ -1735,16 +1798,93 @@ struct ScheduledTaskEditorSheet: View {
                     }
 
                     if preset == .monthly {
-                        let curDom = max(1, min(28, days.min() ?? 1))
-                        ChoiceField(
-                            label: "Day of month",
-                            options: (1...28).map(String.init),
-                            selection: Binding(
-                                get: { String(curDom) },
-                                set: { days = [max(1, min(28, Int($0) ?? 1))] }
-                            ),
-                            leading: { _ in EmptyView() }
-                        )
+                        let nowParts = Agents.TaskSchedule.localParts(
+                            atMs: nowMs, timezone: timezone)
+                        let viewYear = calendarYear ?? nowParts.year
+                        let viewMonth = calendarMonth ?? nowParts.month
+                        let lastDay = Agents.TaskSchedule.daysInMonth(
+                            year: viewYear, month: viewMonth)
+                        let selectedMonthly = days.filter { (1...31).contains($0) }.sorted()
+                        let selectedInMonth = Set(days.filter { $0 >= 1 && $0 <= lastDay })
+                        let clampedInMonth: Set<Int> =
+                            (days.contains { $0 > lastDay } && !selectedInMonth.contains(lastDay))
+                            ? [lastDay] : []
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                FieldLabel(text: "Days of month")
+                                Spacer()
+                                if !selectedMonthly.isEmpty {
+                                    Text(
+                                        verbatim: BotScheduleFormatter.monthlyDaysSummary(
+                                            selectedMonthly, maxShown: 6)
+                                    )
+                                    .type(12)
+                                    .foregroundStyle(Theme.text3)
+                                    .lineLimit(1)
+                                }
+                            }
+                            BoardDateCalendar(
+                                year: viewYear,
+                                month: viewMonth,
+                                lang: app.language,
+                                selectedDays: selectedInMonth,
+                                clampedDays: clampedInMonth,
+                                today: (nowParts.year, nowParts.month, nowParts.day),
+                                showToday: true,
+                                fullWidth: true,
+                                onPrevMonth: {
+                                    let next = BoardDateCalendar.shiftMonth(
+                                        year: viewYear, month: viewMonth, delta: -1)
+                                    calendarYear = next.year
+                                    calendarMonth = next.month
+                                },
+                                onNextMonth: {
+                                    let next = BoardDateCalendar.shiftMonth(
+                                        year: viewYear, month: viewMonth, delta: 1)
+                                    calendarYear = next.year
+                                    calendarMonth = next.month
+                                },
+                                onToggleDay: { day in
+                                    if days.contains(day) {
+                                        days.remove(day)
+                                    } else {
+                                        days.insert(day)
+                                    }
+                                }
+                            )
+                            if lastDay < 31 {
+                                Flow(spacing: 6) {
+                                    Text("Longer months:")
+                                        .type(11.5)
+                                        .foregroundStyle(Theme.text3)
+                                        .frame(height: 32)
+                                    ForEach((lastDay + 1)...31, id: \.self) { day in
+                                        let on = days.contains(day)
+                                        Button {
+                                            if on { days.remove(day) } else { days.insert(day) }
+                                        } label: {
+                                            Text(verbatim: "\(day)")
+                                                .boardFont(.bodyMedium)
+                                                .monospacedDigit()
+                                                .foregroundStyle(Board.textPrimary)
+                                                .frame(width: 32, height: 32)
+                                                .background(
+                                                    on
+                                                        ? Board.dateRangeEdgeBackground
+                                                        : Board.backgroundSecondaryDefault,
+                                                    in: RoundedRectangle(
+                                                        cornerRadius: 8, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(on ? .isSelected : [])
+                                    }
+                                }
+                            }
+                            Text("Days 29–31 run on the last day of shorter months.")
+                                .type(11.5)
+                                .foregroundStyle(Theme.text3)
+                        }
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             FieldLabel(text: "Days")
@@ -1763,6 +1903,7 @@ struct ScheduledTaskEditorSheet: View {
                                                 in: .rect(cornerRadius: 8))
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityAddTraits(on ? .isSelected : [])
                                 }
                             }
                         }
@@ -1786,6 +1927,54 @@ struct ScheduledTaskEditorSheet: View {
                             leading: { _ in EmptyView() }
                         )
                     }
+
+                    let previewSchedule = Agents.TaskSchedule(
+                        preset: preset,
+                        days: preset == .monthly
+                            ? days.filter { (1...31).contains($0) }.sorted()
+                            : days.filter { (0...6).contains($0) }.sorted(),
+                        hour: hour,
+                        minute: minute,
+                        intervalHours: preset == .custom ? intervalHours : nil,
+                        windowStartHour: preset == .custom ? windowStartHour : nil,
+                        windowEndHour: preset == .custom ? windowEndHour : nil,
+                        timezone: timezone
+                    )
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.text3)
+                        if preset == .monthly && previewSchedule.days.isEmpty {
+                            Text("Pick at least one day")
+                                .type(12.5, .medium)
+                                .foregroundStyle(Theme.text3)
+                        } else if let nextTs = previewSchedule.nextRunAt(afterMs: nowMs) {
+                            HStack(spacing: 4) {
+                                Text("Next:")
+                                    .type(12.5, .medium)
+                                    .foregroundStyle(Theme.text3)
+                                Text(
+                                    verbatim:
+                                        "\(BotScheduleFormatter.relativeNext(nextAt: nextTs, nowMs: nowMs, schedule: previewSchedule, lang: app.language)) (\(timezone))"
+                                )
+                                .type(12.5, .medium)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            }
+                        } else {
+                            Text(
+                                verbatim:
+                                    "\(BotScheduleFormatter.summary(previewSchedule, lang: app.language)) (\(timezone))"
+                            )
+                            .type(12.5, .medium)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Theme.chip, in: .rect(cornerRadius: 11))
 
                     HStack {
                         Text("Notify on finish")
@@ -1833,6 +2022,16 @@ struct ScheduledTaskEditorSheet: View {
             app.notify("Write the prompt the bot will run")
             return
         }
+        let resolvedDays: [Int] =
+            if preset == .monthly {
+                days.filter { (1...31).contains($0) }.sorted()
+            } else {
+                days.filter { (0...6).contains($0) }.sorted()
+            }
+        if preset == .monthly && resolvedDays.isEmpty {
+            app.notify("Pick at least one day of the month")
+            return
+        }
         let resolvedTarget: Agents.TaskTarget =
             switch target {
             case .bot(let botId): .bot(botId: botId)
@@ -1845,12 +2044,12 @@ struct ScheduledTaskEditorSheet: View {
             target: resolvedTarget,
             schedule: Agents.TaskSchedule(
                 preset: preset,
-                days: days.sorted(),
+                days: resolvedDays,
                 hour: hour,
                 minute: minute,
-                intervalHours: preset == .custom ? task?.schedule.intervalHours : nil,
-                windowStartHour: preset == .custom ? task?.schedule.windowStartHour : nil,
-                windowEndHour: preset == .custom ? task?.schedule.windowEndHour : nil,
+                intervalHours: preset == .custom ? intervalHours : nil,
+                windowStartHour: preset == .custom ? windowStartHour : nil,
+                windowEndHour: preset == .custom ? windowEndHour : nil,
                 timezone: timezone
             ),
             enabled: task?.enabled ?? true,
@@ -2134,9 +2333,72 @@ private enum BotScheduleFormatter {
         case .daily: return es ? "Diaria · \(time)" : "Daily · \(time)"
         case .weekdays: return es ? "Lun–Vie · \(time)" : "Mon–Fri · \(time)"
         case .weekly: return es ? "Semanal · \(time)" : "Weekly · \(time)"
-        case .monthly: return es ? "Mensual · \(time)" : "Monthly · \(time)"
+        case .monthly:
+            let days = schedule.normalizedMonthlyDays
+            if days.isEmpty {
+                return es ? "Mensual · \(time)" : "Monthly · \(time)"
+            } else if days.count == 1 {
+                return es ? "Mensual · Día \(days[0]) · \(time)" : "Monthly · Day \(days[0]) · \(time)"
+            } else {
+                let list = monthlyDaysSummary(days, maxShown: 4)
+                return es ? "Mensual · Días \(list) · \(time)" : "Monthly · Days \(list) · \(time)"
+            }
         case .custom: return es ? "Personalizada · \(time)" : "Custom · \(time)"
         }
+    }
+
+    static func monthlyDaysSummary(_ days: [Int], maxShown: Int) -> String {
+        if days.count <= maxShown {
+            return days.map(String.init).joined(separator: ", ")
+        }
+        let shown = days.prefix(maxShown).map(String.init).joined(separator: ", ")
+        return "\(shown) +\(days.count - maxShown)"
+    }
+
+    static func relativeNext(
+        nextAt: Int, nowMs: Int, schedule: Agents.TaskSchedule, lang: String
+    ) -> String {
+        let es = lang == "es"
+        let diffMs = nextAt - nowMs
+        if diffMs > 0 && diffMs < 2 * 3_600_000 {
+            let totalMins = max(1, diffMs / 60_000)
+            let h = totalMins / 60
+            let m = totalMins % 60
+            if h == 0 {
+                return es ? "En \(m) min" : "In \(m) min"
+            }
+            return es ? "En \(h) h \(m) min" : "In \(h) h \(m) min"
+        }
+        let target = Agents.TaskSchedule.localParts(atMs: nextAt, timezone: schedule.timezone)
+        let nowParts = Agents.TaskSchedule.localParts(atMs: nowMs, timezone: schedule.timezone)
+        let days =
+            Agents.TaskSchedule.localDayNumber(atMs: nextAt, timezone: schedule.timezone)
+            - Agents.TaskSchedule.localDayNumber(atMs: nowMs, timezone: schedule.timezone)
+        let time = String(format: "%d:%02d", target.hour, target.minute)
+        if days <= 0 { return es ? "Hoy \(time)" : "Today \(time)" }
+        if days == 1 { return es ? "Mañana \(time)" : "Tomorrow \(time)" }
+        if days <= 6 && schedule.preset != .monthly {
+            let weekdays =
+                es
+                ? ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+                : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            return "\(weekdays[target.weekday % 7]) \(time)"
+        }
+        let months =
+            es
+            ? ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+            : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let mon = months[max(0, min(11, target.month - 1))]
+        if es {
+            if target.year != nowParts.year {
+                return "\(target.day) \(mon) \(target.year) · \(time)"
+            }
+            return "\(target.day) \(mon) · \(time)"
+        }
+        if target.year != nowParts.year {
+            return "\(mon) \(target.day), \(target.year) · \(time)"
+        }
+        return "\(mon) \(target.day) · \(time)"
     }
 
     static func presetTitle(_ preset: Agents.SchedulePreset) -> LocalizedStringKey {

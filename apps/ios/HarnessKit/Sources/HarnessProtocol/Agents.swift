@@ -194,6 +194,246 @@ public enum Agents {
             self.windowEndHour = windowEndHour
             self.timezone = timezone
         }
+
+        public static func resolveTimezoneOffsetSeconds(_ timezone: String) -> Int {
+            let tz = timezone.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch tz {
+            case "", "cdmx", "america/mexico_city", "america/merida", "cst", "america/chicago":
+                return -6 * 3600
+            case "utc", "gmt", "europe/london":
+                return 0
+            case "america/new_york", "est", "america/bogota", "america/lima":
+                return -5 * 3600
+            case "america/los_angeles", "pst":
+                return -8 * 3600
+            case "america/denver", "mst":
+                return -7 * 3600
+            case "america/sao_paulo", "america/argentina/buenos_aires":
+                return -3 * 3600
+            case "europe/madrid", "europe/paris", "europe/berlin", "cet":
+                return 3600
+            case "asia/tokyo":
+                return 9 * 3600
+            default:
+                return parseUtcOffsetSeconds(tz) ?? (-6 * 3600)
+            }
+        }
+
+        public static func daysInMonth(year: Int, month: Int) -> Int {
+            switch month {
+            case 1, 3, 5, 7, 8, 10, 12:
+                return 31
+            case 4, 6, 9, 11:
+                return 30
+            case 2:
+                let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+                return leap ? 29 : 28
+            default:
+                return 30
+            }
+        }
+
+        public var normalizedMonthlyDays: [Int] {
+            var unique: [Int] = []
+            for d in days {
+                let clamped = max(1, min(31, d))
+                if !unique.contains(clamped) {
+                    unique.append(clamped)
+                }
+            }
+            return unique.sorted()
+        }
+
+        public func effectiveMonthlyDays(year: Int, month: Int, fallbackDay: Int) -> [Int] {
+            let last = Self.daysInMonth(year: year, month: month)
+            let raw: [Int] =
+                days.isEmpty
+                ? [min(max(1, min(31, fallbackDay)), last)]
+                : days.map { min(max(1, min(31, $0)), last) }
+            var unique: [Int] = []
+            for d in raw where !unique.contains(d) {
+                unique.append(d)
+            }
+            return unique.sorted()
+        }
+
+        public static func localDayNumber(atMs: Int, timezone: String) -> Int {
+            let offsetMs = resolveTimezoneOffsetSeconds(timezone) * 1000
+            let (localMs, overflow) = atMs.addingReportingOverflow(offsetMs)
+            let clamped = overflow ? (offsetMs >= 0 ? Int.max : Int.min) : localMs
+            return floorDiv(clamped, 86_400_000)
+        }
+
+        public static func localParts(
+            atMs: Int, timezone: String
+        ) -> (year: Int, month: Int, day: Int, hour: Int, minute: Int, weekday: Int) {
+            let offsetMs = resolveTimezoneOffsetSeconds(timezone) * 1000
+            let (rawLocalMs, overflow) = atMs.addingReportingOverflow(offsetMs)
+            let localMs = overflow ? (offsetMs >= 0 ? Int.max : Int.min) : rawLocalMs
+            let localDay = floorDiv(localMs, 86_400_000)
+            let msOfDay = floorMod(localMs, 86_400_000)
+            let (year, month, day) = civilFromDays(localDay)
+            let hour = msOfDay / 3_600_000
+            let minute = (msOfDay % 3_600_000) / 60_000
+            let weekday = floorMod(localDay + 3, 7)
+            return (year, month, day, hour, minute, weekday)
+        }
+
+        public func nextRunAt(afterMs: Int) -> Int? {
+            let offsetMs = Self.resolveTimezoneOffsetSeconds(timezone) * 1000
+            let (localMs, localOverflow) = afterMs.addingReportingOverflow(offsetMs)
+            if localOverflow { return nil }
+            let startDay = Self.floorDiv(localMs, 86_400_000)
+            let (startYear, startMonth, startDom) = Self.civilFromDays(startDay)
+            let clampedHour = max(0, min(23, hour))
+            let clampedMinute = max(0, min(59, minute))
+
+            func tsForDay(_ dayNum: Int, _ h: Int, _ m: Int) -> Int? {
+                let (dayMs, mulOverflow) = dayNum.multipliedReportingOverflow(by: 86_400_000)
+                if mulOverflow { return nil }
+                let (withTime, addOverflow) = dayMs.addingReportingOverflow(
+                    (h * 3600 + m * 60) * 1000)
+                if addOverflow { return nil }
+                let (utcMs, subOverflow) = withTime.subtractingReportingOverflow(offsetMs)
+                if subOverflow { return nil }
+                return utcMs
+            }
+
+            if preset != .monthly, let interval = intervalHours, interval > 0 {
+                let step = min(24, interval)
+                let startH = max(0, min(23, windowStartHour ?? 0))
+                let endH = max(0, min(23, windowEndHour ?? 23))
+                let allowedDays = days.isEmpty ? [0, 1, 2, 3, 4, 5, 6] : days
+                for dayOffset in 0...8 {
+                    let dayNum = startDay + dayOffset
+                    let dow = Self.floorMod(dayNum + 3, 7)
+                    if !allowedDays.contains(dow) { continue }
+                    var h = startH
+                    while h <= endH {
+                        if let ts = tsForDay(dayNum, h, clampedMinute), ts > afterMs {
+                            return ts
+                        }
+                        if h + step <= 23 {
+                            h += step
+                        } else {
+                            break
+                        }
+                    }
+                }
+                return nil
+            }
+
+            switch preset {
+            case .monthly:
+                var year = startYear
+                var month = startMonth
+                for _ in 0..<14 {
+                    for dom in effectiveMonthlyDays(
+                        year: year, month: month, fallbackDay: startDom)
+                    {
+                        let dayNum = Self.daysFromCivil(year: year, month: month, day: dom)
+                        if let ts = tsForDay(dayNum, clampedHour, clampedMinute), ts > afterMs {
+                            return ts
+                        }
+                    }
+                    if month == 12 {
+                        year += 1
+                        month = 1
+                    } else {
+                        month += 1
+                    }
+                }
+                return nil
+            case .daily, .weekdays, .weekly, .custom:
+                let allowedDays: [Int]
+                switch preset {
+                case .daily: allowedDays = [0, 1, 2, 3, 4, 5, 6]
+                case .weekdays: allowedDays = [0, 1, 2, 3, 4]
+                case .weekly, .custom: allowedDays = days.isEmpty ? [0] : days
+                case .monthly: allowedDays = []
+                }
+                for dayOffset in 0...8 {
+                    let dayNum = startDay + dayOffset
+                    let dow = Self.floorMod(dayNum + 3, 7)
+                    if !allowedDays.contains(dow) { continue }
+                    if let ts = tsForDay(dayNum, clampedHour, clampedMinute), ts > afterMs {
+                        return ts
+                    }
+                }
+                return nil
+            }
+        }
+
+        private static func parseUtcOffsetSeconds(_ raw: String) -> Int? {
+            var stripped = raw
+            if stripped.hasPrefix("utc") {
+                stripped = String(stripped.dropFirst(3))
+            } else if stripped.hasPrefix("gmt") {
+                stripped = String(stripped.dropFirst(3))
+            }
+            stripped = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripped.isEmpty { return 0 }
+            let sign: Int
+            let rest: String
+            if stripped.hasPrefix("+") {
+                sign = 1
+                rest = String(stripped.dropFirst())
+            } else if stripped.hasPrefix("-") {
+                sign = -1
+                rest = String(stripped.dropFirst())
+            } else {
+                return nil
+            }
+            let h: Int
+            let m: Int
+            if let colon = rest.firstIndex(of: ":") {
+                guard let ph = Int(rest[..<colon]),
+                    let pm = Int(rest[rest.index(after: colon)...])
+                else { return nil }
+                h = ph
+                m = pm
+            } else {
+                guard let ph = Int(rest) else { return nil }
+                h = ph
+                m = 0
+            }
+            if h < 0 || m < 0 || h > 14 || m >= 60 || (h == 14 && m > 0) { return nil }
+            return sign * (h * 3600 + m * 60)
+        }
+
+        private static func floorDiv(_ a: Int, _ b: Int) -> Int {
+            let q = a / b
+            let r = a % b
+            return r < 0 ? q - 1 : q
+        }
+
+        private static func floorMod(_ a: Int, _ b: Int) -> Int {
+            let r = a % b
+            return r < 0 ? r + b : r
+        }
+
+        private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
+            let y = year - (month <= 2 ? 1 : 0)
+            let era = floorDiv(y, 400)
+            let yoe = y - era * 400
+            let doy = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+            return era * 146_097 + doe - 719_468
+        }
+
+        private static func civilFromDays(_ zInput: Int) -> (Int, Int, Int) {
+            let z = zInput + 719_468
+            let era = floorDiv(z, 146_097)
+            let doe = z - era * 146_097
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+            let y = yoe + era * 400
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+            let mp = (5 * doy + 2) / 153
+            let d = doy - (153 * mp + 2) / 5 + 1
+            let m = mp < 10 ? mp + 3 : mp - 9
+            let year = y + (m <= 2 ? 1 : 0)
+            return (year, m, d)
+        }
     }
 
     public enum TaskTarget: Model {

@@ -28,6 +28,14 @@ pub fn refusal(refusal: &Refusal) -> Text {
         Refusal::EmptyTaskName => {
             Text::new("the task name is empty", "falta el nombre de la tarea")
         }
+        Refusal::InvalidMonthlyDays => Text::new(
+            "monthly task days must be between 1 and 31",
+            "los días de una tarea mensual deben estar entre 1 y 31",
+        ),
+        Refusal::InvalidWeekday => Text::new(
+            "weekday indices must be between 0 and 6",
+            "los días de la semana deben estar entre 0 y 6",
+        ),
         Refusal::EmptyMemory => Text::new(
             "the memory text is empty",
             "el texto del recuerdo está vacío",
@@ -389,13 +397,15 @@ mod tests {
         errors
     }
 
-    const REFUSALS: [Refusal; 42] = [
+    const REFUSALS: [Refusal; 44] = [
         Refusal::NoAgent,
         Refusal::NoBot,
         Refusal::EmptyBotName,
         Refusal::BotPaused,
         Refusal::NoTask,
         Refusal::EmptyTaskName,
+        Refusal::InvalidMonthlyDays,
+        Refusal::InvalidWeekday,
         Refusal::EmptyMemory,
         Refusal::NoGroup,
         Refusal::EmptyGroupName,

@@ -87,6 +87,8 @@ pub enum Refusal {
     BotPaused,
     NoTask,
     EmptyTaskName,
+    InvalidMonthlyDays,
+    InvalidWeekday,
     EmptyMemory,
     NoGroup,
     EmptyGroupName,

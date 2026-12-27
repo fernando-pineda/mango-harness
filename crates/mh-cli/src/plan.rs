@@ -599,17 +599,25 @@ fn parse_days(raw: Option<&str>, preset: SchedulePreset) -> anyhow::Result<Vec<u
         Some(list) => {
             let mut out = Vec::new();
             for part in list.split(',') {
-                let d: u8 = part
-                    .trim()
-                    .parse()
-                    .with_context(|| format!("invalid weekday index {part:?}; use 0..=6"))?;
-                if d > 6 && preset != SchedulePreset::Monthly {
+                let d: u8 = part.trim().parse().with_context(|| {
+                    if preset == SchedulePreset::Monthly {
+                        format!("invalid day of month {part:?}; use 1..=31")
+                    } else {
+                        format!("invalid weekday index {part:?}; use 0..=6")
+                    }
+                })?;
+                if preset == SchedulePreset::Monthly {
+                    if !(1..=31).contains(&d) {
+                        bail!("day of month must be 1..=31");
+                    }
+                } else if d > 6 {
                     bail!("weekday index must be 0..=6 (0=Mon..6=Sun)");
                 }
                 if !out.contains(&d) {
                     out.push(d);
                 }
             }
+            out.sort_unstable();
             Ok(out)
         }
         None => Ok(match preset {
@@ -619,6 +627,39 @@ fn parse_days(raw: Option<&str>, preset: SchedulePreset) -> anyhow::Result<Vec<u
             SchedulePreset::Monthly => vec![1],
             SchedulePreset::Custom => vec![0, 1, 2, 3, 4],
         }),
+    }
+}
+
+fn format_cli_schedule(schedule: &TaskSchedule) -> String {
+    if let Some(interval) = schedule.interval_hours.filter(|&h| h > 0) {
+        return format!("every {interval}h");
+    }
+    let join_days = |days: &[u8]| days.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    match schedule.preset {
+        SchedulePreset::Daily => "daily".into(),
+        SchedulePreset::Weekdays => "weekdays".into(),
+        SchedulePreset::Weekly => {
+            if schedule.days.is_empty() {
+                "weekly".into()
+            } else {
+                format!("weekly({})", join_days(&schedule.days))
+            }
+        }
+        SchedulePreset::Monthly => {
+            let days = schedule.normalized_monthly_days();
+            if days.is_empty() {
+                "monthly".into()
+            } else {
+                format!("monthly({})", join_days(&days))
+            }
+        }
+        SchedulePreset::Custom => {
+            if schedule.days.is_empty() {
+                "custom".into()
+            } else {
+                format!("custom({})", join_days(&schedule.days))
+            }
+        }
     }
 }
 
@@ -951,10 +992,11 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     };
                     let state_str = if t.enabled { "active" } else { "paused" };
                     format!(
-                        "{}  {}  {}  {:02}:{:02} {}  [{}]  {} runs",
+                        "{}  {}  {}  {} {:02}:{:02} {}  [{}]  {} runs",
                         t.id,
                         t.name,
                         target,
+                        format_cli_schedule(&t.schedule),
                         t.schedule.hour,
                         t.schedule.minute,
                         t.schedule.timezone,
@@ -1008,6 +1050,11 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 _ => bail!("specify either --bot <bot> or --group <group>"),
             };
             let preset = parse_preset(&preset)?;
+            if preset == SchedulePreset::Monthly && interval_hours.is_some_and(|h| h > 0) {
+                bail!(
+                    "--interval-hours cannot be combined with --preset monthly; use --preset custom"
+                );
+            }
             let days = parse_days(days.as_deref(), preset)?;
             let prev_task = id
                 .as_deref()
@@ -4740,6 +4787,202 @@ mod tests {
             task_cmd,
             AnyCommand::Agents(Command::UpsertScheduledTask(_))
         ));
+
+        // Monthly task accepts multiple days up to 31, sorts/dedups them, and rejects 0 or >31.
+        let Plan::Send {
+            command: monthly_cmd,
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "task",
+                "save",
+                "Payroll",
+                "--bot",
+                "bot-sol",
+                "--prompt",
+                "Prepare payroll",
+                "--preset",
+                "monthly",
+                "--days",
+                "30,15,30,31",
+                "--hour",
+                "9",
+                "--minute",
+                "30",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertScheduledTask");
+        };
+        let AnyCommand::Agents(Command::UpsertScheduledTask(monthly_input)) = monthly_cmd else {
+            panic!("expected UpsertScheduledTask");
+        };
+        assert_eq!(monthly_input.schedule.preset, SchedulePreset::Monthly);
+        assert_eq!(monthly_input.schedule.days, vec![15, 30, 31]);
+
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &[
+                    "task", "save", "Bad zero", "--bot", "bot-sol", "--prompt", "x", "--preset",
+                    "monthly", "--days", "0,15",
+                ],
+                &[],
+                "",
+            )
+            .is_err()
+        );
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &[
+                    "task", "save", "Bad 32", "--bot", "bot-sol", "--prompt", "x", "--preset",
+                    "monthly", "--days", "15,32",
+                ],
+                &[],
+                "",
+            )
+            .is_err()
+        );
+        let non_numeric = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "task", "save", "Bad text", "--bot", "bot-sol", "--prompt", "x", "--preset",
+                "monthly", "--days", "abc",
+            ],
+            &[],
+            "",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{non_numeric:#}").contains("day of month"),
+            "{non_numeric:#}"
+        );
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &[
+                    "task",
+                    "save",
+                    "Bad monthly interval",
+                    "--bot",
+                    "bot-sol",
+                    "--prompt",
+                    "x",
+                    "--preset",
+                    "monthly",
+                    "--days",
+                    "15",
+                    "--interval-hours",
+                    "4",
+                ],
+                &[],
+                "",
+            )
+            .is_err()
+        );
+        assert!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &[
+                    "task",
+                    "save",
+                    "Bad weekly day",
+                    "--bot",
+                    "bot-sol",
+                    "--prompt",
+                    "x",
+                    "--preset",
+                    "weekly",
+                    "--days",
+                    "7",
+                ],
+                &[],
+                "",
+            )
+            .is_err()
+        );
+        let Plan::Send {
+            command: default_monthly_cmd,
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "task",
+                "save",
+                "Default monthly",
+                "--bot",
+                "bot-sol",
+                "--prompt",
+                "x",
+                "--preset",
+                "monthly",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertScheduledTask");
+        };
+        let AnyCommand::Agents(Command::UpsertScheduledTask(default_monthly_input)) =
+            default_monthly_cmd
+        else {
+            panic!("expected UpsertScheduledTask");
+        };
+        assert_eq!(default_monthly_input.schedule.days, vec![1]);
+
+        let mut state_with_monthly = state.clone();
+        state_with_monthly
+            .agents
+            .scheduled_tasks
+            .push(mh_protocol::agents::ScheduledTask {
+                id: "task-monthly".into(),
+                name: "Payroll".into(),
+                prompt: "Prepare payroll".into(),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-sol".into(),
+                },
+                schedule: TaskSchedule {
+                    preset: SchedulePreset::Monthly,
+                    days: vec![15, 30],
+                    hour: 9,
+                    minute: 0,
+                    interval_hours: None,
+                    window_start_hour: None,
+                    window_end_hour: None,
+                    timezone: "CDMX".into(),
+                },
+                enabled: true,
+                notify: true,
+                next_run_at: Some(200),
+                last_run_at: None,
+                runs: Vec::new(),
+                created_at: 1,
+                updated_at: 1,
+            });
+        let Plan::Print(task_list) = run_connector(
+            &state_with_monthly,
+            Some("chief"),
+            &["task", "list"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected task list");
+        };
+        assert!(task_list.contains("monthly(15,30)"), "{task_list}");
 
         let Plan::Send {
             command: grp_cmd, ..

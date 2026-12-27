@@ -91,6 +91,7 @@ pub const SCENES: &[Scene] = scenes! {
     "bot-chat" => panel::scenes::bot_chat,
     "bot-tasks" => panel::scenes::bot_tasks,
     "bot-task-editor" => panel::scenes::bot_task_editor,
+    "bot-task-editor-monthly" => panel::scenes::bot_task_editor_monthly,
     "bot-task-history" => panel::scenes::bot_task_history,
     "bot-memory" => panel::scenes::bot_memory,
     "bot-edit" => panel::scenes::bot_edit,

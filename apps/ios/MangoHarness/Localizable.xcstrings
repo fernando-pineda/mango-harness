@@ -2715,6 +2715,26 @@
         }
       }
     },
+    "Days 29–31 run on the last day of shorter months.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los días 29–31 se ejecutan el último día en meses más cortos."
+          }
+        }
+      }
+    },
+    "Days of month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Días del mes"
+          }
+        }
+      }
+    },
     "Debounce": {
       "localizations": {
         "es": {
@@ -4015,6 +4035,16 @@
         }
       }
     },
+    "Longer months:": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meses más largos:"
+          }
+        }
+      }
+    },
     "Low": {
       "localizations": {
         "es": {
@@ -4451,6 +4481,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nuevo watcher"
+          }
+        }
+      }
+    },
+    "Next month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mes siguiente"
           }
         }
       }
@@ -5205,6 +5245,26 @@
         }
       }
     },
+    "Pick at least one day": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un día"
+          }
+        }
+      }
+    },
+    "Pick at least one day of the month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un día del mes"
+          }
+        }
+      }
+    },
     "Pin": {
       "localizations": {
         "es": {
@@ -5301,6 +5361,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Vista previa recortada por tamaño."
+          }
+        }
+      }
+    },
+    "Previous month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mes anterior"
           }
         }
       }

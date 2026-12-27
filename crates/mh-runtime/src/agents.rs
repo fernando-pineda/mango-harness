@@ -2947,6 +2947,31 @@ impl Runtime {
                 let _ = self.find_group(group_id)?;
             }
         }
+        let mut schedule = input.schedule;
+        schedule.hour = schedule.hour.min(23);
+        schedule.minute = schedule.minute.min(59);
+        match schedule.preset {
+            mh_protocol::agents::SchedulePreset::Monthly => {
+                if schedule.days.iter().any(|&d| d == 0 || d > 31) {
+                    return Err(Refusal::InvalidMonthlyDays);
+                }
+                schedule.days.sort_unstable();
+                schedule.days.dedup();
+                schedule.interval_hours = None;
+                schedule.window_start_hour = None;
+                schedule.window_end_hour = None;
+            }
+            mh_protocol::agents::SchedulePreset::Daily
+            | mh_protocol::agents::SchedulePreset::Weekdays
+            | mh_protocol::agents::SchedulePreset::Weekly
+            | mh_protocol::agents::SchedulePreset::Custom => {
+                if schedule.days.iter().any(|&d| d > 6) {
+                    return Err(Refusal::InvalidWeekday);
+                }
+                schedule.days.sort_unstable();
+                schedule.days.dedup();
+            }
+        }
         let now = now_ms();
         let existing = input
             .id
@@ -2955,14 +2980,14 @@ impl Runtime {
             .and_then(|id| self.find_task(id).ok());
         let next_run_at = input
             .enabled
-            .then(|| compute_next_run_at(&input.schedule, now))
+            .then(|| compute_next_run_at(&schedule, now))
             .flatten();
         let task = match existing {
             Some(mut prev) => {
                 prev.name = name;
                 prev.prompt = prompt;
                 prev.target = input.target;
-                prev.schedule = input.schedule;
+                prev.schedule = schedule;
                 prev.enabled = input.enabled;
                 prev.notify = input.notify;
                 prev.next_run_at = next_run_at;
@@ -2977,7 +3002,7 @@ impl Runtime {
                 name,
                 prompt,
                 target: input.target,
-                schedule: input.schedule,
+                schedule,
                 enabled: input.enabled,
                 notify: input.notify,
                 next_run_at,

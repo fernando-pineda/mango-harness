@@ -368,6 +368,8 @@ public struct BoardTokens: Equatable, Sendable {
     public let tabCountSelectedBackground: BoardRGBA
     public let pillTabBlueSelectedBackground: BoardRGBA
     public let pillTabBlueHoverBackground: BoardRGBA
+    public let dateRangeBackground: BoardRGBA
+    public let dateRangeEdgeBackground: BoardRGBA
 
     public let notificationInformationBackground: BoardRGBA
     public let notificationInformationForeground: BoardRGBA
@@ -541,6 +543,8 @@ public struct BoardTokens: Equatable, Sendable {
             BoardPalette.blue950.withAlpha(0.6)
         )
         pillTabBlueHoverBackground = pick(BoardPalette.neutral100, BoardPalette.neutral800)
+        dateRangeBackground = pick(BoardPalette.blue100, BoardPalette.blue950)
+        dateRangeEdgeBackground = pick(BoardPalette.blue300, BoardPalette.blue800)
 
         notificationInformationBackground = pick(
             BoardPalette.blue100.rgba,

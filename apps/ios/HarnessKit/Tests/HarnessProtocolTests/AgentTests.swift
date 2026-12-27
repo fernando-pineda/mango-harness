@@ -74,4 +74,99 @@ struct AgentTests {
         #expect(state.agentIsGroupChief(state.memberAgent("architect")!, group))
         #expect(!state.agentIsGroupChief(state.memberAgent("builder")!, group))
     }
+
+    @Test func monthlyMultiDayAndEndOfMonthSchedulingMatchesDaemon() throws {
+        let sched = Agents.TaskSchedule(
+            preset: .monthly,
+            days: [30, 15, 30],
+            hour: 9,
+            minute: 0,
+            timezone: "UTC"
+        )
+        // 2026-02-01T00:00:00Z = 1769904000000
+        let feb1 = 1_769_904_000_000
+        let feb15 = try #require(sched.nextRunAt(afterMs: feb1))
+        let p1 = Agents.TaskSchedule.localParts(atMs: feb15, timezone: "UTC")
+        #expect(p1.year == 2026 && p1.month == 2 && p1.day == 15 && p1.hour == 9 && p1.minute == 0)
+
+        // Day 30 in non-leap February 2026 clamps to Feb 28
+        let feb28 = try #require(sched.nextRunAt(afterMs: feb15))
+        let p2 = Agents.TaskSchedule.localParts(atMs: feb28, timezone: "UTC")
+        #expect(p2.year == 2026 && p2.month == 2 && p2.day == 28 && p2.hour == 9 && p2.minute == 0)
+
+        // Next run advances to March 15 without losing day 30
+        let mar15 = try #require(sched.nextRunAt(afterMs: feb28))
+        let p3 = Agents.TaskSchedule.localParts(atMs: mar15, timezone: "UTC")
+        #expect(p3.year == 2026 && p3.month == 3 && p3.day == 15)
+
+        let mar30 = try #require(sched.nextRunAt(afterMs: mar15))
+        let p4 = Agents.TaskSchedule.localParts(atMs: mar30, timezone: "UTC")
+        #expect(p4.year == 2026 && p4.month == 3 && p4.day == 30)
+
+        // Leap year Feb 2028 clamps 29, 30, 31 to a single Feb 29 run
+        let leapSched = Agents.TaskSchedule(
+            preset: .monthly,
+            days: [29, 30, 31],
+            hour: 10,
+            minute: 30,
+            timezone: "UTC"
+        )
+        // 2028-02-01T00:00:00Z = 1832976000000
+        let feb29 = try #require(leapSched.nextRunAt(afterMs: 1_832_976_000_000))
+        let pLeap = Agents.TaskSchedule.localParts(atMs: feb29, timezone: "UTC")
+        #expect(
+            pLeap.year == 2028 && pLeap.month == 2 && pLeap.day == 29
+                && pLeap.hour == 10 && pLeap.minute == 30)
+        let mar29 = try #require(leapSched.nextRunAt(afterMs: feb29))
+        let pNext = Agents.TaskSchedule.localParts(atMs: mar29, timezone: "UTC")
+        #expect(pNext.year == 2028 && pNext.month == 3 && pNext.day == 29)
+
+        // 1ms before scheduled timestamp still returns that timestamp
+        #expect(sched.nextRunAt(afterMs: feb15 - 1) == feb15)
+
+        // Negative UTC offset year rollover across UTC midnight (Dec 31 2026 23:30 CDMX = Jan 1 2027 05:30 UTC)
+        let cdmxSched = Agents.TaskSchedule(
+            preset: .monthly,
+            days: [15, 31],
+            hour: 23,
+            minute: 30,
+            timezone: "America/Mexico_City"
+        )
+        // 2027-01-01T05:00:00Z = 1798779600000 -> 2026-12-31 23:00 CDMX
+        let dec31 = try #require(cdmxSched.nextRunAt(afterMs: 1_798_779_600_000))
+        let pDec31 = Agents.TaskSchedule.localParts(atMs: dec31, timezone: "America/Mexico_City")
+        #expect(pDec31.year == 2026 && pDec31.month == 12 && pDec31.day == 31 && pDec31.hour == 23 && pDec31.minute == 30)
+        let jan15 = try #require(cdmxSched.nextRunAt(afterMs: dec31))
+        let pJan15 = Agents.TaskSchedule.localParts(atMs: jan15, timezone: "America/Mexico_City")
+        #expect(pJan15.year == 2027 && pJan15.month == 1 && pJan15.day == 15)
+
+        // Day 31 tracks 30-day and 31-day months (Mar 31 -> Apr 30 -> May 31)
+        let endOfMonth = Agents.TaskSchedule(preset: .monthly, days: [31], hour: 9, minute: 0, timezone: "UTC")
+        // 2026-03-31T09:00:00Z = 1774947600000
+        let apr30 = try #require(endOfMonth.nextRunAt(afterMs: 1_774_947_600_000))
+        let pApr = Agents.TaskSchedule.localParts(atMs: apr30, timezone: "UTC")
+        #expect(pApr.year == 2026 && pApr.month == 4 && pApr.day == 30)
+        let may31 = try #require(endOfMonth.nextRunAt(afterMs: apr30))
+        let pMay = Agents.TaskSchedule.localParts(atMs: may31, timezone: "UTC")
+        #expect(pMay.year == 2026 && pMay.month == 5 && pMay.day == 31)
+
+        // Overflow returns nil instead of trapping, and weekdays/interval presets stay intact
+        #expect(sched.nextRunAt(afterMs: Int.max) == nil)
+        #expect(cdmxSched.nextRunAt(afterMs: Int.min) == nil)
+        if let minNext = sched.nextRunAt(afterMs: Int.min) {
+            #expect(minNext > Int.min)
+        }
+        let interval = Agents.TaskSchedule(
+            preset: .custom,
+            days: [],
+            hour: 8,
+            minute: 0,
+            intervalHours: 4,
+            windowStartHour: 8,
+            windowEndHour: 20,
+            timezone: "CDMX"
+        )
+        // 2026-12-26T18:30:00Z = 1798309800000 -> 16:00 CDMX = 2026-12-26T22:00:00Z = 1798322400000
+        #expect(interval.nextRunAt(afterMs: 1_798_309_800_000) == 1_798_322_400_000)
+    }
 }

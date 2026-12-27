@@ -238,6 +238,8 @@ board! {
     tab_count_selected_background = BLUE_100, alpha(BLUE_800, 0.6);
     pill_tab_blue_selected_background = BLUE_50, alpha(BLUE_950, 0.6);
     pill_tab_blue_hover_background = NEUTRAL_100, NEUTRAL_800;
+    date_range_background = BLUE_100, BLUE_950;
+    date_range_edge_background = BLUE_300, BLUE_800;
     notification_information_background = BLUE_100, alpha(BLUE_800, 0.5);
     notification_information_foreground = BLUE_600, BLUE_300;
     notification_success_background = LIME_100, alpha(LIME_800, 0.5);
