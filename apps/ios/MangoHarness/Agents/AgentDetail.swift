@@ -10,8 +10,6 @@ struct AgentDetail: View {
     @Environment(SyncClient.self) private var client
     let id: String
 
-    @State private var isConfirmingRemove = false
-
     var body: some View {
         let agent = client.workspace.agents.agents.first { $0.id == id }
         VStack(spacing: 0) {
@@ -35,21 +33,10 @@ struct AgentDetail: View {
         }
         .background(Theme.drawer)
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .confirmationDialog(
-            "Remove \(agent?.name ?? "")?", isPresented: $isConfirmingRemove,
-            titleVisibility: .visible
-        ) {
-            if let agent {
-                Button("Remove", role: .destructive) { dismissAgent(agent) }
-            }
-        } message: {
-            Text("Removes this agent from the panel.")
-        }
     }
 
     private func detailHead(_ agent: Agents.Agent?) -> some View {
         let isWorking = agent?.isActive ?? false
-        let isFinished = agent.map { $0.status == .done || $0.status == .failed } ?? false
         return HStack(spacing: 8) {
             IconButton(icon: "back", label: "Back to Deployed agents", size: 19, width: 38) {
                 app.agentPath = []
@@ -70,32 +57,6 @@ struct AgentDetail: View {
                 }
                 .accessibilityLabel("Open the live browser of \(agent.name)")
             }
-            if let agent, isFinished {
-                Button("Close") {
-                    dismissAgent(agent)
-                }
-                .buttonStyle(BoardButtonStyle(kind: .secondary, size: .xs))
-                .accessibilityLabel("Close \(agent.name)")
-            }
-            if let agent, agent.parent == nil {
-                Menu {
-                    if isWorking {
-                        Button("Stop", role: .destructive) {
-                            app.perform(.agents(.stop(agent: agent.id)))
-                        }
-                    } else {
-                        Button("Remove", role: .destructive) {
-                            isConfirmingRemove = true
-                        }
-                    }
-                } label: {
-                    Icon("more", 18)
-                        .foregroundStyle(Board.foregroundIconSecondary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(.rect)
-                }
-                .accessibilityLabel("Options for \(agent.name)")
-            }
             BoardCloseButton(size: .sm, label: "Close") { app.sheet = nil }
                 .padding(.trailing, 4)
         }
@@ -103,14 +64,6 @@ struct AgentDetail: View {
         .padding(.leading, 4)
         .padding(.trailing, 8)
         .frame(minHeight: 62)
-    }
-
-    private func dismissAgent(_ agent: Agents.Agent) {
-        Task {
-            if await app.attempt(.agents(.dismiss(agent: agent.id))) {
-                app.leave(agent: agent.id)
-            }
-        }
     }
 }
 
