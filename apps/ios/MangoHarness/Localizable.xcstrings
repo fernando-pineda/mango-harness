@@ -4995,6 +4995,16 @@
         }
       }
     },
+    "Open link": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir enlace"
+          }
+        }
+      }
+    },
     "Open %@, %@": {
       "localizations": {
         "es": {

@@ -107,6 +107,223 @@ pub fn upload_attachment(
     serde_json::from_slice(&body).context("unreadable attachment response")
 }
 
+const MAX_REMOTE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_REMOTE_REDIRECTS: usize = 5;
+const REMOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn is_forbidden_ip(ip: std::net::IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_forbidden_v4(v4, allow_loopback),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_v4(mapped, allow_loopback);
+            }
+            if v6.is_loopback() {
+                return !allow_loopback;
+            }
+            let seg0 = v6.segments()[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_unspecified() || v6.is_multicast() || is_unique_local || is_link_local
+        }
+    }
+}
+
+fn is_forbidden_v4(v4: std::net::Ipv4Addr, allow_loopback: bool) -> bool {
+    if v4.is_loopback() {
+        return !allow_loopback;
+    }
+    let oct = v4.octets();
+    let is_cgnat = oct[0] == 100 && (oct[1] & 0xc0) == 64;
+    let is_this_network = oct[0] == 0;
+    v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_unspecified()
+        || v4.is_documentation()
+        || is_cgnat
+        || is_this_network
+}
+
+fn validate_remote_uri(
+    raw: &str,
+    allow_loopback: bool,
+    forbid_http: bool,
+) -> anyhow::Result<(String, bool)> {
+    use std::net::ToSocketAddrs;
+
+    let trimmed = raw.trim();
+    ensure!(
+        !trimmed.is_empty() && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "invalid remote image URL"
+    );
+    let uri: ureq::http::Uri = trimmed.parse().context("invalid remote image URL")?;
+    let scheme = uri
+        .scheme_str()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    ensure!(
+        scheme == "https" || scheme == "http",
+        "unsupported remote image scheme"
+    );
+    if forbid_http {
+        ensure!(scheme == "https", "https to http redirect is not allowed");
+    }
+    let authority = uri.authority().context("remote image URL missing host")?;
+    ensure!(
+        !authority.as_str().contains('@'),
+        "remote image URL must not contain credentials"
+    );
+    let host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    ensure!(!host.is_empty(), "remote image URL missing host");
+    let host_lower = host.to_ascii_lowercase();
+    if !allow_loopback {
+        ensure!(
+            host_lower != "localhost"
+                && !host_lower.ends_with(".localhost")
+                && !host_lower.ends_with(".local")
+                && !host_lower.ends_with(".ts.net")
+                && !host_lower.ends_with(".internal"),
+            "remote image host is not allowed"
+        );
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        ensure!(
+            !is_forbidden_ip(ip, allow_loopback),
+            "remote image address is not allowed"
+        );
+    } else {
+        let port = uri
+            .port_u16()
+            .unwrap_or(if scheme == "https" { 443 } else { 80 });
+        let addrs: Vec<_> = (host, port)
+            .to_socket_addrs()
+            .context("could not resolve remote image host")?
+            .collect();
+        ensure!(!addrs.is_empty(), "could not resolve remote image host");
+        for addr in addrs {
+            ensure!(
+                !is_forbidden_ip(addr.ip(), allow_loopback),
+                "remote image address is not allowed"
+            );
+        }
+    }
+    Ok((trimmed.to_owned(), scheme == "https"))
+}
+
+fn resolve_redirect_url(current: &str, location: &str) -> anyhow::Result<String> {
+    let loc = location.trim();
+    ensure!(!loc.is_empty(), "empty redirect location");
+    if loc.contains("://") {
+        return Ok(loc.to_owned());
+    }
+    let base: ureq::http::Uri = current.parse().context("invalid base URL")?;
+    let scheme = base.scheme_str().context("missing scheme")?;
+    let authority = base.authority().context("missing authority")?;
+    if loc.starts_with("//") {
+        return Ok(format!("{scheme}:{loc}"));
+    }
+    if loc.starts_with('/') {
+        return Ok(format!("{scheme}://{authority}{loc}"));
+    }
+    let base_path = base.path();
+    let dir = base_path.rfind('/').map_or("/", |i| &base_path[..=i]);
+    Ok(format!("{scheme}://{authority}{dir}{loc}"))
+}
+
+fn is_allowed_remote_content_type(content_type: Option<&str>) -> bool {
+    let Some(raw) = content_type else {
+        return true;
+    };
+    let essence = raw
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    essence.is_empty() || essence.starts_with("image/") || essence == "application/octet-stream"
+}
+
+fn fetch_remote_url_inner(
+    url: &str,
+    max_bytes: usize,
+    allow_loopback: bool,
+) -> anyhow::Result<Vec<u8>> {
+    let limit = max_bytes.min(MAX_REMOTE_IMAGE_BYTES);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(REMOTE_TIMEOUT))
+        .timeout_recv_response(Some(REMOTE_TIMEOUT))
+        .timeout_per_read(Some(REMOTE_TIMEOUT))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let mut current = url.to_owned();
+    let mut started_https = false;
+    for hop in 0..=MAX_REMOTE_REDIRECTS {
+        let (validated, is_https) = validate_remote_uri(&current, allow_loopback, started_https)?;
+        if hop == 0 {
+            started_https = is_https;
+        }
+        let response = agent.get(&validated).call()?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            ensure!(hop < MAX_REMOTE_REDIRECTS, "too many redirects");
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .context("redirect missing location header")?;
+            current = resolve_redirect_url(&validated, location)?;
+            continue;
+        }
+        ensure!(
+            (200..300).contains(&status),
+            "remote image returned HTTP {status}"
+        );
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok());
+        ensure!(
+            is_allowed_remote_content_type(content_type),
+            "remote URL did not return an image"
+        );
+        if let Some(len) = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            ensure!(
+                len <= limit,
+                "the remote image is larger than {limit} bytes"
+            );
+        }
+        let mut bytes = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= limit,
+            "the remote image is larger than {limit} bytes"
+        );
+        return Ok(bytes);
+    }
+    anyhow::bail!("too many redirects")
+}
+
+pub fn fetch_remote_url(url: &str, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
+    fetch_remote_url_inner(url, max_bytes, false)
+}
+
 impl Client {
     pub fn offline(state: WorkspaceState) -> Self {
         Self::new(state, Backend::Offline { sent: Vec::new() })
@@ -513,5 +730,90 @@ mod tests {
         assert_eq!(client.sent(), commands);
         assert!(client.poll().is_empty());
         assert!(client.fetcher("/v1/journeys/a.png")(1).is_err());
+    }
+
+    #[test]
+    fn fetch_remote_url_blocks_private_hosts_and_sends_no_auth_header() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        for blocked in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://example.com/a b.png",
+            "https://user:pass@example.com/a.png",
+            "http://127.0.0.1:4870/v1/fs/media",
+            "http://localhost:4870/a.png",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/internal.png",
+            "http://10.0.0.1/private.png",
+            "http://192.168.1.1/router.png",
+            "http://box.tail123.ts.net/shot.png",
+            "http://[::1]:4870/a.png",
+            "http://[::ffff:127.0.0.1]/a.png",
+        ] {
+            assert!(
+                fetch_remote_url(blocked, 1024).is_err(),
+                "expected blocked URL: {blocked}"
+            );
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(
+                !req.to_ascii_lowercase().contains("authorization:"),
+                "remote fetch must never send Authorization header: {req}"
+            );
+            let body = b"\x89PNG\r\n\x1a\nhello";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+
+        let got = fetch_remote_url_inner(&format!("http://{addr}/shot.png"), 64, true).unwrap();
+        assert_eq!(got, b"\x89PNG\r\n\x1a\nhello");
+        handle.join().unwrap();
+
+        let html_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let html_addr = html_listener.local_addr().unwrap();
+        let html_handle = std::thread::spawn(move || {
+            let (mut stream, _) = html_listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = b"<html>nope</html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.write_all(body);
+        });
+        assert!(fetch_remote_url_inner(&format!("http://{html_addr}/page"), 1024, true).is_err());
+        html_handle.join().unwrap();
+
+        let small_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let small_addr = small_listener.local_addr().unwrap();
+        let small_handle = std::thread::spawn(move || {
+            let (mut stream, _) = small_listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = vec![b'x'; 32];
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        assert!(fetch_remote_url_inner(&format!("http://{small_addr}/big.png"), 8, true).is_err());
+        small_handle.join().unwrap();
     }
 }

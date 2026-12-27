@@ -10,6 +10,7 @@ public enum Markdown {
         public var isItalic = false
         public var isCode = false
         public var link: URL?
+        public var isImage = false
         public var isStrike = false
     }
 
@@ -215,9 +216,9 @@ public enum Markdown {
                 i = indented.next
                 continue
             }
-            if let standalone = standaloneFileImages(in: line, isArriving: isArriving && i == lines.count - 1) {
+            if let standalone = standaloneImages(in: line, isArriving: isArriving && i == lines.count - 1) {
                 if case .media(var prev) = blocks.last {
-                    for item in standalone where !prev.contains(where: { $0.target.path == item.target.path }) {
+                    for item in standalone where !prev.contains(where: { $0.dedupeKey == item.dedupeKey }) {
                         prev.append(item)
                     }
                     blocks[blocks.count - 1] = .media(prev)
@@ -266,11 +267,11 @@ public enum Markdown {
         return (.code(language: nil, code.joined(separator: "\n")), j)
     }
 
-    private static func standaloneFileImages(in line: String, isArriving: Bool) -> [InlineFileMedia]? {
+    private static func standaloneImages(in line: String, isArriving: Bool) -> [InlineFileMedia]? {
         guard !isArriving else { return nil }
         if line.hasPrefix("    ") || line.hasPrefix("\t") { return nil }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("!["), trimmed.lowercased().contains("file://") else { return nil }
+        guard trimmed.hasPrefix("![") else { return nil }
         let chars = Array(trimmed)
         var cursor = 0
         var items: [InlineFileMedia] = []
@@ -280,8 +281,8 @@ public enum Markdown {
             guard chars[cursor] == "!", cursor + 1 < chars.count, chars[cursor + 1] == "[" else {
                 return nil
             }
-            guard let ref = parseFileImageAt(chars, start: cursor) else { return nil }
-            if !items.contains(where: { $0.target.path == ref.media.target.path }) {
+            guard let ref = parseImageAt(chars, start: cursor) else { return nil }
+            if !items.contains(where: { $0.dedupeKey == ref.media.dedupeKey }) {
                 items.append(ref.media)
             }
             cursor = ref.end
@@ -289,7 +290,7 @@ public enum Markdown {
         return items.isEmpty ? nil : items
     }
 
-    private static func parseFileImageAt(
+    private static func parseImageAt(
         _ chars: [Character], start: Int
     ) -> (media: InlineFileMedia, end: Int)? {
         guard start + 1 < chars.count, chars[start] == "!", chars[start + 1] == "[" else {
@@ -334,10 +335,18 @@ public enum Markdown {
         let rawInner = String(chars[(bracket + 2)..<close])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let unwrapped = extractMarkdownTarget(rawInner)
-        guard let target = FileTarget.parse(unwrapped) else { return nil }
         let altRaw = String(chars[(start + 2)..<bracket]).trimmingCharacters(in: .whitespaces)
         let alt = altRaw.isEmpty ? nil : altRaw
-        return (InlineFileMedia(target: target, alt: alt, kind: target.mediaKind), close + 1)
+        if let target = FileTarget.parse(unwrapped) {
+            return (InlineFileMedia(target: target, alt: alt, kind: target.mediaKind), close + 1)
+        }
+        if let remoteURL = InlineFileMedia.parseRemoteImageURL(unwrapped) {
+            return (InlineFileMedia(remoteURL: remoteURL, alt: alt), close + 1)
+        }
+        if let target = InlineFileMedia.parseLocalMediaPath(unwrapped) {
+            return (InlineFileMedia(target: target, alt: alt, kind: target.mediaKind), close + 1)
+        }
+        return nil
     }
 
     private static func appendInlineMediaBlocks(_ blocks: [Block]) -> [Block] {
@@ -350,7 +359,7 @@ public enum Markdown {
         for block in blocks {
             switch block {
             case .media(let items):
-                for item in items { seen.insert(item.target.path) }
+                for item in items { seen.insert(item.dedupeKey) }
             case .quote(let inner):
                 collectSeenMedia(inner, into: &seen)
             default:
@@ -376,12 +385,22 @@ public enum Markdown {
                 }
             var attached: [InlineFileMedia] = []
             for run in runs {
-                guard let link = run.style.link, let target = FileTarget.parse(link),
-                    let kind = target.mediaKind, !seen.contains(target.path)
-                else { continue }
-                seen.insert(target.path)
-                let alt = run.text == target.displayLabel ? nil : run.text
-                attached.append(InlineFileMedia(target: target, alt: alt, kind: kind))
+                guard let link = run.style.link else { continue }
+                if let target = FileTarget.parse(link), let kind = target.mediaKind {
+                    guard !seen.contains(target.path) else { continue }
+                    seen.insert(target.path)
+                    let alt = run.text == target.displayLabel ? nil : run.text
+                    attached.append(InlineFileMedia(target: target, alt: alt, kind: kind))
+                } else if run.style.isImage,
+                    let remoteURL = InlineFileMedia.parseRemoteImageURL(link.absoluteString)
+                {
+                    let key = remoteURL.absoluteString
+                    guard !seen.contains(key) else { continue }
+                    seen.insert(key)
+                    let defaultLabel = InlineFileMedia.remoteLabel(for: remoteURL)
+                    let alt = run.text == defaultLabel ? nil : run.text
+                    attached.append(InlineFileMedia(remoteURL: remoteURL, alt: alt))
+                }
             }
             if !attached.isEmpty {
                 out.append(.media(attached))
@@ -417,7 +436,7 @@ public enum Markdown {
                 para.append(header)
             }
             if fenceOpen(next) != nil || isQuoteLine(next) || headingText(next) != nil { break }
-            if standaloneFileImages(in: next, isArriving: false) != nil { break }
+            if standaloneImages(in: next, isArriving: false) != nil { break }
             if isRuleLine(next) {
                 if isSetextUnderline(next), !para.isEmpty {
                     para.append(next)
@@ -785,15 +804,28 @@ private struct RunReader {
         case "!" where style.link == nil:
             guard index + 1 < range.upperBound, text[index + 1] == "[",
                 let imgLink = linkAllowingEmptyLabel(at: index + 1, in: range),
-                let url = imgLink.url,
-                let fileTarget = FileTarget.parse(url)
+                let url = imgLink.url
             else { return nil }
-            style.link = url
             let rawAlt = String(text[imgLink.label]).trimmingCharacters(in: .whitespaces)
-            let label =
-                (!rawAlt.isEmpty && !rawAlt.lowercased().hasPrefix("file://"))
-                ? rawAlt : fileTarget.displayLabel
-            return ([.init(text: label, style: style)], imgLink.end)
+            let lowerAlt = rawAlt.lowercased()
+            if let fileTarget = FileTarget.parse(url) {
+                style.link = url
+                style.isImage = true
+                let label =
+                    (!rawAlt.isEmpty && !lowerAlt.hasPrefix("file://"))
+                    ? rawAlt : fileTarget.displayLabel
+                return ([.init(text: label, style: style)], imgLink.end)
+            }
+            if let remoteURL = InlineFileMedia.parseRemoteImageURL(url.absoluteString) {
+                style.link = remoteURL
+                style.isImage = true
+                let label =
+                    (!rawAlt.isEmpty && !lowerAlt.hasPrefix("http://")
+                        && !lowerAlt.hasPrefix("https://"))
+                    ? rawAlt : InlineFileMedia.remoteLabel(for: remoteURL)
+                return ([.init(text: label, style: style)], imgLink.end)
+            }
+            return nil
         case "`":
             style.isCode = true
             if let end = codeEnd(from: start, start - index, in: range) {
@@ -1022,10 +1054,21 @@ private struct RunReader {
         let rawInner = String(text[(bracket + 2)..<end])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let unwrapped = extractMarkdownTarget(rawInner)
-        guard !unwrapped.isEmpty, let fileTarget = FileTarget.parse(unwrapped),
+        guard !unwrapped.isEmpty else { return nil }
+        if let fileTarget = FileTarget.parse(unwrapped),
             let fileURL = URL(string: fileTarget.canonicalURL)
-        else { return nil }
-        return ((index + 1)..<bracket, fileURL, end + 1)
+        {
+            return ((index + 1)..<bracket, fileURL, end + 1)
+        }
+        if let remoteURL = InlineFileMedia.parseRemoteImageURL(unwrapped) {
+            return ((index + 1)..<bracket, remoteURL, end + 1)
+        }
+        if let localTarget = InlineFileMedia.parseLocalMediaPath(unwrapped),
+            let fileURL = URL(string: localTarget.canonicalURL)
+        {
+            return ((index + 1)..<bracket, fileURL, end + 1)
+        }
+        return nil
     }
 
     private func pair(

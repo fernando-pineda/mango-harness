@@ -478,9 +478,9 @@ fn is_rich_inline(line: &str) -> bool {
 }
 
 pub fn render_prose(s: &AppState, t: &Tokens, body: &str, writing: bool, max_w: f32) -> El {
-    use crate::ui::file_link::{ProsePart, contains_file_scheme, extract_prose_parts};
+    use crate::ui::file_link::{ProsePart, contains_inline_media_candidate, extract_prose_parts};
 
-    if !contains_file_scheme(body.as_bytes()) {
+    if !contains_inline_media_candidate(body.as_bytes()) {
         return render_prose_chunk(s, t, body, writing, max_w);
     }
 

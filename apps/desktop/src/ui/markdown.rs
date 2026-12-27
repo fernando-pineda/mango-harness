@@ -11,7 +11,10 @@ use rune_kit_core::markdown::{
 };
 use rune_markdown::{Event, LinkType, Options, Parser, Tag};
 
-use super::file_link::{escape_markdown_label, find_bare_file_urls, parse_file_url};
+use super::file_link::{
+    escape_markdown_label, find_bare_file_urls, parse_file_url, parse_local_media_path,
+    parse_remote_image_url, remote_image_label,
+};
 use super::{mono, sans};
 use crate::app::AppState;
 use crate::settings::NO_BROWSER;
@@ -331,8 +334,12 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
                 link_type: LinkType::Inline,
                 dest_url,
                 ..
-            }) if parse_file_url(dest_url.as_ref()).is_some() => {
-                if let Some(target) = parse_file_url(dest_url.as_ref()) {
+            }) if parse_file_url(dest_url.as_ref()).is_some()
+                || parse_local_media_path(dest_url.as_ref()).is_some() =>
+            {
+                if let Some(target) = parse_file_url(dest_url.as_ref())
+                    .or_else(|| parse_local_media_path(dest_url.as_ref()))
+                {
                     let alt = inline_image_alt(source, &range);
                     let label = alt
                         .as_deref()
@@ -352,6 +359,30 @@ fn edits(source: &str, writing: bool) -> Vec<InputEdit> {
                             escape_markdown_label(&label),
                             target.canonical_url()
                         ),
+                    ));
+                    done = range.end;
+                }
+            }
+            Event::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) if parse_remote_image_url(dest_url.as_ref()).is_some() => {
+                if let Some(url) = parse_remote_image_url(dest_url.as_ref()) {
+                    let alt = inline_image_alt(source, &range);
+                    let label = alt
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| {
+                            !s.is_empty()
+                                && !s.to_ascii_lowercase().starts_with("http://")
+                                && !s.to_ascii_lowercase().starts_with("https://")
+                        })
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| remote_image_label(&url).to_owned());
+                    edits.push(InputEdit::new(
+                        range.clone(),
+                        format!("[{}]({})", escape_markdown_label(&label), url),
                     ));
                     done = range.end;
                 }

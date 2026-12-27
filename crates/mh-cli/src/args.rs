@@ -824,7 +824,7 @@ pub enum DaemonVerb {
 
 #[derive(Debug, Subcommand)]
 pub enum MediaVerb {
-    /// List attachments and file:// media references across chat streams
+    /// List attachments, file:// media references, and remote markdown images across chat streams
     List {
         /// Optional filter: 'chief', 'group:<id>', or 'agent:<id>'
         #[arg(long)]

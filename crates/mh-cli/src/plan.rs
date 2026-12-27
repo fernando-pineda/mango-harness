@@ -2961,6 +2961,226 @@ fn extract_file_urls(text: &str) -> Vec<String> {
     out
 }
 
+fn md_fence_open(line: &str) -> Option<(char, usize)> {
+    let mut spaces = 0usize;
+    for b in line.bytes() {
+        if b == b' ' {
+            spaces += 1;
+            if spaces > 3 {
+                return None;
+            }
+        } else if b == b'\t' {
+            return None;
+        } else {
+            break;
+        }
+    }
+    let rest = &line[spaces..];
+    let ch = rest.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = rest.chars().take_while(|c| *c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    if ch == '`' && rest[count..].contains('`') {
+        return None;
+    }
+    Some((ch, count))
+}
+
+fn md_fence_close(line: &str, open: (char, usize)) -> bool {
+    let mut spaces = 0usize;
+    for b in line.bytes() {
+        if b == b' ' {
+            spaces += 1;
+            if spaces > 3 {
+                return false;
+            }
+        } else if b == b'\t' {
+            return false;
+        } else {
+            break;
+        }
+    }
+    let trimmed = line[spaces..].trim_end();
+    trimmed.chars().count() >= open.1 && trimmed.chars().all(|c| c == open.0)
+}
+
+fn sanitize_tsv_field(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c == '\t' || c == '\r' || c == '\n' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn is_valid_remote_image_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or("");
+    !host.is_empty()
+}
+
+fn extract_remote_markdown_images(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split('\n') {
+        if let Some(open) = fence {
+            if md_fence_close(line, open) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(open) = md_fence_open(line) {
+            fence = Some(open);
+            continue;
+        }
+        let lb = line.as_bytes();
+        let mut i = 0usize;
+        let mut in_code = 0usize;
+        while i < lb.len() {
+            if lb[i] == b'`' {
+                let ticks = lb[i..].iter().take_while(|&&b| b == b'`').count();
+                if in_code == 0 {
+                    in_code = ticks;
+                } else if in_code == ticks {
+                    in_code = 0;
+                }
+                i += ticks;
+                continue;
+            }
+            if in_code > 0 {
+                i += 1;
+                continue;
+            }
+            if lb[i] == b'!' && lb.get(i + 1) == Some(&b'[') {
+                let mut j = i + 2;
+                let mut depth = 0usize;
+                let mut bracket_end = None;
+                while j < lb.len() {
+                    match lb[j] {
+                        b'\\' => j += 2,
+                        b'[' => {
+                            depth += 1;
+                            j += 1;
+                        }
+                        b']' => {
+                            if depth == 0 {
+                                bracket_end = Some(j);
+                                break;
+                            }
+                            depth -= 1;
+                            j += 1;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                if let Some(be) = bracket_end
+                    && lb.get(be + 1) == Some(&b'(')
+                {
+                    let mut u_start = be + 2;
+                    while u_start < lb.len() && lb[u_start].is_ascii_whitespace() {
+                        u_start += 1;
+                    }
+                    let angle = lb.get(u_start) == Some(&b'<');
+                    if angle {
+                        u_start += 1;
+                    }
+                    let mut k = u_start;
+                    let mut parens = 0usize;
+                    let mut u_end = None;
+                    while k < lb.len() {
+                        let b = lb[k];
+                        if angle {
+                            if b == b'>' {
+                                u_end = Some(k);
+                                break;
+                            }
+                            k += 1;
+                        } else if b == b'(' {
+                            parens += 1;
+                            k += 1;
+                        } else if b == b')' {
+                            if parens == 0 {
+                                u_end = Some(k);
+                                break;
+                            }
+                            parens -= 1;
+                            k += 1;
+                        } else if b.is_ascii_whitespace() {
+                            u_end = Some(k);
+                            break;
+                        } else {
+                            k += 1;
+                        }
+                    }
+                    if let Some(ue) = u_end {
+                        let mut close = if angle { ue + 1 } else { ue };
+                        while close < lb.len() && lb[close] != b')' {
+                            if lb[close] == b'\\' {
+                                close += 2;
+                                continue;
+                            }
+                            close += 1;
+                        }
+                        if lb.get(close) == Some(&b')') {
+                            let raw_url = line[u_start..ue].trim();
+                            if is_valid_remote_image_url(raw_url)
+                                && !out.iter().any(|(_, existing)| existing == raw_url)
+                            {
+                                let alt = sanitize_tsv_field(&line[i + 2..be]);
+                                let label = if !alt.is_empty()
+                                    && !alt.to_ascii_lowercase().starts_with("http://")
+                                    && !alt.to_ascii_lowercase().starts_with("https://")
+                                {
+                                    alt
+                                } else {
+                                    sanitize_tsv_field(
+                                        raw_url
+                                            .split(['?', '#'])
+                                            .next()
+                                            .unwrap_or(raw_url)
+                                            .rsplit('/')
+                                            .find(|s| !s.is_empty())
+                                            .unwrap_or("image"),
+                                    )
+                                };
+                                out.push((label, sanitize_tsv_field(raw_url)));
+                            }
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
 fn push_message_media(
     rows: &mut Vec<String>,
     scope: &str,
@@ -2982,6 +3202,11 @@ fn push_message_media(
                 "{scope}\t{msg_id}\tfile_url\t{kind}\t{name}\t{path}"
             ));
         }
+    }
+    for (name, url) in extract_remote_markdown_images(text) {
+        rows.push(format!(
+            "{scope}\t{msg_id}\tremote_image\timage\t{name}\t{url}"
+        ));
     }
 }
 
@@ -5023,9 +5248,7 @@ mod tests {
         state.chat.messages.push(mh_protocol::chat::Message {
             id: "m1".into(),
             role: mh_protocol::chat::Role::Chief,
-            text:
-                "Preview: ![](file:///home/user/mockups/sheet.png) and file:///home/user/spec.pdf"
-                    .into(),
+            text: "Preview: ![](file:///home/user/mockups/sheet.png) and file:///home/user/spec.pdf\n![Colony\tFlow 1](https://cdn.example.com/7.png/600x900bb.jpg)\n`![ignored](https://cdn.example.com/ignored.png)`\n```md\n~~~\n![fenced](https://cdn.example.com/fenced.png)\n```\n```inline```\n![after-inline](https://cdn.example.com/after.png)\n![bad](https:///no-host.png)".into(),
             at: 1,
             routed: Vec::new(),
             reply_to: None,
@@ -5054,6 +5277,21 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("chief\tm1\tfile_url\tpdf\tspec.pdf"), "{out}");
+        assert!(
+            out.contains(
+                "chief\tm1\tremote_image\timage\tColony Flow 1\thttps://cdn.example.com/7.png/600x900bb.jpg"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "chief\tm1\tremote_image\timage\tafter-inline\thttps://cdn.example.com/after.png"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("ignored.png"), "{out}");
+        assert!(!out.contains("fenced.png"), "{out}");
+        assert!(!out.contains("no-host.png"), "{out}");
         assert!(run_connector(&state, Some("nico"), &["media", "list"], &[], "").is_ok());
     }
 

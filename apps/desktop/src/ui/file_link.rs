@@ -249,20 +249,133 @@ pub fn contains_file_scheme(bytes: &[u8]) -> bool {
         .any(|w| w[0].eq_ignore_ascii_case(&b'f') && w.eq_ignore_ascii_case(b"file://"))
 }
 
+pub fn contains_inline_media_candidate(bytes: &[u8]) -> bool {
+    contains_file_scheme(bytes) || bytes.windows(2).any(|w| w == b"![")
+}
+
+pub fn parse_remote_image_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    parsed.host_str().filter(|h| !h.is_empty())?;
+    Some(parsed.as_str().to_owned())
+}
+
+pub fn parse_local_media_path(raw: &str) -> Option<FileTarget> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') || trimmed.starts_with("//") || trimmed.contains('\0') {
+        return None;
+    }
+    let decoded = percent_decode(trimmed)?;
+    if !decoded.starts_with('/') || decoded.starts_with("//") || decoded.contains('\0') {
+        return None;
+    }
+    MediaKind::from_extension(&decoded)?;
+    Some(FileTarget {
+        path: decoded,
+        line_start: None,
+        line_end: None,
+    })
+}
+
+pub fn remote_image_label(url: &str) -> &str {
+    let without_frag = url.split_once('#').map_or(url, |(a, _)| a);
+    let without_query = without_frag
+        .split_once('?')
+        .map_or(without_frag, |(a, _)| a);
+    if let Some(after_scheme) = without_query.split_once("://").map(|(_, rest)| rest) {
+        if let Some((_, path)) = after_scheme.split_once('/')
+            && let Some(seg) = path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .find(|s| !s.is_empty())
+        {
+            return seg;
+        }
+        let host = after_scheme.split('/').next().unwrap_or("");
+        if !host.is_empty() {
+            return host;
+        }
+    }
+    "image"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineMediaSource {
+    Local(FileTarget),
+    Remote(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineFileMedia {
-    pub target: FileTarget,
+    pub source: InlineMediaSource,
     pub alt: Option<String>,
     pub kind: Option<MediaKind>,
 }
 
 impl InlineFileMedia {
+    pub fn local(target: FileTarget, alt: Option<String>, kind: Option<MediaKind>) -> Self {
+        Self {
+            source: InlineMediaSource::Local(target),
+            alt,
+            kind,
+        }
+    }
+
+    pub fn remote(url: String, alt: Option<String>) -> Self {
+        Self {
+            source: InlineMediaSource::Remote(url),
+            alt,
+            kind: Some(MediaKind::Image),
+        }
+    }
+
+    pub fn local_target(&self) -> Option<&FileTarget> {
+        match &self.source {
+            InlineMediaSource::Local(target) => Some(target),
+            InlineMediaSource::Remote(_) => None,
+        }
+    }
+
+    pub fn remote_url(&self) -> Option<&str> {
+        match &self.source {
+            InlineMediaSource::Remote(url) => Some(url.as_str()),
+            InlineMediaSource::Local(_) => None,
+        }
+    }
+
+    pub fn dedupe_key(&self) -> &str {
+        match &self.source {
+            InlineMediaSource::Local(target) => target.path.as_str(),
+            InlineMediaSource::Remote(url) => url.as_str(),
+        }
+    }
+
     pub fn display_name(&self) -> &str {
         self.alt
             .as_deref()
             .map(str::trim)
-            .filter(|alt| !alt.is_empty() && !alt.to_ascii_lowercase().starts_with("file://"))
-            .unwrap_or_else(|| self.target.file_name())
+            .filter(|alt| {
+                if alt.is_empty() {
+                    return false;
+                }
+                let lower = alt.to_ascii_lowercase();
+                !lower.starts_with("file://")
+                    && !lower.starts_with("https://")
+                    && !lower.starts_with("http://")
+            })
+            .unwrap_or_else(|| match &self.source {
+                InlineMediaSource::Local(target) => target.file_name(),
+                InlineMediaSource::Remote(url) => remote_image_label(url),
+            })
     }
 }
 
@@ -280,7 +393,7 @@ thread_local! {
 }
 
 pub fn extract_prose_parts(source: &str) -> Rc<[ProsePart]> {
-    if source.is_empty() || !contains_file_scheme(source.as_bytes()) {
+    if source.is_empty() || !contains_inline_media_candidate(source.as_bytes()) {
         return Rc::from([ProsePart::Markdown(source.to_owned())]);
     }
     if let Some(hit) = PROSE_PARTS_CACHE.with(|cache| cache.borrow().get(source).cloned()) {
@@ -298,7 +411,7 @@ pub fn extract_prose_parts(source: &str) -> Rc<[ProsePart]> {
 }
 
 pub fn extract_file_media(source: &str) -> Vec<InlineFileMedia> {
-    if source.is_empty() || !contains_file_scheme(source.as_bytes()) {
+    if source.is_empty() || !contains_inline_media_candidate(source.as_bytes()) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -344,12 +457,12 @@ fn fence_close(line: &str, open: (char, usize)) -> bool {
 
 struct ParsedMdRef {
     end: usize,
-    is_image: bool,
     alt: String,
-    target: FileTarget,
+    source: InlineMediaSource,
+    kind: Option<MediaKind>,
 }
 
-fn parse_md_file_ref(line: &str, start: usize) -> Option<ParsedMdRef> {
+fn parse_md_ref(line: &str, start: usize) -> Option<ParsedMdRef> {
     let bytes = line.as_bytes();
     let is_image = bytes.get(start) == Some(&b'!');
     let bracket = if is_image { start + 1 } else { start };
@@ -420,7 +533,17 @@ fn parse_md_file_ref(line: &str, start: usize) -> Option<ParsedMdRef> {
         }
     };
     let raw_url = &line[url_start..url_end];
-    let target = parse_file_url(raw_url)?;
+    let (source, kind) = if let Some(target) = parse_file_url(raw_url) {
+        let kind = target.media_kind();
+        (InlineMediaSource::Local(target), kind)
+    } else if is_image && let Some(remote) = parse_remote_image_url(raw_url) {
+        (InlineMediaSource::Remote(remote), Some(MediaKind::Image))
+    } else if is_image && let Some(target) = parse_local_media_path(raw_url) {
+        let kind = target.media_kind();
+        (InlineMediaSource::Local(target), kind)
+    } else {
+        return None;
+    };
 
     let mut close = if angle { url_end + 1 } else { url_end };
     while close < bytes.len() && bytes[close] != b')' {
@@ -436,15 +559,15 @@ fn parse_md_file_ref(line: &str, start: usize) -> Option<ParsedMdRef> {
     let alt = line[bracket + 1..label_end].trim().to_owned();
     Some(ParsedMdRef {
         end: close + 1,
-        is_image,
         alt,
-        target,
+        source,
+        kind,
     })
 }
 
 fn scan_line_media(line: &str, seen: &mut HashSet<String>) -> (String, Vec<InlineFileMedia>, bool) {
     let bytes = line.as_bytes();
-    if !contains_file_scheme(bytes) {
+    if !contains_inline_media_candidate(bytes) {
         return (line.to_owned(), Vec::new(), false);
     }
     let mut rewritten = String::with_capacity(line.len());
@@ -475,42 +598,47 @@ fn scan_line_media(line: &str, seen: &mut HashSet<String>) -> (String, Vec<Inlin
         }
         if bytes[i] == b'!'
             && bytes.get(i + 1) == Some(&b'[')
-            && let Some(parsed) = parse_md_file_ref(line, i)
+            && let Some(parsed) = parse_md_ref(line, i)
         {
-            let kind = parsed.target.media_kind();
             let alt = (!parsed.alt.is_empty()).then_some(parsed.alt.clone());
-            let label = alt
-                .as_deref()
-                .filter(|a| !a.to_ascii_lowercase().starts_with("file://"))
-                .map(str::to_owned)
-                .unwrap_or_else(|| parsed.target.display_label());
-            if seen.insert(parsed.target.path.clone()) {
-                media.push(InlineFileMedia {
-                    target: parsed.target.clone(),
-                    alt,
-                    kind,
-                });
+            let item = InlineFileMedia {
+                source: parsed.source,
+                alt,
+                kind: parsed.kind,
+            };
+            let label = item.display_name().to_owned();
+            let link_url = match &item.source {
+                InlineMediaSource::Local(target) => target.canonical_url(),
+                InlineMediaSource::Remote(url) => url.clone(),
+            };
+            if seen.insert(item.dedupe_key().to_owned()) {
+                media.push(item);
             }
-            rewritten.push_str(&format!(
-                "[{}]({})",
-                escape_markdown_label(&label),
-                parsed.target.canonical_url()
-            ));
+            if link_url.contains('(') || link_url.contains(')') {
+                rewritten.push_str(&format!(
+                    "[{}](<{}>)",
+                    escape_markdown_label(&label),
+                    link_url
+                ));
+            } else {
+                rewritten.push_str(&format!(
+                    "[{}]({})",
+                    escape_markdown_label(&label),
+                    link_url
+                ));
+            }
             i = parsed.end;
             continue;
         }
         if bytes[i] == b'['
-            && let Some(parsed) = parse_md_file_ref(line, i)
+            && let Some(parsed) = parse_md_ref(line, i)
         {
-            if let Some(kind) = parsed.target.media_kind()
-                && seen.insert(parsed.target.path.clone())
+            if let Some(kind) = parsed.kind
+                && let InlineMediaSource::Local(target) = parsed.source
+                && seen.insert(target.path.clone())
             {
                 let alt = (!parsed.alt.is_empty()).then_some(parsed.alt.clone());
-                media.push(InlineFileMedia {
-                    target: parsed.target.clone(),
-                    alt,
-                    kind: Some(kind),
-                });
+                media.push(InlineFileMedia::local(target, alt, Some(kind)));
             }
             rewritten.push_str(&line[i..parsed.end]);
             has_non_image_content = true;
@@ -527,11 +655,7 @@ fn scan_line_media(line: &str, seen: &mut HashSet<String>) -> (String, Vec<Inlin
                 if let Some(kind) = target.media_kind()
                     && seen.insert(target.path.clone())
                 {
-                    media.push(InlineFileMedia {
-                        target,
-                        alt: None,
-                        kind: Some(kind),
-                    });
+                    media.push(InlineFileMedia::local(target, None, Some(kind)));
                 }
                 rewritten.push_str(&line[i..i + 2 + rel_end]);
                 has_non_image_content = true;
@@ -577,11 +701,7 @@ fn scan_line_media(line: &str, seen: &mut HashSet<String>) -> (String, Vec<Inlin
                     if let Some(kind) = target.media_kind()
                         && seen.insert(target.path.clone())
                     {
-                        media.push(InlineFileMedia {
-                            target,
-                            alt: None,
-                            kind: Some(kind),
-                        });
+                        media.push(InlineFileMedia::local(target, None, Some(kind)));
                     }
                     rewritten.push_str(&line[i..end]);
                     has_non_image_content = true;
@@ -854,29 +974,60 @@ mod tests {
     }
 
     #[test]
-    fn extracts_inline_file_media_without_touching_code_or_web_images() {
-        let md = "Aquí va la hoja:\n![](file:///home/fernando/mockups/sheet.png)\nMira [demo.mp4](file:///home/fernando/demo.mp4) y `![](file:///home/fernando/ignored.png)`.\n\n![web](https://example.com/a.png)";
+    fn extracts_inline_file_and_remote_web_media_without_touching_code_or_links() {
+        let md = "Aquí va la hoja:\n![](file:///home/fernando/mockups/sheet.png)\nMira [demo.mp4](file:///home/fernando/demo.mp4) y `![](file:///home/fernando/ignored.png)` y `![web](https://ignored.example/x.png)`.\n\n### Colony Flow · [App Store](https://apps.apple.com/us/app/id1)\n![Colony 1](https://cdn.example.com/1.png/600x900bb.jpg)\n![Colony 2](https://cdn.example.com/2.png/600x900bb.jpg)\n![rel](relative.png)";
         let parts = extract_prose_parts(md);
-        assert_eq!(parts.len(), 5);
+        assert_eq!(parts.len(), 7);
         assert_eq!(parts[0], ProsePart::Markdown("Aquí va la hoja:".into()));
         let ProsePart::Media(first_media) = &parts[1] else {
             panic!("expected media: {:?}", parts[1]);
         };
         assert_eq!(first_media.len(), 1);
         assert_eq!(
-            first_media[0].target.path,
-            "/home/fernando/mockups/sheet.png"
+            first_media[0].local_target().map(|t| t.path.as_str()),
+            Some("/home/fernando/mockups/sheet.png")
         );
         assert_eq!(first_media[0].kind, Some(MediaKind::Image));
         let ProsePart::Media(second_media) = &parts[3] else {
             panic!("expected media: {:?}", parts[3]);
         };
         assert_eq!(second_media.len(), 1);
-        assert_eq!(second_media[0].target.path, "/home/fernando/demo.mp4");
+        assert_eq!(
+            second_media[0].local_target().map(|t| t.path.as_str()),
+            Some("/home/fernando/demo.mp4")
+        );
         assert_eq!(second_media[0].kind, Some(MediaKind::Video));
         assert_eq!(
             parts[4],
-            ProsePart::Markdown("![web](https://example.com/a.png)".into())
+            ProsePart::Markdown(
+                "### Colony Flow · [App Store](https://apps.apple.com/us/app/id1)".into()
+            )
         );
+        let ProsePart::Media(web_media) = &parts[5] else {
+            panic!("expected remote media: {:?}", parts[5]);
+        };
+        assert_eq!(web_media.len(), 2);
+        assert_eq!(
+            web_media[0].remote_url(),
+            Some("https://cdn.example.com/1.png/600x900bb.jpg")
+        );
+        assert_eq!(web_media[0].display_name(), "Colony 1");
+        assert_eq!(web_media[0].kind, Some(MediaKind::Image));
+        assert_eq!(
+            web_media[1].remote_url(),
+            Some("https://cdn.example.com/2.png/600x900bb.jpg")
+        );
+        assert_eq!(web_media[1].display_name(), "Colony 2");
+        assert_eq!(parts[6], ProsePart::Markdown("![rel](relative.png)".into()));
+
+        assert_eq!(
+            parse_remote_image_url("HTTPS://Example.COM/img.png").as_deref(),
+            Some("https://example.com/img.png")
+        );
+        assert_eq!(
+            parse_remote_image_url("https://user:pass@example.com/a.png"),
+            None
+        );
+        assert_eq!(parse_local_media_path("/%2Fevil.com/x.png"), None);
     }
 }

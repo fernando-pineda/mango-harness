@@ -1620,24 +1620,25 @@ fn media_safe_extension_ignores_malicious_alt_text_and_memoized_images_stay_resi
         line_start: None,
         line_end: None,
     };
-    let fm = crate::ui::file_link::InlineFileMedia {
+    let fm = crate::ui::file_link::InlineFileMedia::local(
         target,
-        alt: Some("../../evil.sh".into()),
-        kind: Some(crate::ui::file_link::MediaKind::Image),
-    };
+        Some("../../evil.sh".into()),
+        Some(crate::ui::file_link::MediaKind::Image),
+    );
     let item = super::attachments::MediaItem::from_file_media(&fm);
     assert_eq!(item.safe_extension().as_deref(), Some("png"));
 
-    let no_ext =
-        super::attachments::MediaItem::from_file_media(&crate::ui::file_link::InlineFileMedia {
-            target: crate::ui::file_link::FileTarget {
+    let no_ext = super::attachments::MediaItem::from_file_media(
+        &crate::ui::file_link::InlineFileMedia::local(
+            crate::ui::file_link::FileTarget {
                 path: "/home/demo/mockups/README".into(),
                 line_start: None,
                 line_end: None,
             },
-            alt: Some("trick.exe".into()),
-            kind: None,
-        });
+            Some("trick.exe".into()),
+            None,
+        ),
+    );
     assert_eq!(no_ext.safe_extension(), None);
 
     // Visible memoized rows keep their loaded images resident across frames after release_undrawn.
@@ -1658,4 +1659,51 @@ fn media_safe_extension_ignores_malicious_alt_text_and_memoized_images_stay_resi
             "visible memoized image was evicted across frame boundary"
         );
     }
+}
+
+#[test]
+fn chief_remote_markdown_images_render_as_images_and_open_lightbox_and_url() {
+    let png = include_bytes!("../panel/assets/checkout-after.png");
+    let img1 = "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/7.png/600x900bb.jpg";
+    let img2 = "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/9.png/600x900bb.jpg";
+    let mut rt = demo(|s| {
+        s.shell.attachments.stage_demo(img1, png.to_vec());
+        s.shell.attachments.stage_demo(img2, png.to_vec());
+        s.edit_offline(|w| {
+            let msg = w.chat.messages.iter_mut().find(|m| m.id == "m6").unwrap();
+            msg.text = format!(
+                "### Colony Flow! · [App Store](https://apps.apple.com/us/app/id1)\n![Colony Flow 1]({img1})\n![Colony Flow 2]({img2})"
+            );
+        });
+    });
+
+    // Standalone remote image markdown must not leak raw ![...](https://...) syntax.
+    for el in rt.elements() {
+        if let Some(t) = el.text.as_deref() {
+            assert!(!t.contains("!["), "leaked raw markdown image in {t:?}");
+            assert!(
+                !t.contains("600x900bb.jpg"),
+                "leaked raw remote image URL in {t:?}"
+            );
+        }
+    }
+
+    let remote_keys: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key.filter(|k| k.starts_with("chat-remote-img-")))
+        .collect();
+    assert_eq!(
+        remote_keys.len(),
+        2,
+        "expected 2 rendered remote image cards"
+    );
+
+    // Clicking a remote image opens the lightbox and Open launches the remote URL.
+    rt.click(&remote_keys[0]);
+    rt.frame(FRAME);
+    assert!(shown(&rt, "attachment-lightbox"));
+    assert!(shown(&rt, "lightbox-copy-url"));
+    rt.click("lightbox-open");
+    assert_eq!(rt.take_url_requests(), [img1]);
 }

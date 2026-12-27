@@ -37,26 +37,102 @@ public enum MediaKind: String, Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum InlineMediaSource: Equatable, Hashable, Sendable {
+    case localFile(FileTarget)
+    case remoteURL(URL)
+}
+
 public struct InlineFileMedia: Equatable, Hashable, Sendable, Identifiable {
-    public let target: FileTarget
+    public let source: InlineMediaSource
     public let alt: String?
     public let kind: MediaKind?
 
-    public var id: String { target.canonicalURL }
+    public var target: FileTarget? {
+        if case .localFile(let target) = source { return target }
+        return nil
+    }
+
+    public var remoteURL: URL? {
+        if case .remoteURL(let url) = source { return url }
+        return nil
+    }
+
+    public var dedupeKey: String {
+        switch source {
+        case .localFile(let target): target.path
+        case .remoteURL(let url): url.absoluteString
+        }
+    }
+
+    public var id: String {
+        switch source {
+        case .localFile(let target): "file:\(target.canonicalURL)"
+        case .remoteURL(let url): "remote:\(url.absoluteString)"
+        }
+    }
 
     public var displayName: String {
         if let alt = alt?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !alt.isEmpty, !alt.lowercased().hasPrefix("file://")
+            !alt.isEmpty
         {
-            return alt
+            let lower = alt.lowercased()
+            if !lower.hasPrefix("file://"), !lower.hasPrefix("https://"), !lower.hasPrefix("http://")
+            {
+                return alt
+            }
         }
-        return target.fileName
+        switch source {
+        case .localFile(let target):
+            return target.fileName
+        case .remoteURL(let url):
+            return Self.remoteLabel(for: url)
+        }
+    }
+
+    public static func remoteLabel(for url: URL) -> String {
+        let last = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !last.isEmpty && last != "/" { return last }
+        if let host = url.host(), !host.isEmpty { return host }
+        return "image"
+    }
+
+    public static func parseRemoteImageURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            !trimmed.unicodeScalars.contains(where: {
+                $0.properties.isWhitespace || $0.value < 0x20 || $0.value == 0x7F
+            }),
+            let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "https" || scheme == "http",
+            url.user() == nil, url.password() == nil,
+            let host = url.host(), !host.isEmpty
+        else { return nil }
+        return url
+    }
+
+    public static func parseLocalMediaPath(_ raw: String) -> FileTarget? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("//"), !trimmed.contains("\0") else {
+            return nil
+        }
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
+        guard decoded.hasPrefix("/"), !decoded.hasPrefix("//"), !decoded.contains("\0"),
+            MediaKind.fromExtension(decoded) != nil
+        else { return nil }
+        return FileTarget(path: decoded)
     }
 
     public init(target: FileTarget, alt: String? = nil, kind: MediaKind? = nil) {
-        self.target = target
+        self.source = .localFile(target)
         self.alt = alt
         self.kind = kind ?? target.mediaKind
+    }
+
+    public init(remoteURL: URL, alt: String? = nil) {
+        self.source = .remoteURL(remoteURL)
+        self.alt = alt
+        self.kind = .image
     }
 }
 

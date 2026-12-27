@@ -11,6 +11,7 @@ struct ChatMediaItem: Identifiable, Equatable {
     enum Source: Equatable {
         case attachment(Chat.Attachment)
         case localFile(FileTarget)
+        case remoteURL(URL)
     }
 
     let id: String
@@ -32,12 +33,23 @@ struct ChatMediaItem: Identifiable, Equatable {
     }
 
     init(fileMedia: InlineFileMedia) {
-        self.id = "file:\(fileMedia.target.canonicalURL)"
+        self.id = fileMedia.id
         self.name = fileMedia.displayName
         self.size = nil
         self.kind = fileMedia.kind
-        self.isSvg = fileMedia.target.fileName.lowercased().hasSuffix(".svg")
-        self.source = .localFile(fileMedia.target)
+        switch fileMedia.source {
+        case .localFile(let target):
+            self.isSvg = target.fileName.lowercased().hasSuffix(".svg")
+            self.source = .localFile(target)
+        case .remoteURL(let url):
+            self.isSvg = url.pathExtension.lowercased() == "svg"
+            self.source = .remoteURL(url)
+        }
+    }
+
+    var externalURL: URL? {
+        if case .remoteURL(let url) = source { return url }
+        return nil
     }
 
     var previewPath: String {
@@ -54,6 +66,8 @@ struct ChatMediaItem: Identifiable, Equatable {
             SyncClient.fsPreviewPath(for: target.path, page: 1)
         case (.localFile(let target), _):
             SyncClient.fsMediaPath(for: target.path)
+        case (.remoteURL(let url), _):
+            url.absoluteString
         }
     }
 
@@ -61,6 +75,7 @@ struct ChatMediaItem: Identifiable, Equatable {
         switch source {
         case .attachment(let att): att.path
         case .localFile(let target): SyncClient.fsMediaPath(for: target.path)
+        case .remoteURL(let url): url.absoluteString
         }
     }
 }
@@ -95,38 +110,76 @@ struct InlineMediaStripView: View {
         return AVPlayer(playerItem: AVPlayerItem(asset: asset))
     }
 
+    @Environment(\.openURL) private var openURL
+
+    private var isImageGallery: Bool {
+        items.count > 1 && items.allSatisfy { $0.kind == .image && !$0.isSvg }
+    }
+
     var body: some View {
-        VStack(alignment: alignment, spacing: 8) {
-            ForEach(items) { item in
-                switch item.kind {
-                case .image where item.isSvg:
-                    fileChip(item)
-                case .image:
-                    imageCard(item)
-                case .video:
-                    videoCard(item)
-                case .audio:
-                    InlineAudioCard(item: item)
-                case .pdf:
-                    pdfCard(item)
-                case nil:
-                    fileChip(item)
+        Group {
+            if isImageGallery {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        ForEach(items) { item in
+                            InlineImageCard(item: item, maxWidth: 200, maxHeight: 280) {
+                                fullImage = item
+                            }
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: alignment, spacing: 8) {
+                    ForEach(items) { item in
+                        switch item.kind {
+                        case .image where item.isSvg:
+                            fileChip(item)
+                        case .image:
+                            InlineImageCard(item: item, maxWidth: 260, maxHeight: 280) {
+                                fullImage = item
+                            }
+                        case .video:
+                            videoCard(item)
+                        case .audio:
+                            InlineAudioCard(item: item)
+                        case .pdf:
+                            pdfCard(item)
+                        case nil:
+                            fileChip(item)
+                        }
+                    }
                 }
             }
         }
         .sheet(item: $fullImage) { item in
             NavigationStack {
-                RemoteImage(path: item.fullImagePath, detail: 2048, contentMode: .fit)
-                    .background(Color.black)
-                    .ignoresSafeArea(edges: .bottom)
-                    .navigationTitle(item.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Close") { fullImage = nil }
+                Group {
+                    if let url = item.externalURL {
+                        RemoteImage(url: url, detail: 2048, contentMode: .fit)
+                    } else {
+                        RemoteImage(path: item.fullImagePath, detail: 2048, contentMode: .fit)
+                    }
+                }
+                .background(Color.black)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(item.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if let url = item.externalURL {
+                        ToolbarItemGroup(placement: .topBarLeading) {
+                            Link("Open link", destination: url)
+                            Button("Copy") {
+                                UIPasteboard.general.string = url.absoluteString
+                                app.notify("Copied")
+                            }
                         }
                     }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Close") { fullImage = nil }
+                    }
+                }
             }
+            .preferredColorScheme(.dark)
         }
         .sheet(item: $playingVideo) { item in
             VideoPlayer(player: item.player)
@@ -147,22 +200,6 @@ struct InlineMediaStripView: View {
             }
         }
         .quickLookPreview($previewFile)
-    }
-
-    private func imageCard(_ item: ChatMediaItem) -> some View {
-        Button {
-            fullImage = item
-        } label: {
-            RemoteImage(path: item.previewPath, detail: 720)
-                .frame(maxWidth: 260, minHeight: 140, maxHeight: 240)
-                .clipShape(.rect(cornerRadius: 14))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(Theme.composerBorder)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.name)
     }
 
     private func videoCard(_ item: ChatMediaItem) -> some View {
@@ -308,6 +345,8 @@ struct InlineMediaStripView: View {
             try await client.downloadAttachment(attachment)
         case .localFile(let target):
             try await client.downloadRemoteMedia(path: target.path, fileName: target.fileName)
+        case .remoteURL(let url):
+            url
         }
     }
 
@@ -335,12 +374,92 @@ struct InlineMediaStripView: View {
         switch item.source {
         case .localFile(let target):
             app.viewingFile = target
+        case .remoteURL(let url):
+            openURL(url)
         case .attachment(let attachment):
             do {
                 previewFile = try await client.downloadAttachment(attachment)
             } catch {
                 app.notify("Could not load \(attachment.name).")
             }
+        }
+    }
+}
+
+private struct InlineImageCard: View {
+    @Environment(\.openURL) private var openURL
+    let item: ChatMediaItem
+    let maxWidth: CGFloat
+    let maxHeight: CGFloat
+    let onTap: () -> Void
+    @State private var naturalSize: CGSize?
+    @State private var failed = false
+
+    private var fittedSize: CGSize {
+        guard let size = naturalSize, size.width > 0, size.height > 0 else {
+            return CGSize(width: min(maxWidth, 210), height: 156)
+        }
+        let scale = min(maxWidth / size.width, maxHeight / size.height, 1.0)
+        return CGSize(
+            width: max(size.width * scale, 84),
+            height: max(size.height * scale, 64))
+    }
+
+    var body: some View {
+        if failed, let url = item.externalURL {
+            Button {
+                openURL(url)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.text2)
+                    Text(verbatim: item.name)
+                        .type(13, .medium)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Theme.composer, in: .rect(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Theme.composerBorder)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.name)
+        } else {
+            let size = fittedSize
+            Button(action: onTap) {
+                Group {
+                    if let url = item.externalURL {
+                        RemoteImage(
+                            url: url, detail: 720, contentMode: .fit,
+                            onLoad: {
+                                failed = false
+                                naturalSize = $0
+                            },
+                            onFailure: { failed = true })
+                    } else {
+                        RemoteImage(path: item.previewPath, detail: 720, contentMode: .fit) {
+                            naturalSize = $0
+                        }
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .background(Theme.bubble.opacity(0.5))
+                .clipShape(.rect(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(Theme.composerBorder)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.name)
         }
     }
 }
@@ -495,6 +614,8 @@ struct InlineAudioCard: View {
                 case .localFile(let target):
                     try await client.downloadRemoteMedia(
                         path: target.path, fileName: target.fileName)
+                case .remoteURL(let remote):
+                    remote
                 }
             let av = AVPlayer(url: url)
             player = av

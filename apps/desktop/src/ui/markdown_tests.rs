@@ -473,7 +473,7 @@ fn autolinks_open_and_escaped_pipes_render() {
 #[test]
 fn everything_else_stays_as_written() {
     let sources = [
-        "![foto](https://a.com/a_b.png) y ![otra](b.png)",
+        "![otra](b.png)",
         "<b>hola</b> <!-- nota -->",
         "<div>\n  **x**\n</div>",
         "antes\n---\ndespués",
@@ -536,7 +536,7 @@ fn the_cases_of_the_phone_read_the_same() {
         "lista[0](1)",
         "[abre](javascript:alert(1))",
         "[a](/ruta)",
-        "![foto](https://a.mx/b.png)",
+        "![otra](b.png)",
         "~5~",
         "src/**/*.ts y lib/**/*.ts",
         "(src/**, lib/**)",
@@ -554,6 +554,12 @@ fn the_cases_of_the_phone_read_the_same() {
         assert_eq!(shown(source), [source]);
         assert_eq!(plain(source), source);
     }
+    assert_eq!(
+        shown("![foto](https://a.com/a_b.png) y ![otra](b.png)"),
+        ["foto y ![otra](b.png)", "foto"]
+    );
+    assert_eq!(plain("![foto](https://a.mx/b.png)"), "foto");
+    assert_eq!(plain("![](https://a.mx/path/shot.png)"), "shot.png");
     let cases = [
         (
             "**Frida** espera *tu* _visto_ en `a**b**.ts`.",

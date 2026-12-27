@@ -62,7 +62,7 @@ struct MarkdownTests {
     @Test(arguments: [
         "2 * 3 * 4", "2*3*4", "2 ** 3 ** 4", "snake_case_name", "src/*.ts y lib/*.ts", "*.ts",
         "un **resto sin cerrar", "un `resto sin cerrar", "a * b", "***x", "[x] hecho",
-        "lista[0](1)", "[abre](javascript:alert(1))", "[a](/ruta)", "![foto](https://a.mx/b.png)",
+        "lista[0](1)", "[abre](javascript:alert(1))", "[a](/ruta)", "![otra](b.png)",
         "~5~", "~500", "src/**/*.ts y lib/**/*.ts", "(src/**, lib/**)", "x**2 + y**2 = z**2",
         "__init__.py", "\"*\" y \"*.ts\"", "mh-*-a y mh-*-b", "[](/a)", "~/bin",
         "a | b y c ~ d", "#web-app", "<b>hola</b>", "<javascript:alert(1)>", "5 < 6 & 7",
@@ -285,7 +285,7 @@ struct MarkdownTests {
             if case .media(let items) = block { return items }
             return []
         }
-        #expect(mediaItems.map(\.target.path) == [
+        #expect(mediaItems.compactMap { $0.target?.path } == [
             "/Users/demo/mockups/contact-sheet.png",
             "/Users/demo/recordings/clip.mp4",
             "/Users/demo/specs/brief.pdf",
@@ -315,5 +315,46 @@ struct MarkdownTests {
             return
         }
         #expect(inner.contains { if case .media = $0 { return true } else { return false } })
+    }
+
+    @Test func extractsRemoteMarkdownImagesWithoutAffectingWebLinksOrCode() {
+        let source = """
+            ### Colony Flow! · [App Store](https://apps.apple.com/us/app/id1)
+            ![Colony Flow 1](https://cdn.example.com/7.png/600x900bb.jpg)
+            ![Colony Flow 2](https://cdn.example.com/9.png/600x900bb.jpg)
+
+            Inline ![hero](https://cdn.example.com/hero.webp) and `![code](https://cdn.example.com/code.png)`.
+            """
+        let blocks = Markdown.blocks(source)
+        let mediaBlocks = blocks.compactMap { block -> [InlineFileMedia]? in
+            if case .media(let items) = block { return items }
+            return nil
+        }
+        #expect(mediaBlocks.count == 2)
+        #expect(mediaBlocks[0].compactMap { $0.remoteURL?.absoluteString } == [
+            "https://cdn.example.com/7.png/600x900bb.jpg",
+            "https://cdn.example.com/9.png/600x900bb.jpg",
+        ])
+        #expect(mediaBlocks[0].map(\.displayName) == ["Colony Flow 1", "Colony Flow 2"])
+        #expect(mediaBlocks[1].compactMap { $0.remoteURL?.absoluteString } == [
+            "https://cdn.example.com/hero.webp",
+        ])
+        let shown = visible(blocks).joined(separator: "\n")
+        #expect(!shown.contains("![Colony Flow 1]"))
+        #expect(shown.contains("App Store"))
+        #expect(shown.contains("![code](https://cdn.example.com/code.png)"))
+
+        // Streaming trailing partial remote image waits until complete.
+        let arriving = Markdown.blocks(
+            "![Colony Flow 1](https://cdn.example.com/7.png", isArriving: true)
+        #expect(!arriving.contains { if case .media = $0 { return true } else { return false } })
+
+        // Reject userinfo, control chars, and encoded // local paths.
+        #expect(InlineFileMedia.parseRemoteImageURL("https://user:pass@example.com/a.png") == nil)
+        #expect(InlineFileMedia.parseRemoteImageURL("https://example.com/\u{07}a.png") == nil)
+        #expect(InlineFileMedia.parseLocalMediaPath("/%2Fevil.com/x.png") == nil)
+        #expect(
+            InlineFileMedia.parseLocalMediaPath("/Users/demo/shot.png")?.path
+                == "/Users/demo/shot.png")
     }
 }
