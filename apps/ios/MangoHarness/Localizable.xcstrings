@@ -2715,6 +2715,26 @@
         }
       }
     },
+    "Days 29–31 run on the last day of shorter months.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los días 29–31 se ejecutan el último día en meses más cortos."
+          }
+        }
+      }
+    },
+    "Days of month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Días del mes"
+          }
+        }
+      }
+    },
     "Debounce": {
       "localizations": {
         "es": {
@@ -5201,6 +5221,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fotos y videos"
+          }
+        }
+      }
+    },
+    "Pick at least one day": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un día"
+          }
+        }
+      }
+    },
+    "Pick at least one day of the month": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un día del mes"
           }
         }
       }

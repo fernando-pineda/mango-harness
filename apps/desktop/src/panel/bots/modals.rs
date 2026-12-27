@@ -940,6 +940,7 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                     .color(if active { t.sheet } else { t.text_2 }),
             )
             .on_press(move |s: &mut AppState| {
+                let prev_preset = s.panel.bots.task_editor.preset;
                 s.panel.bots.task_editor.preset = preset;
                 if preset != SchedulePreset::Custom {
                     s.panel.bots.task_editor.interval_hours = None;
@@ -950,38 +951,95 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                     SchedulePreset::Daily => [0, 1, 2, 3, 4, 5, 6].into_iter().collect(),
                     SchedulePreset::Weekdays => [0, 1, 2, 3, 4].into_iter().collect(),
                     SchedulePreset::Weekly => [0].into_iter().collect(),
-                    SchedulePreset::Monthly => [1].into_iter().collect(),
-                    SchedulePreset::Custom => s.panel.bots.task_editor.days.clone(),
+                    SchedulePreset::Monthly => {
+                        if prev_preset == SchedulePreset::Monthly
+                            && !s.panel.bots.task_editor.days.is_empty()
+                        {
+                            s.panel.bots.task_editor.days.clone()
+                        } else {
+                            [1].into_iter().collect()
+                        }
+                    }
+                    SchedulePreset::Custom => {
+                        if prev_preset == SchedulePreset::Monthly {
+                            [0, 1, 2, 3, 4].into_iter().collect()
+                        } else {
+                            s.panel
+                                .bots
+                                .task_editor
+                                .days
+                                .iter()
+                                .copied()
+                                .filter(|&d| d <= 6)
+                                .collect()
+                        }
+                    }
                 };
             })
     }));
 
     let day_letters = texts::day_letters(t.lang);
-    let day_control = if te.preset == SchedulePreset::Monthly {
-        let cur_dom = te.days.iter().copied().min().unwrap_or(1).clamp(1, 28);
-        let dom_opts: Vec<(String, String)> =
-            (1..=28u8).map(|d| (d.to_string(), d.to_string())).collect();
-        Select::new(
-            "task-ed-dom",
-            texts::FIELD_DAY_OF_MONTH.get(t.lang),
-            cur_dom.to_string(),
-            dom_opts,
-            |s: &mut AppState, _| {
-                s.panel.bots.task_editor.time_open = false;
-                s.panel.bots.task_editor.timezone_open = false;
-                s.panel.bots.task_editor.dom_open = !s.panel.bots.task_editor.dom_open;
-            },
-            |s: &mut AppState, picked, _| {
-                if let Ok(d) = picked.parse::<u8>() {
-                    s.panel.bots.task_editor.days = [d.clamp(1, 28)].into_iter().collect();
+    let monthly_grid = (te.preset == SchedulePreset::Monthly).then(|| {
+        let selected_list: Vec<u8> = te.days.iter().copied().collect();
+        let selected_summary = texts::monthly_days_csv(&selected_list);
+        let opt_label = (!selected_summary.is_empty()).then_some(selected_summary);
+        let mut grid = col().w_full().gap(4.0);
+        for week in 0..5u8 {
+            let start = week * 7 + 1;
+            let mut r = row().w_full().gap(4.0);
+            for offset in 0..7u8 {
+                let day = start + offset;
+                if day <= 31 {
+                    let on = te.days.contains(&day);
+                    r = r.child(
+                        el().key(format!("task-dom-{day}"))
+                            .role("checkbox")
+                            .checked(on)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .h(26.0)
+                            .center()
+                            .radius(7.0)
+                            .fill(if on { t.selected } else { t.chip })
+                            .border(
+                                if on { 1.0 } else { 0.0 },
+                                if on { t.line } else { Color::TRANSPARENT },
+                            )
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                text(day.to_string())
+                                    .font(sans(11.5, 500.0, 15.0, 0.0))
+                                    .color(if on { t.text } else { t.text_3 }),
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                if !s.panel.bots.task_editor.days.remove(&day) {
+                                    s.panel.bots.task_editor.days.insert(day);
+                                }
+                            }),
+                    );
+                } else {
+                    r = r.child(el().grow(1.0).min_w(0.0).h(26.0).a11y_hidden());
                 }
-                s.panel.bots.task_editor.dom_open = false;
-            },
-        )
-        .open(te.dom_open)
-        .menu_width(120.0)
-        .build(t)
-    } else {
+            }
+            grid = grid.child(r);
+        }
+        col()
+            .w_full()
+            .gap(5.0)
+            .child(field_col(
+                t,
+                texts::FIELD_DAYS_OF_MONTH.get(t.lang),
+                opt_label.as_deref(),
+                grid,
+            ))
+            .child(
+                text(texts::MONTHLY_END_OF_MONTH_HINT.get(t.lang))
+                    .font(sans(11.0, 400.0, 15.0, 0.0))
+                    .color(t.text_3),
+            )
+    });
+
+    let weekday_control = (te.preset != SchedulePreset::Monthly).then(|| {
         row().gap(4.0).children((0..7u8).map(|idx| {
             let on = te.days.contains(&idx);
             el().key(format!("task-day-{idx}"))
@@ -1007,7 +1065,7 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                     }
                 })
         }))
-    };
+    });
 
     let time_opts: Vec<(String, String)> = (0..24u8)
         .map(|h| (h.to_string(), format!("{h}:{:02}", te.minute)))
@@ -1049,12 +1107,25 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
     .menu_width(160.0)
     .build(t);
 
-    let preview_str = format!(
-        "{}: {} ({})",
-        texts::NEXT.get(t.lang),
-        texts::format_schedule(t.lang, &te.schedule()),
-        te.timezone
-    );
+    let now = s.now_ms(cx);
+    let draft_schedule = te.schedule();
+    let preview_str = if te.preset == SchedulePreset::Monthly && draft_schedule.days.is_empty() {
+        texts::PICK_MONTHLY_DAY.get(t.lang).to_owned()
+    } else if let Some(next_ts) = draft_schedule.next_run_at(now) {
+        format!(
+            "{}: {} ({})",
+            texts::NEXT.get(t.lang),
+            texts::format_relative_next(t.lang, next_ts, now, &draft_schedule),
+            te.timezone
+        )
+    } else {
+        format!(
+            "{}: {} ({})",
+            texts::NEXT.get(t.lang),
+            texts::format_schedule(t.lang, &draft_schedule),
+            te.timezone
+        )
+    };
     let notify_on = te.notify;
     let preview_bar = row()
         .w_full()
@@ -1278,19 +1349,16 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                     None,
                     preset_pills,
                 ))
-                .child(
+                .children(monthly_grid)
+                .child(if let Some(days_el) = weekday_control {
                     row()
                         .w_full()
                         .gap(10.0)
                         .child(el().grow(1.2).min_w(0.0).child(field_col(
                             t,
-                            if te.preset == SchedulePreset::Monthly {
-                                texts::FIELD_DAY_OF_MONTH.get(t.lang)
-                            } else {
-                                texts::FIELD_DAYS.get(t.lang)
-                            },
+                            texts::FIELD_DAYS.get(t.lang),
                             None,
-                            day_control,
+                            days_el,
                         )))
                         .child(el().grow(0.8).min_w(0.0).child(field_col(
                             t,
@@ -1303,8 +1371,24 @@ fn task_editor_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> 
                             texts::FIELD_TIMEZONE.get(t.lang),
                             None,
                             tz_select,
-                        ))),
-                )
+                        )))
+                } else {
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .child(el().grow(1.0).min_w(0.0).child(field_col(
+                            t,
+                            texts::FIELD_TIME.get(t.lang),
+                            None,
+                            time_select,
+                        )))
+                        .child(el().grow(1.0).min_w(0.0).child(field_col(
+                            t,
+                            texts::FIELD_TIMEZONE.get(t.lang),
+                            None,
+                            tz_select,
+                        )))
+                })
                 .child(preview_bar)
                 .child(
                     text(texts::task_notify_sub(t.lang, &target_name))
@@ -1351,6 +1435,10 @@ fn save_task_from_editor(s: &mut AppState, and_run: bool, tx: &mut Tx) {
         }
     };
     let schedule = s.panel.bots.task_editor.schedule();
+    if schedule.preset == SchedulePreset::Monthly && schedule.days.is_empty() {
+        s.notify(texts::NEEDS_MONTHLY_DAYS.get(s.lang()), tx);
+        return;
+    }
     let id = s.panel.bots.task_editor.editing_id.clone().or_else(|| {
         and_run.then(|| {
             let nanos = std::time::SystemTime::now()
@@ -1844,7 +1932,8 @@ fn tasks_overview_modal(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Opti
         }
         let days = tk
             .next_run_at
-            .map(|ts| texts::calendar_days_ahead(s, ts, now))
+            .or_else(|| tk.schedule.next_run_at(now))
+            .map(|ts| texts::calendar_days_ahead(ts, now, &tk.schedule.timezone))
             .unwrap_or(2);
         if days <= 0 {
             today_rows.push(tk);

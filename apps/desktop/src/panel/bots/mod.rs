@@ -192,7 +192,6 @@ pub struct TaskEditorState {
     pub hour: u8,
     pub minute: u8,
     pub time_open: bool,
-    pub dom_open: bool,
     pub timezone: String,
     pub timezone_open: bool,
     pub interval_hours: Option<u8>,
@@ -215,7 +214,6 @@ impl TaskEditorState {
         self.hour = 9;
         self.minute = 0;
         self.time_open = false;
-        self.dom_open = false;
         self.timezone = texts::DEFAULT_TIMEZONE.into();
         self.timezone_open = false;
         self.interval_hours = None;
@@ -233,11 +231,22 @@ impl TaskEditorState {
         self.name = TextEdit::new(task.name.clone());
         self.prompt = TextEdit::new(task.prompt.clone());
         self.preset = task.schedule.preset;
-        self.days = task.schedule.days.iter().copied().collect();
+        self.days = if task.schedule.preset == SchedulePreset::Monthly {
+            task.schedule
+                .normalized_monthly_days()
+                .into_iter()
+                .collect()
+        } else {
+            task.schedule
+                .days
+                .iter()
+                .copied()
+                .filter(|&d| d <= 6)
+                .collect()
+        };
         self.hour = task.schedule.hour;
         self.minute = task.schedule.minute;
         self.time_open = false;
-        self.dom_open = false;
         self.timezone = if task.schedule.timezone.is_empty() {
             texts::DEFAULT_TIMEZONE.into()
         } else {
@@ -265,8 +274,16 @@ impl TaskEditorState {
     }
 
     pub fn schedule(&self) -> TaskSchedule {
-        let mut days: Vec<u8> = self.days.iter().copied().collect();
-        days.sort();
+        let mut days: Vec<u8> = if self.preset == SchedulePreset::Monthly {
+            self.days
+                .iter()
+                .copied()
+                .filter(|&d| (1..=31).contains(&d))
+                .collect()
+        } else {
+            self.days.iter().copied().filter(|&d| d <= 6).collect()
+        };
+        days.sort_unstable();
         TaskSchedule {
             preset: self.preset,
             days,

@@ -325,7 +325,16 @@ pub const GROUP_NAME_PLACEHOLDER: Text = Text::new("Growth", "Crecimiento");
 pub const TASK_NAME_PLACEHOLDER: Text = Text::new("Morning recap", "Resumen matutino");
 pub const BOT_FALLBACK: Text = Text::new("Bot", "Bot");
 pub const GROUP_FALLBACK: Text = Text::new("Group", "Grupo");
-pub const FIELD_DAY_OF_MONTH: Text = Text::new("Day of month", "Día del mes");
+pub const FIELD_DAYS_OF_MONTH: Text = Text::new("Days of month", "Días del mes");
+pub const MONTHLY_END_OF_MONTH_HINT: Text = Text::new(
+    "Days 29–31 run on the last day of shorter months.",
+    "Los días 29–31 se ejecutan el último día en meses más cortos.",
+);
+pub const NEEDS_MONTHLY_DAYS: Text = Text::new(
+    "Pick at least one day of the month",
+    "Elige al menos un día del mes",
+);
+pub const PICK_MONTHLY_DAY: Text = Text::new("Pick at least one day", "Elige al menos un día");
 pub const NO_BOTS_FOR_GROUP: Text = Text::new(
     "Create a bot first to add members to a group.",
     "Crea un bot primero para agregar miembros a un grupo.",
@@ -420,10 +429,17 @@ pub fn format_schedule(lang: Lang, s: &TaskSchedule) -> String {
                 .unwrap_or_else(|| weekday_name(lang, 0));
             format!("{day} · {time}")
         }
-        SchedulePreset::Monthly => match lang {
-            En => format!("Monthly · {time}"),
-            Es => format!("Mensual · {time}"),
-        },
+        SchedulePreset::Monthly => {
+            let days = s.normalized_monthly_days();
+            match (lang, days.len()) {
+                (En, 0) => format!("Monthly · {time}"),
+                (Es, 0) => format!("Mensual · {time}"),
+                (En, 1) => format!("Monthly · Day {} · {time}", days[0]),
+                (Es, 1) => format!("Mensual · Día {} · {time}", days[0]),
+                (En, _) => format!("Monthly · Days {} · {time}", format_day_list(&days, 4)),
+                (Es, _) => format!("Mensual · Días {} · {time}", format_day_list(&days, 4)),
+            }
+        }
         SchedulePreset::Custom => {
             let short = short_days(lang, &s.days);
             if short.is_empty() {
@@ -449,7 +465,16 @@ pub fn format_cadence_short(lang: Lang, s: &TaskSchedule) -> String {
             Es => "Lun–Vie".into(),
         },
         SchedulePreset::Weekly => PRESET_WEEKLY.get(lang).into(),
-        SchedulePreset::Monthly => PRESET_MONTHLY.get(lang).into(),
+        SchedulePreset::Monthly => {
+            let days = s.normalized_monthly_days();
+            match (lang, days.len()) {
+                (En, 0) | (Es, 0) => PRESET_MONTHLY.get(lang).into(),
+                (En, 1) => format!("Day {}", days[0]),
+                (Es, 1) => format!("Día {}", days[0]),
+                (En, _) => format!("Days {}", format_day_list(&days, 3)),
+                (Es, _) => format!("Días {}", format_day_list(&days, 3)),
+            }
+        }
         SchedulePreset::Custom => short_days(lang, &s.days),
     }
 }
@@ -511,20 +536,53 @@ fn short_weekday_name(lang: Lang, day: u8) -> &'static str {
     }
 }
 
-pub fn calendar_days_ahead(s: &AppState, at: UnixMs, now: UnixMs) -> i64 {
-    let target_day = crate::shell::time::day(at, s.local_time(at));
-    let today = crate::shell::time::day(now, s.local_time(now));
-    target_day - today
+pub fn monthly_days_csv(days: &[u8]) -> String {
+    let mut sorted: Vec<u8> = days
+        .iter()
+        .copied()
+        .filter(|&d| (1..=31).contains(&d))
+        .collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    format_day_list(&sorted, 6)
 }
 
-pub fn format_relative_next(
-    s: &AppState,
-    lang: Lang,
-    next_at: i64,
-    now: i64,
-    hour: u8,
-    minute: u8,
-) -> String {
+fn format_day_list(days: &[u8], max_shown: usize) -> String {
+    if days.len() <= max_shown {
+        days.iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        let shown = days[..max_shown]
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let extra = days.len() - max_shown;
+        format!("{shown} +{extra}")
+    }
+}
+
+fn short_month_name(lang: Lang, month: u32) -> &'static str {
+    const MONTHS_EN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const MONTHS_ES: [&str; 12] = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ];
+    let idx = month.saturating_sub(1).min(11) as usize;
+    match lang {
+        En => MONTHS_EN[idx],
+        Es => MONTHS_ES[idx],
+    }
+}
+
+pub fn calendar_days_ahead(at: UnixMs, now: UnixMs, timezone: &str) -> i64 {
+    TaskSchedule::local_day_number(at, timezone) - TaskSchedule::local_day_number(now, timezone)
+}
+
+pub fn format_relative_next(lang: Lang, next_at: i64, now: i64, schedule: &TaskSchedule) -> String {
     let diff_ms = next_at - now;
     if diff_ms > 0 && diff_ms < 2 * 3_600_000 {
         let total_mins = (diff_ms / 60_000).max(1);
@@ -537,16 +595,33 @@ pub fn format_relative_next(
             (Es, _) => format!("En {h} h {m} min"),
         };
     }
-    let time = format!("{hour}:{minute:02}");
-    let target_day = crate::shell::time::day(next_at, s.local_time(next_at));
-    let today = crate::shell::time::day(now, s.local_time(now));
-    let days = target_day - today;
-    let dow = (target_day + 3).rem_euclid(7) as u8;
+    let (ty, tm, td, th, tmin, dow) = TaskSchedule::local_parts(next_at, &schedule.timezone);
+    let (ny, _, _, _, _, _) = TaskSchedule::local_parts(now, &schedule.timezone);
+    let days = calendar_days_ahead(next_at, now, &schedule.timezone);
+    let time = format!("{th}:{tmin:02}");
     match (lang, days) {
         (En, ..=0) => format!("Today {time}"),
         (En, 1) => format!("Tomorrow {time}"),
         (Es, ..=0) => format!("Hoy {time}"),
         (Es, 1) => format!("Mañana {time}"),
-        (lang, _) => format!("{} {time}", short_weekday_name(lang, dow)),
+        (lang, 2..=6) if schedule.preset != SchedulePreset::Monthly => {
+            format!("{} {time}", short_weekday_name(lang, dow))
+        }
+        (En, _) => {
+            let mon = short_month_name(En, tm);
+            if ty != ny {
+                format!("{mon} {td}, {ty} · {time}")
+            } else {
+                format!("{mon} {td} · {time}")
+            }
+        }
+        (Es, _) => {
+            let mon = short_month_name(Es, tm);
+            if ty != ny {
+                format!("{td} {mon} {ty} · {time}")
+            } else {
+                format!("{td} {mon} · {time}")
+            }
+        }
     }
 }

@@ -206,3 +206,153 @@ fn test_now_on_new_task_generates_id_and_runs_and_group_rules_save_clears_draft(
         Command::Agents(AgentCommand::RunScheduledTaskNow { id }) if *id == expected
     )));
 }
+
+#[test]
+fn monthly_task_editor_selects_multiple_days_including_30_31_and_matches_scheduler() {
+    use mh_i18n::Lang;
+    use mh_protocol::agents::{SchedulePreset, TaskSchedule, TaskTarget};
+
+    let mut ui = Harness::new(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.task_editor.open_new(TaskTarget::Bot {
+            bot_id: "bot-sol".into(),
+        });
+        s.panel.bots.task_editor.name = rune::TextEdit::new("Payroll");
+        s.panel.bots.task_editor.prompt = rune::TextEdit::new("Run payroll check");
+    });
+
+    // Switch to Monthly preset -> shows 1..=31 multi-day grid, defaults to day 1
+    ui.click("task-preset-Monthly");
+    assert!(ui.shows("task-dom-1"));
+    assert!(ui.shows("task-dom-15"));
+    assert!(ui.shows("task-dom-30"));
+    assert!(ui.shows("task-dom-31"));
+
+    // Select days 15 and 30, deselect default day 1
+    ui.click("task-dom-15");
+    ui.click("task-dom-30");
+    ui.click("task-dom-1");
+    assert_eq!(
+        ui.state().panel.bots.task_editor.schedule().days,
+        vec![15, 30]
+    );
+
+    // Switching Monthly -> Custom resets days to valid weekday indices (0..=6)
+    ui.click("task-preset-Custom");
+    assert!(
+        ui.state()
+            .panel
+            .bots
+            .task_editor
+            .schedule()
+            .days
+            .iter()
+            .all(|&d| d <= 6)
+    );
+
+    // Back to Monthly, select 15 and 31, and save
+    ui.click("task-preset-Monthly");
+    ui.click("task-dom-15");
+    ui.click("task-dom-31");
+    ui.click("task-dom-1");
+    ui.click("task-ed-submit");
+
+    assert!(!ui.shows("task-editor-modal"));
+    let saved = ui.sent().iter().find_map(|cmd| match cmd {
+        Command::Agents(AgentCommand::UpsertScheduledTask(input)) if input.name == "Payroll" => {
+            Some(input.schedule.clone())
+        }
+        _ => None,
+    });
+    let saved = saved.expect("expected UpsertScheduledTask for Payroll");
+    assert_eq!(saved.preset, SchedulePreset::Monthly);
+    assert_eq!(saved.days, vec![15, 31]);
+
+    // Empty monthly days refused on submit
+    ui.update(|s| {
+        s.panel.bots.task_editor.open_new(TaskTarget::Bot {
+            bot_id: "bot-sol".into(),
+        });
+        s.panel.bots.task_editor.name = rune::TextEdit::new("Empty monthly");
+        s.panel.bots.task_editor.prompt = rune::TextEdit::new("Check");
+        s.panel.bots.task_editor.preset = SchedulePreset::Monthly;
+        s.panel.bots.task_editor.days.clear();
+    });
+    ui.click("task-ed-submit");
+    assert!(ui.shows("task-editor-modal"));
+    assert!(!ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::UpsertScheduledTask(input))
+            if input.name == "Empty monthly"
+    )));
+
+    // Schedule formatting and relative next run agree with scheduler for Feb end-of-month
+    let feb_sched = TaskSchedule {
+        preset: SchedulePreset::Monthly,
+        days: vec![15, 30],
+        hour: 9,
+        minute: 0,
+        interval_hours: None,
+        window_start_hour: None,
+        window_end_hour: None,
+        timezone: "UTC".into(),
+    };
+    assert_eq!(
+        super::super::bots::texts::format_schedule(Lang::En, &feb_sched),
+        "Monthly · Days 15, 30 · 9:00"
+    );
+    assert_eq!(
+        super::super::bots::texts::format_schedule(Lang::Es, &feb_sched),
+        "Mensual · Días 15, 30 · 9:00"
+    );
+    // 2026-02-16 00:00:00 UTC = 1_771_200_000_000 -> next run is Feb 28 09:00 UTC (12 days ahead)
+    let feb16 = 1_771_200_000_000;
+    let next = feb_sched.next_run_at(feb16).unwrap();
+    assert_eq!(
+        super::super::bots::texts::format_relative_next(Lang::En, next, feb16, &feb_sched),
+        "Feb 28 · 9:00"
+    );
+    assert_eq!(
+        super::super::bots::texts::format_relative_next(Lang::Es, next, feb16, &feb_sched),
+        "28 feb · 9:00"
+    );
+
+    // Editing an existing monthly task normalizes unsorted/duplicate days and re-clicking Monthly keeps them
+    ui.update(|s| {
+        let task = mh_protocol::agents::ScheduledTask {
+            id: "task-edit-monthly".into(),
+            name: "Billing".into(),
+            prompt: "Run billing".into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-sol".into(),
+            },
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Monthly,
+                days: vec![30, 15, 30],
+                hour: 9,
+                minute: 0,
+                interval_hours: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                timezone: "CDMX".into(),
+            },
+            enabled: true,
+            notify: true,
+            next_run_at: None,
+            last_run_at: None,
+            runs: Vec::new(),
+            created_at: 1,
+            updated_at: 1,
+        };
+        s.panel.bots.task_editor.open_edit(&task);
+    });
+    assert_eq!(
+        ui.state().panel.bots.task_editor.schedule().days,
+        vec![15, 30]
+    );
+    ui.click("task-preset-Monthly");
+    assert_eq!(
+        ui.state().panel.bots.task_editor.schedule().days,
+        vec![15, 30]
+    );
+}

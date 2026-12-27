@@ -314,7 +314,7 @@ pub struct SaveTaskArgs {
     /// Schedule preset: daily, weekdays, weekly, monthly, custom
     #[arg(long, default_value = "daily")]
     pub preset: String,
-    /// Comma-separated weekday indices (0=Mon..6=Sun)
+    /// Comma-separated weekday indices (0=Mon..6=Sun) or days of month (1..=31 for monthly)
     #[arg(long)]
     pub days: Option<String>,
     /// Hour (0-23)
