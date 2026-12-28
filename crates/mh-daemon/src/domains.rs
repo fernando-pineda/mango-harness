@@ -96,6 +96,12 @@ impl Domains {
 
     pub fn begin_detach(&self) {
         self.chat.begin_detach();
+        self.connectors.begin_detach();
+    }
+
+    pub fn force_stop_sync(&self) {
+        self.chat.force_stop_sync();
+        self.connectors.force_stop_sync();
     }
 
     pub async fn detach(&self) {

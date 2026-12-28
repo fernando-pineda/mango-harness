@@ -6,7 +6,7 @@ use mh_protocol::agents::{self, Status};
 use mh_protocol::chat::Role;
 use mh_runtime::live_sessions;
 
-use support::{World, alive};
+use support::{World, alive, options};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn chief_survives_detach_restart_mid_turn_with_same_pid_and_no_gaps() {
@@ -231,6 +231,125 @@ async fn hard_stop_kills_sidecar_and_provider_tree() {
     assert!(alive(&pid));
 
     world.stop().await;
-    world.gone(&pid).await;
+    assert!(
+        !alive(&pid),
+        "provider must already be dead when stop returns"
+    );
     assert!(live_sessions(&world.data()).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_world_without_stop_kills_sidecar_and_provider() {
+    let world = World::new("").await;
+    let answer = world.ask("!say alive").await;
+    assert_eq!(answer.text, "alive");
+
+    let sessions = live_sessions(&world.data());
+    assert_eq!(sessions.len(), 1);
+    let sidecar_pid = sessions[0].pid.to_string();
+    let provider_pid = world.requests("rules")[0]["pid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(alive(&sidecar_pid));
+    assert!(alive(&provider_pid));
+
+    // Intentionally drop World without calling world.stop().await.
+    drop(world);
+
+    assert!(
+        !alive(&sidecar_pid),
+        "mh-session (pid {sidecar_pid}) leaked after World drop"
+    );
+    assert!(
+        !alive(&provider_pid),
+        "provider (pid {provider_pid}) leaked after World drop"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_world_mid_turn_kills_in_flight_sidecar_and_provider() {
+    let world = World::new("").await;
+    world.send("!say working\n!until go\n!say never").await;
+
+    world
+        .until("first chunk streamed", |state| {
+            state
+                .chat
+                .messages
+                .iter()
+                .find(|m| m.role == Role::Chief && m.text.contains("working"))
+                .cloned()
+        })
+        .await;
+
+    let sessions = live_sessions(&world.data());
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].in_flight, 1);
+    let sidecar_pid = sessions[0].pid.to_string();
+    let provider_pid = world.requests("rules")[0]["pid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(alive(&sidecar_pid));
+    assert!(alive(&provider_pid));
+
+    // Drop World while a prompt is actively in flight (without calling stop).
+    drop(world);
+
+    assert!(
+        !alive(&sidecar_pid),
+        "in-flight mh-session (pid {sidecar_pid}) leaked after World drop"
+    );
+    assert!(
+        !alive(&provider_pid),
+        "in-flight provider (pid {provider_pid}) leaked after World drop"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_sidecar_self_reaps_when_session_dir_is_removed() {
+    let mut opts = options();
+    opts.sidecar_watchdog = Some(Duration::from_millis(100));
+    let world = World::with("", opts, |_| {}).await;
+    world
+        .send("!say started\n!until go\n!say unreachable")
+        .await;
+
+    world
+        .until("first chunk streamed", |state| {
+            state
+                .chat
+                .messages
+                .iter()
+                .find(|m| m.role == Role::Chief && m.text.contains("started"))
+                .cloned()
+        })
+        .await;
+
+    let sessions = live_sessions(&world.data());
+    assert_eq!(sessions.len(), 1);
+    let sidecar_pid = sessions[0].pid.to_string();
+    let provider_pid = world.requests("rules")[0]["pid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Detach cleanly so both mh-session and provider remain alive (even with in-flight work).
+    let (dir, _hub, _options) = world.detach_into_parts().await;
+    assert!(alive(&sidecar_pid));
+    assert!(alive(&provider_pid));
+
+    // Drop the TempDir (removing sidecar.json and socket path) to simulate an orphaned test
+    // whose directory disappeared without sending Kill.
+    drop(dir);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while alive(&sidecar_pid) || alive(&provider_pid) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "detached unreachable sidecar ({sidecar_pid}) or provider ({provider_pid}) did not self-reap"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

@@ -149,10 +149,11 @@ impl App {
 pub struct Daemon {
     addrs: Vec<SocketAddr>,
     hub: Arc<dyn Hub>,
+    app: Arc<App>,
     started: CancellationToken,
     stop: CancellationToken,
     detach: CancellationToken,
-    done: JoinHandle<anyhow::Result<Exit>>,
+    done: Option<JoinHandle<anyhow::Result<Exit>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,14 +192,18 @@ impl Daemon {
             app.detach.clone(),
         );
         let router = router(&app, &feed);
-        let done = tokio::spawn(async move { run(&app, listeners, router, updater).await });
+        let done = tokio::spawn({
+            let app = app.clone();
+            async move { run(&app, listeners, router, updater).await }
+        });
         Ok(Self {
             addrs,
             hub,
+            app,
             started,
             stop,
             detach,
-            done,
+            done: Some(done),
         })
     }
 
@@ -226,8 +231,8 @@ impl Daemon {
         self.detach.clone()
     }
 
-    pub async fn wait(self) -> anyhow::Result<Exit> {
-        self.done.await?
+    pub async fn wait(mut self) -> anyhow::Result<Exit> {
+        self.done.take().expect("daemon awaited once").await?
     }
 
     pub async fn stop(self) -> anyhow::Result<()> {
@@ -238,6 +243,18 @@ impl Daemon {
     pub async fn detach(self) -> anyhow::Result<()> {
         self.detach.cancel();
         self.wait().await.map(drop)
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take()
+            && !done.is_finished()
+        {
+            self.stop.cancel();
+            done.abort();
+            self.app.domains.force_stop_sync();
+        }
     }
 }
 

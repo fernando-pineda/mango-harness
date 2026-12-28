@@ -527,31 +527,45 @@ async fn stopping_ends_the_gateway_process() {
     assert!(log.contains("Server gracefully stopped"), "{log}");
 }
 
+struct ChildGuard(Option<std::process::Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_gateway_left_by_a_killed_daemon_is_replaced() {
     let harness = Harness::start().await;
     harness.add_messenger().await;
     harness.service.stop().await;
-    let mut orphan = Process::new(mcpjungle())
-        .args([
-            "start",
-            "--enterprise",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-        ])
-        .arg("--sqlite-db-path")
-        .arg(harness.file("mcpjungle.db"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    std::fs::write(harness.file("mcpjungle.pid"), orphan.id().to_string()).unwrap();
+    let mut orphan = ChildGuard(Some(
+        Process::new(mcpjungle())
+            .args([
+                "start",
+                "--enterprise",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+            ])
+            .arg("--sqlite-db-path")
+            .arg(harness.file("mcpjungle.db"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    let orphan_id = orphan.0.as_ref().unwrap().id();
+    std::fs::write(harness.file("mcpjungle.pid"), orphan_id.to_string()).unwrap();
 
     let harness = harness.restart().await;
     assert_eq!(harness.agent().await.tools().await, ALL_MESSENGER);
-    assert_eq!(orphan.wait().unwrap().signal(), Some(9));
+    assert_eq!(orphan.0.take().unwrap().wait().unwrap().signal(), Some(9));
 }
 
 fn is_running(pid: &str) -> bool {
@@ -863,9 +877,27 @@ async fn a_stop_ends_requests_that_were_only_half_sent() {
     assert!(harness.stop_releases_the_store().await);
 }
 
+struct DetachedGatewayGuard {
+    state_file: std::path::PathBuf,
+}
+
+impl Drop for DetachedGatewayGuard {
+    fn drop(&mut self) {
+        if let Ok(bytes) = std::fs::read(&self.state_file)
+            && let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(pid) = raw["pid"].as_u64()
+        {
+            let _ = Process::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+    }
+}
+
 #[tokio::test]
 async fn detach_reuses_healthy_mcpjungle_and_respawns_when_binary_changes() {
     let dir = tempfile::tempdir().unwrap();
+    let _detached_guard = DetachedGatewayGuard {
+        state_file: dir.path().join("connectors").join("mcpjungle.state.json"),
+    };
     let make_service = |dir: &std::path::Path| {
         let store = Arc::new(mh_store::Store::in_memory().unwrap());
         let hub: Arc<dyn Hub> = store;
@@ -937,4 +969,100 @@ async fn detach_reuses_healthy_mcpjungle_and_respawns_when_binary_changes() {
     // Hard stop terminates mcpjungle and removes mcpjungle.state.json.
     service3.stop().await;
     assert!(!url1.exists());
+    assert!(
+        !is_running(&pid3.to_string()),
+        "mcpjungle must be dead after stop"
+    );
+}
+
+#[tokio::test]
+async fn dropping_harness_without_stop_kills_mcpjungle_and_stdio_children() {
+    let harness = Harness::start().await;
+    harness.add_messenger().await;
+    let agent = harness.agent().await;
+    assert_eq!(agent.tools().await, ALL_MESSENGER);
+
+    let pid = std::fs::read_to_string(harness.file("mcpjungle.pid"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let messenger_script = harness.messenger_path().display().to_string();
+    assert!(is_running(&pid), "mcpjungle should be running before drop");
+
+    // Intentionally drop Harness without calling harness.service.stop().await.
+    drop(agent);
+    drop(harness);
+
+    assert!(
+        !is_running(&pid),
+        "mcpjungle (pid {pid}) leaked after Harness drop"
+    );
+
+    // Ensure no stdio child process (messenger_mcp.py) survived either.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let ps = Process::new("ps").args(["-eo", "args="]).output().unwrap();
+        let lines = String::from_utf8_lossy(&ps.stdout);
+        if !lines.lines().any(|line| line.contains(&messenger_script)) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stdio child process leaked for {messenger_script}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn dropping_service_after_begin_detach_preserves_mcpjungle() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("connectors").join("mcpjungle.state.json");
+    let _detached_guard = DetachedGatewayGuard {
+        state_file: state_file.clone(),
+    };
+    let make_service = |dir: &std::path::Path| {
+        let store = Arc::new(mh_store::Store::in_memory().unwrap());
+        let hub: Arc<dyn Hub> = store;
+        let ctx = mh_core::Ctx {
+            data_dir: dir.to_path_buf(),
+            hub,
+        };
+        mh_connectors::Service::new(ctx, options())
+    };
+
+    let service1 = make_service(dir.path());
+    service1.start().await.unwrap();
+    let _ = service1
+        .handle(Command::AddServer {
+            name: Some("dummy".into()),
+            target: "http://127.0.0.1:9/mcp".into(),
+            credentials: Credentials::default(),
+        })
+        .await;
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
+    let pid = raw["pid"].as_u64().unwrap().to_string();
+    assert!(is_running(&pid));
+
+    // Simulate a daemon restart where begin_detach() was called and Service is dropped.
+    service1.begin_detach();
+    drop(service1);
+    assert!(
+        is_running(&pid),
+        "begin_detach must preserve live mcpjungle across drop"
+    );
+
+    // A fresh Service adopts and cleanly stops it.
+    let service2 = make_service(dir.path());
+    service2.start().await.unwrap();
+    let _ = service2
+        .handle(Command::AddServer {
+            name: Some("dummy2".into()),
+            target: "http://127.0.0.1:9/mcp".into(),
+            credentials: Credentials::default(),
+        })
+        .await;
+    service2.stop().await;
+    assert!(!is_running(&pid));
 }

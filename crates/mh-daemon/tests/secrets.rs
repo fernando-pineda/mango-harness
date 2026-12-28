@@ -56,11 +56,13 @@ impl Running {
             }
             log
         });
-        Self {
+        let mut running = Self {
             process,
-            addr: listening.recv_timeout(PATIENCE).unwrap(),
+            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             log: Some(log),
-        }
+        };
+        running.addr = listening.recv_timeout(PATIENCE).unwrap();
+        running
     }
 
     fn stop(mut self) -> String {

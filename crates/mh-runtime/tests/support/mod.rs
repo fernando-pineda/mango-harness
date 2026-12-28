@@ -135,11 +135,27 @@ impl Hub for OwnerHub {
     }
 }
 
+struct CleanupGuard {
+    data_dir: PathBuf,
+    runtime: Arc<Runtime>,
+    armed: bool,
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runtime.force_stop_sync();
+            mh_runtime::stop_all_sessions(&self.data_dir);
+        }
+    }
+}
+
 pub struct World {
-    pub dir: tempfile::TempDir,
+    cleanup: CleanupGuard,
+    pub runtime: Arc<Runtime>,
     pub hub: Arc<OwnerHub>,
     pub options: Options,
-    pub runtime: Arc<Runtime>,
+    pub dir: tempfile::TempDir,
 }
 
 pub fn options() -> Options {
@@ -283,19 +299,26 @@ impl World {
     }
 
     async fn start(dir: tempfile::TempDir, hub: Arc<OwnerHub>, options: Options) -> Self {
+        let data_dir = dir.path().join("data");
         let ctx = Ctx {
-            data_dir: dir.path().join("data"),
+            data_dir: data_dir.clone(),
             hub: hub.clone(),
         };
         let runtime = Arc::new(Runtime::with_options(ctx, options.clone()));
+        let cleanup = CleanupGuard {
+            data_dir,
+            runtime: runtime.clone(),
+            armed: true,
+        };
         Chat(runtime.clone()).start().await.unwrap();
         Agents(runtime.clone()).start().await.unwrap();
         Providers(runtime.clone()).start().await.unwrap();
         Self {
-            dir,
+            cleanup,
+            runtime,
             hub,
             options,
-            runtime,
+            dir,
         }
     }
 
@@ -307,14 +330,17 @@ impl World {
         Chat(self.runtime.clone()).detach().await;
     }
 
-    pub async fn detach_into_parts(self) -> (tempfile::TempDir, Arc<OwnerHub>, Options) {
+    pub async fn detach_into_parts(mut self) -> (tempfile::TempDir, Arc<OwnerHub>, Options) {
         self.detach().await;
+        self.cleanup.armed = false;
         let Self {
+            cleanup,
             dir,
             hub,
             options,
             runtime,
         } = self;
+        drop(cleanup);
         drop(runtime);
         assert_eq!(Arc::strong_count(&hub), 1, "detach left work running");
         (dir, hub, options)
@@ -328,14 +354,17 @@ impl World {
         Self::start(dir, hub, options).await
     }
 
-    pub async fn restart(self, change: impl FnOnce(&mut WorkspaceState)) -> Self {
+    pub async fn restart(mut self, change: impl FnOnce(&mut WorkspaceState)) -> Self {
         self.stop().await;
+        self.cleanup.armed = false;
         let Self {
+            cleanup,
             dir,
             hub,
             options,
             runtime,
         } = self;
+        drop(cleanup);
         drop(runtime);
         assert_eq!(Arc::strong_count(&hub), 1, "stop left work running");
         let mut state = hub.snapshot();

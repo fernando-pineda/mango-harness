@@ -36,6 +36,7 @@ pub struct Options {
     pub env: Option<Vec<(String, String)>>,
     pub daemon: Option<String>,
     pub session_bin: Option<PathBuf>,
+    pub sidecar_watchdog: Option<Duration>,
     pub opencode_db: Option<PathBuf>,
     pub opencode_poll: Duration,
     pub idle_stop: Duration,
@@ -60,6 +61,7 @@ impl Default for Options {
             env: None,
             daemon: None,
             session_bin: None,
+            sidecar_watchdog: None,
             opencode_db: None,
             opencode_poll: Duration::from_millis(500),
             idle_stop: Duration::from_secs(10 * 60),
@@ -213,6 +215,7 @@ pub(crate) struct Host {
     stopping: CancellationToken,
     detach_signal: CancellationToken,
     detaching: Arc<AtomicBool>,
+    owns_sidecars: bool,
     tasks: TaskTracker,
     detachable: TaskTracker,
 }
@@ -245,6 +248,21 @@ impl Host {
         self.tasks.close();
         self.detachable.close();
         tokio::join!(self.tasks.wait(), self.detachable.wait());
+        if self.owns_sidecars && !self.detaching.load(Ordering::Acquire) {
+            let data_dir = self.ctx.data_dir.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::sidecar::kill_all_sidecars(&data_dir))
+                    .await;
+        }
+    }
+
+    pub(crate) fn force_stop_sync(&self) {
+        self.stopping.cancel();
+        self.tasks.close();
+        self.detachable.close();
+        if self.owns_sidecars && !self.detaching.load(Ordering::Acquire) {
+            let _ = crate::sidecar::kill_all_sidecars(&self.ctx.data_dir);
+        }
     }
 
     pub(crate) fn begin_detach(&self) {
@@ -271,6 +289,14 @@ impl Host {
     }
 
     pub(crate) fn new(ctx: Ctx, options: Options) -> Self {
+        Self::create(ctx, options, true)
+    }
+
+    pub(crate) fn new_direct(ctx: Ctx, options: Options) -> Self {
+        Self::create(ctx, options, false)
+    }
+
+    fn create(ctx: Ctx, options: Options, owns_sidecars: bool) -> Self {
         Self {
             ctx,
             options,
@@ -279,6 +305,7 @@ impl Host {
             stopping: CancellationToken::new(),
             detach_signal: CancellationToken::new(),
             detaching: Arc::new(AtomicBool::new(false)),
+            owns_sidecars,
             tasks: TaskTracker::new(),
             detachable: TaskTracker::new(),
         }
