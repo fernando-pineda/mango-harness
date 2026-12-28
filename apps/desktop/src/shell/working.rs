@@ -80,6 +80,14 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
         return false;
     }
     let state = s.client.state();
+    if state
+        .chat
+        .chief_subagents
+        .iter()
+        .any(|sub| sub.status == mh_protocol::chat::SubagentRunStatus::Running)
+    {
+        return true;
+    }
     if s.nav.panel_open {
         match s.panel.bots.tab {
             crate::panel::bots::PanelTab::Deployed => {
@@ -93,47 +101,39 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
                 }
             }
             crate::panel::bots::PanelTab::Bots => {
+                if state.agents.bots().any(is_agent_working) {
+                    return true;
+                }
                 if let Some(joined) = &s.panel.bots.joined {
                     match joined {
-                        crate::panel::bots::JoinedSelection::Bot(id)
-                            if s.panel.bots.bot_tab == crate::panel::bots::BotViewTab::Chat =>
-                        {
-                            if state
-                                .agents
-                                .bots()
-                                .any(|b| &b.id == id && is_agent_working(b))
-                            {
+                        crate::panel::bots::JoinedSelection::Bot(id) => {
+                            if state.agents.subagents(id).any(is_agent_working) {
                                 return true;
                             }
                         }
-                        crate::panel::bots::JoinedSelection::BotGroup(gid)
-                            if s.panel.bots.group_tab
-                                == crate::panel::bots::BotGroupViewTab::Chat =>
-                        {
+                        crate::panel::bots::JoinedSelection::BotGroup(gid) => {
                             if let Some(group) = state.agents.bot_groups().find(|g| &g.id == gid)
-                                && group.members.iter().any(|mid| {
-                                    state
-                                        .agents
-                                        .bots()
-                                        .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
-                                        .is_some_and(is_agent_working)
-                                })
+                                && state
+                                    .agents
+                                    .group_member_bots(group)
+                                    .into_iter()
+                                    .any(|b| state.agents.subagents(&b.id).any(is_agent_working))
                             {
                                 return true;
                             }
                         }
-                        _ => {}
                     }
                 }
             }
         }
     }
     if let Some(Drawer::Inspector(id)) = &s.nav.drawer
-        && state
+        && (state
             .agents
             .agents
             .iter()
             .any(|a| &a.id == id && is_agent_working(a))
+            || state.agents.subagents(id).any(is_agent_working))
     {
         return true;
     }
@@ -141,6 +141,9 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
 }
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
+    if s.client.state().chat.chief_subagents.is_empty() {
+        s.shell.chief_subagents_open = false;
+    }
     let busy = s.client.state().chat.chief_busy && !s.disconnected();
     let activity = s.client.state().chat.chief_activity.clone();
     let agent_busy = has_visible_working_agent(s);
@@ -213,7 +216,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                     .set(format!("{:.1}s", working.agent_elapsed));
             }
         }
-    } else {
+    } else if !frozen {
         working.agent_since = None;
         working.agent_elapsed = 0.0;
         working.agent_step = 0;

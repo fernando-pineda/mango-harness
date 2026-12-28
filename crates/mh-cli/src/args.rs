@@ -26,6 +26,22 @@ pub enum Verb {
         #[arg(long)]
         finished: bool,
     },
+    /// Inspect tool calls recorded for a deployed agent or bot
+    #[command(alias = "tool-calls")]
+    Tools {
+        agent: String,
+        /// Show at most the last N tool calls
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Inspect active and recent subagents for the Chief or an agent
+    Subagents {
+        /// Optional deployed agent or bot id/name
+        agent: Option<String>,
+        /// Show only the Chief's subagents
+        #[arg(long)]
+        chief: bool,
+    },
     /// Deploy an agent in a folder
     Dispatch {
         /// The folder, for example '#kinal-web'
@@ -460,6 +476,8 @@ pub enum GroupVerb {
     },
     /// Read messages in a group chat
     Messages { group: String },
+    /// Inspect live working status of a bot group and its Group Chief
+    Status { group: String },
 }
 
 #[derive(Debug, Subcommand)]

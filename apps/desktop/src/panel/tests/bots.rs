@@ -829,19 +829,30 @@ fn bot_working_visibility_and_failed_voice_restore_stay_scoped_to_visible_chat()
 
     assert!(working::has_visible_working_agent(ui.state()));
 
-    // Hidden tabs do not tick working animations
+    // Bots rail remains visible across bot sub-tabs while panel is open on Bots tab,
+    // so the working spinner ring on the rail stays live; hiding the panel or switching
+    // to Deployed (with no working deployed agents) stops ticks completely.
     ui.update(|s| s.panel.bots.bot_tab = BotViewTab::Scheduled);
+    assert!(working::has_visible_working_agent(ui.state()));
+    ui.update(|s| s.nav.panel_open = false);
     assert!(!working::has_visible_working_agent(ui.state()));
-    ui.update(|s| s.panel.bots.tab = PanelTab::Deployed);
+    ui.update(|s| {
+        s.nav.panel_open = true;
+        s.panel.bots.tab = PanelTab::Deployed;
+    });
     assert!(!working::has_visible_working_agent(ui.state()));
 
-    // Bot group chat ticks only when Chat tab is active
+    // Bot group keeps ticking while the Bots panel/group is visible, and stops when hidden
     ui.update(|s| {
+        s.panel.bots.tab = PanelTab::Bots;
         s.panel.bots.open_group("bot-group-growth".into());
     });
     assert!(working::has_visible_working_agent(ui.state()));
     ui.update(|s| s.panel.bots.group_tab = BotGroupViewTab::Rules);
+    assert!(working::has_visible_working_agent(ui.state()));
+    ui.update(|s| s.nav.panel_open = false);
     assert!(!working::has_visible_working_agent(ui.state()));
+    ui.update(|s| s.nav.panel_open = true);
 
     // Failed group voice command restores only when the group chat is visible
     let wav_b64 = recording::Recording::still(1).encoded().to_string();
@@ -982,4 +993,121 @@ fn pressing_or_focusing_chief_composer_keeps_bot_and_bot_group_chat_open() {
     ui.click_at(100.0, TOPBAR_H + 300.0);
     assert!(!ui.shows("bot-group-joined-pane"));
     assert_eq!(ui.state().panel.bots.joined, None);
+}
+
+#[test]
+fn bot_group_and_supervisor_show_working_indicators_and_subagents_pill() {
+    use mh_protocol::agents::{Agent, AgentAvatar, PlanStep, PlanStepStatus, Status};
+    use mh_protocol::chat::{ActivityKind, ChiefActivity};
+
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|w| {
+            // Make Group Chief (bot-sol) actively working and omit it from group.members
+            // to prove group chief activity is never dropped when omitted from members.
+            if let Some(grp) = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-growth")
+            {
+                grp.chief = Some("bot-sol".into());
+                grp.members.retain(|m| m != "bot-sol");
+            }
+            if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                sol.status = Status::Running;
+                sol.activity = Some(ChiefActivity {
+                    kind: ActivityKind::Thinking,
+                    target: Some("Coordinating weekly launch".into()),
+                });
+                sol.plan = vec![
+                    PlanStep {
+                        title: "Audit spend".into(),
+                        status: PlanStepStatus::Completed,
+                    },
+                    PlanStep {
+                        title: "Publish report".into(),
+                        status: PlanStepStatus::InProgress,
+                    },
+                ];
+            }
+            // Add an active subagent under bot-sol
+            w.agents.agents.push(Agent {
+                id: "sub-growth-qa".into(),
+                name: "Growth QA".into(),
+                folder: "mango".into(),
+                provider: "anthropic".into(),
+                model: None,
+                effort: None,
+                task: "Verify funnel conversion numbers".into(),
+                status: Status::Running,
+                started_at: 1000,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: Some("bot-sol".into()),
+                avatar: AgentAvatar {
+                    shape: "duna".into(),
+                    color: "#7dd3fc".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Searching,
+                    target: Some("funnel.sql".into()),
+                }),
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                tool_calls: Vec::new(),
+                bot: None,
+            });
+        });
+        s.panel.bots.tab = PanelTab::Bots;
+    });
+
+    // Group row in sidebar shows working activity line with Supervisor label
+    assert!(ui.shows("bot-group-working-bot-group-growth"));
+    assert!(ui.shows("bot-status-ring-bot-sol"));
+    let all_text: String =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(all_text.contains("Supervisor"), "{all_text}");
+    assert!(!all_text.contains("ACP"), "{all_text}");
+
+    // Open group chat -> header shows working status and subagents pill sits left of steps left
+    ui.click("bot-group-row-bot-group-growth");
+    assert!(ui.shows("bot-group-joined-pane"));
+    assert!(ui.shows("bot-group-head-working-bot-group-growth"));
+    assert!(ui.shows("group-composer-subagents-bot-sol"));
+    assert!(ui.shows("group-composer-progress-bot-sol"));
+
+    let sub_rect = rect_of(&ui, "group-composer-subagents-bot-sol");
+    let prog_rect = rect_of(&ui, "group-composer-progress-bot-sol");
+    assert!(
+        sub_rect[0] + sub_rect[2] <= prog_rect[0] + 1.0,
+        "subagents pill ({sub_rect:?}) must be to the left of progress pill ({prog_rect:?})"
+    );
+
+    // Clicking subagents pill opens popover showing Growth QA
+    ui.click("group-composer-subagents-bot-sol");
+    assert!(ui.shows("group-subagents-popover-bot-sol"));
+    let pop_text: String =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(pop_text.contains("Growth QA"), "{pop_text}");
+
+    // Clicking progress pill swaps popovers cleanly
+    ui.click("group-composer-progress-bot-sol");
+    assert!(!ui.shows("group-subagents-popover-bot-sol"));
+    assert!(ui.shows("group-progress-popover-bot-sol"));
 }

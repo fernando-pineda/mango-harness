@@ -210,6 +210,7 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
             Vec::new()
         },
         messages: Vec::new(),
+        tool_calls: Vec::new(),
         archived: status == agents::Status::Done,
         recovered: false,
         bot: None,
@@ -274,6 +275,21 @@ fn agent_events() -> Vec<Event> {
             progress: Some(81),
             output: s("81%"),
         }),
+        Event::Agents(agents::Event::AgentToolCallUpserted {
+            agent: s("milo"),
+            tool_call: Box::new(agents::ToolCall {
+                id: s("tc-1"),
+                kind: chat::ActivityKind::Editing,
+                title: s("edit_file"),
+                target: Some(s("drawer.rs")),
+                targets: vec![s("drawer.rs")],
+                detail: Some(s("Inline tool call timeline")),
+                status: agents::ToolCallStatus::Done,
+                started_at: 1_798_360_810_000,
+                finished_at: Some(1_798_360_815_000),
+                after_message: None,
+            }),
+        }),
         agent("nori", Status::Running, None),
         Event::Agents(agents::Event::GroupUpserted(Box::new(agents::Group {
             id: s("mango-harness"),
@@ -329,6 +345,7 @@ fn agent_events() -> Vec<Event> {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(agents::BotConfig {
                 role: s("Growth analyst"),
                 soul: s("Direct and concise."),
@@ -454,6 +471,18 @@ fn chat_events() -> Vec<Event> {
             kind: chat::ActivityKind::Editing,
             target: Some(s("instructions.md")),
         })),
+        E::ChiefSubagents(vec![chat::ChiefSubagent {
+            id: s("sub-1"),
+            name: s("Reviewer"),
+            task: s("Audit protocol"),
+            status: chat::SubagentRunStatus::Running,
+            activity: Some(chat::ChiefActivity {
+                kind: chat::ActivityKind::Reading,
+                target: Some(s("chat.rs")),
+            }),
+            started_at: 1_798_360_820_000,
+            finished_at: None,
+        }]),
         E::MessageUpserted(bare_message("m1")),
         E::MessageUpserted(message("m2", chat::Role::Chief)),
         E::TextAppended {

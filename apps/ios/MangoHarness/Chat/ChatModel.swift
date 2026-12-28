@@ -38,6 +38,7 @@ final class ChatModel {
     var isUsageOpen = false
     var isLearningOpen = false
     var isWatchersOpen = false
+    var isSubagentsOpen = false
     var learningStore = Learning.Store.memorias
     var focused: String?
     let recorder = Recorder()
@@ -82,6 +83,7 @@ final class ChatModel {
         isPickerOpen = true
         isLearningOpen = false
         isWatchersOpen = false
+        isSubagentsOpen = false
     }
 
     func choose(_ folder: String) {

@@ -11,9 +11,9 @@ use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
     AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotListItem,
-    BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource,
-    PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun,
-    TaskTarget, VisualEvidence,
+    BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector,
+    MAX_AGENT_TOOL_CALLS, MemorySource, PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask,
+    Shot, ShotFile, Status, TaskRun, TaskTarget, ToolCall, ToolCallStatus, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
 use mh_protocol::settings::{AgentProfile, Project};
@@ -30,7 +30,7 @@ use crate::conversation::{Conversation, Input, Need, Reattached, RestEvent, Turn
 use crate::error::{ProviderError, Refusal, failed};
 use crate::opencode;
 use crate::scheduler::{compute_next_run_at, is_no_reply, parse_bot_mentions};
-use crate::session::{End, Step, SubagentState};
+use crate::session::{End, Step, SubagentState, ToolCallDraft};
 use crate::texts;
 use crate::thread::{TurnProgress, write_atomic};
 use crate::{CHIEF, Runtime, git, lock, names, now_ms, random, routing, unique};
@@ -1396,6 +1396,7 @@ impl Runtime {
                 archived: false,
                 recovered: false,
                 messages: vec![initial_msg],
+                tool_calls: Vec::new(),
                 bot: None,
             },
         )?;
@@ -1732,14 +1733,95 @@ impl Runtime {
             desk.agent.status = Status::Gate;
             desk.agent.archived = false;
         } else if desk.papers.pending.is_empty() {
+            let now = now_ms();
             desk.agent.status = status;
-            desk.agent.finished_at = Some(now_ms());
+            desk.agent.finished_at = Some(now);
             desk.agent.archived = false;
+            let final_tool = if status == Status::Failed {
+                ToolCallStatus::Failed
+            } else {
+                ToolCallStatus::Done
+            };
+            for tc in &mut desk.agent.tool_calls {
+                if tc.status == ToolCallStatus::Running {
+                    tc.status = final_tool;
+                    tc.finished_at.get_or_insert(now);
+                }
+            }
         } else {
             desk.agent.status = Status::Running;
             desk.agent.archived = false;
         }
         self.show(desk);
+    }
+
+    fn record_tool_call(&self, desk: &Mutex<Desk>, draft: ToolCallDraft) {
+        let mut desk = lock(desk);
+        if desk.dismissed {
+            return;
+        }
+        let now = now_ms();
+        let agent_id = desk.agent.id.clone();
+        let updated = if let Some(existing) = desk
+            .agent
+            .tool_calls
+            .iter_mut()
+            .find(|tc| tc.id == draft.id)
+        {
+            let before = existing.clone();
+            if !draft.title.is_empty() {
+                existing.title = draft.title;
+            }
+            if draft.target.is_some() {
+                existing.target = draft.target;
+                existing.kind = draft.kind;
+            } else if existing.target.is_none() && draft.kind != ActivityKind::Running {
+                existing.kind = draft.kind;
+            }
+            if !draft.targets.is_empty() {
+                for item in draft.targets {
+                    if existing.targets.len() < 8 && !existing.targets.iter().any(|s| s == &item) {
+                        existing.targets.push(item);
+                    }
+                }
+            }
+            if draft.detail.is_some() {
+                existing.detail = draft.detail;
+            }
+            existing.status = draft.status;
+            if draft.status != ToolCallStatus::Running {
+                existing.finished_at.get_or_insert(now);
+            }
+            if *existing == before {
+                return;
+            }
+            existing.clone()
+        } else {
+            let after_message = desk.agent.messages.last().map(|m| m.id.clone());
+            let call = ToolCall {
+                id: draft.id,
+                kind: draft.kind,
+                title: draft.title,
+                target: draft.target,
+                targets: draft.targets,
+                detail: draft.detail,
+                status: draft.status,
+                started_at: now,
+                finished_at: (draft.status != ToolCallStatus::Running).then_some(now),
+                after_message,
+            };
+            desk.agent.tool_calls.push(call.clone());
+            if desk.agent.tool_calls.len() > MAX_AGENT_TOOL_CALLS {
+                let drop_n = desk.agent.tool_calls.len() - MAX_AGENT_TOOL_CALLS;
+                desk.agent.tool_calls.drain(..drop_n);
+            }
+            call
+        };
+        drop(desk);
+        self.emit_agent(Event::AgentToolCallUpserted {
+            agent: agent_id,
+            tool_call: Box::new(updated),
+        });
     }
 
     fn hear_answer(&self, desk: &mut Desk, text: &str) {
@@ -2603,13 +2685,25 @@ impl Worker {
                     *lock(&streaming_cb) = Some(mid);
                 }
             }
-            Step::Tool { kind, activity } => {
+            Step::Tool {
+                kind,
+                activity,
+                call,
+            } => {
                 if starts_work(kind) {
                     runtime.advance(&desk, Status::Running, None);
                 }
                 if let Some(activity) = activity {
                     set_activity(activity);
                 }
+                if let Some(call) = call {
+                    runtime.record_tool_call(&desk, call);
+                }
+            }
+            Step::ToolFailed {
+                call: Some(call), ..
+            } => {
+                runtime.record_tool_call(&desk, call);
             }
             Step::Plan {
                 steps,
@@ -2949,6 +3043,7 @@ impl Runtime {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
+                tool_calls: Vec::new(),
                 bot: None,
                 ..desk.agent.clone()
             };
@@ -3183,6 +3278,7 @@ impl Runtime {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(cfg),
         };
         let papers = Papers {
@@ -3996,6 +4092,7 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: None,
         }
     }

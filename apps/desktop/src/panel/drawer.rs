@@ -1,18 +1,19 @@
 use mh_i18n::Text;
-use mh_protocol::AgentId;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status,
+    Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status, ToolCall,
 };
 use mh_protocol::chat::Attachment;
+use mh_protocol::{AgentId, UnixMs};
 use rune::{
     Align, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, memo, row,
     spacer, text,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
-use super::{ProgressPopover, actions, agent_cards, bots, list, progress, texts};
+use super::{ProgressPopover, SubagentsPopover, actions, agent_cards, bots, list, progress, texts};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
 use crate::shell::{
@@ -39,6 +40,8 @@ const AGENT_STOP_KEY: &str = "agent-composer-stop";
 const AGENT_SEND_KEY: &str = "agent-composer-send";
 const AGENT_PROGRESS_KEY: &str = "agent-composer-progress";
 const AGENT_PROGRESS_POPOVER_KEY: &str = "agent-progress-popover";
+const AGENT_SUBAGENTS_KEY: &str = "agent-composer-subagents";
+const AGENT_SUBAGENTS_POPOVER_KEY: &str = "agent-subagents-popover";
 const JOINED_RADIUS: f32 = 18.0;
 
 pub(crate) struct ChatOptions {
@@ -76,6 +79,7 @@ pub(crate) fn embedded_chat(
     t: &Tokens,
     agent: &Agent,
     content_w: f32,
+    now: UnixMs,
     options: ChatOptions,
 ) -> El {
     let target = attachments::ComposerTarget::Agent(agent.id.clone());
@@ -96,6 +100,7 @@ pub(crate) fn embedded_chat(
             t,
             agent,
             content_w,
+            now,
             options.show_cards,
             options.show_task_fallback,
             options.padding_x,
@@ -104,6 +109,7 @@ pub(crate) fn embedded_chat(
             s,
             t,
             agent,
+            now,
             options.show_provider_picker,
             options.top_notice,
             options.padding_x,
@@ -126,6 +132,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         return layer;
     };
     let t = s.tokens();
+    let now = s.now_ms(cx);
     let width = WIDTH.min(room);
     let content_w = (width - 2.0 * BODY_PX).max(0.0);
     let drawer = ui::drawer(&t, "drawer", texts::chat(t.lang, &agent.name), s.dark())
@@ -137,6 +144,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             &t,
             agent,
             content_w,
+            now,
             ChatOptions::deployed(),
         ));
     let backdrop = ui::drawer_backdrop("drawer-scrim")
@@ -148,6 +156,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn joined_view(s: &AppState, cx: &mut Cx<AppState>, agent: &Agent) -> El {
     let t = s.tokens();
+    let now = s.now_ms(cx);
     let rail_w = list::joined_rail_width(cx.window_width());
     let joined_w = (cx.window_width() * 0.66 - 12.0 - rail_w).max(240.0);
     let content_w = (joined_w - 2.0 * BODY_PX).max(180.0);
@@ -182,6 +191,7 @@ pub fn joined_view(s: &AppState, cx: &mut Cx<AppState>, agent: &Agent) -> El {
             &t,
             agent,
             content_w,
+            now,
             ChatOptions::deployed(),
         ))
 }
@@ -742,20 +752,134 @@ fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
     emit(&format!("{PREFIX}{id}"));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TimelineEntry {
+    Task,
+    Message(usize),
+    ToolGroup { key: String, range: Range<usize> },
+    Answer,
+    Note,
+}
+
+fn build_timeline(agent: &Agent, show_task_fallback: bool) -> (Vec<TimelineEntry>, Option<&str>) {
+    let (show_task, show_answer, note, _) = row_layout(agent, show_task_fallback);
+    let mut entries = Vec::with_capacity(
+        usize::from(show_task)
+            + agent.messages.len()
+            + usize::from(show_answer)
+            + usize::from(note.is_some())
+            + 4,
+    );
+    let msg_ids: std::collections::HashSet<&str> =
+        agent.messages.iter().map(|m| m.id.as_str()).collect();
+    let push_tools = |entries: &mut Vec<TimelineEntry>, anchor: Option<&str>| {
+        let mut idx = 0usize;
+        while idx < agent.tool_calls.len() {
+            let matches = match (anchor, agent.tool_calls[idx].after_message.as_deref()) {
+                (None, None) => true,
+                (None, Some(mid)) => !msg_ids.contains(mid),
+                (Some(a), Some(mid)) => a == mid,
+                (Some(_), None) => false,
+            };
+            if !matches {
+                idx += 1;
+                continue;
+            }
+            let start = idx;
+            while idx < agent.tool_calls.len() {
+                let same = match (anchor, agent.tool_calls[idx].after_message.as_deref()) {
+                    (None, None) => true,
+                    (None, Some(mid)) => !msg_ids.contains(mid),
+                    (Some(a), Some(mid)) => a == mid,
+                    (Some(_), None) => false,
+                };
+                if !same {
+                    break;
+                }
+                idx += 1;
+            }
+            let first_id = &agent.tool_calls[start].id;
+            entries.push(TimelineEntry::ToolGroup {
+                key: format!("tools-{first_id}"),
+                range: start..idx,
+            });
+        }
+    };
+
+    if show_task {
+        entries.push(TimelineEntry::Task);
+    }
+    push_tools(&mut entries, None);
+    for (i, msg) in agent.messages.iter().enumerate() {
+        entries.push(TimelineEntry::Message(i));
+        push_tools(&mut entries, Some(msg.id.as_str()));
+    }
+    if show_answer {
+        entries.push(TimelineEntry::Answer);
+    }
+    if note.is_some() {
+        entries.push(TimelineEntry::Note);
+    }
+    (entries, note)
+}
+
+fn tool_group_hash(
+    s: &AppState,
+    t: &Tokens,
+    agent_id: &str,
+    group_key: &str,
+    calls: &[ToolCall],
+    now: UnixMs,
+    content_w: f32,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    agent_id.hash(&mut h);
+    group_key.hash(&mut h);
+    s.panel
+        .expanded_tool_groups
+        .contains(group_key)
+        .hash(&mut h);
+    s.dark().hash(&mut h);
+    std::mem::discriminant(&t.lang).hash(&mut h);
+    s.frozen_now.is_some().hash(&mut h);
+    s.disconnected().hash(&mut h);
+    content_w.to_bits().hash(&mut h);
+    calls.len().hash(&mut h);
+    let has_running = calls
+        .iter()
+        .any(|tc| tc.status == mh_protocol::agents::ToolCallStatus::Running);
+    if has_running {
+        (now / 1000).hash(&mut h);
+    }
+    for tc in calls {
+        tc.hash(&mut h);
+        s.panel.expanded_tools.contains(&tc.id).hash(&mut h);
+    }
+    h.finish()
+}
+
 const EST_MSG_H: f32 = 96.0;
 
+#[allow(clippy::too_many_arguments)]
 fn conversation(
     s: &AppState,
     t: &Tokens,
     agent: &Agent,
     content_w: f32,
+    now: UnixMs,
     show_cards: bool,
     show_task_fallback: bool,
     padding_x: f32,
 ) -> El {
-    let (show_task, show_answer, note, total) = row_layout(agent, show_task_fallback);
+    let (show_task, show_answer, _, _) = row_layout(agent, show_task_fallback);
+    let (timeline, note) = build_timeline(agent, show_task_fallback);
+    let total = timeline.len();
     let version = (
         agent.id.as_str(),
+        total,
+        agent.tool_calls.len(),
+        agent.tool_calls.first().map(|tc| tc.id.as_str()),
+        agent.tool_calls.last().map(|tc| tc.id.as_str()),
         show_task,
         show_answer,
         note.is_some(),
@@ -798,7 +922,20 @@ fn conversation(
                     .iter()
                     .find(|a| a.id == aid_key)
                 {
-                    format_agent_row_key(row_id_at(agent, show_task_fallback, index), emit);
+                    let (entries, _) = build_timeline(agent, show_task_fallback);
+                    match entries.get(index) {
+                        Some(TimelineEntry::Task) => format_agent_row_key("task-0", emit),
+                        Some(TimelineEntry::Message(i)) => {
+                            let id = agent.messages.get(*i).map_or("", |m| m.id.as_str());
+                            format_agent_row_key(id, emit);
+                        }
+                        Some(TimelineEntry::ToolGroup { key, .. }) => {
+                            format_agent_row_key(key, emit);
+                        }
+                        Some(TimelineEntry::Answer) => format_agent_row_key("task-1", emit),
+                        Some(TimelineEntry::Note) => format_agent_row_key("task-note", emit),
+                        None => emit(""),
+                    }
                 } else {
                     emit("");
                 }
@@ -815,7 +952,20 @@ fn conversation(
                     return el();
                 };
                 let t = s.tokens();
-                let (show_task, show_answer, note, total) = row_layout(agent, show_task_fallback);
+                let (entries, note) = build_timeline(agent, show_task_fallback);
+                let total = entries.len();
+                let Some(entry) = entries.get(index) else {
+                    return el();
+                };
+                if let TimelineEntry::ToolGroup { key, range } = entry {
+                    let calls = &agent.tool_calls[range.clone()];
+                    let hash = tool_group_hash(s, &t, &agent.id, key, calls, now, content_w);
+                    let memo_key = format!("agent-msg-{}-{key}", agent.id);
+                    return memo(memo_key, hash, || {
+                        agent_cards::tool_call_group_view(s, &t, key, calls, now)
+                    });
+                }
+                let (_, show_answer, _, _) = row_layout(agent, show_task_fallback);
                 let is_working = matches!(agent.status, Status::Planning | Status::Running);
                 let last_agent = if note.is_some() {
                     Some("task-note")
@@ -828,46 +978,51 @@ fn conversation(
                         .rfind(|m| m.sender == AgentMessageSender::Agent)
                         .map(|m| m.id.as_str())
                 };
-                let msg_idx = index.saturating_sub(usize::from(show_task));
                 let failed_note = (agent.status == Status::Failed).then_some(note).flatten();
-                let line = if show_task && index == 0 {
-                    Line {
+                let line = match entry {
+                    TimelineEntry::Task => Line {
                         id: "task-0",
                         sender: AgentMessageSender::Chief,
                         text: &agent.task,
                         attachments: &[],
                         error: None,
                         scheduled_run: None,
+                    },
+                    TimelineEntry::Message(i) => {
+                        let Some(message) = agent.messages.get(*i) else {
+                            return el();
+                        };
+                        Line {
+                            id: &message.id,
+                            sender: message.sender,
+                            text: &message.text,
+                            attachments: &message.attachments,
+                            error: message.error.as_deref(),
+                            scheduled_run: message.scheduled_run.as_ref(),
+                        }
                     }
-                } else if let Some(message) = agent.messages.get(msg_idx) {
-                    Line {
-                        id: &message.id,
-                        sender: message.sender,
-                        text: &message.text,
-                        attachments: &message.attachments,
-                        error: message.error.as_deref(),
-                        scheduled_run: message.scheduled_run.as_ref(),
-                    }
-                } else if show_answer && msg_idx == agent.messages.len() {
-                    Line {
+                    TimelineEntry::Answer => Line {
                         id: "task-1",
                         sender: AgentMessageSender::Agent,
                         text: &agent.answer,
                         attachments: &[],
                         error: None,
                         scheduled_run: None,
+                    },
+                    TimelineEntry::Note => {
+                        let Some(note_text) = note else {
+                            return el();
+                        };
+                        Line {
+                            id: "task-note",
+                            sender: AgentMessageSender::Agent,
+                            text: if failed_note.is_some() { "" } else { note_text },
+                            attachments: &[],
+                            error: failed_note,
+                            scheduled_run: None,
+                        }
                     }
-                } else if let Some(note_text) = note {
-                    Line {
-                        id: "task-note",
-                        sender: AgentMessageSender::Agent,
-                        text: if failed_note.is_some() { "" } else { note_text },
-                        attachments: &[],
-                        error: failed_note,
-                        scheduled_run: None,
-                    }
-                } else {
-                    return el();
+                    TimelineEntry::ToolGroup { .. } => unreachable!(),
                 };
                 let writing = is_working && last_agent == Some(line.id);
                 let hash = row_hash(s, &t, agent, &line, index + 1 < total, writing, content_w);
@@ -980,17 +1135,74 @@ fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     })
 }
 
-fn status_progress_row(s: &AppState, t: &Tokens, agent: &Agent, is_working: bool) -> Option<El> {
+fn status_progress_row(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    is_working: bool,
+    now: UnixMs,
+) -> Option<El> {
     let demo = s.panel.demo_steps.get(&agent.id).map(Vec::as_slice);
     let model = progress::build(t.lang, agent, &s.client.state().agents, demo);
-    if !is_working && model.is_none() {
+    let subagents = progress::build_subagents(t.lang, &agent.id, &s.client.state().agents, now);
+    if !is_working && model.is_none() && subagents.is_none() {
         return None;
     }
     let timer = is_working.then_some(s.shell.working.agent_elapsed.max(0.0));
     let left = is_working.then(|| {
         working::agent_activity_row_timed(s, t, &agent.name, agent.activity.as_ref(), false, timer)
     });
-    let right = model.map(|m| {
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let (rev, step) = s.shell.working.agent_spinner_live();
+    let sub_pill = subagents.map(|sub| {
+        let open = matches!(
+            &s.panel.subagents_popover,
+            Some(SubagentsPopover::Drawer(id)) if id == &agent.id
+        );
+        let aid = agent.id.clone();
+        let mut pill = ui::subagents_pill(
+            t,
+            AGENT_SUBAGENTS_KEY,
+            sub.label.clone(),
+            sub.active_count,
+            sub.any_failed,
+            open,
+            rev,
+            step,
+            animated,
+        )
+        .on_press(move |s: &mut AppState| {
+            s.panel.progress_popover = None;
+            s.panel.subagents_popover = match &s.panel.subagents_popover {
+                Some(SubagentsPopover::Drawer(cur)) if cur == &aid => None,
+                _ => Some(SubagentsPopover::Drawer(aid.clone())),
+            };
+        });
+        if open {
+            let panel = ui::subagents_popover(
+                t,
+                ui::SubagentsPopoverSpec {
+                    key: AGENT_SUBAGENTS_POPOVER_KEY,
+                    title: &sub.title,
+                    minimize_label: texts::MINIMIZE_SUBAGENTS.get(t.lang),
+                    active_count: sub.active_count,
+                    any_failed: sub.any_failed,
+                    items: &sub.items,
+                },
+                rev,
+                step,
+                animated,
+                |s: &mut AppState| s.panel.subagents_popover = None,
+            );
+            let panel = ui::attach(panel, AGENT_SUBAGENTS_KEY, Side::Top, Align::End, 10.0);
+            let panel = ui::dismissable(panel, AGENT_SUBAGENTS_KEY, |s: &mut AppState, _| {
+                s.panel.subagents_popover = None;
+            });
+            pill = pill.portal(ui::POPOVERS, panel);
+        }
+        pill
+    });
+    let progress_pill = model.map(|m| {
         let open = matches!(
             &s.panel.progress_popover,
             Some(ProgressPopover::Drawer(id)) if id == &agent.id
@@ -1006,6 +1218,7 @@ fn status_progress_row(s: &AppState, t: &Tokens, agent: &Agent, is_working: bool
             true,
         )
         .on_press(move |s: &mut AppState| {
+            s.panel.subagents_popover = None;
             s.panel.progress_popover = match &s.panel.progress_popover {
                 Some(ProgressPopover::Drawer(cur)) if cur == &aid => None,
                 _ => Some(ProgressPopover::Drawer(aid.clone())),
@@ -1032,6 +1245,14 @@ fn status_progress_row(s: &AppState, t: &Tokens, agent: &Agent, is_working: bool
         }
         pill
     });
+    let right_pills = (sub_pill.is_some() || progress_pill.is_some()).then(|| {
+        row()
+            .center_y()
+            .gap(6.0)
+            .shrink()
+            .children(sub_pill)
+            .children(progress_pill)
+    });
     Some(
         row()
             .key("drawer-status-row")
@@ -1050,7 +1271,7 @@ fn status_progress_row(s: &AppState, t: &Tokens, agent: &Agent, is_working: bool
                     .children(left)
                     .child(spacer()),
             )
-            .children(right),
+            .children(right_pills),
     )
 }
 
@@ -1058,6 +1279,7 @@ fn composer(
     s: &AppState,
     t: &Tokens,
     agent: &Agent,
+    now: UnixMs,
     show_provider_picker: bool,
     top_notice: Option<El>,
     padding_x: f32,
@@ -1228,6 +1450,6 @@ fn composer(
             attachments::on_paste_for(&target_col_paste, s, content, tx);
         })
         .children(top_notice)
-        .children(status_progress_row(s, t, agent, is_working))
+        .children(status_progress_row(s, t, agent, is_working, now))
         .child(card)
 }

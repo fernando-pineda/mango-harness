@@ -88,6 +88,7 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(BotConfig::default()),
         }
     }

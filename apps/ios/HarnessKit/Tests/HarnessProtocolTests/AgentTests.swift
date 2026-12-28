@@ -211,4 +211,35 @@ struct AgentTests {
         #expect(deployedState.agentGroup(loose) == nil)
         #expect(deployedState.groupChief(for: crew) == nil)
     }
+
+    @Test func toolCallsAndGroupWorkingBotsReduceCleanly() throws {
+        let json = #"""
+            {"agents":{"agents":[
+              {"id":"bot-vera","name":"Vera","status":"running","bot":{"role":"Media"}},
+              {"id":"bot-sol","name":"Sol","status":"planning","bot":{"role":"Supervisor"}},
+              {"id":"bot-mateo","name":"Mateo","status":"done","bot":{"role":"Copy"}}
+            ],"groups":[
+              {"id":"growth","name":"Growth","members":["bot-vera","bot-mateo"],"chief":"bot-sol","is_bot_group":true}
+            ]}}
+            """#
+        var state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
+        let group = try #require(state.groups.first)
+        #expect(state.groupWorkingBots(group).map(\.id) == ["bot-sol", "bot-vera"])
+
+        let upsertJson = #"""
+            {"type":"agent_tool_call_upserted","data":{"agent":"bot-sol","tool_call":{"id":"tc-1","kind":"editing","title":"edit_file","target":"hooks.md","targets":["hooks.md"],"status":"running","started_at":100}}}
+            """#
+        let ev = try Wire.decoder().decode(Agents.Event.self, from: Data(upsertJson.utf8))
+        state.apply(ev)
+        let sol = try #require(state.agents.first { $0.id == "bot-sol" })
+        #expect(sol.toolCalls.count == 1)
+        #expect(sol.toolCalls[0].target == "hooks.md")
+
+        let doneJson = #"""
+            {"type":"agent_progress","data":{"id":"bot-sol","status":"done","progress":100,"output":"Done"}}
+            """#
+        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(doneJson.utf8)))
+        let solAfter = try #require(state.agents.first { $0.id == "bot-sol" })
+        #expect(solAfter.toolCalls[0].status == .done)
+    }
 }

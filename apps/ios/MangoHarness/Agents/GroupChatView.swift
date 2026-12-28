@@ -10,6 +10,7 @@ struct GroupChatBody: View {
 
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.scenePhase) private var scenePhase
 
     let group: Agents.Group
     let showEmptyWelcome: Bool
@@ -23,9 +24,11 @@ struct GroupChatBody: View {
     @State private var pickerKind: ComposerPicker.Kind = .mention
     @State private var pickerSearch = ""
     @State private var openProgressAgentId: String?
+    @State private var openSubagentsAgentId: String?
     private struct ScrollSnapshot: Equatable {
         let isNearBottom: Bool
         let containerHeight: CGFloat
+        let contentHeight: Int
     }
 
     @State private var isSending = false
@@ -33,6 +36,7 @@ struct GroupChatBody: View {
     @State private var isUserScrolling = false
     @State private var lastNearBottom = true
     @State private var lastContainerHeight: CGFloat = 0
+    @State private var lastContentHeight: CGFloat = 0
     @State private var scrollToBottomTrigger = 0
     @State private var scrollTask: Task<Void, Never>?
     @State private var recorder = Recorder()
@@ -43,15 +47,20 @@ struct GroupChatBody: View {
         let state = client.workspace.agents
         let members = groupMembers(in: state)
         let activeProvider = groupProviderId(group)
-        let statusMembers = members.compactMap { member -> (Agents.Agent, AgentProgressModel?)? in
+        let statusMembers = members.compactMap {
+            member -> (Agents.Agent, AgentProgressModel?, SubagentsModel?)? in
             let model = AgentProgressModel.build(for: member)
-            if member.isActive || model != nil {
-                return (member, model)
+            let subagents = SubagentsModel.build(for: member.id, in: state)
+            if member.isActive || model != nil || subagents != nil {
+                return (member, model, subagents)
             }
             return nil
         }
         let openProgressModel: AgentProgressModel? = openProgressAgentId.flatMap { aid in
             statusMembers.first(where: { $0.0.id == aid })?.1
+        }
+        let openSubagentsModel: SubagentsModel? = openSubagentsAgentId.flatMap { aid in
+            statusMembers.first(where: { $0.0.id == aid })?.2
         }
 
         let lastMessage = group.messages.last
@@ -72,34 +81,32 @@ struct GroupChatBody: View {
                         .padding(.horizontal, 28)
                         .padding(.top, 64)
                     } else {
-                        VStack(alignment: .leading, spacing: 0) {
-                            LazyVStack(alignment: .leading, spacing: 18) {
-                                ForEach(group.messages) { message in
-                                    Group {
-                                        if let notice = message.scheduledRun {
-                                            ScheduledRunNoticePill(notice: notice, isGroup: true)
-                                        } else {
-                                            GroupMessageRow(
-                                                message: message,
-                                                group: group,
-                                                onCopy: { text in
-                                                    UIPasteboard.general.string = text
-                                                    app.notify("Copied")
-                                                },
-                                                onReuse: { text in
-                                                    appendDraft(text)
-                                                    focus = .message
-                                                })
-                                        }
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            ForEach(group.messages) { message in
+                                Group {
+                                    if let notice = message.scheduledRun {
+                                        ScheduledRunNoticePill(notice: notice, isGroup: true)
+                                    } else {
+                                        GroupMessageRow(
+                                            message: message,
+                                            group: group,
+                                            onCopy: { text in
+                                                UIPasteboard.general.string = text
+                                                app.notify("Copied")
+                                            },
+                                            onReuse: { text in
+                                                appendDraft(text)
+                                                focus = .message
+                                            })
                                     }
-                                    .id(message.id)
                                 }
+                                .id(message.id)
                             }
-                            .scrollTargetLayout()
                             Color.clear
                                 .frame(height: 1)
                                 .id(Self.bottomAnchorId)
                         }
+                        .scrollTargetLayout()
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                         .padding(.bottom, 18)
@@ -111,9 +118,12 @@ struct GroupChatBody: View {
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollPhaseChange { _, newPhase in
                     switch newPhase {
-                    case .interacting, .decelerating:
+                    case .tracking, .interacting, .decelerating:
                         isUserScrolling = true
                         scrollTask?.cancel()
+                        scrollTask = nil
+                    case .animating where scrollTask == nil:
+                        isUserScrolling = true
                     case .idle:
                         if isUserScrolling {
                             isPinnedToBottom = lastNearBottom
@@ -130,56 +140,101 @@ struct GroupChatBody: View {
                             contentInsetBottom: geo.contentInsets.bottom,
                             offsetY: geo.contentOffset.y,
                             containerHeight: geo.containerSize.height),
-                        containerHeight: geo.containerSize.height)
+                        containerHeight: geo.containerSize.height,
+                        contentHeight: Int(geo.contentSize.height.rounded()))
                 } action: { _, snap in
-                    let shrunk =
-                        lastContainerHeight > 0 && snap.containerHeight < lastContainerHeight - 1
+                    let shouldReanchor = ChatScrollStickiness.shouldReanchor(
+                        previousContainerHeight: Double(lastContainerHeight),
+                        containerHeight: Double(snap.containerHeight),
+                        previousContentHeight: Double(lastContentHeight),
+                        contentHeight: Double(snap.contentHeight),
+                        isPinnedToBottom: isPinnedToBottom,
+                        isUserScrolling: isUserScrolling)
                     lastContainerHeight = snap.containerHeight
+                    lastContentHeight = CGFloat(snap.contentHeight)
                     lastNearBottom = snap.isNearBottom
                     if snap.isNearBottom || isUserScrolling {
                         isPinnedToBottom = snap.isNearBottom
                     }
-                    if shrunk && isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy)
+                    if shouldReanchor {
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                    }
+                }
+                .onAppear {
+                    if isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                    }
+                }
+                .task(id: group.id) {
+                    if isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                    }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active && isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                     }
                 }
                 .onChange(of: scrollToBottomTrigger) { _, _ in
                     isPinnedToBottom = true
-                    scrollToBottom(proxy: proxy)
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                 }
                 .onChange(of: group.messages.count) { oldCount, newCount in
                     guard newCount > oldCount else { return }
                     if isPinnedToBottom || lastMessageIsOwner {
                         isPinnedToBottom = true
-                        scrollToBottom(proxy: proxy)
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                     }
                 }
                 .onChange(of: lastMessage?.id) { _, _ in
                     if isPinnedToBottom || lastMessageIsOwner {
                         isPinnedToBottom = true
-                        scrollToBottom(proxy: proxy)
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                     }
                 }
                 .onChange(of: lastMessageTextCount) { _, _ in
                     if isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy)
+                        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
                     }
                 }
                 .onChange(of: statusMembers.count) { _, _ in
                     if isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy)
+                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                     }
                 }
             }
             .accessibilityLabel("Group conversation")
 
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(statusMembers, id: \.0.id) { member, progressModel in
-                    HStack(spacing: 8) {
+                ForEach(statusMembers, id: \.0.id) { member, progressModel, subagentsModel in
+                    HStack(spacing: 6) {
                         if member.isActive {
                             AgentWorkingLine(name: member.name, activity: member.activity)
+                            if group.matchesChief(member) {
+                                Text("Supervisor")
+                                    .type(10.5, .medium)
+                                    .foregroundStyle(Board.accent500)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Theme.hover, in: .rect(cornerRadius: 5))
+                                    .fixedSize()
+                            }
                         }
                         Spacer(minLength: 4)
+                        if let subagentsModel {
+                            SubagentsPill(
+                                model: subagentsModel,
+                                isOpen: openSubagentsAgentId == member.id
+                            ) {
+                                if openSubagentsAgentId == member.id {
+                                    openSubagentsAgentId = nil
+                                } else {
+                                    openSubagentsAgentId = member.id
+                                    openProgressAgentId = nil
+                                    isPickerOpen = false
+                                }
+                            }
+                        }
                         if let progressModel {
                             AgentProgressPill(
                                 model: progressModel,
@@ -189,6 +244,7 @@ struct GroupChatBody: View {
                                     openProgressAgentId = nil
                                 } else {
                                     openProgressAgentId = member.id
+                                    openSubagentsAgentId = nil
                                     isPickerOpen = false
                                 }
                             }
@@ -224,6 +280,10 @@ struct GroupChatBody: View {
                                 focus = .message
                             }
                         )
+                    } else if let openSubagentsModel {
+                        SubagentsPopover(model: openSubagentsModel) {
+                            openSubagentsAgentId = nil
+                        }
                     } else if let openProgressModel {
                         AgentProgressPopover(model: openProgressModel) {
                             openProgressAgentId = nil
@@ -239,6 +299,7 @@ struct GroupChatBody: View {
             }
             .animation(.easeOut(duration: 0.16), value: isPickerOpen)
             .animation(.easeOut(duration: 0.16), value: openProgressAgentId != nil)
+            .animation(.easeOut(duration: 0.16), value: openSubagentsAgentId != nil)
         }
         .onDisappear {
             scrollTask?.cancel()
@@ -270,12 +331,10 @@ struct GroupChatBody: View {
 
     private func groupMembers(in state: Agents.State) -> [Agents.Agent] {
         if group.isBotGroup {
-            return group.members.compactMap { mid in
-                state.bots.first {
-                    $0.id == mid
-                        || $0.name.compare(mid, options: .caseInsensitive) == .orderedSame
-                }
-            }
+            let bots = state.groupMemberBots(group)
+            let chiefs = bots.filter { group.matchesChief($0) }
+            let others = bots.filter { !group.matchesChief($0) }
+            return chiefs + others
         }
         return GroupRoster.agents(in: group, of: state)
     }
@@ -391,6 +450,7 @@ struct GroupChatBody: View {
             pickerSearch = ""
             isPickerOpen = true
             openProgressAgentId = nil
+            openSubagentsAgentId = nil
         }
     }
 
@@ -404,18 +464,27 @@ struct GroupChatBody: View {
         }
     }
 
-    private func scrollToBottom(proxy: ScrollViewProxy) {
+    private func scrollToBottom(proxy: ScrollViewProxy, lastItemId: String?) {
         scrollTask?.cancel()
-        if !isUserScrolling {
-            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        guard isPinnedToBottom, !isUserScrolling else { return }
+        if let lastItemId {
+            proxy.scrollTo(lastItemId, anchor: .bottom)
         }
+        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
         scrollTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
-            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-            try? await Task.sleep(for: .milliseconds(40))
-            guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
-            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            defer { scrollTask = nil }
+            for delayMs in [0, 50, 160, 320] {
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                } else {
+                    await Task.yield()
+                }
+                guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+                if let lastItemId {
+                    proxy.scrollTo(lastItemId, anchor: .bottom)
+                }
+                proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            }
         }
     }
 

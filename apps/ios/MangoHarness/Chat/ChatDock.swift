@@ -15,8 +15,9 @@ struct ChatDock: View {
     @FocusState.Binding var focus: ChatField?
 
     var body: some View {
+        let chiefSubagents = SubagentsModel.build(for: client.workspace.chat.chiefSubagents)
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if client.isOut {
                     OfflineLine(
                         waiting: client.isReadOnly ? 0 : client.outbox.count { $0.error == nil })
@@ -34,6 +35,16 @@ struct ChatDock: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Spacer(minLength: 4)
+                if let chiefSubagents {
+                    SubagentsPill(model: chiefSubagents, isOpen: app.chat.isSubagentsOpen) {
+                        app.chat.isSubagentsOpen.toggle()
+                        if app.chat.isSubagentsOpen {
+                            app.chat.isWatchersOpen = false
+                            app.chat.isLearningOpen = false
+                            app.chat.isPickerOpen = false
+                        }
+                    }
+                }
                 WatchersIndicator()
             }
             Composer(focus: $focus)
@@ -62,6 +73,8 @@ struct ChatDock: View {
                             app.chat.chooseCommand(name)
                             focus = .message
                         })
+                } else if app.chat.isSubagentsOpen, let chiefSubagents {
+                    SubagentsPopover(model: chiefSubagents) { app.chat.isSubagentsOpen = false }
                 } else if app.chat.isLearningOpen {
                     LearningPanel()
                 } else if app.chat.isWatchersOpen {
@@ -72,10 +85,14 @@ struct ChatDock: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
+        .onChange(of: client.workspace.chat.chiefSubagents.isEmpty) { _, isEmpty in
+            if isEmpty { app.chat.isSubagentsOpen = false }
+        }
         .onChange(of: focus) { _, focus in if focus == nil { app.chat.isPickerOpen = false } }
         .animation(.easeOut(duration: 0.16), value: app.chat.isPickerOpen)
         .animation(.easeOut(duration: 0.16), value: app.chat.isLearningOpen)
         .animation(.easeOut(duration: 0.16), value: app.chat.isWatchersOpen)
+        .animation(.easeOut(duration: 0.16), value: app.chat.isSubagentsOpen)
     }
 }
 
@@ -168,6 +185,7 @@ private struct LearningLine: View {
             app.chat.isLearningOpen.toggle()
             if app.chat.isLearningOpen {
                 app.chat.isWatchersOpen = false
+                app.chat.isSubagentsOpen = false
                 app.chat.isPickerOpen = false
             }
         } label: {

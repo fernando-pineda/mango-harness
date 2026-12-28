@@ -1128,6 +1128,7 @@ fn a_route_chip_opens_its_agent() {
                 activity: None,
                 plan: Vec::new(),
                 messages: Vec::new(),
+                tool_calls: Vec::new(),
                 archived: false,
                 recovered: false,
                 bot: None,
@@ -1711,4 +1712,132 @@ fn chief_remote_markdown_images_render_as_images_and_open_lightbox_and_url() {
     assert!(shown(&rt, "lightbox-copy-url"));
     rt.click("lightbox-open");
     assert_eq!(rt.take_url_requests(), [img1]);
+}
+
+#[test]
+fn chief_subagents_pill_opens_popover_left_of_watchers_and_clears_when_idle() {
+    use mh_protocol::chat::{ActivityKind, ChiefActivity, ChiefSubagent, SubagentRunStatus};
+
+    let mut rt = demo(|s| {
+        s.edit_offline(|w| {
+            w.chat.chief_busy = true;
+            w.chat.chief_subagents = vec![
+                ChiefSubagent {
+                    id: "sub-1".into(),
+                    name: "Codebase Researcher".into(),
+                    task: "Audit desktop chat".into(),
+                    status: SubagentRunStatus::Running,
+                    activity: Some(ChiefActivity {
+                        kind: ActivityKind::Reading,
+                        target: Some("drawer.rs".into()),
+                    }),
+                    started_at: 1000,
+                    finished_at: None,
+                },
+                ChiefSubagent {
+                    id: "sub-2".into(),
+                    name: "Swift Contract Audit".into(),
+                    task: "Verify iOS models".into(),
+                    status: SubagentRunStatus::Done,
+                    activity: None,
+                    started_at: 900,
+                    finished_at: Some(980),
+                },
+            ];
+        });
+    });
+
+    assert!(shown(&rt, "chief-composer-subagents"));
+    if shown(&rt, "watchers-trigger") {
+        let sub_rect = element(&rt, "chief-composer-subagents").rect;
+        let watch_rect = element(&rt, "watchers-trigger").rect;
+        assert!(
+            sub_rect[0] + sub_rect[2] <= watch_rect[0] + 1.0,
+            "chief subagents pill ({sub_rect:?}) must be left of watchers ({watch_rect:?})"
+        );
+    }
+
+    rt.click("chief-composer-subagents");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "chief-subagents-popover"));
+    let all_text: String = rt
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(all_text.contains("Codebase Researcher"), "{all_text}");
+    assert!(all_text.contains("Swift Contract Audit"), "{all_text}");
+
+    // Clearing subagents removes the pill and closes the popover, and a new turn
+    // must not auto-reopen the popover unprompted.
+    rt.update(|s, _| {
+        s.edit_offline(|w| {
+            w.chat.chief_busy = false;
+            w.chat.chief_subagents.clear();
+        });
+    });
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "chief-composer-subagents"));
+    assert!(!shown(&rt, "chief-subagents-popover"));
+
+    rt.update(|s, _| {
+        s.edit_offline(|w| {
+            w.chat.chief_busy = true;
+            w.chat.chief_subagents = vec![ChiefSubagent {
+                id: "sub-next".into(),
+                name: "Next Turn Audit".into(),
+                task: "Check release".into(),
+                status: SubagentRunStatus::Running,
+                activity: None,
+                started_at: 2000,
+                finished_at: None,
+            }];
+        });
+    });
+    rt.frame(FRAME);
+    assert!(shown(&rt, "chief-composer-subagents"));
+    assert!(!shown(&rt, "chief-subagents-popover"));
+}
+
+#[test]
+fn chief_chat_with_many_long_multiline_messages_opens_anchored_at_bottom() {
+    use mh_protocol::chat::Role;
+
+    let long_reply = "Detailed investigation summary across daemon, desktop, and iOS companion.\n\n\
+        1. Protocol fields use #[serde(default)] for 0.0.6 backwards compatibility.\n\
+        2. Desktop virtual list keeps 60/120fps with row memoization.\n\
+        3. iOS companion stays anchored at the bottom on initial open without blanking.\n\
+        4. No raw provider internals or ACP labels appear anywhere in the interface.";
+
+    let rt = demo(|s| {
+        s.edit_offline(|w| {
+            w.chat.messages = (0..22)
+                .map(|i| Message {
+                    id: format!("chief-tall-{i}"),
+                    role: if i % 2 == 0 { Role::Owner } else { Role::Chief },
+                    text: format!("Chief message #{i}\n\n{long_reply}"),
+                    at: 1_700_000_000_000 + (i as i64) * 60_000,
+                    reply_to: None,
+                    attachments: Vec::new(),
+                    audio: None,
+                    routed: Vec::new(),
+                    error: None,
+                })
+                .collect();
+        });
+    });
+
+    assert!(
+        shown(&rt, "msg-chief-tall-21"),
+        "Chief chat must show the latest tall message immediately on open"
+    );
+    let scroll_rect = element(&rt, "chat-scroll").rect;
+    let last_rect = element(&rt, "msg-chief-tall-21").rect;
+    let scroll_bottom = scroll_rect[1] + scroll_rect[3];
+    let last_bottom = last_rect[1] + last_rect[3];
+    assert!(
+        last_bottom <= scroll_bottom + 2.0 && last_bottom > scroll_rect[1],
+        "last_rect={last_rect:?}, scroll_rect={scroll_rect:?}"
+    );
 }

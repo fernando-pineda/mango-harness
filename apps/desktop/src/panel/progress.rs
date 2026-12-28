@@ -1,8 +1,151 @@
 use mh_i18n::Lang;
+use mh_protocol::UnixMs;
 use mh_protocol::agents::{Agent, Inspector, PlanStepStatus, State as AgentsState, Status};
+use mh_protocol::chat::{ChiefSubagent, SubagentRunStatus};
 
-use super::texts;
-use crate::ui::{ProgressStep, StepState};
+use super::{texts, time};
+use crate::ui::{ProgressStep, StepState, SubagentItem, SubagentItemState};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentsModel {
+    pub label: String,
+    pub title: String,
+    pub active_count: usize,
+    pub any_failed: bool,
+    pub items: Vec<SubagentItem>,
+}
+
+fn format_elapsed_ms(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes if minutes < 60 => format!("{minutes}m {:02}s", seconds % 60),
+        minutes => format!("{}h {:02}m", minutes / 60, minutes % 60),
+    }
+}
+
+pub fn build_subagents(
+    lang: Lang,
+    parent_id: &str,
+    agents: &AgentsState,
+    now: UnixMs,
+) -> Option<SubagentsModel> {
+    let mut subs: Vec<&Agent> = agents.subagents(parent_id).collect();
+    if subs.is_empty() {
+        return None;
+    }
+    subs.sort_by(|a, b| {
+        let a_active = !matches!(a.status, Status::Planning | Status::Running);
+        let b_active = !matches!(b.status, Status::Planning | Status::Running);
+        a_active
+            .cmp(&b_active)
+            .then_with(|| a.started_at.cmp(&b.started_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let active_count = subs
+        .iter()
+        .filter(|a| matches!(a.status, Status::Planning | Status::Running))
+        .count();
+    let any_failed = subs.iter().any(|a| a.status == Status::Failed);
+    let items: Vec<SubagentItem> = subs
+        .iter()
+        .map(|sub| {
+            let status = match sub.status {
+                Status::Planning | Status::Running => SubagentItemState::Running,
+                Status::Done => SubagentItemState::Done,
+                Status::Gate => SubagentItemState::Gate,
+                Status::Failed => SubagentItemState::Failed,
+            };
+            let detail = match sub.status {
+                Status::Planning | Status::Running => Some(
+                    sub.activity
+                        .as_ref()
+                        .map(|a| texts::activity_short(lang, a))
+                        .unwrap_or_else(|| texts::SUBAGENT_WORKING.get(lang).to_owned()),
+                ),
+                Status::Done => Some(texts::SUBAGENT_DONE.get(lang).to_owned()),
+                Status::Gate => Some(texts::SUBAGENT_GATE.get(lang).to_owned()),
+                Status::Failed => Some(texts::SUBAGENT_FAILED.get(lang).to_owned()),
+            };
+            SubagentItem {
+                id: sub.id.clone(),
+                name: sub.name.clone(),
+                task: sub.task.clone(),
+                status,
+                detail,
+                elapsed: Some(time::elapsed(sub, now)),
+            }
+        })
+        .collect();
+    Some(SubagentsModel {
+        label: texts::subagents_pill_label(lang, active_count, items.len()),
+        title: texts::subagents_popover_title(lang, active_count, items.len()),
+        active_count,
+        any_failed,
+        items,
+    })
+}
+
+pub fn build_chief_subagents(
+    lang: Lang,
+    subagents: &[ChiefSubagent],
+    now: UnixMs,
+) -> Option<SubagentsModel> {
+    if subagents.is_empty() {
+        return None;
+    }
+    let mut subs: Vec<&ChiefSubagent> = subagents.iter().collect();
+    subs.sort_by(|a, b| {
+        let a_active = a.status != SubagentRunStatus::Running;
+        let b_active = b.status != SubagentRunStatus::Running;
+        a_active
+            .cmp(&b_active)
+            .then_with(|| a.started_at.cmp(&b.started_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let active_count = subs
+        .iter()
+        .filter(|s| s.status == SubagentRunStatus::Running)
+        .count();
+    let any_failed = subs.iter().any(|s| s.status == SubagentRunStatus::Failed);
+    let items: Vec<SubagentItem> = subs
+        .iter()
+        .map(|sub| {
+            let status = match sub.status {
+                SubagentRunStatus::Running => SubagentItemState::Running,
+                SubagentRunStatus::Done => SubagentItemState::Done,
+                SubagentRunStatus::Failed => SubagentItemState::Failed,
+            };
+            let detail = match sub.status {
+                SubagentRunStatus::Running => Some(
+                    sub.activity
+                        .as_ref()
+                        .map(|a| texts::activity_short(lang, a))
+                        .unwrap_or_else(|| texts::SUBAGENT_WORKING.get(lang).to_owned()),
+                ),
+                SubagentRunStatus::Done => Some(texts::SUBAGENT_DONE.get(lang).to_owned()),
+                SubagentRunStatus::Failed => Some(texts::SUBAGENT_FAILED.get(lang).to_owned()),
+            };
+            let elapsed = (sub.started_at > 0)
+                .then(|| format_elapsed_ms(sub.finished_at.unwrap_or(now) - sub.started_at));
+            SubagentItem {
+                id: sub.id.clone(),
+                name: sub.name.clone(),
+                task: sub.task.clone(),
+                status,
+                detail,
+                elapsed,
+            }
+        })
+        .collect();
+    Some(SubagentsModel {
+        label: texts::subagents_pill_label(lang, active_count, items.len()),
+        title: texts::subagents_popover_title(lang, active_count, items.len()),
+        active_count,
+        any_failed,
+        items,
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentProgressModel {

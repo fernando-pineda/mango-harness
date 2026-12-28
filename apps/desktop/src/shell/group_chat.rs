@@ -14,7 +14,7 @@ use super::{
 };
 use crate::app::AppState;
 use crate::avatar;
-use crate::panel::{ProgressPopover, bots, progress, texts as panel_texts};
+use crate::panel::{ProgressPopover, SubagentsPopover, bots, progress, texts as panel_texts};
 use crate::theme::Tokens;
 use crate::ui::{
     self, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem, body_regular,
@@ -488,7 +488,8 @@ fn build_group_row(
                 .iter()
                 .rfind(|m| matches!(&m.sender, GroupSender::Agent { id: other, .. } if other == id))
                 .is_some_and(|l| l.id == msg.id);
-            (false, live_enabled && working_now && is_last_from_agent)
+            let w = working_now && is_last_from_agent;
+            (w, live_enabled && w)
         }
     };
     let hash = group_message_hash(
@@ -717,19 +718,10 @@ fn build_group_row(
     })
 }
 
-fn group_member_agents<'a>(s: &'a AppState, group: &Group) -> Vec<&'a Agent> {
+fn group_member_agents<'a>(s: &'a AppState, group: &'a Group) -> Vec<&'a Agent> {
     let state = s.client.state();
     if group.is_bot_group {
-        let mut members: Vec<&Agent> = group
-            .members
-            .iter()
-            .filter_map(|mid| {
-                state
-                    .agents
-                    .bots()
-                    .find(|b| b.id == *mid || b.name.eq_ignore_ascii_case(mid))
-            })
-            .collect();
+        let mut members = state.agents.group_member_bots(group);
         members.sort_by_key(|bot| !group.matches_chief(bot));
         members
     } else {
@@ -739,28 +731,112 @@ fn group_member_agents<'a>(s: &'a AppState, group: &Group) -> Vec<&'a Agent> {
     }
 }
 
-fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group) -> El {
+fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) -> El {
     let members = group_member_agents(s, group);
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let (rev, step) = s.shell.working.agent_spinner_live();
     let mut bar = col().w_full();
     for member in members {
         let is_working = working::is_agent_working(member);
+        let is_sup = group.matches_chief(member);
         let demo = s.panel.demo_steps.get(&member.id).map(Vec::as_slice);
         let model = progress::build(t.lang, member, &s.client.state().agents, demo);
-        if !is_working && model.is_none() {
+        let subagents =
+            progress::build_subagents(t.lang, &member.id, &s.client.state().agents, now);
+        if !is_working && model.is_none() && subagents.is_none() {
             continue;
         }
         let timer = is_working.then_some(s.shell.working.agent_elapsed.max(0.0));
         let left = is_working.then(|| {
-            working::agent_activity_row_timed(
+            let activity = working::agent_activity_row_timed(
                 s,
                 t,
                 &member.name,
                 member.activity.as_ref(),
                 false,
                 timer,
-            )
+            );
+            if is_sup {
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .min_w(0.0)
+                    .shrink()
+                    .child(activity)
+                    .child(
+                        el().h(17.0)
+                            .px(5.0)
+                            .radius(5.0)
+                            .fill(t.chip)
+                            .center()
+                            .child(
+                                text(bots::texts::SUPERVISOR.get(t.lang))
+                                    .font(sans(10.0, 500.0, 13.0, 0.0))
+                                    .color(t.board.accent_500),
+                            ),
+                    )
+            } else {
+                activity
+            }
         });
-        let right = model.map(|m| {
+        let sub_pill = subagents.map(|sub| {
+            let open = matches!(
+                &s.panel.subagents_popover,
+                Some(SubagentsPopover::Group(gid, id)) if gid == &group.id && id == &member.id
+            );
+            let gid = group.id.clone();
+            let aid = member.id.clone();
+            let trigger_key = format!("group-composer-subagents-{}", member.id);
+            let popover_key = format!("group-subagents-popover-{}", member.id);
+            let trigger_for_attach = trigger_key.clone();
+            let trigger_for_dismiss = trigger_key.clone();
+            let mut pill = ui::subagents_pill(
+                t,
+                trigger_key,
+                sub.label.clone(),
+                sub.active_count,
+                sub.any_failed,
+                open,
+                rev,
+                step,
+                animated,
+            )
+            .on_press(move |s: &mut AppState| {
+                s.panel.progress_popover = None;
+                s.panel.subagents_popover = match &s.panel.subagents_popover {
+                    Some(SubagentsPopover::Group(cur_g, cur_a))
+                        if cur_g == &gid && cur_a == &aid =>
+                    {
+                        None
+                    }
+                    _ => Some(SubagentsPopover::Group(gid.clone(), aid.clone())),
+                };
+            });
+            if open {
+                let panel = ui::subagents_popover(
+                    t,
+                    ui::SubagentsPopoverSpec {
+                        key: &popover_key,
+                        title: &sub.title,
+                        minimize_label: panel_texts::MINIMIZE_SUBAGENTS.get(t.lang),
+                        active_count: sub.active_count,
+                        any_failed: sub.any_failed,
+                        items: &sub.items,
+                    },
+                    rev,
+                    step,
+                    animated,
+                    |s: &mut AppState| s.panel.subagents_popover = None,
+                );
+                let panel = ui::attach(panel, &trigger_for_attach, Side::Top, Align::End, 10.0);
+                let panel = ui::dismissable(panel, &trigger_for_dismiss, |s: &mut AppState, _| {
+                    s.panel.subagents_popover = None;
+                });
+                pill = pill.portal(ui::POPOVERS, panel);
+            }
+            pill
+        });
+        let progress_pill = model.map(|m| {
             let open = matches!(
                 &s.panel.progress_popover,
                 Some(ProgressPopover::Group(gid, id)) if gid == &group.id && id == &member.id
@@ -774,6 +850,7 @@ fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group) -> El {
             let mut pill =
                 ui::progress_pill(t, trigger_key, m.label.clone(), m.pct, m.done, open, true)
                     .on_press(move |s: &mut AppState| {
+                        s.panel.subagents_popover = None;
                         s.panel.progress_popover = match &s.panel.progress_popover {
                             Some(ProgressPopover::Group(cur_g, cur_a))
                                 if cur_g == &gid && cur_a == &aid =>
@@ -804,6 +881,14 @@ fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group) -> El {
             }
             pill
         });
+        let right_pills = (sub_pill.is_some() || progress_pill.is_some()).then(|| {
+            row()
+                .center_y()
+                .gap(6.0)
+                .shrink()
+                .children(sub_pill)
+                .children(progress_pill)
+        });
         bar = bar.child(
             row()
                 .key(format!("group-status-row-{}", member.id))
@@ -822,7 +907,7 @@ fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group) -> El {
                         .children(left)
                         .child(spacer()),
                 )
-                .children(right),
+                .children(right_pills),
         );
     }
     bar
@@ -902,7 +987,7 @@ pub(crate) fn embedded_chat(
             .child(column)
     };
 
-    let activity_bar = group_status_progress_rows(s, t, group);
+    let activity_bar = group_status_progress_rows(s, t, group, now);
     let ph = if group.is_bot_group {
         bots::texts::message_group_placeholder(t.lang, &group.name)
     } else {

@@ -47,6 +47,14 @@ struct GroupStack: View {
         where !ordered.contains(where: { $0.caseInsensitiveCompare(member) == .orderedSame }) {
             ordered.append(member)
         }
+        // Surface currently working members (Group Chief first) in the visible 3-avatar stack.
+        let workingOrder = state.groupWorkingBots(group).map(\.id)
+        for id in workingOrder.reversed() {
+            if let idx = ordered.firstIndex(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) {
+                ordered.remove(at: idx)
+            }
+            ordered.insert(id, at: 0)
+        }
         var entries: [StackEntry] = []
         var seen = Set<String>()
         func add(_ id: String, _ avatar: AnyView) {
@@ -60,11 +68,29 @@ struct GroupStack: View {
                 $0.id == member || $0.profileId == member
                     || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
             }) {
-                add(
-                    "agent-\(agent.id)",
-                    agent.isBot
-                        ? AnyView(ChiefAvatar(avatar: agent.botAvatar, size: size))
-                        : AnyView(DeployedAvatar(agent: agent, profiles: profiles, size: size)))
+                let isWorking = agent.isActive
+                let view: AnyView =
+                    if agent.isBot {
+                        if isWorking {
+                            AnyView(
+                                ZStack {
+                                    Circle().fill(Theme.panel)
+                                    OrangeSpinnerGlyph(size: size, lineWidth: 1.6)
+                                    ChiefAvatar(
+                                        avatar: agent.botAvatar, size: max(12, size * 0.72),
+                                        isAnimated: true)
+                                }
+                                .frame(width: size, height: size))
+                        } else {
+                            AnyView(ChiefAvatar(avatar: agent.botAvatar, size: size))
+                        }
+                    } else {
+                        AnyView(
+                            DeployedAvatar(
+                                agent: agent, profiles: profiles, size: size,
+                                isAnimated: isWorking))
+                    }
+                add("agent-\(agent.id)", view)
             } else if let profile = profiles.first(where: {
                 $0.id == member || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
             }) {

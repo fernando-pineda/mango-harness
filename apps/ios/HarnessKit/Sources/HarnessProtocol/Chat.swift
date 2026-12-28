@@ -33,19 +33,61 @@ public enum Chat {
         @Default public var attachments: [Attachment]
     }
 
-    public enum ActivityKind: String, Model {
+    public enum ActivityKind: String, Model, DefaultValue {
         case thinking, reading, editing, searching, running, browsing, delegating, replying
+
+        public static let defaultValue = ActivityKind.thinking
     }
 
     public struct ChiefActivity: Model {
         public var kind: ActivityKind
         public var target: String?
+
+        public init(kind: ActivityKind, target: String? = nil) {
+            self.kind = kind
+            self.target = target
+        }
+    }
+
+    public enum SubagentRunStatus: String, Model, DefaultValue {
+        case running, done, failed
+
+        public static let defaultValue = SubagentRunStatus.running
+    }
+
+    public struct ChiefSubagent: Model, Identifiable {
+        public var id: String
+        @Default public var name: String
+        @Default public var task: String
+        @Default public var status: SubagentRunStatus
+        public var activity: ChiefActivity?
+        @Default public var startedAt: Int
+        public var finishedAt: Int?
+
+        public init(
+            id: String,
+            name: String = "",
+            task: String = "",
+            status: SubagentRunStatus = .running,
+            activity: ChiefActivity? = nil,
+            startedAt: Int = 0,
+            finishedAt: Int? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.task = task
+            self.status = status
+            self.activity = activity
+            self.startedAt = startedAt
+            self.finishedAt = finishedAt
+        }
     }
 
     public struct State: Model, DefaultValue {
         @Default public var messages: [Message]
         @Default public var chiefBusy: Bool
         public var chiefActivity: ChiefActivity?
+        @Default public var chiefSubagents: [ChiefSubagent]
 
         public static let defaultValue = State()
     }
@@ -86,6 +128,7 @@ public enum Chat {
         case messageRemoved(id: String)
         case chiefBusy(Bool)
         case chiefActivity(ChiefActivity?)
+        case chiefSubagents([ChiefSubagent])
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
@@ -96,6 +139,7 @@ public enum Chat {
             case "message_removed": self = .messageRemoved(id: try tagged.field("id"))
             case "chief_busy": self = .chiefBusy(try tagged.data())
             case "chief_activity": self = .chiefActivity(try tagged.data())
+            case "chief_subagents": self = .chiefSubagents(try tagged.data())
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -112,8 +156,10 @@ extension Chat.State {
             chiefBusy = busy
             if !busy {
                 chiefActivity = nil
+                chiefSubagents = []
             }
         case .chiefActivity(let activity): chiefActivity = activity
+        case .chiefSubagents(let subagents): chiefSubagents = subagents
         }
     }
 }

@@ -1,5 +1,5 @@
 use mh_protocol::Command as Workspace;
-use mh_protocol::agents::{Agent, BotListItem, Command as AgentCommand, Group, Status};
+use mh_protocol::agents::{Agent, BotListItem, Command as AgentCommand, Group};
 use mh_protocol::{AgentId, GroupId};
 use rune::{
     Align, Color, Cursor, Cx, DragPayload, El, Path, PayloadHoverPhase, PointerEvent, ScrollSpec,
@@ -13,6 +13,7 @@ use super::{
 use crate::app::AppState;
 use crate::avatar;
 use crate::panel::list::joined_rail_width;
+use crate::shell::working;
 use crate::theme::Tokens;
 use crate::ui::{
     self, ContextEntry, MenuItem, caption_1_regular, context_menu, icons, menu, mono, sans,
@@ -457,20 +458,33 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
 
 pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
     let av = bot.bot_avatar();
-    let working = matches!(bot.status, Status::Planning | Status::Running);
+    let is_working = working::is_agent_working(bot);
     let paused = bot.is_bot_paused();
-    let dot_color = if paused {
-        t.text_3
-    } else if working {
-        t.amber
-    } else {
-        t.green
-    };
-    let live = s.frozen_now.is_none() && !s.disconnected() && working;
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    if is_working {
+        let stroke = if size >= 30.0 { 2.0 } else { 1.6 };
+        let face_size = (size * 0.72).round().max(16.0);
+        let (rev, step) = s.shell.working.agent_spinner_live();
+        return el()
+            .key(format!("bot-status-ring-{}", bot.id))
+            .size(size, size)
+            .shrink()
+            .center()
+            .child(
+                ui::spinner_ring_live(t.orange_spinner, size, stroke, rev, step, animated).pin(
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                ),
+            )
+            .child(avatar::chief_live(&av, face_size, &s.avatar_live, animated));
+    }
+    let dot_color = if paused { t.text_3 } else { t.green };
     let dot_size = if size >= 28.0 { 9.0 } else { 7.0 };
     el().size(size, size)
         .shrink()
-        .child(avatar::chief_live(&av, size, &s.avatar_live, live))
+        .child(avatar::chief_live(&av, size, &s.avatar_live, false))
         .child(
             el().size(dot_size, dot_size)
                 .radius(dot_size * 0.5)
@@ -481,34 +495,47 @@ pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, rin
         )
 }
 
-pub fn group_avatar_stack(s: &AppState, group: &Group, item_size: f32) -> El {
-    let bots: Vec<&Agent> = s
-        .client
-        .state()
-        .agents
-        .group_member_bots(group)
-        .into_iter()
-        .take(3)
-        .collect();
-    let step = (item_size * 0.52).round();
+pub fn group_avatar_stack(s: &AppState, t: &Tokens, group: &Group, item_size: f32) -> El {
+    let mut bots: Vec<&Agent> = s.client.state().agents.group_member_bots(group);
+    bots.sort_by_key(|b| (!working::is_agent_working(b), !group.matches_chief(b)));
+    bots.truncate(3);
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let (rev, step) = s.shell.working.agent_spinner_live();
+    let slot_h = item_size + 4.0;
+    let step_x = (item_size * 0.48).round();
     let total_w = if bots.is_empty() {
-        item_size
+        slot_h
     } else {
-        item_size + step * (bots.len().saturating_sub(1) as f32)
+        slot_h + step_x * (bots.len().saturating_sub(1) as f32)
     };
-    let mut container = el().size(total_w, item_size + 4.0).shrink();
+    let mut container = el().size(total_w, slot_h).shrink();
     if bots.is_empty() {
-        container = container.child(el().absolute(0.0, 2.0).child(avatar::chief(
+        container = container.child(el().absolute(2.0, 2.0).child(avatar::chief(
             &s.client.state().settings.chief.avatar,
             item_size,
         )));
     } else {
         for (idx, bot) in bots.into_iter().enumerate() {
             let av = bot.bot_avatar();
-            container = container.child(
-                el().absolute((idx as f32) * step, 2.0)
-                    .child(avatar::chief(&av, item_size)),
-            );
+            let is_working = working::is_agent_working(bot);
+            let x = (idx as f32) * step_x;
+            let badge = if is_working {
+                let face = (item_size * 0.78).round().max(14.0);
+                el().size(slot_h, slot_h)
+                    .radius(slot_h * 0.5)
+                    .fill(t.sheet)
+                    .center()
+                    .child(
+                        ui::spinner_ring_live(t.orange_spinner, slot_h, 1.6, rev, step, animated)
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                    )
+                    .child(avatar::chief_live(&av, face, &s.avatar_live, animated))
+            } else {
+                el().size(slot_h, slot_h)
+                    .center()
+                    .child(avatar::chief(&av, item_size))
+            };
+            container = container.child(el().absolute(x, 0.0).child(badge));
         }
     }
     container
@@ -633,15 +660,31 @@ fn attach_drag_lifecycle(el: El, payload: BotDragItem, preview_label: String) ->
 fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: bool, now: i64) -> El {
     let paused = bot.is_bot_paused();
     let pinned = bot.is_bot_pinned();
+    let is_working = working::is_agent_working(bot);
     let next_label = s
         .client
         .state()
         .agents
         .next_task_for_bot(&bot.id)
         .map(|task| texts::format_next_task_compact(t.lang, task, now));
-    let next_sub = next_label
-        .as_deref()
-        .map(|label| next_task_subtitle(t, &bot.id, None, label));
+    let sub_line = if is_working {
+        Some(
+            el().key(format!("bot-working-{}", bot.id))
+                .w_full()
+                .min_w(0.0)
+                .child(working::agent_activity_row(
+                    s,
+                    t,
+                    &bot.name,
+                    bot.activity.as_ref(),
+                    true,
+                )),
+        )
+    } else {
+        next_label
+            .as_deref()
+            .map(|label| next_task_subtitle(t, &bot.id, None, label))
+    };
 
     let ring_bg = if selected && is_joined {
         t.sheet
@@ -738,12 +781,19 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
                         .color(t.text)
                         .truncate(),
                 )
-                .children(next_sub),
+                .children(sub_line),
         )
         .child(pin_el)
-        .on_press(move |s: &mut AppState| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            let switching = !matches!(
+                &s.panel.bots.joined,
+                Some(JoinedSelection::Bot(cur)) if cur == &open_id
+            );
             s.nav.drawer = None;
             s.panel.bots.open_bot(open_id.clone());
+            if switching {
+                tx.scroll_to_bottom("drawer-body");
+            }
         })
         .on_secondary_press(move |s: &mut AppState, press, tx| {
             let b = ctx_bot.clone();
@@ -794,8 +844,11 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
                 s,
                 press,
                 entries,
-                move |s, picked, _| match picked {
-                    "open" => s.panel.bots.open_bot(b.id.clone()),
+                move |s, picked, tx| match picked {
+                    "open" => {
+                        s.panel.bots.open_bot(b.id.clone());
+                        tx.scroll_to_bottom("drawer-body");
+                    }
                     "pin" => {
                         s.client.send(Workspace::Agents(AgentCommand::SetBotPinned {
                             id: b.id.clone(),
@@ -920,8 +973,8 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
     }
     if selected && is_joined {
         base = base
-            .child(concave_bridge(t.sheet, true))
-            .child(concave_bridge(t.sheet, false));
+            .child(concave_bridge(t.sheet, true).key("bridge-top"))
+            .child(concave_bridge(t.sheet, false).key("bridge-bottom"));
     }
     base
 }
@@ -1015,6 +1068,7 @@ fn group_drop_zone(drag: &BotDragItem, group_pinned: bool, point: PointerEvent) 
 fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined: bool) -> El {
     let agents_state = &s.client.state().agents;
     let member_bots = agents_state.group_member_bots(group);
+    let working_bots = agents_state.group_working_bots(group);
     let member_count = member_bots.len();
     let expanded = !s.panel.bots.collapsed_bot_groups.contains(&group.id);
     let members_line = member_bots
@@ -1022,6 +1076,36 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
         .map(|b| b.name.as_str())
         .collect::<Vec<_>>()
         .join(" · ");
+    let working_summary = working_bots
+        .first()
+        .map(|lead| crate::shell::texts::working(t.lang, &lead.name, lead.activity.as_ref()));
+    let working_sub = working_bots.first().map(|lead| {
+        let is_chief_working = group.matches_chief(lead);
+        let extra = working_bots.len().saturating_sub(1);
+        row()
+            .key(format!("bot-group-working-{}", group.id))
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .center_y()
+            .child(working::agent_activity_row(
+                s,
+                t,
+                &lead.name,
+                lead.activity.as_ref(),
+                true,
+            ))
+            .children(is_chief_working.then(|| {
+                text(texts::SUPERVISOR.get(t.lang))
+                    .font(sans(10.0, 500.0, 14.0, 0.0))
+                    .color(t.board.accent_500)
+            }))
+            .children((extra > 0).then(|| {
+                text(format!("+{extra}"))
+                    .font(mono(10.0, 500.0, 14.0, -0.02))
+                    .color(t.text_3)
+            }))
+    });
 
     let pinned = group.pinned;
     let pin_id = group.id.clone();
@@ -1062,7 +1146,9 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
     let mut base = row()
         .key(format!("bot-group-row-{}", group.id))
         .role("button")
-        .label(if members_line.is_empty() {
+        .label(if let Some(ref work) = working_summary {
+            format!("{}, {work}", group.name)
+        } else if members_line.is_empty() {
             group.name.clone()
         } else {
             format!("{}, {members_line}", group.name)
@@ -1112,10 +1198,10 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
         .press_on_return()
         .focus_ring(2.0, -2.0, t.board.border_focus_ring)
         .child(
-            el().w(42.0)
+            el().w(46.0)
                 .shrink()
                 .center_y()
-                .child(group_avatar_stack(s, group, 21.0)),
+                .child(group_avatar_stack(s, t, group, 21.0)),
         )
         .child(
             col()
@@ -1139,17 +1225,27 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
                                 .then(|| group_toggle_pill(t, group, expanded, member_count)),
                         ),
                 )
-                .children((!expanded && !members_line.is_empty()).then(|| {
-                    text(members_line)
-                        .font(sans(11.5, 400.0, 15.0, 0.0))
-                        .color(t.text_3)
-                        .truncate()
-                })),
+                .children(working_sub)
+                .children((working_summary.is_none() && !expanded && !members_line.is_empty()).then(
+                    || {
+                        text(members_line)
+                            .font(sans(11.5, 400.0, 15.0, 0.0))
+                            .color(t.text_3)
+                            .truncate()
+                    },
+                )),
         )
         .child(pin_el)
-        .on_press(move |s: &mut AppState| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            let switching = !matches!(
+                &s.panel.bots.joined,
+                Some(JoinedSelection::BotGroup(cur)) if cur == &open_id
+            );
             s.nav.drawer = None;
             s.panel.bots.open_group(open_id.clone());
+            if switching {
+                tx.scroll_to_bottom(crate::shell::group_chat::GROUP_SCROLL);
+            }
         })
         .on_secondary_press(move |s: &mut AppState, press, tx| {
             let g = ctx_group.clone();
@@ -1185,8 +1281,11 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
                 s,
                 press,
                 entries,
-                move |s, picked, _| match picked {
-                    "open" => s.panel.bots.open_group(g.id.clone()),
+                move |s, picked, tx| match picked {
+                    "open" => {
+                        s.panel.bots.open_group(g.id.clone());
+                        tx.scroll_to_bottom(crate::shell::group_chat::GROUP_SCROLL);
+                    }
                     "pin" => {
                         s.client
                             .send(Workspace::Agents(AgentCommand::SetGroupPinned {
@@ -1332,8 +1431,8 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
     }
     if selected && is_joined {
         base = base
-            .child(concave_bridge(t.sheet, true))
-            .child(concave_bridge(t.sheet, false));
+            .child(concave_bridge(t.sheet, true).key("bridge-top"))
+            .child(concave_bridge(t.sheet, false).key("bridge-bottom"));
     }
     base
 }
@@ -1381,15 +1480,31 @@ fn nested_bot_row(
 ) -> El {
     let paused = bot.is_bot_paused();
     let is_supervisor = group.matches_chief(bot);
+    let is_working = working::is_agent_working(bot);
     let next_label = s
         .client
         .state()
         .agents
         .next_task_for_bot(&bot.id)
         .map(|task| texts::format_next_task_compact(t.lang, task, now));
-    let next_sub = next_label
-        .as_deref()
-        .map(|label| next_task_subtitle(t, &bot.id, Some(&group.id), label));
+    let sub_line = if is_working {
+        Some(
+            el().key(format!("group-bot-working-{}-{}", group.id, bot.id))
+                .w_full()
+                .min_w(0.0)
+                .child(working::agent_activity_row(
+                    s,
+                    t,
+                    &bot.name,
+                    bot.activity.as_ref(),
+                    true,
+                )),
+        )
+    } else {
+        next_label
+            .as_deref()
+            .map(|label| next_task_subtitle(t, &bot.id, Some(&group.id), label))
+    };
 
     let ring_bg = if selected && is_joined {
         t.sheet
@@ -1477,13 +1592,20 @@ fn nested_bot_row(
                 .min_w(0.0)
                 .gap(1.0)
                 .child(title_line)
-                .children(next_sub),
+                .children(sub_line),
         )
-        .on_press(move |s: &mut AppState| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            let switching = !matches!(
+                &s.panel.bots.joined,
+                Some(JoinedSelection::Bot(cur)) if cur == &open_id
+            );
             s.nav.drawer = None;
             s.panel
                 .bots
                 .open_bot_from_group(open_id.clone(), Some(open_gid.clone()));
+            if switching {
+                tx.scroll_to_bottom("drawer-body");
+            }
         })
         .on_secondary_press(move |s: &mut AppState, press, tx| {
             let b = ctx_bot.clone();
@@ -1523,8 +1645,11 @@ fn nested_bot_row(
                 s,
                 press,
                 entries,
-                move |s, picked, _| match picked {
-                    "open" => s.panel.bots.open_bot(b.id.clone()),
+                move |s, picked, tx| match picked {
+                    "open" => {
+                        s.panel.bots.open_bot(b.id.clone());
+                        tx.scroll_to_bottom("drawer-body");
+                    }
                     "edit" => open_edit_bot_modal(s, &b),
                     "pause" => {
                         s.client.send(Workspace::Agents(AgentCommand::SetBotPaused {

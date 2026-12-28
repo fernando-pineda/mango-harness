@@ -25,6 +25,8 @@ fn tab_key(store: Store) -> &'static str {
 fn toggle(s: &mut AppState, tx: &mut Tx) {
     s.shell.learning_open = !s.shell.learning_open;
     if s.shell.learning_open {
+        s.shell.chief_subagents_open = false;
+        s.shell.watchers_open = false;
         tx.focus_when_shown(tab_key(s.shell.learning_tab), tx.by_keys());
     }
 }

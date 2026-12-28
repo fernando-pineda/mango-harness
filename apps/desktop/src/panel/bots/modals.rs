@@ -1757,17 +1757,25 @@ fn task_history_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El>
                                             .font(sans(11.5, 500.0, 15.0, 0.0))
                                             .color(t.blue)
                                             .cursor(Cursor::Pointer)
-                                            .on_press(move |s: &mut AppState| {
-                                                s.panel.bots.task_history = None;
-                                                match &target_clone {
-                                                    TaskTarget::Bot { bot_id } => {
-                                                        s.panel.bots.open_bot(bot_id.clone());
+                                            .on_press(
+                                                move |s: &mut AppState, tx: &mut rune::Tx| {
+                                                    s.panel.bots.task_history = None;
+                                                    let gscroll =
+                                                        crate::shell::group_chat::GROUP_SCROLL;
+                                                    match &target_clone {
+                                                        TaskTarget::Bot { bot_id } => {
+                                                            s.panel.bots.open_bot(bot_id.clone());
+                                                            tx.scroll_to_bottom("drawer-body");
+                                                        }
+                                                        TaskTarget::Group { group_id, .. } => {
+                                                            s.panel
+                                                                .bots
+                                                                .open_group(group_id.clone());
+                                                            tx.scroll_to_bottom(gscroll);
+                                                        }
                                                     }
-                                                    TaskTarget::Group { group_id, .. } => {
-                                                        s.panel.bots.open_group(group_id.clone());
-                                                    }
-                                                }
-                                            }),
+                                                },
+                                            ),
                                     ),
                             )
                             .child(
@@ -2167,9 +2175,9 @@ fn overview_row(s: &AppState, t: &Tokens, task: &ScheduledTask, divider: bool) -
         TaskTarget::Group { group_id, .. } => {
             match state.agents.bot_groups().find(|g| g.id == *group_id) {
                 Some(grp) => (
-                    el().w(34.0)
+                    el().w(42.0)
                         .center_y()
-                        .child(group_avatar_stack(s, grp, 18.0)),
+                        .child(group_avatar_stack(s, t, grp, 18.0)),
                     format!(
                         "{} · {}",
                         grp.name,

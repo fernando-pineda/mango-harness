@@ -146,6 +146,11 @@ pub const USING_BROWSER: Text = Text::new("Using browser", "Usando navegador");
 pub const ALL_STEPS_COMPLETED: Text =
     Text::new("All steps completed", "Todos los pasos completados");
 pub const MINIMIZE_PROGRESS: Text = Text::new("Minimize progress", "Minimizar progreso");
+pub const MINIMIZE_SUBAGENTS: Text = Text::new("Minimize subagents", "Minimizar subagentes");
+pub const SUBAGENT_DONE: Text = Text::new("Done", "Listo");
+pub const SUBAGENT_FAILED: Text = Text::new("Failed", "Falló");
+pub const SUBAGENT_GATE: Text = Text::new("Needs review", "Por revisar");
+pub const SUBAGENT_WORKING: Text = Text::new("Working", "Trabajando");
 pub const MODEL: Text = Text::new("Models", "Modelos");
 pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
 pub const SEARCH_MODELS: Text = Text::new("Search models...", "Buscar modelos...");
@@ -161,6 +166,180 @@ pub fn steps_left(lang: Lang, n: usize) -> String {
         (Es, 0) => ALL_STEPS_COMPLETED.get(lang).to_owned(),
         (Es, 1) => "Falta 1 paso".into(),
         (Es, n) => format!("Faltan {n} pasos"),
+    }
+}
+
+pub fn subagents_pill_label(lang: Lang, active: usize, total: usize) -> String {
+    let count = if active > 0 { active } else { total };
+    match (lang, count) {
+        (En, 1) => "1 subagent".into(),
+        (En, n) => format!("{n} subagents"),
+        (Es, 1) => "1 subagente".into(),
+        (Es, n) => format!("{n} subagentes"),
+    }
+}
+
+pub fn subagents_popover_title(lang: Lang, active: usize, total: usize) -> String {
+    if active > 0 {
+        match (lang, active) {
+            (En, 1) => "1 active subagent".into(),
+            (En, n) => format!("{n} active subagents"),
+            (Es, 1) => "1 subagente activo".into(),
+            (Es, n) => format!("{n} subagentes activos"),
+        }
+    } else {
+        match (lang, total) {
+            (En, 1) => "1 subagent".into(),
+            (En, n) => format!("{n} subagents"),
+            (Es, 1) => "1 subagente".into(),
+            (Es, n) => format!("{n} subagentes"),
+        }
+    }
+}
+
+pub fn tool_group_summary(lang: Lang, count: usize, running: usize) -> String {
+    if running > 0 {
+        match (lang, count) {
+            (En, 1) => "Running 1 tool".into(),
+            (En, n) => format!("Using {n} tools"),
+            (Es, 1) => "Ejecutando 1 herramienta".into(),
+            (Es, n) => format!("Usando {n} herramientas"),
+        }
+    } else {
+        match (lang, count) {
+            (En, 1) => "Used 1 tool".into(),
+            (En, n) => format!("Used {n} tools"),
+            (Es, 1) => "Usó 1 herramienta".into(),
+            (Es, n) => format!("Usó {n} herramientas"),
+        }
+    }
+}
+
+pub fn tool_call_label(
+    lang: Lang,
+    kind: mh_protocol::chat::ActivityKind,
+    status: mh_protocol::agents::ToolCallStatus,
+    title: &str,
+    target: Option<&str>,
+) -> String {
+    use mh_protocol::agents::ToolCallStatus;
+    use mh_protocol::chat::ActivityKind;
+    let running = status == ToolCallStatus::Running;
+    let failed = status == ToolCallStatus::Failed;
+    let target = target.map(str::trim).filter(|s| !s.is_empty());
+    let title = title.trim();
+    let base = match (lang, kind, running, target) {
+        (En, ActivityKind::Reading, true, Some(t)) => format!("Reading {t}"),
+        (En, ActivityKind::Reading, false, Some(t)) => format!("Read {t}"),
+        (En, ActivityKind::Reading, true, None) => "Reading files".into(),
+        (En, ActivityKind::Reading, false, None) => "Read files".into(),
+        (Es, ActivityKind::Reading, true, Some(t)) => format!("Leyendo {t}"),
+        (Es, ActivityKind::Reading, false, Some(t)) => format!("Leyó {t}"),
+        (Es, ActivityKind::Reading, true, None) => "Leyendo archivos".into(),
+        (Es, ActivityKind::Reading, false, None) => "Leyó archivos".into(),
+
+        (En, ActivityKind::Editing, true, Some(t)) => format!("Editing {t}"),
+        (En, ActivityKind::Editing, false, Some(t)) => format!("Edited {t}"),
+        (En, ActivityKind::Editing, true, None) => "Editing files".into(),
+        (En, ActivityKind::Editing, false, None) => "Edited files".into(),
+        (Es, ActivityKind::Editing, true, Some(t)) => format!("Editando {t}"),
+        (Es, ActivityKind::Editing, false, Some(t)) => format!("Editó {t}"),
+        (Es, ActivityKind::Editing, true, None) => "Editando archivos".into(),
+        (Es, ActivityKind::Editing, false, None) => "Editó archivos".into(),
+
+        (En, ActivityKind::Searching, true, Some(t)) => format!("Searching {t}"),
+        (En, ActivityKind::Searching, false, Some(t)) => format!("Searched {t}"),
+        (En, ActivityKind::Searching, true, None) => "Searching files".into(),
+        (En, ActivityKind::Searching, false, None) => "Searched files".into(),
+        (Es, ActivityKind::Searching, true, Some(t)) => format!("Buscando {t}"),
+        (Es, ActivityKind::Searching, false, Some(t)) => format!("Buscó {t}"),
+        (Es, ActivityKind::Searching, true, None) => "Buscando archivos".into(),
+        (Es, ActivityKind::Searching, false, None) => "Buscó archivos".into(),
+
+        (En, ActivityKind::Running, true, Some(t)) => format!("Running {t}"),
+        (En, ActivityKind::Running, false, Some(t)) => format!("Ran {t}"),
+        (Es, ActivityKind::Running, true, Some(t)) => format!("Ejecutando {t}"),
+        (Es, ActivityKind::Running, false, Some(t)) => format!("Ejecutó {t}"),
+
+        (En, ActivityKind::Browsing, true, Some(t)) => format!("Checking {t}"),
+        (En, ActivityKind::Browsing, false, Some(t)) => format!("Checked {t}"),
+        (En, ActivityKind::Browsing, true, None) => "Browsing web".into(),
+        (En, ActivityKind::Browsing, false, None) => "Checked web".into(),
+        (Es, ActivityKind::Browsing, true, Some(t)) => format!("Consultando {t}"),
+        (Es, ActivityKind::Browsing, false, Some(t)) => format!("Consultó {t}"),
+        (Es, ActivityKind::Browsing, true, None) => "Consultando la web".into(),
+        (Es, ActivityKind::Browsing, false, None) => "Consultó la web".into(),
+
+        (En, ActivityKind::Delegating, true, Some(t)) => format!("Delegating to {t}"),
+        (En, ActivityKind::Delegating, false, Some(t)) => format!("Delegated to {t}"),
+        (En, ActivityKind::Delegating, true, None) => "Delegating task".into(),
+        (En, ActivityKind::Delegating, false, None) => "Delegated task".into(),
+        (Es, ActivityKind::Delegating, true, Some(t)) => format!("Delegando en {t}"),
+        (Es, ActivityKind::Delegating, false, Some(t)) => format!("Delegó en {t}"),
+        (Es, ActivityKind::Delegating, true, None) => "Delegando tarea".into(),
+        (Es, ActivityKind::Delegating, false, None) => "Delegó tarea".into(),
+
+        (_, _, _, Some(t)) => {
+            if title.is_empty() {
+                t.to_owned()
+            } else {
+                format!("{title} {t}")
+            }
+        }
+        (En, _, true, None) if !title.is_empty() => format!("Running {title}"),
+        (Es, _, true, None) if !title.is_empty() => format!("Ejecutando {title}"),
+        (_, _, _, None) if !title.is_empty() => title.to_owned(),
+        (En, _, true, None) => "Running tool".into(),
+        (En, _, false, None) => "Ran tool".into(),
+        (Es, _, true, None) => "Ejecutando herramienta".into(),
+        (Es, _, false, None) => "Ejecutó herramienta".into(),
+    };
+    if failed {
+        match lang {
+            En => format!("Failed · {base}"),
+            Es => format!("Error · {base}"),
+        }
+    } else {
+        base
+    }
+}
+
+pub fn activity_short(lang: Lang, activity: &mh_protocol::chat::ChiefActivity) -> String {
+    use mh_protocol::chat::ActivityKind;
+    let target = activity
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match (lang, activity.kind, target) {
+        (En, ActivityKind::Thinking, _) => "Thinking".into(),
+        (Es, ActivityKind::Thinking, _) => "Pensando".into(),
+        (En, ActivityKind::Reading, Some(t)) => format!("Reading {t}"),
+        (Es, ActivityKind::Reading, Some(t)) => format!("Leyendo {t}"),
+        (En, ActivityKind::Reading, None) => "Reading files".into(),
+        (Es, ActivityKind::Reading, None) => "Leyendo archivos".into(),
+        (En, ActivityKind::Editing, Some(t)) => format!("Editing {t}"),
+        (Es, ActivityKind::Editing, Some(t)) => format!("Editando {t}"),
+        (En, ActivityKind::Editing, None) => "Editing files".into(),
+        (Es, ActivityKind::Editing, None) => "Editando archivos".into(),
+        (En, ActivityKind::Searching, Some(t)) => format!("Searching {t}"),
+        (Es, ActivityKind::Searching, Some(t)) => format!("Buscando {t}"),
+        (En, ActivityKind::Searching, None) => "Searching files".into(),
+        (Es, ActivityKind::Searching, None) => "Buscando archivos".into(),
+        (En, ActivityKind::Running, Some(t)) => format!("Running {t}"),
+        (Es, ActivityKind::Running, Some(t)) => format!("Ejecutando {t}"),
+        (En, ActivityKind::Running, None) => "Running command".into(),
+        (Es, ActivityKind::Running, None) => "Ejecutando comando".into(),
+        (En, ActivityKind::Browsing, Some(t)) => format!("Checking {t}"),
+        (Es, ActivityKind::Browsing, Some(t)) => format!("Consultando {t}"),
+        (En, ActivityKind::Browsing, None) => "Browsing web".into(),
+        (Es, ActivityKind::Browsing, None) => "Consultando la web".into(),
+        (En, ActivityKind::Delegating, Some(t)) => format!("Delegating to {t}"),
+        (Es, ActivityKind::Delegating, Some(t)) => format!("Delegando en {t}"),
+        (En, ActivityKind::Delegating, None) => "Delegating task".into(),
+        (Es, ActivityKind::Delegating, None) => "Delegando tarea".into(),
+        (En, ActivityKind::Replying, _) => "Replying".into(),
+        (Es, ActivityKind::Replying, _) => "Respondiendo".into(),
     }
 }
 
@@ -288,6 +467,8 @@ pub fn using_browser(lang: Lang, agent: &str) -> String {
         Es => format!("{agent} está usando el browser"),
     }
 }
+
+pub const DEMO_CPA_METRICS: Text = Text::new("CPA metrics", "métricas de CPA");
 
 #[cfg(test)]
 mod tests {

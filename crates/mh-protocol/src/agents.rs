@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{Attachment, ChiefActivity};
+use crate::chat::{ActivityKind, Attachment, ChiefActivity};
 use crate::settings::Project;
 use crate::{AgentId, GroupId, MessageId, ProjectId, UnixMs};
 
@@ -689,6 +689,39 @@ pub struct PlanStep {
     pub status: PlanStepStatus,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    #[default]
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolCall {
+    pub id: String,
+    pub kind: ActivityKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub status: ToolCallStatus,
+    #[serde(default)]
+    pub started_at: UnixMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<UnixMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_message: Option<MessageId>,
+}
+
+pub const MAX_AGENT_TOOL_CALLS: usize = 200;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: AgentId,
@@ -725,6 +758,8 @@ pub struct Agent {
     pub recovered: bool,
     #[serde(default)]
     pub messages: Vec<AgentMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotConfig>,
 }
@@ -870,6 +905,18 @@ impl State {
         if let Some(chief) = group.chief.as_deref() {
             push_ref(chief);
         }
+        out
+    }
+
+    pub fn group_working_bots<'a>(&'a self, group: &'a Group) -> Vec<&'a Agent> {
+        let mut out: Vec<&'a Agent> = self
+            .group_member_bots(group)
+            .into_iter()
+            .filter(|bot| {
+                !bot.is_bot_paused() && matches!(bot.status, Status::Planning | Status::Running)
+            })
+            .collect();
+        out.sort_by_key(|bot| !group.matches_chief(bot));
         out
     }
 
@@ -1146,12 +1193,36 @@ impl State {
                     a.output = output.clone();
                     if matches!(status, Status::Done | Status::Failed) {
                         a.activity = None;
+                        let final_tool = if *status == Status::Failed {
+                            ToolCallStatus::Failed
+                        } else {
+                            ToolCallStatus::Done
+                        };
+                        for tc in &mut a.tool_calls {
+                            if tc.status == ToolCallStatus::Running {
+                                tc.status = final_tool;
+                            }
+                        }
                     }
                 }
             }
             Event::AgentActivity { id, activity } => {
                 if let Some(a) = self.agents.iter_mut().find(|a| &a.id == id) {
                     a.activity = activity.clone();
+                }
+            }
+            Event::AgentToolCallUpserted { agent, tool_call } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent) {
+                    match a.tool_calls.iter_mut().find(|tc| tc.id == tool_call.id) {
+                        Some(existing) => *existing = (**tool_call).clone(),
+                        None => {
+                            a.tool_calls.push((**tool_call).clone());
+                            if a.tool_calls.len() > MAX_AGENT_TOOL_CALLS {
+                                let drop_n = a.tool_calls.len() - MAX_AGENT_TOOL_CALLS;
+                                a.tool_calls.drain(..drop_n);
+                            }
+                        }
+                    }
                 }
             }
             Event::AgentMessageUpserted { agent, message } => {
@@ -1426,6 +1497,10 @@ pub enum Event {
         id: AgentId,
         activity: Option<ChiefActivity>,
     },
+    AgentToolCallUpserted {
+        agent: AgentId,
+        tool_call: Box<ToolCall>,
+    },
     AgentMessageUpserted {
         agent: AgentId,
         message: Box<AgentMessage>,
@@ -1494,6 +1569,7 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: None,
         }))
     }
@@ -2221,5 +2297,82 @@ mod tests {
             state.group_chief_for(chief_only).map(|a| a.id.as_str()),
             Some("bot-nora")
         );
+    }
+
+    #[test]
+    fn tool_calls_upsert_cap_settle_and_load_from_older_snapshots() {
+        let mut state = State::default();
+        state.apply(&agent("milo", None));
+        let tc = ToolCall {
+            id: "tc-1".into(),
+            kind: ActivityKind::Reading,
+            title: "read_file".into(),
+            target: Some("drawer.rs".into()),
+            targets: vec!["drawer.rs".into()],
+            detail: None,
+            status: ToolCallStatus::Running,
+            started_at: 100,
+            finished_at: None,
+            after_message: Some("m1".into()),
+        };
+        state.apply(&Event::AgentToolCallUpserted {
+            agent: "milo".into(),
+            tool_call: Box::new(tc.clone()),
+        });
+        assert_eq!(state.agents[0].tool_calls, vec![tc]);
+
+        state.apply(&Event::AgentProgress {
+            id: "milo".into(),
+            status: Status::Done,
+            progress: Some(100),
+            output: "Done".into(),
+        });
+        assert_eq!(state.agents[0].tool_calls[0].status, ToolCallStatus::Done);
+
+        // Older 0.0.6 JSON without tool_calls deserializes cleanly.
+        let mut val = serde_json::to_value(&state.agents[0]).unwrap();
+        val.as_object_mut().unwrap().remove("tool_calls");
+        let parsed: Agent = serde_json::from_value(val).unwrap();
+        assert!(parsed.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn group_working_bots_includes_chief_only_and_sorts_chief_first() {
+        let mut state = State::default();
+        for (id, name, status) in [
+            ("bot-vera", "Vera", Status::Running),
+            ("bot-sol", "Sol", Status::Planning),
+            ("bot-mateo", "Mateo", Status::Done),
+        ] {
+            let Event::AgentUpserted(mut a) = agent(id, None) else {
+                unreachable!()
+            };
+            a.name = name.into();
+            a.status = status;
+            a.bot = Some(BotConfig::default());
+            state.apply(&Event::AgentUpserted(a));
+        }
+        let group = Group {
+            id: "g-1".into(),
+            name: "Growth".into(),
+            members: vec!["bot-vera".into(), "bot-mateo".into()],
+            chief: Some("bot-sol".into()),
+            rules: String::new(),
+            project: None,
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 1,
+            updated_at: 2,
+            messages: Vec::new(),
+        };
+        state.apply(&Event::GroupUpserted(Box::new(group)));
+        let group = &state.groups[0];
+        let working: Vec<&str> = state
+            .group_working_bots(group)
+            .into_iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(working, ["bot-sol", "bot-vera"]);
     }
 }

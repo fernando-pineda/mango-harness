@@ -4,7 +4,7 @@ use mh_protocol::agents::{
     Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotMemory, DiffLine, FileDiff,
     Gate, GateFact, Group, GroupMessage, GroupSender, Inspector, LineKind, MemorySource,
     PullRequest, RunStatus, SchedulePreset, ScheduledRunNotice, ScheduledTask, Shot, State, Status,
-    TaskRun, TaskSchedule, TaskTarget, VisualEvidence,
+    TaskRun, TaskSchedule, TaskTarget, ToolCall, ToolCallStatus, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
 
@@ -75,6 +75,32 @@ pub fn demo(lang: Lang) -> State {
                         scheduled_run: None,
                     },
                 ],
+                tool_calls: vec![
+                    ToolCall {
+                        id: "milo-tc-1".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read_file".into(),
+                        target: Some("build.gradle.kts".into()),
+                        targets: vec!["build.gradle.kts".into(), "signing.properties".into()],
+                        detail: None,
+                        status: ToolCallStatus::Done,
+                        started_at: seconds_ago(182),
+                        finished_at: Some(seconds_ago(179)),
+                        after_message: Some("milo-1".into()),
+                    },
+                    ToolCall {
+                        id: "milo-tc-2".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some("gradle assembleRelease".into()),
+                        targets: Vec::new(),
+                        detail: Some("./gradlew :app:bundleRelease --stacktrace".into()),
+                        status: ToolCallStatus::Running,
+                        started_at: seconds_ago(75),
+                        finished_at: None,
+                        after_message: Some("milo-2".into()),
+                    },
+                ],
                 inspector: note(
                     "Milo está compilando el bundle de release de Android en su worktree. El avance y la salida quedan fuera de la conversación.",
                 ),
@@ -83,6 +109,10 @@ pub fn demo(lang: Lang) -> State {
             Agent {
                 task: "Gradle bundle check".into(),
                 parent: Some("milo".into()),
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Running,
+                    target: Some("bundletool validate".into()),
+                }),
                 ..agent("duna", "Duna", "#f0c97a", "kinal-app", "google", 74)
             },
             Agent {
@@ -112,6 +142,44 @@ pub fn demo(lang: Lang) -> State {
                 task: "Live reload socket fix".into(),
                 output: "PR #304".into(),
                 answer: SOCKET_ANSWER.into(),
+                tool_calls: vec![
+                    ToolCall {
+                        id: "paco-tc-1".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read_file".into(),
+                        target: Some("socket.ts".into()),
+                        targets: vec!["socket.ts".into(), "server.js".into()],
+                        detail: None,
+                        status: ToolCallStatus::Done,
+                        started_at: seconds_ago(48),
+                        finished_at: Some(seconds_ago(45)),
+                        after_message: None,
+                    },
+                    ToolCall {
+                        id: "paco-tc-2".into(),
+                        kind: ActivityKind::Editing,
+                        title: "edit_file".into(),
+                        target: Some("socket.ts".into()),
+                        targets: vec!["socket.ts".into()],
+                        detail: Some("Reconnect WebSocket on visibilitychange and wake".into()),
+                        status: ToolCallStatus::Done,
+                        started_at: seconds_ago(38),
+                        finished_at: Some(seconds_ago(30)),
+                        after_message: None,
+                    },
+                    ToolCall {
+                        id: "paco-tc-3".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some("npm test".into()),
+                        targets: Vec::new(),
+                        detail: Some("npm test -- socket".into()),
+                        status: ToolCallStatus::Done,
+                        started_at: seconds_ago(24),
+                        finished_at: Some(seconds_ago(12)),
+                        after_message: None,
+                    },
+                ],
                 inspector: note(
                     "Paco terminó el arreglo del socket de recarga en vivo y lo dejó listo para revisar.",
                 ),
@@ -196,6 +264,7 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         archived: false,
         recovered: false,
         messages: Vec::new(),
+        tool_calls: Vec::new(),
         bot: None,
     }
 }
@@ -596,6 +665,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     scheduled_run: None,
                 },
             ],
+            tool_calls: Vec::new(),
             bot: Some(BotConfig {
                 role: if es {
                     "Analista de crecimiento"
@@ -645,6 +715,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(BotConfig {
                 role: "Media buyer".into(),
                 soul: if es {
@@ -691,19 +762,13 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             group: None,
             activity: Some(ChiefActivity {
                 kind: ActivityKind::Editing,
-                target: Some(
-                    if es {
-                        "Escribiendo 3 hooks nuevos"
-                    } else {
-                        "Writing 3 new hooks"
-                    }
-                    .into(),
-                ),
+                target: Some(if es { "3 hooks nuevos" } else { "3 new hooks" }.into()),
             }),
             plan: Vec::new(),
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(BotConfig {
                 role: if es {
                     "Guionista y creativos"
@@ -753,6 +818,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(BotConfig {
                 role: if es { "PM de producto" } else { "Product PM" }.into(),
                 soul: String::new(),
@@ -797,6 +863,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             archived: false,
             recovered: false,
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             bot: Some(BotConfig {
                 role: if es {
                     "Contenido orgánico"

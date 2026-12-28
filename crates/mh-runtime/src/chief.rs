@@ -1,10 +1,14 @@
+use std::collections::{HashMap, HashSet};
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mh_core::Sender;
-use mh_protocol::chat::{ActivityKind, Audio, ChiefActivity, Command, Event, Message, Role, State};
+use mh_protocol::chat::{
+    ActivityKind, Audio, ChiefActivity, ChiefSubagent, Command, Event, Message, Role, State,
+    SubagentRunStatus,
+};
 use mh_protocol::{AgentId, MessageId};
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -15,7 +19,7 @@ use crate::context::{self, Speaker, chief_system};
 use crate::conversation::{Conversation, Input, Need, OpencodeSync, Reattached, RestEvent};
 use crate::error::{ProviderError, Refusal, because, failed};
 use crate::oneshot::{OneShot, OneShots};
-use crate::session::{End, Step, Wish, scratch, stopped};
+use crate::session::{End, Step, SubagentState, Wish, scratch, stopped};
 use crate::thread::TurnProgress;
 use crate::{CHIEF, Runtime, lock, now_ms, texts, unique};
 
@@ -71,6 +75,7 @@ pub(crate) struct Chief {
     news: Notify,
     stop: watch::Sender<u64>,
     reply: Mutex<Reply>,
+    subagents: Mutex<HashMap<String, ChiefSubagent>>,
 }
 
 impl Default for Chief {
@@ -82,6 +87,7 @@ impl Default for Chief {
             news: Notify::new(),
             stop: watch::Sender::new(0),
             reply: Mutex::default(),
+            subagents: Mutex::default(),
         }
     }
 }
@@ -139,6 +145,136 @@ fn prompt_text(data_dir: &std::path::Path, chat: &State, message: &Message, chie
 impl Runtime {
     fn emit_chat(&self, event: Event) {
         self.host.ctx.hub.emit(mh_protocol::Event::Chat(event));
+    }
+
+    fn snapshot_chief_subagents(map: &HashMap<String, ChiefSubagent>) -> Vec<ChiefSubagent> {
+        let mut list: Vec<ChiefSubagent> = map.values().cloned().collect();
+        list.sort_by(|a, b| {
+            let a_run = a.status != SubagentRunStatus::Running;
+            let b_run = b.status != SubagentRunStatus::Running;
+            a_run
+                .cmp(&b_run)
+                .then_with(|| a.started_at.cmp(&b.started_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    fn chief_follow_subagent(&self, session: &str, title: Option<&str>, state: SubagentState) {
+        let to_emit = {
+            let mut map = lock(&self.chief.subagents);
+            let initial_status = match state {
+                SubagentState::Unchanged | SubagentState::Running => SubagentRunStatus::Running,
+                SubagentState::Done => SubagentRunStatus::Done,
+                SubagentState::Failed => SubagentRunStatus::Failed,
+            };
+            let mut changed = false;
+            let entry = map.entry(session.to_owned()).or_insert_with(|| {
+                changed = true;
+                let now = now_ms();
+                let raw = title
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Subagent");
+                ChiefSubagent {
+                    id: session.to_owned(),
+                    name: raw.to_owned(),
+                    task: raw.to_owned(),
+                    status: initial_status,
+                    activity: None,
+                    started_at: now,
+                    finished_at: (initial_status != SubagentRunStatus::Running).then_some(now),
+                }
+            });
+            if !changed {
+                let next_status = match state {
+                    SubagentState::Unchanged => entry.status,
+                    SubagentState::Running => SubagentRunStatus::Running,
+                    SubagentState::Done => SubagentRunStatus::Done,
+                    SubagentState::Failed => SubagentRunStatus::Failed,
+                };
+                if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty())
+                    && entry.task != t
+                {
+                    entry.name = t.to_owned();
+                    entry.task = t.to_owned();
+                    changed = true;
+                }
+                if entry.status != next_status {
+                    entry.status = next_status;
+                    if next_status == SubagentRunStatus::Running {
+                        entry.finished_at = None;
+                    } else {
+                        entry.activity = None;
+                        entry.finished_at = Some(now_ms());
+                    }
+                    changed = true;
+                }
+            }
+            changed.then(|| Self::snapshot_chief_subagents(&map))
+        };
+        if let Some(list) = to_emit {
+            self.emit_chat(Event::ChiefSubagents(list));
+        }
+    }
+
+    fn chief_follow_subagent_activity(&self, session: &str, activity: ChiefActivity) {
+        let to_emit = {
+            let mut map = lock(&self.chief.subagents);
+            let Some(entry) = map.get_mut(session) else {
+                return;
+            };
+            if entry.status != SubagentRunStatus::Running
+                || entry.activity.as_ref() == Some(&activity)
+            {
+                return;
+            }
+            entry.activity = Some(activity);
+            Self::snapshot_chief_subagents(&map)
+        };
+        self.emit_chat(Event::ChiefSubagents(to_emit));
+    }
+
+    fn chief_release_subagents(&self, keep: &HashSet<String>, failed: bool) {
+        let to_emit = {
+            let mut map = lock(&self.chief.subagents);
+            if map.is_empty() {
+                return;
+            }
+            let now = now_ms();
+            let mut changed = false;
+            for (id, entry) in map.iter_mut() {
+                if !keep.contains(id) && entry.status == SubagentRunStatus::Running {
+                    entry.status = if failed {
+                        SubagentRunStatus::Failed
+                    } else {
+                        SubagentRunStatus::Done
+                    };
+                    entry.activity = None;
+                    entry.finished_at = Some(now);
+                    changed = true;
+                }
+            }
+            changed.then(|| Self::snapshot_chief_subagents(&map))
+        };
+        if let Some(list) = to_emit {
+            self.emit_chat(Event::ChiefSubagents(list));
+        }
+    }
+
+    fn chief_clear_subagents(&self) {
+        let cleared = {
+            let mut map = lock(&self.chief.subagents);
+            if map.is_empty() {
+                false
+            } else {
+                map.clear();
+                true
+            }
+        };
+        if cleared {
+            self.emit_chat(Event::ChiefSubagents(Vec::new()));
+        }
     }
 
     pub(crate) async fn chat(&self, _sender: &Sender, command: Command) -> Result<(), Refusal> {
@@ -314,6 +450,19 @@ impl Runtime {
     fn apply_chief_opencode_sync(&self, sync: OpencodeSync, opencode_live: &mut bool) {
         let epoch = *self.chief.stop.borrow();
         let lang = self.host.ctx.hub.lang();
+        let chief_active = *opencode_live || sync.live_turn_active;
+        for child in sync.children {
+            let known = lock(&self.chief.subagents).contains_key(&child.id);
+            if known
+                || child.state == SubagentState::Running
+                || (chief_active && child.time_created >= child.observed_since_ms)
+            {
+                self.chief_follow_subagent(&child.id, child.title.as_deref(), child.state);
+                if let Some(activity) = child.activity {
+                    self.chief_follow_subagent_activity(&child.id, activity);
+                }
+            }
+        }
         for turn in sync.completed_turns {
             let trimmed = turn.text.trim();
             if turn.failed {
@@ -324,6 +473,7 @@ impl Runtime {
                     error: Some(note),
                     ..message(Role::Chief, String::new())
                 }));
+                self.chief_clear_subagents();
                 self.emit_chat(Event::ChiefBusy(false));
                 *opencode_live = false;
             } else if !trimmed.is_empty() {
@@ -331,6 +481,7 @@ impl Runtime {
                 self.emit_chat(Event::ChiefActivity(None));
                 self.write(epoch, trimmed);
                 self.said(epoch);
+                self.chief_clear_subagents();
                 self.emit_chat(Event::ChiefBusy(false));
                 *opencode_live = false;
             }
@@ -341,6 +492,7 @@ impl Runtime {
             *opencode_live = true;
         } else if std::mem::take(opencode_live) {
             self.emit_chat(Event::ChiefActivity(None));
+            self.chief_clear_subagents();
             self.emit_chat(Event::ChiefBusy(false));
         }
     }
@@ -428,6 +580,7 @@ impl Runtime {
                     return;
                 }
                 if inbox.is_empty() && !conversation.at_work() {
+                    self.chief_clear_subagents();
                     self.emit_chat(Event::ChiefBusy(false));
                 }
             }
@@ -442,6 +595,7 @@ impl Runtime {
                     return;
                 }
                 if inbox.is_empty() && !conversation.at_work() {
+                    self.chief_clear_subagents();
                     self.emit_chat(Event::ChiefBusy(false));
                 }
             }
@@ -475,7 +629,12 @@ impl Runtime {
                                     epoch: *self.chief.stop.borrow(),
                                 }
                             }
-                            RestEvent::Subagent { .. } | RestEvent::SubagentActivity { .. } => {
+                            RestEvent::Subagent { id, title, state } => {
+                                self.chief_follow_subagent(&id, title.as_deref(), state);
+                                continue;
+                            }
+                            RestEvent::SubagentActivity { id, activity } => {
+                                self.chief_follow_subagent_activity(&id, activity);
                                 continue;
                             }
                             RestEvent::Opencode(sync) => {
@@ -496,7 +655,10 @@ impl Runtime {
             if detach.is_cancelled() {
                 return;
             }
+            let keep = conversation.active_subagent_ids();
+            self.chief_release_subagents(&keep, false);
             if inbox.is_empty() && !conversation.at_work() {
+                self.chief_clear_subagents();
                 self.emit_chat(Event::ChiefBusy(false));
             }
         }
@@ -549,6 +711,12 @@ impl Runtime {
                 activity: Some(activity),
                 ..
             } => set_activity(activity),
+            Step::Subagent { id, title, state } => {
+                self.chief_follow_subagent(id, title, state);
+            }
+            Step::SubagentActivity { id, activity } => {
+                self.chief_follow_subagent_activity(id, activity);
+            }
             Step::Said(_) => self.said(epoch),
             Step::Quota(status) => self.observe_quota(&provider, status),
             _ => {}
@@ -674,6 +842,12 @@ impl Runtime {
                 activity: Some(activity),
                 ..
             } => set_activity(activity),
+            Step::Subagent { id, title, state } => {
+                self.chief_follow_subagent(id, title, state);
+            }
+            Step::SubagentActivity { id, activity } => {
+                self.chief_follow_subagent_activity(id, activity);
+            }
             Step::Said(_) => self.said(epoch),
             Step::Compacted => compacted = true,
             Step::Quota(status) => self.observe_quota(&provider, status),
@@ -821,6 +995,7 @@ mod tests {
             messages: vec![quoted],
             chief_busy: false,
             chief_activity: None,
+            chief_subagents: Vec::new(),
         };
         let dir = std::path::Path::new("/tmp/mh-test");
         assert_eq!(

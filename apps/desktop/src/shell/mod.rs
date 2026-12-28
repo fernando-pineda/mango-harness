@@ -60,6 +60,7 @@ pub struct ShellState {
     learning_open: bool,
     learning_tab: Store,
     watchers_open: bool,
+    pub(crate) chief_subagents_open: bool,
     focus_composer: bool,
     pub(crate) working: working::Working,
 }
@@ -96,6 +97,7 @@ impl Default for ShellState {
             learning_open: false,
             learning_tab: Store::Memorias,
             watchers_open: false,
+            chief_subagents_open: false,
             focus_composer: false,
             working: working::Working::default(),
         }
@@ -609,5 +611,43 @@ pub mod scenes {
             },
         };
         s.shell.attachments.open_lightbox_demo(item, Some(4));
+    }
+
+    pub fn chief_subagents(s: &mut AppState) {
+        use mh_protocol::chat::{ActivityKind, ChiefActivity, ChiefSubagent, SubagentRunStatus};
+        chief_working(s);
+        let lang = s.lang();
+        s.edit_offline(|state| {
+            state.chat.chief_activity = Some(ChiefActivity {
+                kind: ActivityKind::Delegating,
+                target: Some(super::texts::DEMO_CHIEF_SUB_TARGET.get(lang).into()),
+            });
+            state.chat.chief_subagents = vec![
+                ChiefSubagent {
+                    id: "cs-1".into(),
+                    name: super::texts::DEMO_CHIEF_SUB_1_NAME.get(lang).into(),
+                    task: super::texts::DEMO_CHIEF_SUB_1_TASK.get(lang).into(),
+                    status: SubagentRunStatus::Running,
+                    activity: Some(ChiefActivity {
+                        kind: ActivityKind::Reading,
+                        target: Some("0014_policies.sql".into()),
+                    }),
+                    started_at: mh_fixtures::NOW_MS - 32_000,
+                    finished_at: None,
+                },
+                ChiefSubagent {
+                    id: "cs-2".into(),
+                    name: super::texts::DEMO_CHIEF_SUB_2_NAME.get(lang).into(),
+                    task: super::texts::DEMO_CHIEF_SUB_2_TASK.get(lang).into(),
+                    status: SubagentRunStatus::Done,
+                    activity: None,
+                    started_at: mh_fixtures::NOW_MS - 58_000,
+                    finished_at: Some(mh_fixtures::NOW_MS - 14_000),
+                },
+            ];
+        });
+        s.shell.working.shown = true;
+        s.shell.working.elapsed = 12.6;
+        s.shell.chief_subagents_open = true;
     }
 }

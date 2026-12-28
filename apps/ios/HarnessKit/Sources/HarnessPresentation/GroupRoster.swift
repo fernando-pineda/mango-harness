@@ -194,6 +194,20 @@ public enum ChatScrollStickiness {
         let visibleBottom = offsetY + containerHeight
         return (maxY - visibleBottom) <= threshold
     }
+
+    public static func shouldReanchor(
+        previousContainerHeight: Double,
+        containerHeight: Double,
+        previousContentHeight: Double,
+        contentHeight: Double,
+        isPinnedToBottom: Bool,
+        isUserScrolling: Bool
+    ) -> Bool {
+        guard isPinnedToBottom, !isUserScrolling else { return false }
+        let shrunk = previousContainerHeight > 0 && containerHeight < previousContainerHeight - 1
+        let grew = previousContentHeight > 0 && contentHeight > previousContentHeight + 2
+        return shrunk || grew
+    }
 }
 
 public enum BotFormatting {
