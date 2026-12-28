@@ -628,6 +628,123 @@ impl Fake {
                     }
                     update(&session, payload);
                 }
+                "oc_spawn" => {
+                    let mut parts = rest.splitn(3, ' ');
+                    let call_id = parts.next().unwrap_or("tooluse_oc1");
+                    let child_id = parts.next().unwrap_or("ses_child1");
+                    let title = parts.next().unwrap_or("Background task");
+                    update(
+                        &session,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": call_id,
+                            "title": "subagent",
+                            "status": "in_progress",
+                            "rawInput": { "agent": "qa", "description": title },
+                        }),
+                    );
+                    send(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "opencode/session/child_update",
+                        "params": {
+                            "rootSessionId": session,
+                            "childSessionId": child_id,
+                            "parentSessionId": session,
+                            "depth": 1,
+                            "title": format!("{title} (@qa subagent)"),
+                            "type": "status",
+                            "status": "created",
+                        },
+                    }));
+                    send(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "opencode/session/child_update",
+                        "params": {
+                            "rootSessionId": session,
+                            "childSessionId": child_id,
+                            "parentSessionId": session,
+                            "depth": 1,
+                            "title": format!("{title} (@qa subagent)"),
+                            "type": "status",
+                            "status": "running",
+                        },
+                    }));
+                    update(
+                        &session,
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": call_id,
+                            "status": "completed",
+                            "content": [{
+                                "type": "content",
+                                "content": {
+                                    "type": "text",
+                                    "text": format!("The subagent is working in the background (sessionID: {child_id}). You will receive a <background-result kind=\"subagent\"> message when it goes idle."),
+                                }
+                            }],
+                            "rawOutput": {
+                                "metadata": {
+                                    "sessionID": child_id,
+                                    "status": "running",
+                                    "truncated": false,
+                                }
+                            },
+                        }),
+                    );
+                }
+                "oc_child_act" => {
+                    let mut parts = rest.splitn(2, ' ');
+                    let child_id = parts.next().unwrap_or("ses_child1");
+                    let cmd = parts.next().unwrap_or("cargo test");
+                    send(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "opencode/session/child_update",
+                        "params": {
+                            "rootSessionId": session,
+                            "childSessionId": child_id,
+                            "parentSessionId": session,
+                            "depth": 1,
+                            "type": "update",
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": format!("child_cmd_{child_id}"),
+                                "title": "bash",
+                                "kind": "execute",
+                                "rawInput": { "command": cmd },
+                            },
+                        },
+                    }));
+                }
+                "oc_child_done" => {
+                    let mut parts = rest.splitn(2, ' ');
+                    let child_id = parts.next().unwrap_or("ses_child1");
+                    let status = parts.next().unwrap_or("completed");
+                    send(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "opencode/session/child_update",
+                        "params": {
+                            "rootSessionId": session,
+                            "childSessionId": child_id,
+                            "parentSessionId": session,
+                            "depth": 1,
+                            "type": "status",
+                            "status": status,
+                        },
+                    }));
+                }
+                "oc_spontaneous" => {
+                    let mut parts = rest.splitn(2, ' ');
+                    let msg_id = parts.next().unwrap_or("msg_auto_1");
+                    let body = parts.next().unwrap_or("Spontaneous reply.");
+                    update(
+                        &session,
+                        json!({
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": { "type": "text", "text": "processing background result" },
+                        }),
+                    );
+                    say(&session, msg_id, body);
+                }
                 "subact" => {
                     let mut parts = rest.splitn(2, ' ');
                     let id = parts.next().unwrap_or("sub-1");

@@ -11,6 +11,7 @@ mod host;
 mod journeys;
 mod names;
 mod oneshot;
+mod opencode;
 mod providers;
 mod routing;
 mod rules;

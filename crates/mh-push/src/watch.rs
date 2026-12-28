@@ -1526,4 +1526,54 @@ mod tests {
             Notice::GroupReply { message, .. } if message.id == "gm-alert"
         ));
     }
+
+    #[test]
+    fn self_initiated_bot_and_chief_replies_trigger_notifications() {
+        let mut state = WorkspaceState::default();
+        let mut ops = bot("bot-ops", "Ops", true);
+        ops.status = Status::Done;
+        state.agents.agents.push(ops.clone());
+
+        let mut watch = Watch::new(&state, &BTreeSet::new(), NOW);
+
+        // Self-initiated bot turn (e.g. OpenCode automation): Running -> AgentMessageUpserted -> Done
+        let mut running = ops.clone();
+        running.status = Status::Running;
+        let e_run = opened(&running);
+        state.apply(&e_run);
+        assert_eq!(watch.event(&e_run, false, NOW, || state.clone()), None);
+
+        let e_msg = Event::Agents(agents::Event::AgentMessageUpserted {
+            agent: "bot-ops".into(),
+            message: Box::new(bot_msg("am-auto-1", "Primer tramo superado.", None)),
+        });
+        state.apply(&e_msg);
+        assert_eq!(watch.event(&e_msg, false, NOW, || state.clone()), None);
+
+        let mut done = ops.clone();
+        done.status = Status::Done;
+        let e_done = opened(&done);
+        state.apply(&e_done);
+        match watch.event(&e_done, false, NOW, || state.clone()) {
+            Some(Notice::BotReply { bot, message }) => {
+                assert_eq!(bot.id, "bot-ops");
+                assert_eq!(message.text, "Primer tramo superado.");
+            }
+            other => panic!("expected BotReply, got {other:?}"),
+        }
+
+        // Self-initiated Chief turn: ChiefBusy(true) -> MessageUpserted (live) -> MessageUpserted (settled) -> ChiefBusy(false)
+        let chief_msg = chief("m-auto-1", "La partida completa pasó.");
+        let c_busy = Event::Chat(chat::Event::ChiefBusy(true));
+        let c_live = Event::Chat(chat::Event::MessageUpserted(chief_msg.clone()));
+        let c_final = Event::Chat(chat::Event::MessageUpserted(chief_msg.clone()));
+        let c_idle = Event::Chat(chat::Event::ChiefBusy(false));
+        assert_eq!(watch.event(&c_busy, false, NOW, || state.clone()), None);
+        assert_eq!(watch.event(&c_live, false, NOW, || state.clone()), None);
+        assert_eq!(
+            watch.event(&c_final, false, NOW, || state.clone()),
+            Some(Notice::Reply(chief_msg))
+        );
+        assert_eq!(watch.event(&c_idle, false, NOW, || state.clone()), None);
+    }
 }

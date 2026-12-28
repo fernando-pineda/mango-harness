@@ -26,8 +26,9 @@ use crate::chief::Voice;
 use crate::context::{
     Speaker, agent_system_with_group, bot_system, collapse, first_words, truncate,
 };
-use crate::conversation::{Conversation, Input, Need, Reattached, Turn};
+use crate::conversation::{Conversation, Input, Need, Reattached, RestEvent, Turn};
 use crate::error::{ProviderError, Refusal, failed};
+use crate::opencode;
 use crate::scheduler::{compute_next_run_at, is_no_reply, parse_bot_mentions};
 use crate::session::{End, Step, SubagentState};
 use crate::texts;
@@ -1879,22 +1880,39 @@ impl Runtime {
                     continue;
                 }
             };
-            if !working(&agent) && !waits(&papers) {
-                continue;
-            }
             let Ok(mut conversation) = Conversation::open(self.host.clone(), &agent.id) else {
-                tracing::info!(agent = agent.id, "an agent does not resume");
-                self.emit_agent(Event::AgentUpserted(Box::new(Agent {
-                    status: Status::Failed,
-                    finished_at: Some(now_ms()),
-                    output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
-                    ..agent
-                })));
+                if working(&agent) || waits(&papers) {
+                    tracing::info!(agent = agent.id, "an agent does not resume");
+                    self.emit_agent(Event::AgentUpserted(Box::new(Agent {
+                        status: Status::Failed,
+                        finished_at: Some(now_ms()),
+                        output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
+                        ..agent
+                    })));
+                }
                 continue;
             };
+            let opencode_bg = !agent.archived
+                && opencode::is_opencode_provider(&agent.provider)
+                && conversation
+                    .thread
+                    .record
+                    .session
+                    .as_deref()
+                    .zip(opencode::resolve_db_path(&self.host.options))
+                    .is_some_and(|(session_id, db)| {
+                        opencode::has_pending_background_work(
+                            &db,
+                            session_id,
+                            conversation.thread.record.opencode_last_seq,
+                        )
+                    });
+            if !working(&agent) && !waits(&papers) && !opencode_bg {
+                continue;
+            }
             let reattached = conversation.try_reattach().await;
             let mut restored_children = HashMap::new();
-            if !matches!(reattached, Reattached::None) {
+            if !matches!(reattached, Reattached::None) || opencode_bg {
                 reattached_parents.insert(agent.id.clone());
                 for (session_key, child_id) in &papers.children {
                     if let Some(child) = known.iter().find(|a| a.id == *child_id) {
@@ -1972,6 +1990,7 @@ impl Worker {
         let detach = self.runtime.host.detach_signal();
         let gated = lock(&self.desk).papers.gate.is_some();
         let mut cut = false;
+        let mut opencode_live = false;
         match reattached {
             Reattached::InFlight { prompt, progress } => {
                 self.resume_turn(prompt, *progress).await;
@@ -2012,6 +2031,7 @@ impl Worker {
             }
             match next {
                 Next::Turn(plan) => {
+                    opencode_live = false;
                     let TurnPlan {
                         asked,
                         heard,
@@ -2032,7 +2052,9 @@ impl Worker {
                         return;
                     }
                     () = self.wake.notified() => {}
-                    () = self.conversation.rest() => {}
+                    event = self.conversation.rest() => {
+                        self.handle_rest_event(event, &mut opencode_live);
+                    }
                     () = tokio::time::sleep(checks_every), if checks => self.look_for_pr().await,
                 },
             }
@@ -2146,9 +2168,10 @@ impl Worker {
             })));
         }
         if self.conversation.at_work() {
-            if desk.agent.status == Status::Done {
+            if desk.agent.status != Status::Running {
                 desk.agent.status = Status::Running;
                 desk.agent.finished_at = None;
+                desk.agent.archived = false;
                 self.runtime.show(&mut desk);
             }
             self.steer.borrow_and_update();
@@ -2318,9 +2341,18 @@ impl Worker {
         let pre_stop = self.stop.has_changed().unwrap_or(true);
         let interrupted_for_steer = steered || (!pre_stop && ended(End::Cancelled));
         if !open && !interrupted_for_steer {
-            let status = if done { Status::Done } else { Status::Failed };
-            self.runtime
-                .release(&mut self.children, &mut lock(&self.desk), status);
+            if done {
+                let keep = self.conversation.active_subagent_ids();
+                self.runtime.release_except(
+                    &mut self.children,
+                    &mut lock(&self.desk),
+                    Status::Done,
+                    &keep,
+                );
+            } else {
+                self.runtime
+                    .release(&mut self.children, &mut lock(&self.desk), Status::Failed);
+            }
         }
         if done {
             self.look_for_pr().await;
@@ -2656,6 +2688,130 @@ impl Worker {
         Ok(turn)
     }
 
+    fn handle_rest_event(&mut self, event: RestEvent, opencode_live: &mut bool) {
+        match event {
+            RestEvent::Woke => {}
+            RestEvent::Subagent { id, title, state } => {
+                self.runtime
+                    .follow(&self.desk, &mut self.children, &id, title.as_deref(), state);
+            }
+            RestEvent::SubagentActivity { id, activity } => {
+                self.runtime
+                    .follow_activity(&self.desk, &mut self.children, &id, activity);
+            }
+            RestEvent::Opencode(sync) => {
+                for child in sync.children {
+                    let known = self.children.contains_key(&child.id);
+                    if known
+                        || child.state == SubagentState::Running
+                        || child.time_created >= child.observed_since_ms
+                    {
+                        self.runtime.follow(
+                            &self.desk,
+                            &mut self.children,
+                            &child.id,
+                            child.title.as_deref(),
+                            child.state,
+                        );
+                        if let Some(activity) = child.activity {
+                            self.runtime.follow_activity(
+                                &self.desk,
+                                &mut self.children,
+                                &child.id,
+                                activity,
+                            );
+                        }
+                    }
+                }
+                for turn in sync.completed_turns {
+                    let trimmed = turn.text.trim().to_owned();
+                    let mut desk = lock(&self.desk);
+                    if desk.dismissed {
+                        return;
+                    }
+                    let agent_id = desk.agent.id.clone();
+                    desk.agent.activity = None;
+                    self.runtime.emit_agent(Event::AgentActivity {
+                        id: agent_id.clone(),
+                        activity: None,
+                    });
+                    if turn.failed {
+                        let note = texts::INTERRUPTED
+                            .get(self.runtime.host.ctx.hub.lang())
+                            .to_owned();
+                        let msg = AgentMessage {
+                            id: unique("am"),
+                            sender: AgentMessageSender::Agent,
+                            text: String::new(),
+                            at: now_ms(),
+                            attachments: Vec::new(),
+                            error: Some(note.clone()),
+                            scheduled_run: None,
+                        };
+                        desk.agent.messages.push(msg.clone());
+                        self.runtime.emit_agent(Event::AgentMessageUpserted {
+                            agent: agent_id,
+                            message: Box::new(msg),
+                        });
+                        self.runtime.settle(&mut desk, Status::Failed, &note);
+                    } else if !trimmed.is_empty() {
+                        let msg = AgentMessage {
+                            id: unique("am"),
+                            sender: AgentMessageSender::Agent,
+                            text: trimmed.clone(),
+                            at: now_ms(),
+                            attachments: Vec::new(),
+                            error: None,
+                            scheduled_run: None,
+                        };
+                        desk.agent.messages.push(msg.clone());
+                        self.runtime.emit_agent(Event::AgentMessageUpserted {
+                            agent: agent_id,
+                            message: Box::new(msg),
+                        });
+                        self.runtime.settle(&mut desk, Status::Done, &trimmed);
+                    }
+                    *opencode_live = false;
+                }
+                if sync.live_turn_active {
+                    let mut desk = lock(&self.desk);
+                    if !desk.dismissed {
+                        let agent_id = desk.agent.id.clone();
+                        if desk.agent.status != Status::Running {
+                            desk.agent.status = Status::Running;
+                            desk.agent.finished_at = None;
+                            desk.agent.archived = false;
+                            self.runtime.show(&mut desk);
+                        }
+                        if desk.agent.activity != sync.live_activity {
+                            desk.agent.activity = sync.live_activity.clone();
+                            self.runtime.emit_agent(Event::AgentActivity {
+                                id: agent_id,
+                                activity: sync.live_activity,
+                            });
+                        }
+                        *opencode_live = true;
+                    }
+                } else if std::mem::take(opencode_live) {
+                    let mut desk = lock(&self.desk);
+                    if !desk.dismissed {
+                        let agent_id = desk.agent.id.clone();
+                        desk.agent.activity = None;
+                        self.runtime.emit_agent(Event::AgentActivity {
+                            id: agent_id,
+                            activity: None,
+                        });
+                        if desk.agent.status == Status::Running && desk.papers.pending.is_empty() {
+                            desk.agent.status = Status::Done;
+                            desk.agent.finished_at = Some(now_ms());
+                            self.runtime.show(&mut desk);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     async fn look_for_pr(&self) {
         let detach = self.runtime.host.detach_signal();
         tokio::select! {
@@ -2676,12 +2832,42 @@ impl Runtime {
     }
 
     fn release(&self, children: &mut HashMap<String, Agent>, desk: &mut Desk, status: Status) {
-        if !desk.papers.children.is_empty() {
+        self.release_except(children, desk, status, &HashSet::new());
+    }
+
+    fn release_except(
+        &self,
+        children: &mut HashMap<String, Agent>,
+        desk: &mut Desk,
+        status: Status,
+        keep: &HashSet<String>,
+    ) {
+        let drop_keys: Vec<String> = children
+            .iter()
+            .filter(|(key, child)| {
+                !keep.contains(*key)
+                    && (child.status == Status::Running || status == Status::Failed)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut papers_changed = false;
+        for key in &drop_keys {
+            if desk.papers.children.remove(key).is_some() {
+                papers_changed = true;
+            }
+        }
+        if status == Status::Failed && !desk.papers.children.is_empty() {
             desk.papers.children.clear();
+            papers_changed = true;
+        }
+        if papers_changed {
             let _ = self.store(desk);
         }
-        for (_, child) in children.drain() {
-            if child.status == Status::Running && self.still_shown(desk, &child) {
+        for key in drop_keys {
+            if let Some(child) = children.remove(&key)
+                && child.status == Status::Running
+                && self.still_shown(desk, &child)
+            {
                 self.emit_agent(Event::AgentUpserted(Box::new(Agent {
                     status,
                     finished_at: Some(now_ms()),

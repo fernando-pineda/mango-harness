@@ -1,7 +1,8 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mh_protocol::chat::Attachment;
+use mh_protocol::chat::{Attachment, ChiefActivity};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep_until};
@@ -11,14 +12,48 @@ use crate::attachments;
 use crate::context::{self, Line, Speaker};
 use crate::error::{Early, ProviderError, because};
 use crate::host::{Host, Kept, Pass};
+use crate::opencode;
 use crate::rules::Permissions;
-use crate::session::{End, Session, Setup, SidecarConfig, Step, Wish, stopped, text_block};
+use crate::session::{
+    End, Session, Setup, SidecarConfig, Step, SubagentState, WakeEvent, Wish, stopped, text_block,
+};
 use crate::sidecar;
 use crate::thread::{Thread, TurnProgress};
 
 const CONTINUE: &str = "Continue.";
 const CUT: &str = "The subagents and commands you had left working in the background were stopped before they ended, so their work is not finished. Check what they left before you count on it.";
 const MAX_FAILURES: usize = 40;
+const OPENCODE_SEEN_CAP: usize = 128;
+
+pub(crate) struct ResolvedChild {
+    pub id: String,
+    pub title: Option<String>,
+    pub state: SubagentState,
+    pub activity: Option<ChiefActivity>,
+    pub time_created: i64,
+    pub observed_since_ms: i64,
+}
+
+pub(crate) struct OpencodeSync {
+    pub completed_turns: Vec<opencode::CompletedTurn>,
+    pub live_turn_active: bool,
+    pub live_activity: Option<ChiefActivity>,
+    pub children: Vec<ResolvedChild>,
+}
+
+pub(crate) enum RestEvent {
+    Woke,
+    Subagent {
+        id: String,
+        title: Option<String>,
+        state: SubagentState,
+    },
+    SubagentActivity {
+        id: String,
+        activity: ChiefActivity,
+    },
+    Opencode(OpencodeSync),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Need {
@@ -118,6 +153,12 @@ pub(crate) struct Conversation {
     pub thread: Thread,
     live: Option<Live>,
     idle_since: Instant,
+    compacted_this_idle: bool,
+    opencode_next_poll: Option<Instant>,
+    opencode_stamp: Option<opencode::DbStamp>,
+    opencode_live_active: bool,
+    opencode_live_activity: Option<ChiefActivity>,
+    opencode_children: HashMap<String, (SubagentState, Option<String>, Option<ChiefActivity>)>,
 }
 
 fn stored(error: std::io::Error) -> ProviderError {
@@ -133,6 +174,222 @@ impl Conversation {
             thread,
             live: None,
             idle_since: Instant::now(),
+            compacted_this_idle: false,
+            opencode_next_poll: None,
+            opencode_stamp: None,
+            opencode_live_active: false,
+            opencode_live_activity: None,
+            opencode_children: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn is_opencode(&self) -> bool {
+        opencode::is_opencode_provider(&self.thread.record.provider)
+            && self.thread.record.session.is_some()
+    }
+
+    pub(crate) fn active_subagent_ids(&self) -> HashSet<String> {
+        let mut ids = self
+            .live
+            .as_ref()
+            .map(|live| live.session.active_subagent_ids())
+            .unwrap_or_default();
+        for (id, (state, _, _)) in &self.opencode_children {
+            if *state == SubagentState::Running {
+                ids.insert(id.clone());
+            }
+        }
+        ids
+    }
+
+    pub(crate) fn has_background_subagents(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.session.has_background_subagents())
+            || self
+                .opencode_children
+                .values()
+                .any(|(state, _, _)| *state == SubagentState::Running)
+    }
+
+    fn sync_opencode_aliases(&mut self) -> bool {
+        let Some(live) = &self.live else {
+            return false;
+        };
+        let mut changed = false;
+        for (child_session_id, target_id) in live.session.subagent_aliases() {
+            let prev = self
+                .thread
+                .record
+                .opencode_child_aliases
+                .get(child_session_id);
+            if prev != Some(target_id) {
+                self.thread
+                    .record
+                    .opencode_child_aliases
+                    .insert(child_session_id.clone(), target_id.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn record_opencode_seen(&mut self, ids: &[String]) {
+        for id in ids {
+            if id.is_empty()
+                || self
+                    .thread
+                    .record
+                    .opencode_seen_ids
+                    .iter()
+                    .any(|seen| seen == id)
+            {
+                continue;
+            }
+            self.thread.record.opencode_seen_ids.push(id.clone());
+        }
+        if self.thread.record.opencode_seen_ids.len() > OPENCODE_SEEN_CAP {
+            let extra = self.thread.record.opencode_seen_ids.len() - OPENCODE_SEEN_CAP;
+            self.thread.record.opencode_seen_ids.drain(..extra);
+        }
+    }
+
+    async fn has_active_opencode_automation(&self) -> bool {
+        if !self.is_opencode() {
+            return false;
+        }
+        let Some(session_id) = self.thread.record.session.clone() else {
+            return false;
+        };
+        let Some(db) = opencode::resolve_db_path(&self.host.options) else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || opencode::has_active_automation(&db, &session_id))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn poll_opencode_once(&mut self) -> Option<OpencodeSync> {
+        if !self.is_opencode() {
+            return None;
+        }
+        let session_id = self.thread.record.session.clone()?;
+        let db = opencode::resolve_db_path(&self.host.options)?;
+        let stamp = opencode::db_stamp(&db)?;
+        if self.opencode_stamp.as_ref() == Some(&stamp) {
+            return None;
+        }
+        self.opencode_stamp = Some(stamp);
+        self.sync_opencode_aliases();
+
+        let existing_seq = self.thread.record.opencode_last_seq;
+        let seen_set: HashSet<String> = self
+            .thread
+            .record
+            .opencode_seen_ids
+            .iter()
+            .cloned()
+            .collect();
+        let db_for_io = db.clone();
+        let session_for_io = session_id.clone();
+        let (last_seq, initialized_baseline, poll) = tokio::task::spawn_blocking(move || {
+            let (seq, initialized) = match existing_seq {
+                Some(seq) => (seq, false),
+                None => (opencode::baseline_seq(&db_for_io, &session_for_io)?, true),
+            };
+            let poll = opencode::poll_session(&db_for_io, &session_for_io, seq, &seen_set)?;
+            Some((seq, initialized, poll))
+        })
+        .await
+        .ok()??;
+
+        let mut dirty_thread = false;
+        if initialized_baseline {
+            self.thread.record.opencode_last_seq = Some(last_seq);
+            dirty_thread = true;
+        }
+        if self.thread.record.opencode_observed_since_ms.is_none() {
+            self.thread.record.opencode_observed_since_ms = Some(crate::now_ms() as i64);
+            dirty_thread = true;
+        }
+        let observed_since_ms = self.thread.record.opencode_observed_since_ms.unwrap_or(0);
+        if poll.advance_seq > last_seq {
+            self.thread.record.opencode_last_seq = Some(poll.advance_seq);
+            dirty_thread = true;
+        }
+
+        let mut new_seen = Vec::new();
+        for turn in &poll.completed_turns {
+            new_seen.extend(turn.assistant_ids.iter().cloned());
+            if !turn.text.trim().is_empty() {
+                if let Err(error) = self.thread.push(Line {
+                    id: String::new(),
+                    speaker: Speaker::Agent,
+                    text: turn.text.clone(),
+                }) {
+                    tracing::error!(%error, key = self.key, "cannot append OpenCode turn to transcript");
+                } else {
+                    self.thread.record.delivered = self.thread.lines.len();
+                    dirty_thread = true;
+                }
+            }
+        }
+        if !new_seen.is_empty() {
+            self.record_opencode_seen(&new_seen);
+            if let Some(live) = &mut self.live {
+                live.session.mark_db_delivered(&new_seen);
+            }
+            dirty_thread = true;
+        }
+        if dirty_thread && let Err(error) = self.thread.save() {
+            tracing::error!(%error, key = self.key, "cannot persist OpenCode poll watermark");
+        }
+
+        let mut changed_children = Vec::new();
+        for child in poll.children {
+            let resolved_id = self
+                .thread
+                .record
+                .opencode_child_aliases
+                .get(&child.session_id)
+                .cloned()
+                .unwrap_or_else(|| child.session_id.clone());
+            if matches!(child.state, SubagentState::Done | SubagentState::Failed)
+                && let Some(live) = &mut self.live
+            {
+                live.session.mark_subagent_finished(&child.session_id);
+            }
+            let entry = (child.state, child.title.clone(), child.activity.clone());
+            let prev = self.opencode_children.get(&resolved_id);
+            if prev != Some(&entry) {
+                self.opencode_children.insert(resolved_id.clone(), entry);
+                changed_children.push(ResolvedChild {
+                    id: resolved_id,
+                    title: child.title,
+                    state: child.state,
+                    activity: child.activity,
+                    time_created: child.time_created,
+                    observed_since_ms,
+                });
+            }
+        }
+
+        let live_changed = poll.live_turn_active != self.opencode_live_active
+            || poll.live_activity != self.opencode_live_activity;
+        self.opencode_live_active = poll.live_turn_active;
+        self.opencode_live_activity = poll.live_activity.clone();
+
+        if poll.completed_turns.is_empty() && changed_children.is_empty() && !live_changed {
+            return None;
+        }
+
+        self.idle_since = Instant::now();
+        self.compacted_this_idle = false;
+        Some(OpencodeSync {
+            completed_turns: poll.completed_turns,
+            live_turn_active: poll.live_turn_active,
+            live_activity: poll.live_activity,
+            children: changed_children,
         })
     }
 
@@ -319,9 +576,36 @@ impl Conversation {
         result: Result<Turn, ProviderError>,
     ) -> Result<Turn, ProviderError> {
         self.idle_since = Instant::now();
+        self.compacted_this_idle = false;
+        self.opencode_live_active = false;
+        self.opencode_live_activity = None;
+        self.opencode_stamp = None;
+        self.opencode_next_poll = None;
+        self.opencode_children.clear();
         self.thread.record.in_flight =
             matches!(&result, Ok(turn) if matches!(turn.end, End::Open | End::Steered));
         self.thread.record.in_flight_turn = None;
+        self.sync_opencode_aliases();
+        let seen_ids = self
+            .live
+            .as_mut()
+            .map(|live| live.session.take_seen_message_ids())
+            .unwrap_or_default();
+        if !seen_ids.is_empty() {
+            self.record_opencode_seen(&seen_ids);
+        }
+        if self.is_opencode()
+            && let Some(session_id) = self.thread.record.session.clone()
+            && let Some(db) = opencode::resolve_db_path(&self.host.options)
+        {
+            let current = self.thread.record.opencode_last_seq.unwrap_or(0);
+            let reply_text = result.as_ref().ok().map(|turn| turn.text.as_str());
+            if let Some(advanced) =
+                opencode::advance_after_acp_turn(&db, &session_id, current, &seen_ids, reply_text)
+            {
+                self.thread.record.opencode_last_seq = Some(advanced);
+            }
+        }
         if let Some(live) = &self.live {
             self.thread.record.sidecar_seq = live.session.last_seq();
             let need = serde_json::to_value(&live.need).unwrap_or(serde_json::Value::Null);
@@ -677,11 +961,34 @@ impl Conversation {
         record.session = Some(session.id.clone());
         if !session.resumed {
             record.delivered = 0;
+            if opencode::is_opencode_provider(&need.provider) {
+                record.opencode_last_seq = Some(0);
+                record.opencode_observed_since_ms = Some(0);
+                record.opencode_seen_ids.clear();
+                record.opencode_child_aliases.clear();
+            } else {
+                record.opencode_last_seq = None;
+                record.opencode_observed_since_ms = None;
+                record.opencode_seen_ids.clear();
+                record.opencode_child_aliases.clear();
+            }
+        } else if opencode::is_opencode_provider(&need.provider)
+            && record.opencode_last_seq.is_none()
+        {
+            if let Some(db) = opencode::resolve_db_path(&self.host.options)
+                && let Some(baseline) = opencode::baseline_seq(&db, &session.id)
+            {
+                record.opencode_last_seq = Some(baseline);
+            }
+            if record.opencode_observed_since_ms.is_none() {
+                record.opencode_observed_since_ms = Some(crate::now_ms() as i64);
+            }
         }
         record.system = Some(need.system.clone());
         record.sidecar_seq = session.last_seq();
         record.in_flight_turn = None;
         self.thread.save().map_err(stored)?;
+        self.opencode_stamp = None;
         self.live = Some(Live {
             _pass: pass,
             session,
@@ -738,60 +1045,156 @@ impl Conversation {
         }
     }
 
-    pub(crate) async fn rest(&mut self) {
-        let live = self.live.as_ref();
-        if live.is_some_and(|live| live.session.keeps_commands()) {
-            let limit = self.idle_since + self.host.options.background_timeout;
-            if self.wakes_before(limit).await {
-                return;
-            }
-            self.live = None;
-        } else if live.is_some_and(|live| live.kept.is_some()) {
-            let limit = self.idle_since + self.host.options.follow_up_wait;
-            if self.wakes_before(limit).await {
-                return;
-            }
-            if !self.at_work() {
-                self.tell_kept_commands();
-            }
+    pub(crate) async fn rest(&mut self) -> RestEvent {
+        if !self.is_opencode() {
+            self.opencode_next_poll = None;
         }
-        let stop = self.idle_since + self.host.options.idle_stop;
-        let compact = self.idle_since + self.host.options.compact_after;
-        if stop < compact {
-            if self.wakes_before(stop).await {
-                return;
-            }
-            self.live = None;
-        }
-        if self.wakes_before(compact).await {
-            return;
-        }
-        self.compact_idle();
-        if self.wakes_before(stop).await {
-            return;
-        }
-        self.live = None;
-        std::future::pending().await
-    }
-
-    async fn wakes_before(&mut self, until: Instant) -> bool {
-        if let Some(live) = &mut self.live {
-            tokio::select! {
-                () = sleep_until(until) => return false,
-                woke = live.session.wakes() => {
-                    if woke {
-                        self.idle_since = Instant::now();
-                        self.thread.record.background &= live.session.keeps_commands();
-                        if let Err(error) = self.thread.save() {
-                            tracing::error!(%error, key = self.key, "cannot store what goes on");
-                        }
-                        return true;
+        loop {
+            let next_poll = if self.is_opencode() {
+                let target = *self.opencode_next_poll.get_or_insert_with(Instant::now);
+                if Instant::now() >= target {
+                    self.opencode_next_poll =
+                        Some(Instant::now() + self.host.options.opencode_poll);
+                    if let Some(sync) = self.poll_opencode_once().await {
+                        return RestEvent::Opencode(sync);
                     }
+                    self.opencode_next_poll
+                } else {
+                    Some(target)
+                }
+            } else {
+                None
+            };
+
+            enum DeadlineKind {
+                DropLive,
+                ReleaseKept,
+                Compact,
+            }
+            let has_bg_subagents = self.has_background_subagents();
+            let deadline = if let Some(live) = &self.live {
+                if live.session.keeps_commands() || has_bg_subagents {
+                    Some((
+                        self.idle_since + self.host.options.background_timeout,
+                        DeadlineKind::DropLive,
+                    ))
+                } else if live.kept.is_some() {
+                    Some((
+                        self.idle_since + self.host.options.follow_up_wait,
+                        DeadlineKind::ReleaseKept,
+                    ))
+                } else {
+                    let stop = self.idle_since + self.host.options.idle_stop;
+                    let compact = self.idle_since + self.host.options.compact_after;
+                    if stop <= compact || self.compacted_this_idle {
+                        Some((stop, DeadlineKind::DropLive))
+                    } else {
+                        Some((compact, DeadlineKind::Compact))
+                    }
+                }
+            } else if !self.compacted_this_idle {
+                Some((
+                    self.idle_since + self.host.options.compact_after,
+                    DeadlineKind::Compact,
+                ))
+            } else {
+                None
+            };
+
+            if self.live.is_none() && deadline.is_none() && next_poll.is_none() {
+                std::future::pending::<()>().await;
+            }
+
+            let poll_at = next_poll;
+            let dead_at = deadline.as_ref().map(|(at, _)| *at);
+            let live_open = self.live.is_some();
+
+            enum Hit {
+                Wake(WakeEvent),
+                Poll,
+                Deadline,
+            }
+
+            let hit = tokio::select! {
+                biased;
+                ev = async {
+                    match self.live.as_mut() {
+                        Some(live) => live.session.wakes_event().await,
+                        None => std::future::pending().await,
+                    }
+                }, if live_open => Hit::Wake(ev),
+                () = async {
+                    match poll_at {
+                        Some(at) => sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                }, if poll_at.is_some() => Hit::Poll,
+                () = async {
+                    match dead_at {
+                        Some(at) => sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                }, if dead_at.is_some() => Hit::Deadline,
+            };
+
+            match hit {
+                Hit::Wake(WakeEvent::Woke) => {
+                    self.idle_since = Instant::now();
+                    self.compacted_this_idle = false;
+                    self.sync_opencode_aliases();
+                    if let Some(live) = &self.live {
+                        self.thread.record.background &= live.session.keeps_commands();
+                    }
+                    if let Err(error) = self.thread.save() {
+                        tracing::error!(%error, key = self.key, "cannot store what goes on");
+                    }
+                    return RestEvent::Woke;
+                }
+                Hit::Wake(WakeEvent::Subagent { id, title, state }) => {
+                    self.idle_since = Instant::now();
+                    self.opencode_children.remove(&id);
+                    if self.sync_opencode_aliases()
+                        && let Err(error) = self.thread.save()
+                    {
+                        tracing::error!(%error, key = self.key, "cannot store OpenCode child aliases");
+                    }
+                    return RestEvent::Subagent { id, title, state };
+                }
+                Hit::Wake(WakeEvent::SubagentActivity { id, activity }) => {
+                    return RestEvent::SubagentActivity { id, activity };
+                }
+                Hit::Wake(WakeEvent::Closed) => {
                     self.live = None;
+                }
+                Hit::Poll => {
+                    self.opencode_next_poll =
+                        Some(Instant::now() + self.host.options.opencode_poll);
+                    if let Some(sync) = self.poll_opencode_once().await {
+                        return RestEvent::Opencode(sync);
+                    }
+                }
+                Hit::Deadline => {
+                    if let Some((_, kind)) = deadline {
+                        match kind {
+                            DeadlineKind::DropLive => self.live = None,
+                            DeadlineKind::ReleaseKept => {
+                                if !self.at_work() {
+                                    self.tell_kept_commands();
+                                }
+                            }
+                            DeadlineKind::Compact => {
+                                self.compacted_this_idle = true;
+                                if !self.opencode_live_active
+                                    && !self.has_background_subagents()
+                                    && !self.has_active_opencode_automation().await
+                                {
+                                    self.compact_idle();
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        sleep_until(until).await;
-        false
     }
 }

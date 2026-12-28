@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,14 @@ pub(crate) struct Record {
     pub sidecar_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_flight_turn: Option<TurnProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_last_seq: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_observed_since_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opencode_seen_ids: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub opencode_child_aliases: BTreeMap<String, String>,
 }
 
 pub(crate) struct Thread {
@@ -93,6 +102,10 @@ impl Thread {
         self.record.in_flight = false;
         self.record.background = false;
         self.record.in_flight_turn = None;
+        self.record.opencode_last_seq = None;
+        self.record.opencode_observed_since_ms = None;
+        self.record.opencode_seen_ids.clear();
+        self.record.opencode_child_aliases.clear();
         self.record.compaction.take_if(|made| made.upto > at);
         let text = self
             .lines
@@ -135,6 +148,10 @@ impl Thread {
             upto: self.lines.len(),
         });
         self.record.session = None;
+        self.record.opencode_last_seq = None;
+        self.record.opencode_observed_since_ms = None;
+        self.record.opencode_seen_ids.clear();
+        self.record.opencode_child_aliases.clear();
         self.save()
     }
 }

@@ -12,7 +12,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use crate::acp::Response;
 use crate::attachments;
 use crate::context::{self, Speaker, chief_system};
-use crate::conversation::{Conversation, Input, Need, Reattached};
+use crate::conversation::{Conversation, Input, Need, OpencodeSync, Reattached, RestEvent};
 use crate::error::{ProviderError, Refusal, because, failed};
 use crate::oneshot::{OneShot, OneShots};
 use crate::session::{End, Step, Wish, scratch, stopped};
@@ -311,6 +311,40 @@ impl Runtime {
         }
     }
 
+    fn apply_chief_opencode_sync(&self, sync: OpencodeSync, opencode_live: &mut bool) {
+        let epoch = *self.chief.stop.borrow();
+        let lang = self.host.ctx.hub.lang();
+        for turn in sync.completed_turns {
+            let trimmed = turn.text.trim();
+            if turn.failed {
+                let note = texts::INTERRUPTED.get(lang).to_owned();
+                self.emit_chat(Event::ChiefBusy(true));
+                self.emit_chat(Event::ChiefActivity(None));
+                self.emit_chat(Event::MessageUpserted(Message {
+                    error: Some(note),
+                    ..message(Role::Chief, String::new())
+                }));
+                self.emit_chat(Event::ChiefBusy(false));
+                *opencode_live = false;
+            } else if !trimmed.is_empty() {
+                self.emit_chat(Event::ChiefBusy(true));
+                self.emit_chat(Event::ChiefActivity(None));
+                self.write(epoch, trimmed);
+                self.said(epoch);
+                self.emit_chat(Event::ChiefBusy(false));
+                *opencode_live = false;
+            }
+        }
+        if sync.live_turn_active {
+            self.emit_chat(Event::ChiefBusy(true));
+            self.emit_chat(Event::ChiefActivity(sync.live_activity));
+            *opencode_live = true;
+        } else if std::mem::take(opencode_live) {
+            self.emit_chat(Event::ChiefActivity(None));
+            self.emit_chat(Event::ChiefBusy(false));
+        }
+    }
+
     fn finish(&self, epoch: u64, result: Result<End, ProviderError>) {
         let mut reply = lock(&self.chief.reply);
         reply.active = false;
@@ -379,6 +413,7 @@ impl Runtime {
     ) {
         let detach = self.host.detach_signal();
         let mut epoch = 0;
+        let mut opencode_live = false;
         match reattached {
             Reattached::InFlight { prompt, progress } => {
                 pin!(self.chief.news.notified()).as_mut().enable();
@@ -430,16 +465,28 @@ impl Runtime {
                         Some(ask) => ask,
                         None => return,
                     },
-                    () = conversation.rest() => {
-                        if !conversation.at_work() {
-                            continue;
-                        }
-                        Ask::Listen {
-                            epoch: *self.chief.stop.borrow(),
+                    event = conversation.rest() => {
+                        match event {
+                            RestEvent::Woke => {
+                                if !conversation.at_work() {
+                                    continue;
+                                }
+                                Ask::Listen {
+                                    epoch: *self.chief.stop.borrow(),
+                                }
+                            }
+                            RestEvent::Subagent { .. } | RestEvent::SubagentActivity { .. } => {
+                                continue;
+                            }
+                            RestEvent::Opencode(sync) => {
+                                self.apply_chief_opencode_sync(sync, &mut opencode_live);
+                                continue;
+                            }
                         }
                     }
                 }
             };
+            opencode_live = false;
             pin!(self.chief.news.notified()).as_mut().enable();
             if !inbox.is_empty() {
                 self.chief.news.notify_one();

@@ -17,6 +17,7 @@ use crate::acp::{ASK, Attached, Connection, Launch, Notice, Response};
 use crate::context::truncate;
 use crate::error::{Early, ProviderError};
 use crate::host::{Options, Server, kind};
+use crate::opencode;
 use crate::slack::tool_name;
 
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
@@ -79,6 +80,10 @@ const BLOCKED_COMMAND_PARTS: &[&str] = &[
     "resume", "rewind", "session", "sessions", "switch", "thought",
 ];
 const OWN_MESSAGE: &str = "_claude/sdkMessage";
+const OPENCODE_CHILD_UPDATE: &str = "opencode/session/child_update";
+const SPONTANEOUS_DRAIN_GRACE: Duration = Duration::from_millis(250);
+const SEEN_MSG_CAP: usize = 64;
+const DB_DELIVERED_CAP: usize = 128;
 const NOTICE: &str = "\n\n> ";
 const LIGHT: &[&str] = &["nano", "lite", "mini", "haiku", "flash", "small", "low"];
 
@@ -105,6 +110,8 @@ pub(crate) struct Setup<'a> {
 struct ActivitySnapshot {
     working: bool,
     speaking: bool,
+    uses_sdk_state: bool,
+    spontaneous_turn: bool,
     tasks: Vec<Task>,
     failure: Option<String>,
     refused: bool,
@@ -114,6 +121,7 @@ struct ActivitySnapshot {
 #[serde(default)]
 struct SessionMeta {
     session_id: Option<String>,
+    is_opencode: bool,
     system_delivered: bool,
     model: Option<String>,
     models: Vec<String>,
@@ -138,8 +146,12 @@ pub(crate) struct Session {
     held: VecDeque<Notice>,
     activity: Activity,
     subagents: Subagents,
+    seen_message_ids: Vec<String>,
+    db_delivered_order: VecDeque<String>,
+    db_delivered_ids: HashSet<String>,
     last_seq: u64,
     pub id: String,
+    pub is_opencode: bool,
     pub resumed: bool,
     pub system_delivered: bool,
     pub model: Option<String>,
@@ -169,7 +181,11 @@ struct Subagents {
 struct SyntheticSubagent {
     id: String,
     title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
     async_capable: bool,
+    #[serde(default)]
+    async_running: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -185,6 +201,39 @@ impl Subagents {
         self.real_active.clear();
     }
 
+    fn clear_finished_turn(&mut self) {
+        self.synthetic.retain(|entry| entry.async_running);
+    }
+
+    fn has_active_background(&self) -> bool {
+        !self.real_active.is_empty() || self.synthetic.iter().any(|entry| entry.async_running)
+    }
+
+    fn active_ids(&self) -> HashSet<String> {
+        self.real_active
+            .iter()
+            .map(|entry| entry.id.clone())
+            .chain(
+                self.synthetic
+                    .iter()
+                    .filter(|entry| entry.async_running)
+                    .map(|entry| entry.id.clone()),
+            )
+            .collect()
+    }
+
+    fn mark_finished(&mut self, session_id: &str) {
+        let id = self
+            .aliases
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| session_id.to_owned());
+        self.real_active
+            .retain(|entry| entry.id != id && entry.id != session_id);
+        self.synthetic
+            .retain(|entry| entry.id != id && entry.id != session_id);
+    }
+
     fn take_synthetic(&mut self, id: &str) -> bool {
         let Some(pos) = self.synthetic.iter().position(|entry| entry.id == id) else {
             return false;
@@ -194,12 +243,89 @@ impl Subagents {
     }
 
     fn take_matching_synthetic(&mut self, title: &str) -> Option<String> {
-        let norm = normalized_title(title)?;
-        let pos = self
-            .synthetic
-            .iter()
-            .position(|entry| entry.title.as_deref() == Some(norm.as_str()))?;
+        let norm_full = normalized_title(title);
+        let norm_base = normalized_title(strip_opencode_subagent_suffix(title));
+        let pos = self.synthetic.iter().position(|entry| {
+            (norm_full.is_some() && entry.title == norm_full)
+                || (norm_base.is_some()
+                    && (entry.description == norm_base || entry.title == norm_base))
+        })?;
         Some(self.synthetic.remove(pos).id)
+    }
+
+    fn observe_opencode_child(
+        &mut self,
+        root_session_id: &str,
+        params: &Value,
+        on: &mut (dyn FnMut(Step<'_>) + Send),
+    ) {
+        if let Some(root) = params["rootSessionId"].as_str()
+            && root != root_session_id
+        {
+            return;
+        }
+        let Some(child_id) = params["childSessionId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return;
+        };
+        match params["type"].as_str() {
+            Some("status") => {
+                let title = params["title"].as_str().filter(|s| !s.trim().is_empty());
+                let state = opencode_child_state(params["status"].as_str());
+                let (id, paired) = if let Some(existing) = self.aliases.get(child_id).cloned() {
+                    self.take_synthetic(&existing);
+                    (existing, true)
+                } else if self.take_synthetic(child_id) {
+                    (child_id.to_owned(), true)
+                } else if let Some(tool_id) = title.and_then(|t| self.take_matching_synthetic(t)) {
+                    self.aliases.insert(child_id.to_owned(), tool_id.clone());
+                    (tool_id, true)
+                } else {
+                    (child_id.to_owned(), false)
+                };
+
+                self.real.insert(child_id.to_owned());
+                self.real.insert(id.clone());
+
+                let norm_title = title.and_then(normalized_title);
+                match state {
+                    SubagentState::Done | SubagentState::Failed => {
+                        self.real_active.retain(|entry| entry.id != id);
+                    }
+                    SubagentState::Running | SubagentState::Unchanged => {
+                        if let Some(entry) =
+                            self.real_active.iter_mut().find(|entry| entry.id == id)
+                        {
+                            if norm_title.is_some() {
+                                entry.title = norm_title;
+                            }
+                            entry.paired |= paired;
+                        } else {
+                            self.real_active.push(RealSubagent {
+                                id: id.clone(),
+                                title: norm_title,
+                                paired,
+                            });
+                        }
+                    }
+                }
+
+                on(Step::Subagent {
+                    id: &id,
+                    title,
+                    state,
+                });
+            }
+            Some("update") => {
+                if !self.real.contains(child_id) && !self.aliases.contains_key(child_id) {
+                    self.real.insert(child_id.to_owned());
+                }
+                self.observe_child_activity(child_id, &params["update"], on);
+            }
+            _ => {}
+        }
     }
 
     fn observe_real(&mut self, update: &Value, on: &mut (dyn FnMut(Step<'_>) + Send)) {
@@ -316,7 +442,8 @@ impl Subagents {
         if self.real.contains(id) {
             return;
         }
-        let tracked = self.synthetic.iter().any(|entry| entry.id == id);
+        let tracked =
+            self.synthetic.iter().any(|entry| entry.id == id) || self.aliases.contains_key(id);
         if !tracked && !is_subagent_tool(update) {
             return;
         }
@@ -325,24 +452,111 @@ impl Subagents {
             .iter()
             .find(|entry| entry.id == id)
             .map_or_else(
-                || is_invoke_subagent_tool(update),
-                |entry| entry.async_capable || is_invoke_subagent_tool(update),
+                || is_subagent_tool(update),
+                |entry| entry.async_capable || is_subagent_tool(update),
             );
+        let session_id = if async_capable {
+            extract_subagent_session_id(update)
+        } else {
+            None
+        };
+        let resolved_existing = self.aliases.get(id).cloned().or_else(|| {
+            session_id
+                .as_ref()
+                .and_then(|sid| self.aliases.get(sid).cloned())
+        });
+        if let Some(existing) = resolved_existing
+            && existing != id
+        {
+            // Resumed subagent call targeting an already-tracked child session.
+            // Alias `toolCallId -> existing` so subsequent `tool_call_update` frames
+            // update `existing` instead of being dropped or creating a duplicate card.
+            if let Some(ref sid) = session_id {
+                self.real.insert(sid.clone());
+            }
+            self.aliases.insert(id.to_owned(), existing.clone());
+            self.take_synthetic(id);
+            let async_launch = is_async_subagent_launch(update);
+            let state = if async_launch {
+                SubagentState::Running
+            } else {
+                tool_subagent_state(kind, update["status"].as_str())
+            };
+            match state {
+                SubagentState::Running => {
+                    if !self.real_active.iter().any(|entry| entry.id == existing) {
+                        self.real_active.push(RealSubagent {
+                            id: existing.clone(),
+                            title: None,
+                            paired: true,
+                        });
+                    }
+                    on(Step::Subagent {
+                        id: &existing,
+                        title: None,
+                        state: SubagentState::Running,
+                    });
+                }
+                SubagentState::Done | SubagentState::Failed => {
+                    self.real_active.retain(|entry| entry.id != existing);
+                    self.real.insert(id.to_owned());
+                    on(Step::Subagent {
+                        id: &existing,
+                        title: None,
+                        state,
+                    });
+                }
+                SubagentState::Unchanged => {}
+            }
+            return;
+        }
+
         let title = subagent_title(update, SUBAGENT_TITLE_CHARS);
         let norm = title.as_deref().and_then(normalized_title);
+        let description = subagent_description(update, SUBAGENT_TITLE_CHARS)
+            .as_deref()
+            .and_then(normalized_title);
+
+        // If `child_update` already arrived first with this `session_id` as an unpaired
+        // real subagent, pair into it instead of emitting a duplicate card.
+        if let Some(ref sid) = session_id
+            && let Some(real) = self.real_active.iter_mut().find(|entry| entry.id == *sid)
+        {
+            if !tracked {
+                real.paired = true;
+                self.real.insert(id.to_owned());
+                return;
+            }
+            // `tool_call` already emitted `id` earlier; merge `sid` into `id` and remove duplicate.
+            self.real_active.retain(|entry| entry.id != *sid);
+            self.real_active.push(RealSubagent {
+                id: id.to_owned(),
+                title: norm.clone(),
+                paired: true,
+            });
+            self.aliases.insert(sid.clone(), id.to_owned());
+            self.real.insert(sid.clone());
+            self.real.insert(id.to_owned());
+            self.take_synthetic(id);
+            return;
+        }
+
         if !tracked
-            && let Some(norm) = norm.as_deref()
-            && let Some(real) = self
-                .real_active
-                .iter_mut()
-                .find(|entry| !entry.paired && entry.title.as_deref() == Some(norm))
+            && let Some(real) = self.real_active.iter_mut().find(|entry| {
+                !entry.paired
+                    && entry.title.as_deref().is_some_and(|raw_title| {
+                        let stripped = normalized_title(strip_opencode_subagent_suffix(raw_title));
+                        (norm.is_some() && (Some(raw_title) == norm.as_deref() || stripped == norm))
+                            || (description.is_some() && stripped == description)
+                    })
+            })
         {
             real.paired = true;
             self.real.insert(id.to_owned());
             return;
         }
         let async_launch = async_capable && is_async_subagent_launch(update);
-        if async_capable && let Some(conv_id) = extract_subagent_conversation_id(update) {
+        if let Some(conv_id) = session_id {
             self.aliases.insert(conv_id.clone(), id.to_owned());
             self.real.insert(conv_id);
         }
@@ -360,12 +574,18 @@ impl Subagents {
                     if norm.is_some() {
                         entry.title = norm;
                     }
+                    if description.is_some() {
+                        entry.description = description;
+                    }
                     entry.async_capable |= async_capable;
+                    entry.async_running |= async_launch;
                 } else {
                     self.synthetic.push(SyntheticSubagent {
                         id: id.to_owned(),
                         title: norm,
+                        description,
                         async_capable,
+                        async_running: async_launch,
                     });
                 }
             }
@@ -382,6 +602,9 @@ impl Subagents {
 struct Activity {
     working: bool,
     speaking: bool,
+    uses_sdk_state: bool,
+    spontaneous_turn: bool,
+    active_root_tools: HashSet<String>,
     tasks: Vec<Task>,
     left: Option<Instant>,
     failure: Option<String>,
@@ -397,7 +620,7 @@ struct Task {
 
 impl Activity {
     fn is_over(&self) -> bool {
-        !self.working && !self.waits() && self.left.is_none()
+        !self.working && !self.spontaneous_turn && !self.waits() && self.left.is_none()
     }
 
     fn waits(&self) -> bool {
@@ -540,6 +763,27 @@ impl Step<'_> {
     fn is_own_work(&self) -> bool {
         matches!(self, Self::Text { .. } | Self::Tool { .. })
     }
+
+    fn is_spontaneous_work(&self) -> bool {
+        matches!(
+            self,
+            Self::Text { .. } | Self::Thinking | Self::Tool { .. } | Self::Plan { .. }
+        )
+    }
+}
+
+pub(crate) enum WakeEvent {
+    Woke,
+    Closed,
+    Subagent {
+        id: String,
+        title: Option<String>,
+        state: SubagentState,
+    },
+    SubagentActivity {
+        id: String,
+        activity: ChiefActivity,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -649,8 +893,12 @@ impl Session {
             held: VecDeque::new(),
             activity: Activity::default(),
             subagents: Subagents::default(),
+            seen_message_ids: Vec::new(),
+            db_delivered_order: VecDeque::new(),
+            db_delivered_ids: HashSet::new(),
             last_seq: 0,
             id,
+            is_opencode: opencode::is_opencode_provider(&setup.launch.provider),
             resumed: is_resumed,
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
             model: choice.current.clone(),
@@ -692,14 +940,21 @@ impl Session {
             activity: Activity {
                 working: meta.activity.working,
                 speaking: meta.activity.speaking,
+                uses_sdk_state: meta.activity.uses_sdk_state,
+                spontaneous_turn: meta.activity.spontaneous_turn,
+                active_root_tools: HashSet::new(),
                 tasks: meta.activity.tasks,
                 left: None,
                 failure: meta.activity.failure,
                 refused: meta.activity.refused,
             },
             subagents: meta.subagents,
+            seen_message_ids: Vec::new(),
+            db_delivered_order: VecDeque::new(),
+            db_delivered_ids: HashSet::new(),
             last_seq,
             id,
+            is_opencode: meta.is_opencode,
             resumed: true,
             system_delivered: meta.system_delivered,
             model: meta.model,
@@ -725,6 +980,7 @@ impl Session {
     fn meta_value(&self, need: Value) -> Value {
         serde_json::to_value(SessionMeta {
             session_id: Some(self.id.clone()),
+            is_opencode: self.is_opencode,
             system_delivered: self.system_delivered,
             model: self.model.clone(),
             models: self.models.clone(),
@@ -741,6 +997,8 @@ impl Session {
             activity: ActivitySnapshot {
                 working: self.activity.working,
                 speaking: self.activity.speaking,
+                uses_sdk_state: self.activity.uses_sdk_state,
+                spontaneous_turn: self.activity.spontaneous_turn,
                 tasks: self.activity.tasks.clone(),
                 failure: self.activity.failure.clone(),
                 refused: self.activity.refused,
@@ -887,23 +1145,129 @@ impl Session {
         !self.activity.tasks.is_empty()
     }
 
-    pub(crate) async fn wakes(&mut self) -> bool {
+    pub(crate) fn has_background_subagents(&self) -> bool {
+        self.subagents.has_active_background()
+    }
+
+    pub(crate) fn active_subagent_ids(&self) -> HashSet<String> {
+        self.subagents.active_ids()
+    }
+
+    pub(crate) fn subagent_aliases(&self) -> &HashMap<String, String> {
+        &self.subagents.aliases
+    }
+
+    pub(crate) fn mark_subagent_finished(&mut self, session_id: &str) {
+        self.subagents.mark_finished(session_id);
+    }
+
+    pub(crate) fn mark_db_delivered(&mut self, ids: &[String]) {
+        for id in ids {
+            if !id.is_empty() && self.db_delivered_ids.insert(id.clone()) {
+                self.db_delivered_order.push_back(id.clone());
+                while self.db_delivered_order.len() > DB_DELIVERED_CAP {
+                    if let Some(oldest) = self.db_delivered_order.pop_front() {
+                        self.db_delivered_ids.remove(&oldest);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn take_seen_message_ids(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.seen_message_ids)
+    }
+
+    fn record_seen_message_id(&mut self, id: &str) {
+        if id.is_empty() || self.seen_message_ids.iter().any(|seen| seen == id) {
+            return;
+        }
+        self.seen_message_ids.push(id.to_owned());
+        if self.seen_message_ids.len() > SEEN_MSG_CAP {
+            let extra = self.seen_message_ids.len() - SEEN_MSG_CAP;
+            self.seen_message_ids.drain(..extra);
+        }
+    }
+
+    pub(crate) async fn wakes_event(&mut self) -> WakeEvent {
         let kept = self.keeps_commands();
         while let Some(notice) = self.notices.recv().await {
+            if notice.seq > self.last_seq {
+                self.last_seq = notice.seq;
+            }
             if notice.method == OWN_MESSAGE {
+                self.activity.uses_sdk_state = true;
                 self.take(&notice, &mut |_| {});
                 if kept && !self.keeps_commands() {
-                    return true;
+                    return WakeEvent::Woke;
                 }
                 continue;
             }
-            let speaks = step(&self.id, &notice.params).is_some_and(|step| step.is_own_work());
+            if notice.method == OPENCODE_CHILD_UPDATE {
+                let mut event = None;
+                self.subagents
+                    .observe_opencode_child(&self.id, &notice.params, &mut |step| {
+                        event = step_to_wake_event(step);
+                    });
+                self.connection.ack(self.last_seq);
+                if let Some(ev) = event {
+                    return ev;
+                }
+                continue;
+            }
+            if notice.params["update"]["sessionUpdate"] == "subagent_update" {
+                let mut event = None;
+                self.subagents
+                    .observe_real(&notice.params["update"], &mut |step| {
+                        event = step_to_wake_event(step);
+                    });
+                self.connection.ack(self.last_seq);
+                if let Some(ev) = event {
+                    return ev;
+                }
+                continue;
+            }
+            if let Some(session_id) = notice.params["sessionId"].as_str()
+                && session_id != self.id
+            {
+                let mut event = None;
+                self.subagents.observe_child_activity(
+                    session_id,
+                    &notice.params["update"],
+                    &mut |step| {
+                        event = step_to_wake_event(step);
+                    },
+                );
+                self.connection.ack(self.last_seq);
+                if let Some(ev) = event {
+                    return ev;
+                }
+                continue;
+            }
+            if notice.params["sessionId"] == self.id.as_str()
+                && notice.params["update"]["sessionUpdate"] == "agent_message_chunk"
+                && notice.params["update"]["messageId"]
+                    .as_str()
+                    .is_some_and(|mid| self.db_delivered_ids.contains(mid))
+            {
+                self.connection.ack(self.last_seq);
+                continue;
+            }
+            let step_opt = step(&self.id, &notice.params);
+            let speaks = step_opt.as_ref().is_some_and(Step::is_own_work);
+            let starts_spontaneous = self.is_opencode
+                && !self.activity.uses_sdk_state
+                && step_opt.as_ref().is_some_and(Step::is_spontaneous_work);
             self.held.push_back(notice);
             if speaks && self.activity.working {
-                return true;
+                return WakeEvent::Woke;
+            }
+            if starts_spontaneous {
+                self.activity.spontaneous_turn = true;
+                return WakeEvent::Woke;
             }
         }
-        false
+        WakeEvent::Closed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -920,8 +1284,18 @@ impl Session {
         let result = self
             .finish_turn(prompt, options, stop, steer, detach, news, on)
             .await;
-        if !matches!(&result, Ok(End::Open | End::Steered | End::Detached { .. })) {
-            self.subagents.clear_turn();
+        match &result {
+            Ok(End::Open | End::Steered | End::Detached { .. }) => {}
+            Ok(End::Done) => {
+                self.activity.spontaneous_turn = false;
+                self.activity.active_root_tools.clear();
+                self.subagents.clear_finished_turn();
+            }
+            _ => {
+                self.activity.spontaneous_turn = false;
+                self.activity.active_root_tools.clear();
+                self.subagents.clear_turn();
+            }
         }
         result
     }
@@ -938,11 +1312,20 @@ impl Session {
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<End, ProviderError> {
         let mut last_sign = Instant::now();
+        let mut next_spontaneous_poll: Option<Instant> = None;
         let mut cancelled = false;
         let mut steered_turn = false;
+        let mut saw_root_activity = false;
         for notice in std::mem::take(&mut self.held) {
+            if notice.params["sessionId"] == self.id.as_str() {
+                saw_root_activity = true;
+            }
             self.take(&notice, on);
         }
+        let opencode_db = self
+            .is_opencode
+            .then(|| opencode::resolve_db_path(options))
+            .flatten();
         loop {
             if detach.is_cancelled() {
                 return Ok(End::Detached {
@@ -956,6 +1339,7 @@ impl Session {
                     None => Ok(End::Done),
                 };
             }
+            let spontaneous = prompt.is_none() && self.activity.spontaneous_turn;
             let only_commands = prompt.is_none() && self.activity.waits_only_for_commands();
             let (limit, early) = match self.activity.waits() {
                 _ if cancelled || steered_turn => (CANCEL_GRACE, Early::Cancelled),
@@ -965,6 +1349,22 @@ impl Session {
             };
             let deadline = last_sign + limit;
             let follow_up = self.activity.left.map(|left| left + options.follow_up_wait);
+            let spontaneous_check = if spontaneous
+                && !cancelled
+                && !steered_turn
+                && self.activity.active_root_tools.is_empty()
+                && (self.activity.speaking || saw_root_activity)
+            {
+                let wait = if opencode_db.is_some() {
+                    options.opencode_poll.min(options.follow_up_wait)
+                } else {
+                    options.follow_up_wait
+                };
+                Some(next_spontaneous_poll.unwrap_or(last_sign + wait))
+            } else {
+                next_spontaneous_poll = None;
+                None
+            };
             tokio::select! {
                 biased;
                 () = detach.cancelled() => {
@@ -974,6 +1374,7 @@ impl Session {
                 }
                 () = stopped(stop), if !cancelled => {
                     cancelled = true;
+                    self.activity.spontaneous_turn = false;
                     last_sign = Instant::now();
                     self.connection.notify("session/cancel", json!({ "sessionId": self.id }));
                     on(Step::Stopping);
@@ -991,7 +1392,14 @@ impl Session {
                 }
                 Some(notice) = self.notices.recv() => {
                     if !cancelled && !steered_turn {
-                        last_sign = Instant::now();
+                        let is_root = notice.params["sessionId"] == self.id.as_str();
+                        if is_root {
+                            saw_root_activity = true;
+                            next_spontaneous_poll = None;
+                        }
+                        if is_root || notice.method == OWN_MESSAGE {
+                            last_sign = Instant::now();
+                        }
                     }
                     self.take(&notice, on);
                 }
@@ -1017,6 +1425,22 @@ impl Session {
                     }
                 }
                 () = self.connection.closed(), if prompt.is_none() => {
+                    if spontaneous {
+                        self.activity.spontaneous_turn = false;
+                        let confirmed_idle = match &opencode_db {
+                            Some(db) => opencode::is_session_idle_after(
+                                db,
+                                &self.id,
+                                &self.seen_message_ids,
+                            ) != Some(false),
+                            None => true,
+                        };
+                        if self.activity.speaking && confirmed_idle {
+                            self.activity.speaking = false;
+                            return Ok(End::Done);
+                        }
+                        return Err(ProviderError::Stopped);
+                    }
                     if !only_commands {
                         return Err(ProviderError::Stopped);
                     }
@@ -1024,6 +1448,53 @@ impl Session {
                 }
                 () = news.notified(), if prompt.is_none() && !self.activity.speaking => {
                     return Ok(End::Open);
+                }
+                () = sleep_until(spontaneous_check.unwrap_or(deadline)), if spontaneous_check.is_some() => {
+                    let idle = match &opencode_db {
+                        Some(db) => {
+                            let db_path = db.clone();
+                            let session_id = self.id.clone();
+                            let seen = self.seen_message_ids.clone();
+                            let db_idle = tokio::task::spawn_blocking(move || {
+                                opencode::is_session_idle_after(&db_path, &session_id, &seen)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            match db_idle {
+                                Some(true) => {
+                                    let grace = SPONTANEOUS_DRAIN_GRACE.min(options.follow_up_wait);
+                                    if last_sign.elapsed() >= grace {
+                                        true
+                                    } else {
+                                        next_spontaneous_poll = Some(last_sign + grace);
+                                        false
+                                    }
+                                }
+                                Some(false) => {
+                                    // Still busy in OpenCode; schedule next poll WITHOUT extending `last_sign`
+                                    // so `turn_idle_timeout` still bounds a stuck session.
+                                    next_spontaneous_poll = Some(Instant::now() + options.opencode_poll);
+                                    false
+                                }
+                                None => {
+                                    if last_sign.elapsed() >= options.follow_up_wait {
+                                        true
+                                    } else {
+                                        next_spontaneous_poll = Some(last_sign + options.follow_up_wait);
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                        None => true,
+                    };
+                    if idle {
+                        self.activity.spontaneous_turn = false;
+                        self.activity.speaking = false;
+                        self.connection.ack(self.last_seq);
+                        return Ok(End::Done);
+                    }
                 }
                 () = sleep_until(follow_up.unwrap_or(deadline)), if follow_up.is_some() => {
                     self.activity.left = None;
@@ -1046,9 +1517,15 @@ impl Session {
             self.last_seq = notice.seq;
         }
         if notice.method == OWN_MESSAGE {
+            self.activity.uses_sdk_state = true;
             if let Some(step) = self.activity.take(&notice.params["message"]) {
                 on(step);
             }
+            return;
+        }
+        if notice.method == OPENCODE_CHILD_UPDATE {
+            self.subagents
+                .observe_opencode_child(&self.id, &notice.params, on);
             return;
         }
         if notice.method == "quota/status_update" {
@@ -1078,6 +1555,17 @@ impl Session {
         {
             self.context = Some((used, size));
         }
+        if is_root {
+            if update["sessionUpdate"] == "agent_message_chunk"
+                && let Some(mid) = update["messageId"].as_str()
+            {
+                if self.db_delivered_ids.contains(mid) {
+                    return;
+                }
+                self.record_seen_message_id(mid);
+            }
+            track_root_tool(&mut self.activity.active_root_tools, update);
+        }
         if let Some(step) = step(&self.id, &notice.params) {
             self.activity.speaking |= step.is_own_work();
             self.compacted |= step == Step::Compacted;
@@ -1089,6 +1577,21 @@ impl Session {
             self.subagents
                 .observe_child_activity(session_id, update, on);
         }
+    }
+}
+
+fn step_to_wake_event(step: Step<'_>) -> Option<WakeEvent> {
+    match step {
+        Step::Subagent { id, title, state } => Some(WakeEvent::Subagent {
+            id: id.to_owned(),
+            title: title.map(str::to_owned),
+            state,
+        }),
+        Step::SubagentActivity { id, activity } => Some(WakeEvent::SubagentActivity {
+            id: id.to_owned(),
+            activity,
+        }),
+        _ => None,
     }
 }
 
@@ -1587,6 +2090,40 @@ fn short_target(raw: &str, max_chars: usize) -> Option<String> {
     Some(out)
 }
 
+fn track_root_tool(active: &mut HashSet<String>, update: &Value) {
+    let Some(kind) = update["sessionUpdate"].as_str() else {
+        return;
+    };
+    let Some(id) = update["toolCallId"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    match (kind, update["status"].as_str()) {
+        ("tool_call", Some("completed" | "failed" | "cancelled" | "error")) => {
+            active.remove(id);
+        }
+        ("tool_call", _) => {
+            active.insert(id.to_owned());
+        }
+        ("tool_call_update", Some("completed" | "failed" | "cancelled" | "error")) => {
+            active.remove(id);
+        }
+        ("tool_call_update", Some("pending" | "in_progress")) => {
+            active.insert(id.to_owned());
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn describe_opencode_part_tool(part: &Value) -> Option<ChiefActivity> {
+    let name = part["name"].as_str()?;
+    let input = &part["state"]["input"];
+    let synthetic = json!({
+        "title": name,
+        "rawInput": input,
+    });
+    describe_tool(&synthetic)
+}
+
 fn is_subagent_tool_name(own: &str) -> bool {
     matches!(own, "subagent" | "agent" | "task" | "invoke_subagent")
 }
@@ -1600,22 +2137,38 @@ fn is_subagent_tool(update: &Value) -> bool {
     is_subagent_tool_name(own)
 }
 
-fn is_invoke_subagent_tool(update: &Value) -> bool {
-    let Some(name) = tool_name(update) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    lower.rsplit("__").next().unwrap_or(&lower) == "invoke_subagent"
+fn subagent_description(update: &Value, max_chars: usize) -> Option<String> {
+    let raw = &update["rawInput"];
+    ["description", "title", "Prompt", "prompt", "task", "Task"]
+        .iter()
+        .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)))
+}
+
+fn strip_opencode_subagent_suffix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_suffix(" subagent)")
+        && let Some(idx) = rest.rfind(" (@")
+    {
+        return rest[..idx].trim();
+    }
+    trimmed
+}
+
+fn opencode_child_state(status: Option<&str>) -> SubagentState {
+    match status {
+        Some("created" | "running" | "pending" | "in_progress") => SubagentState::Running,
+        Some("completed") => SubagentState::Done,
+        Some("failed" | "interrupted" | "cancelled" | "error") => SubagentState::Failed,
+        _ => SubagentState::Unchanged,
+    }
 }
 
 fn subagent_title(update: &Value, max_chars: usize) -> Option<String> {
     let raw = &update["rawInput"];
-    let role = ["Role", "role", "subagent_type", "TypeName", "name"]
+    let role = ["Role", "role", "subagent_type", "TypeName", "name", "agent"]
         .iter()
         .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)));
-    let detail = ["description", "title", "Prompt", "prompt", "task", "Task"]
-        .iter()
-        .find_map(|key| raw[key].as_str().and_then(|s| short_target(s, max_chars)));
+    let detail = subagent_description(update, max_chars);
     match (role, detail) {
         (Some(role), Some(detail)) if !detail.eq_ignore_ascii_case(&role) => {
             short_target(&format!("{role} · {detail}"), max_chars)
@@ -1666,29 +2219,59 @@ fn is_async_subagent_launch(update: &Value) -> bool {
     if update["status"].as_str() != Some("completed") {
         return false;
     }
+    if update["rawOutput"]["metadata"]["status"].as_str() == Some("running")
+        || update["rawOutput"]["status"].as_str() == Some("running")
+    {
+        return true;
+    }
     let text = tool_output_text(update);
     let trimmed = text.trim_start();
     trimmed.starts_with("Created the following subagent")
         || (update["rawOutput"]["conversationId"].is_string()
             && text.contains("will send you a message"))
+        || (text.contains("working in the background")
+            && (text.contains("sessionID:") || text.contains("<background-result")))
 }
 
-fn extract_subagent_conversation_id(update: &Value) -> Option<String> {
-    if let Some(id) = update["rawOutput"]["conversationId"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Some(id.to_owned());
+fn extract_subagent_session_id(update: &Value) -> Option<String> {
+    for candidate in [
+        update["rawOutput"]["conversationId"].as_str(),
+        update["rawOutput"]["metadata"]["sessionID"].as_str(),
+        update["rawOutput"]["metadata"]["sessionId"].as_str(),
+        update["rawOutput"]["sessionID"].as_str(),
+        update["rawOutput"]["sessionId"].as_str(),
+        update["rawInput"]["session_id"].as_str(),
+        update["rawInput"]["sessionID"].as_str(),
+        update["rawInput"]["sessionId"].as_str(),
+    ] {
+        if let Some(id) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(id.to_owned());
+        }
     }
     let text = tool_output_text(update);
-    let key = "\"conversationId\"";
-    let start = text.find(key)? + key.len();
-    let rest = text[start..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    let id = rest[..end].trim();
-    (!id.is_empty()).then(|| id.to_owned())
+    if let Some(start) = text.find("\"conversationId\"") {
+        let rest = text[start + "\"conversationId\"".len()..].trim_start();
+        if let Some(rest) = rest.strip_prefix(':').map(str::trim_start)
+            && let Some(rest) = rest.strip_prefix('"')
+            && let Some(end) = rest.find('"')
+        {
+            let id = rest[..end].trim();
+            if !id.is_empty() {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    if let Some(start) = text.find("sessionID:") {
+        let rest = text[start + "sessionID:".len()..].trim_start();
+        let id: String = rest
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+            .collect();
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    None
 }
 
 fn normalized_title(raw: &str) -> Option<String> {
@@ -3281,5 +3864,278 @@ mod tests {
         assert_eq!(efforts.config, "thought");
         assert_eq!(efforts.offered, ["low", "high", "max"]);
         assert_eq!(efforts.pick("high"), Some("high"));
+    }
+
+    #[test]
+    fn opencode_background_subagent_stays_running_until_child_update_completes() {
+        let mut tracker = Subagents::default();
+        let mut emitted = Vec::new();
+        let mut activities = Vec::new();
+        let mut on = |step: Step<'_>| match step {
+            Step::Subagent { id, title, state } => {
+                emitted.push((id.to_owned(), title.map(str::to_owned), state));
+            }
+            Step::SubagentActivity { id, activity } => {
+                activities.push((id.to_owned(), activity));
+            }
+            _ => {}
+        };
+
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tooluse_1",
+                "title": "subagent",
+                "status": "in_progress",
+                "rawInput": {
+                    "agent": "ios-engineer",
+                    "description": "Full campaign test on Mac",
+                },
+            }),
+            &mut on,
+        );
+        tracker.observe_opencode_child(
+            "ses_root",
+            &json!({
+                "rootSessionId": "ses_root",
+                "childSessionId": "ses_child_1",
+                "parentSessionId": "ses_root",
+                "depth": 1,
+                "title": "Full campaign test on Mac (@ios-engineer subagent)",
+                "type": "status",
+                "status": "created",
+            }),
+            &mut on,
+        );
+        // Immediate return from `subagent` tool with status=completed + metadata.status=running
+        // must NOT mark the subagent Done or create a duplicate.
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tooluse_1",
+                "status": "completed",
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": "The subagent is working in the background (sessionID: ses_child_1). You will receive a <background-result kind=\"subagent\"> message when it goes idle.",
+                    }
+                }],
+                "rawOutput": {
+                    "metadata": { "sessionID": "ses_child_1", "status": "running" }
+                },
+            }),
+            &mut on,
+        );
+        tracker.clear_finished_turn();
+        assert!(tracker.has_active_background());
+        assert!(tracker.active_ids().contains("tooluse_1"));
+
+        tracker.observe_opencode_child(
+            "ses_root",
+            &json!({
+                "rootSessionId": "ses_root",
+                "childSessionId": "ses_child_1",
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c_bash",
+                    "title": "bash",
+                    "kind": "execute",
+                    "rawInput": { "command": "cargo test" },
+                },
+            }),
+            &mut on,
+        );
+        tracker.observe_opencode_child(
+            "ses_root",
+            &json!({
+                "rootSessionId": "ses_root",
+                "childSessionId": "ses_child_1",
+                "type": "status",
+                "status": "completed",
+            }),
+            &mut on,
+        );
+
+        assert!(!tracker.has_active_background());
+        assert_eq!(
+            emitted,
+            vec![
+                (
+                    "tooluse_1".to_owned(),
+                    Some("ios-engineer · Full campaign test on Mac".to_owned()),
+                    SubagentState::Running,
+                ),
+                (
+                    "tooluse_1".to_owned(),
+                    Some("Full campaign test on Mac (@ios-engineer subagent)".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("tooluse_1".to_owned(), None, SubagentState::Done),
+            ]
+        );
+        assert_eq!(
+            activities,
+            vec![(
+                "tooluse_1".to_owned(),
+                ChiefActivity {
+                    kind: ActivityKind::Running,
+                    target: Some("cargo test".to_owned()),
+                },
+            )]
+        );
+    }
+
+    #[test]
+    fn opencode_async_subagent_without_prior_child_update_stays_running_and_resumes_cleanly() {
+        let mut tracker = Subagents::default();
+        let mut emitted = Vec::new();
+        let mut on = |step: Step<'_>| {
+            if let Step::Subagent { id, title, state } = step {
+                emitted.push((id.to_owned(), title.map(str::to_owned), state));
+            }
+        };
+
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tooluse_a",
+                "name": "subagent",
+                "status": "in_progress",
+                "rawInput": { "description": "Close-ups chapters 5 and 6" },
+            }),
+            &mut on,
+        );
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tooluse_a",
+                "status": "completed",
+                "rawOutput": { "metadata": { "sessionID": "ses_c2", "status": "running" } },
+            }),
+            &mut on,
+        );
+        tracker.clear_finished_turn();
+        assert!(tracker.has_active_background());
+        assert!(tracker.active_ids().contains("tooluse_a"));
+
+        tracker.observe_opencode_child(
+            "ses_root",
+            &json!({
+                "rootSessionId": "ses_root",
+                "childSessionId": "ses_c2",
+                "type": "status",
+                "status": "completed",
+            }),
+            &mut on,
+        );
+        assert!(!tracker.has_active_background());
+
+        // Second round resuming the same child session must reuse `tooluse_a`.
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tooluse_b",
+                "name": "subagent",
+                "status": "in_progress",
+                "rawInput": { "session_id": "ses_c2", "description": "Milestone 2" },
+            }),
+            &mut on,
+        );
+        assert!(tracker.has_active_background());
+        assert!(tracker.active_ids().contains("tooluse_a"));
+        assert!(!tracker.active_ids().contains("tooluse_b"));
+        assert_eq!(
+            emitted.last(),
+            Some(&("tooluse_a".to_owned(), None, SubagentState::Running))
+        );
+
+        // Synchronous completion of the resumed tool call must transition `tooluse_a` back to Done.
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tooluse_b",
+                "status": "completed",
+            }),
+            &mut |step: Step<'_>| {
+                if let Step::Subagent { id, title, state } = step {
+                    emitted.push((id.to_owned(), title.map(str::to_owned), state));
+                }
+            },
+        );
+        assert!(!tracker.has_active_background());
+        assert_eq!(
+            emitted.last(),
+            Some(&("tooluse_a".to_owned(), None, SubagentState::Done))
+        );
+    }
+
+    #[test]
+    fn opencode_child_update_before_tool_call_never_duplicates() {
+        let mut tracker = Subagents::default();
+        let mut emitted = Vec::new();
+        let mut on = |step: Step<'_>| {
+            if let Step::Subagent { id, title, state } = step {
+                emitted.push((id.to_owned(), title.map(str::to_owned), state));
+            }
+        };
+
+        tracker.observe_opencode_child(
+            "ses_root",
+            &json!({
+                "rootSessionId": "ses_root",
+                "childSessionId": "ses_first",
+                "title": "Full campaign test on Mac (@ios-engineer subagent)",
+                "type": "status",
+                "status": "created",
+            }),
+            &mut on,
+        );
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tooluse_late",
+                "name": "subagent",
+                "status": "in_progress",
+                "rawInput": {
+                    "agent": "ios-engineer",
+                    "description": "Full campaign test on Mac",
+                },
+            }),
+            &mut on,
+        );
+        tracker.observe_tool(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tooluse_late",
+                "status": "completed",
+                "rawOutput": { "metadata": { "sessionID": "ses_first", "status": "running" } },
+            }),
+            &mut on,
+        );
+        tracker.observe_opencode_child(
+            "ses_root",
+            &json!({
+                "rootSessionId": "ses_root",
+                "childSessionId": "ses_first",
+                "type": "status",
+                "status": "completed",
+            }),
+            &mut on,
+        );
+
+        assert!(!tracker.has_active_background());
+        assert_eq!(
+            emitted,
+            vec![
+                (
+                    "ses_first".to_owned(),
+                    Some("Full campaign test on Mac (@ios-engineer subagent)".to_owned()),
+                    SubagentState::Running,
+                ),
+                ("ses_first".to_owned(), None, SubagentState::Done),
+            ]
+        );
     }
 }
