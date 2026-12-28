@@ -374,6 +374,7 @@ impl Connection {
                     "terminal": false,
                     "session": { "compaction": {} },
                     "subagents": {},
+                    "_meta": { "opencode/child-session-updates": true },
                 },
                 "clientInfo": { "name": "mango-harness", "version": env!("CARGO_PKG_VERSION") },
             }),
