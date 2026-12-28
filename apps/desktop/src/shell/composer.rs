@@ -12,6 +12,7 @@ use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{self, CloseSize, sans};
 
 pub const COMPOSER: &str = "composer-input";
+pub const COMPOSER_AREA: &str = "chief-composer-area";
 pub const COMPOSER_BOX: &str = "composer";
 pub const COMPOSER_SEND: &str = "composer-send";
 pub const COMPOSER_STOP: &str = "composer-stop";

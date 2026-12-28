@@ -204,11 +204,16 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(chat::stream(s, cx, now))
         .child(
             col()
+                .key(composer::COMPOSER_AREA)
                 .w_full()
                 .max_w(chat::column_w(s.nav.panel_open))
                 .pt(6.0)
                 .px(chat::COLUMN_PX)
                 .pb(22.0)
+                .on_press(rune::TxHandler::any(|tx| tx.live_only()))
+                .focusable(false)
+                .preserve_focus_on_press(true)
+                .role("group")
                 .child(composer::area(s, now)),
         )
 }

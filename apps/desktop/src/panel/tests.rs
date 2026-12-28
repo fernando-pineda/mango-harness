@@ -367,6 +367,94 @@ fn a_press_on_empty_drawer_space_keeps_it_open() {
 }
 
 #[test]
+fn pressing_or_focusing_chief_composer_keeps_deployed_agent_chat_open() {
+    use crate::shell::composer;
+    use mh_protocol::chat::Command as ChatCommand;
+
+    let mut ui = opened("nori");
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert!(ui.shows("drawer"));
+
+    // The Chief composer wrapper keeps a non-button group role for accessibility.
+    let area =
+        ui.0.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(composer::COMPOSER_AREA))
+            .expect("chief-composer-area");
+    assert_eq!(area.role, "group");
+
+    // Programmatic focus on the Chief composer keeps the agent drawer open.
+    ui.0.update(|_, tx| tx.focus(composer::COMPOSER, false));
+    ui.0.frame(1.0);
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Clicking the Chief composer input keeps the agent drawer open and focuses the input.
+    ui.click(composer::COMPOSER);
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert!(ui.shows("drawer"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Typing and sending from the Chief composer keeps the agent drawer open.
+    ui.type_text("Keep Nori open");
+    ui.click(composer::COMPOSER_SEND);
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert!(ui.shows("drawer"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Chat(ChatCommand::Send { text, .. }) if text == "Keep Nori open"
+    )));
+
+    // Clicking non-interactive padding inside the Chief composer card keeps both drawer and focus.
+    let [cx, cy, cw, ch] =
+        ui.0.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(composer::COMPOSER_BOX))
+            .unwrap()
+            .rect;
+    ui.click_at(cx + cw * 0.5, cy + ch - 4.0);
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert!(ui.shows("drawer"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Opening, interacting with, and closing the Chief provider picker keeps the drawer open.
+    ui.click(composer::PROVIDER_TRIGGER);
+    assert!(ui.shows(composer::PROVIDER_MENU));
+    assert_eq!(inspected(&ui), Some("nori"));
+    ui.click(composer::MODEL_SEARCH);
+    assert!(ui.shows(composer::PROVIDER_MENU));
+    assert_eq!(inspected(&ui), Some("nori"));
+    ui.click(composer::PROVIDER_TRIGGER);
+    assert!(!ui.shows(composer::PROVIDER_MENU));
+    assert_eq!(inspected(&ui), Some("nori"));
+    ui.click(composer::COMPOSER);
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+
+    // Clicking a Chief message's Reply action focuses Chief's composer without closing the drawer.
+    let (mx, my) = ui.0.find("msg-m5").expect("msg-m5");
+    ui.0.pointer_move(mx, my);
+    ui.0.frame(1.0);
+    assert!(ui.shows("msg-m5-reply"));
+    ui.click("msg-m5-reply");
+    assert_eq!(inspected(&ui), Some("nori"));
+    assert!(ui.shows("reply-strip"));
+    assert_eq!(ui.focused().as_deref(), Some(composer::COMPOSER));
+    ui.click("reply-close");
+    assert_eq!(inspected(&ui), Some("nori"));
+
+    // Clicking a routed agent chip in Chief chat switches smoothly to that agent.
+    assert!(ui.shows("route-m4-milo"));
+    ui.click("route-m4-milo");
+    assert_eq!(inspected(&ui), Some("milo"));
+
+    // Clicking the Chief chat backdrop outside the composer still dismisses the drawer.
+    ui.click_at(100.0, TOPBAR_H + 300.0);
+    assert_eq!(inspected(&ui), None);
+}
+
+#[test]
 fn the_list_stays_usable_beside_an_open_drawer() {
     let mut ui = opened("milo");
     ui.click(&list::row_key("nori"));
