@@ -97,6 +97,9 @@ pub const SCENES: &[Scene] = scenes! {
     "bot-group-tasks" => panel::scenes::bot_group_tasks,
     "tasks-overview" => panel::scenes::tasks_overview,
     "bots-leave-confirm" => panel::scenes::bots_leave_confirm,
+    "agent-tool-calls-subagents" => panel::scenes::agent_tool_calls_subagents,
+    "bot-group-working" => panel::scenes::bot_group_working,
+    "chief-subagents" => shell::scenes::chief_subagents,
 };
 
 #[cfg(test)]

@@ -107,14 +107,35 @@ private struct ChatHeader: View {
 }
 
 private struct MessageList: View {
+    private static let bottomAnchorId = "__chief-chat-bottom__"
+
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     let frames: MessageFrames
+
+    private struct ScrollSnapshot: Equatable {
+        let isNearBottom: Bool
+        let containerHeight: CGFloat
+        let contentHeight: Int
+    }
+
+    @State private var isPinnedToBottom = true
+    @State private var isUserScrolling = false
+    @State private var lastNearBottom = true
+    @State private var lastContainerHeight: CGFloat = 0
+    @State private var lastContentHeight: CGFloat = 0
+    @State private var scrollTask: Task<Void, Never>?
 
     var body: some View {
         let messages = client.workspace.chat.messages
-        if messages.isEmpty && client.outbox.isEmpty {
+        let outbox = client.outbox
+        let lastMessage = messages.last
+        let lastItemId: String? = outbox.last.map { "outbox-\($0.id)" } ?? lastMessage?.id
+        let lastMessageTextCount = lastMessage?.text.count ?? 0
+
+        if messages.isEmpty && outbox.isEmpty {
             Welcome()
         } else {
             ScrollViewReader { proxy in
@@ -139,21 +160,117 @@ private struct MessageList: View {
                                     frames.values[message.id] = $0
                                 }
                         }
-                        ForEach(client.outbox) { PendingMessage(message: $0) }
+                        ForEach(outbox) { item in
+                            PendingMessage(message: item)
+                                .id("outbox-\(item.id)")
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(Self.bottomAnchorId)
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
                     .padding(.bottom, 18)
                 }
-                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, newPhase in
+                    switch newPhase {
+                    case .tracking, .interacting, .decelerating:
+                        isUserScrolling = true
+                        scrollTask?.cancel()
+                        scrollTask = nil
+                    case .animating where scrollTask == nil:
+                        isUserScrolling = true
+                    case .idle:
+                        if isUserScrolling {
+                            isPinnedToBottom = lastNearBottom
+                            isUserScrolling = false
+                        }
+                    default:
+                        break
+                    }
+                }
+                .onScrollGeometryChange(for: ScrollSnapshot.self) { geo in
+                    ScrollSnapshot(
+                        isNearBottom: ChatScrollStickiness.isNearBottom(
+                            contentHeight: geo.contentSize.height,
+                            contentInsetBottom: geo.contentInsets.bottom,
+                            offsetY: geo.contentOffset.y,
+                            containerHeight: geo.containerSize.height),
+                        containerHeight: geo.containerSize.height,
+                        contentHeight: Int(geo.contentSize.height.rounded()))
+                } action: { _, snap in
+                    let shouldReanchor = ChatScrollStickiness.shouldReanchor(
+                        previousContainerHeight: Double(lastContainerHeight),
+                        containerHeight: Double(snap.containerHeight),
+                        previousContentHeight: Double(lastContentHeight),
+                        contentHeight: Double(snap.contentHeight),
+                        isPinnedToBottom: isPinnedToBottom,
+                        isUserScrolling: isUserScrolling)
+                    lastContainerHeight = snap.containerHeight
+                    lastContentHeight = CGFloat(snap.contentHeight)
+                    lastNearBottom = snap.isNearBottom
+                    if snap.isNearBottom || isUserScrolling {
+                        isPinnedToBottom = snap.isNearBottom
+                    }
+                    if shouldReanchor {
+                        scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                    }
+                }
+                .onAppear {
+                    if isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                    }
+                }
+                .task {
+                    if isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                    }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active && isPinnedToBottom && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                    }
+                }
+                .onChange(of: messages.count) { oldCount, newCount in
+                    guard newCount > oldCount else { return }
+                    if isPinnedToBottom || lastMessage?.role == .owner {
+                        isPinnedToBottom = true
+                        scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                    }
+                }
+                .onChange(of: outbox.count) { oldCount, newCount in
+                    guard newCount > oldCount else { return }
+                    isPinnedToBottom = true
+                    scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                }
+                .onChange(of: lastMessage?.id) { _, _ in
+                    if isPinnedToBottom || lastMessage?.role == .owner {
+                        isPinnedToBottom = true
+                        scrollToBottom(proxy: proxy, lastItemId: lastItemId)
+                    }
+                }
+                .onChange(of: lastMessageTextCount) { _, _ in
+                    if isPinnedToBottom && !isUserScrolling {
+                        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+                    }
+                }
                 .onChange(of: app.chat.scrollToMessage) { _, target in
                     guard let target else { return }
+                    scrollTask?.cancel()
+                    scrollTask = nil
+                    isPinnedToBottom = false
                     withAnimation(.easeOut(duration: 0.25)) {
                         proxy.scrollTo(target, anchor: .center)
                     }
                     app.chat.scrollToMessage = nil
+                }
+                .onDisappear {
+                    scrollTask?.cancel()
+                    scrollTask = nil
                 }
             }
             .overlay(alignment: .top) {
@@ -165,6 +282,30 @@ private struct MessageList: View {
                 .allowsHitTesting(false)
             }
             .accessibilityLabel("Conversation")
+        }
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, lastItemId: String?) {
+        scrollTask?.cancel()
+        guard isPinnedToBottom, !isUserScrolling else { return }
+        if let lastItemId {
+            proxy.scrollTo(lastItemId, anchor: .bottom)
+        }
+        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        scrollTask = Task { @MainActor in
+            defer { scrollTask = nil }
+            for delayMs in [0, 50, 160, 320] {
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                } else {
+                    await Task.yield()
+                }
+                guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+                if let lastItemId {
+                    proxy.scrollTo(lastItemId, anchor: .bottom)
+                }
+                proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            }
         }
     }
 }

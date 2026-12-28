@@ -749,7 +749,7 @@ impl Conversation {
                     }
                     heard.reply.push_str(text);
                 }
-                Step::ToolFailed { text } if heard.failures.len() < MAX_FAILURES => {
+                Step::ToolFailed { text, .. } if heard.failures.len() < MAX_FAILURES => {
                     heard.failures.push(text.clone());
                 }
                 Step::Background(alive) => {

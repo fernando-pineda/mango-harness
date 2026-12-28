@@ -48,6 +48,7 @@ fn spinner_icon(t: &Tokens, size: f32, phase: f32) -> El {
 }
 
 fn toggle(s: &mut AppState, _tx: &mut Tx) {
+    s.shell.chief_subagents_open = false;
     s.shell.watchers_open = !s.shell.watchers_open;
 }
 

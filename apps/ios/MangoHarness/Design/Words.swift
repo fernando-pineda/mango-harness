@@ -107,6 +107,57 @@ func workingLabel(name: String, activity: Chat.ChiefActivity?) -> LocalizedStrin
     }
 }
 
+func shortActivityLabel(_ activity: Chat.ChiefActivity) -> LocalizedStringKey {
+    let target = activity.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    switch activity.kind {
+    case .thinking: return "Thinking"
+    case .reading:
+        return target.isEmpty ? "Reading files" : "Reading \(target)"
+    case .editing:
+        return target.isEmpty ? "Editing files" : "Editing \(target)"
+    case .searching:
+        return target.isEmpty ? "Searching files" : "Searching \(target)"
+    case .running:
+        return target.isEmpty ? "Running command" : "Running \(target)"
+    case .browsing:
+        return target.isEmpty ? "Browsing web" : "Checking \(target)"
+    case .delegating:
+        return target.isEmpty ? "Delegating task" : "Delegating to \(target)"
+    case .replying: return "Replying"
+    }
+}
+
+func toolCallLabel(_ call: Agents.ToolCall) -> LocalizedStringKey {
+    let running = call.status == .running
+    let target = call.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let title = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch call.kind {
+    case .reading:
+        if target.isEmpty { return running ? "Reading files" : "Read files" }
+        return running ? "Reading \(target)" : "Read \(target)"
+    case .editing:
+        if target.isEmpty { return running ? "Editing files" : "Edited files" }
+        return running ? "Editing \(target)" : "Edited \(target)"
+    case .searching:
+        if target.isEmpty { return running ? "Searching files" : "Searched files" }
+        return running ? "Searching \(target)" : "Searched \(target)"
+    case .running:
+        if !target.isEmpty { return running ? "Running \(target)" : "Ran \(target)" }
+        if !title.isEmpty { return running ? "Running \(title)" : "\(title)" }
+        return running ? "Running tool" : "Ran tool"
+    case .browsing:
+        if target.isEmpty { return running ? "Browsing web" : "Checked web" }
+        return running ? "Checking \(target)" : "Checked \(target)"
+    case .delegating:
+        if target.isEmpty { return running ? "Delegating task" : "Delegated task" }
+        return running ? "Delegating to \(target)" : "Delegated to \(target)"
+    case .thinking, .replying:
+        if !target.isEmpty { return "\(target)" }
+        if !title.isEmpty { return "\(title)" }
+        return running ? "Running tool" : "Ran tool"
+    }
+}
+
 func effortLabel(_ raw: String) -> LocalizedStringKey {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "minimal": "Minimal"

@@ -243,3 +243,17 @@ struct ProseTests {
         #expect(Prose.address("about:blank") == ("about:blank", ""))
     }
 }
+
+struct SubagentsPresentationTests {
+    @Test func buildsChiefSubagentsModelSortedRunningFirst() {
+        let model = SubagentsModel.build(for: [
+            Chat.ChiefSubagent(id: "s-done", name: "Audit", task: "Check", status: .done, startedAt: 10),
+            Chat.ChiefSubagent(
+                id: "s-run", name: "Research", task: "Inspect", status: .running,
+                activity: Chat.ChiefActivity(kind: .reading, target: "router.rs"), startedAt: 20),
+        ])
+        #expect(model?.activeCount == 1)
+        #expect(model?.pillCount == 1)
+        #expect(model?.items.map(\.id) == ["s-run", "s-done"])
+    }
+}

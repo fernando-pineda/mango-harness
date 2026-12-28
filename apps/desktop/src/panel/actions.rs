@@ -21,14 +21,20 @@ fn announce(s: &mut AppState, done: String, tx: &mut Tx) {
 }
 
 pub fn open_agent(s: &mut AppState, agent: AgentId, tx: &mut Tx) {
+    let switching = !matches!(&s.nav.drawer, Some(Drawer::Inspector(cur)) if cur == &agent);
     s.panel.progress_popover = None;
+    s.panel.subagents_popover = None;
     s.panel.provider_open = false;
     s.nav.drawer = Some(Drawer::Inspector(agent));
     tx.focus(drawer::CLOSE_KEY, tx.by_keys());
+    if switching {
+        tx.scroll_to_bottom("drawer-body");
+    }
 }
 
 pub fn close_drawer(s: &mut AppState, tx: &mut Tx) {
     s.panel.progress_popover = None;
+    s.panel.subagents_popover = None;
     s.panel.provider_open = false;
     if let Some(Drawer::Inspector(agent)) = s.nav.drawer.take() {
         tx.focus(list::row_key(&agent), tx.by_keys());

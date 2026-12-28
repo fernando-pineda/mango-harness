@@ -263,6 +263,16 @@
         }
       }
     },
+    "%lld active subagents": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld subagentes activos"
+          }
+        }
+      }
+    },
     "%lld active · %lld watchers": {
       "localizations": {
         "en": {
@@ -933,6 +943,16 @@
         }
       }
     },
+    "%lld subagents": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld subagentes"
+          }
+        }
+      }
+    },
     "%lld tasks": {
       "localizations": {
         "en": {
@@ -1133,6 +1153,16 @@
         }
       }
     },
+    "1 active subagent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 subagente activo"
+          }
+        }
+      }
+    },
     "1 bot": {
       "localizations": {
         "es": {
@@ -1149,6 +1179,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Falta 1 paso"
+          }
+        }
+      }
+    },
+    "1 subagent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 subagente"
           }
         }
       }
@@ -1755,6 +1795,16 @@
         }
       }
     },
+    "Browsing web": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consultando la web"
+          }
+        }
+      }
+    },
     "CI checks": {
       "localizations": {
         "es": {
@@ -1871,6 +1921,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Chat"
+          }
+        }
+      }
+    },
+    "Checked %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consultó %@"
+          }
+        }
+      }
+    },
+    "Checked web": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consultó la web"
+          }
+        }
+      }
+    },
+    "Checking %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consultando %@"
           }
         }
       }
@@ -2815,6 +2895,46 @@
         }
       }
     },
+    "Delegated task": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegó tarea"
+          }
+        }
+      }
+    },
+    "Delegated to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegó en %@"
+          }
+        }
+      }
+    },
+    "Delegating task": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegando tarea"
+          }
+        }
+      }
+    },
+    "Delegating to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegando en %@"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "es": {
@@ -3125,6 +3245,46 @@
         }
       }
     },
+    "Edited %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editó %@"
+          }
+        }
+      }
+    },
+    "Edited files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editó archivos"
+          }
+        }
+      }
+    },
+    "Editing %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editando %@"
+          }
+        }
+      }
+    },
+    "Editing files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editando archivos"
+          }
+        }
+      }
+    },
     "Effort": {
       "localizations": {
         "es": {
@@ -3331,6 +3491,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Muy alto"
+          }
+        }
+      }
+    },
+    "Finished": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo"
           }
         }
       }
@@ -4325,6 +4495,16 @@
         }
       }
     },
+    "Minimize subagents": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimizar subagentes"
+          }
+        }
+      }
+    },
     "Mint": {
       "localizations": {
         "es": {
@@ -4441,6 +4621,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Necesita datos para conectar"
+          }
+        }
+      }
+    },
+    "Needs review": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Por revisar"
           }
         }
       }
@@ -4995,16 +5185,6 @@
         }
       }
     },
-    "Open link": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir enlace"
-          }
-        }
-      }
-    },
     "Open %@, %@": {
       "localizations": {
         "es": {
@@ -5101,6 +5281,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir en el chat"
+          }
+        }
+      }
+    },
+    "Open link": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir enlace"
           }
         }
       }
@@ -5605,6 +5795,66 @@
         }
       }
     },
+    "Ran %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutó %@"
+          }
+        }
+      }
+    },
+    "Ran tool": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutó herramienta"
+          }
+        }
+      }
+    },
+    "Read %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leyó %@"
+          }
+        }
+      }
+    },
+    "Read files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leyó archivos"
+          }
+        }
+      }
+    },
+    "Reading %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leyendo %@"
+          }
+        }
+      }
+    },
+    "Reading files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leyendo archivos"
+          }
+        }
+      }
+    },
     "Recent runs": {
       "localizations": {
         "es": {
@@ -5835,6 +6085,16 @@
         }
       }
     },
+    "Replying": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Respondiendo"
+          }
+        }
+      }
+    },
     "Request changes": {
       "localizations": {
         "es": {
@@ -6035,6 +6295,46 @@
         }
       }
     },
+    "Running %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutando %@"
+          }
+        }
+      }
+    },
+    "Running 1 tool": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutando 1 herramienta"
+          }
+        }
+      }
+    },
+    "Running command": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutando comando"
+          }
+        }
+      }
+    },
+    "Running tool": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutando herramienta"
+          }
+        }
+      }
+    },
     "Sad": {
       "localizations": {
         "es": {
@@ -6175,22 +6475,22 @@
         }
       }
     },
-    "Search bots...": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Buscar bots..."
-          }
-        }
-      }
-    },
     "Search bots and groups...": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Buscar bots y grupos..."
+          }
+        }
+      }
+    },
+    "Search bots...": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar bots..."
           }
         }
       }
@@ -6261,6 +6561,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Buscar tareas..."
+          }
+        }
+      }
+    },
+    "Searched %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscó %@"
+          }
+        }
+      }
+    },
+    "Searched files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscó archivos"
+          }
+        }
+      }
+    },
+    "Searching %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscando %@"
+          }
+        }
+      }
+    },
+    "Searching files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscando archivos"
           }
         }
       }
@@ -7285,6 +7625,36 @@
         }
       }
     },
+    "Used %lld tools": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usó %lld herramientas"
+          }
+        }
+      }
+    },
+    "Used 1 tool": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usó 1 herramienta"
+          }
+        }
+      }
+    },
+    "Using %lld tools": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usando %lld herramientas"
+          }
+        }
+      }
+    },
     "Using browser": {
       "localizations": {
         "es": {
@@ -7551,6 +7921,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reglas de trabajo"
+          }
+        }
+      }
+    },
+    "Working": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trabajando"
           }
         }
       }

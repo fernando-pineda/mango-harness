@@ -562,6 +562,13 @@ pub fn watcher_status_line(lang: Lang, state_word: &str, detail: &str) -> String
     }
 }
 
+pub const DEMO_CHIEF_SUB_TARGET: Text = Text::new("security review", "revisión de seguridad");
+pub const DEMO_CHIEF_SUB_1_NAME: Text = Text::new("RLS Audit", "Auditoría RLS");
+pub const DEMO_CHIEF_SUB_1_TASK: Text =
+    Text::new("Inspect tenant policies", "Revisar políticas por tenant");
+pub const DEMO_CHIEF_SUB_2_NAME: Text = Text::new("Contract checks", "Pruebas contrato");
+pub const DEMO_CHIEF_SUB_2_TASK: Text = Text::new("Validate Swift schema", "Validar esquema Swift");
+
 #[cfg(test)]
 mod tests {
     use super::*;

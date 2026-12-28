@@ -616,7 +616,11 @@ private struct BotRow: View {
                     .type(15.5, .semibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                BotNextTaskLine(botId: bot.id)
+                if bot.isActive {
+                    CompactBotWorkingLine(bot: bot, isSupervisor: false, extraCount: 0)
+                } else {
+                    BotNextTaskLine(botId: bot.id)
+                }
             }
             Spacer(minLength: 4)
             Button {
@@ -677,6 +681,7 @@ private struct BotRow: View {
 
 private struct BotGroupRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     let group: Agents.Group
     let members: [Agents.Agent]
     let expanded: Bool
@@ -692,6 +697,7 @@ private struct BotGroupRow: View {
 
     var body: some View {
         let membersLine = members.map(\.name).joined(separator: " · ")
+        let workingBots = client.workspace.agents.groupWorkingBots(group)
         let pinned = group.pinned
 
         let avatarColumnWidth = max(
@@ -728,7 +734,12 @@ private struct BotGroupRow: View {
                         .accessibilityLabel(expanded ? "Hide group bots" : "Show group bots")
                     }
                 }
-                if !expanded && !membersLine.isEmpty {
+                if let lead = workingBots.first {
+                    CompactBotWorkingLine(
+                        bot: lead,
+                        isSupervisor: group.matchesChief(lead),
+                        extraCount: max(0, workingBots.count - 1))
+                } else if !expanded && !membersLine.isEmpty {
                     Text(verbatim: membersLine)
                         .type(13)
                         .foregroundStyle(Theme.text3)
@@ -820,7 +831,11 @@ private struct NestedBotRow: View {
                             .fixedSize()
                     }
                 }
-                BotNextTaskLine(botId: bot.id)
+                if bot.isActive {
+                    CompactBotWorkingLine(bot: bot, isSupervisor: false, extraCount: 0)
+                } else {
+                    BotNextTaskLine(botId: bot.id)
+                }
             }
             Spacer(minLength: 4)
         }
@@ -867,28 +882,62 @@ private struct NestedBotRow: View {
     }
 }
 
+private struct CompactBotWorkingLine: View {
+    let bot: Agents.Agent
+    let isSupervisor: Bool
+    let extraCount: Int
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.text2)
+                .accessibilityHidden(true)
+            Text(workingLabel(name: bot.name, activity: bot.activity))
+                .type(12, .medium)
+                .foregroundStyle(Theme.text2)
+                .lineLimit(1)
+            if isSupervisor {
+                Text("Supervisor")
+                    .type(10.5, .medium)
+                    .foregroundStyle(Board.accent500)
+                    .fixedSize()
+            }
+            if extraCount > 0 {
+                Text(verbatim: "+\(extraCount)")
+                    .mono(10.5)
+                    .foregroundStyle(Theme.text3)
+                    .fixedSize()
+            }
+        }
+    }
+}
+
 private struct BotAvatarBadge: View {
     let bot: Agents.Agent
     let size: CGFloat
 
     var body: some View {
-        let dotSize: CGFloat = size >= 30 ? 9 : 7.5
-        let dotColor: Color =
-            if bot.isBotPaused {
-                Theme.text3
-            } else if bot.isActive {
-                Theme.amber
-            } else {
-                Theme.green
+        if bot.isActive {
+            let stroke: CGFloat = size >= 30 ? 2.0 : 1.6
+            let faceSize = max(16, (size * 0.72).rounded())
+            ZStack {
+                OrangeSpinnerGlyph(size: size, lineWidth: stroke)
+                ChiefAvatar(avatar: bot.botAvatar, size: faceSize, isAnimated: true)
             }
-        ZStack(alignment: .bottomTrailing) {
-            ChiefAvatar(avatar: bot.botAvatar, size: size)
-            Circle()
-                .fill(dotColor)
-                .frame(width: dotSize, height: dotSize)
-                .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
+            .frame(width: size, height: size)
+        } else {
+            let dotSize: CGFloat = size >= 30 ? 9 : 7.5
+            let dotColor: Color = bot.isBotPaused ? Theme.text3 : Theme.green
+            ZStack(alignment: .bottomTrailing) {
+                ChiefAvatar(avatar: bot.botAvatar, size: size)
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: dotSize, height: dotSize)
+                    .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
+            }
+            .frame(width: size, height: size)
         }
-        .frame(width: size, height: size)
     }
 }
 
@@ -1363,9 +1412,22 @@ struct BotGroupDetailView: View {
                             .fixedSize()
                     }
                 }
-                Text(group.members.count == 1 ? LocalizedStringKey("1 bot") : LocalizedStringKey("\(group.members.count) bots"))
+                let workingBots = client.workspace.agents.groupWorkingBots(group)
+                let memberCount = client.workspace.agents.groupMemberBots(group).count
+                if let lead = workingBots.first {
+                    CompactBotWorkingLine(
+                        bot: lead,
+                        isSupervisor: group.matchesChief(lead),
+                        extraCount: max(0, workingBots.count - 1))
+                } else {
+                    Text(
+                        memberCount == 1
+                            ? LocalizedStringKey("1 bot")
+                            : LocalizedStringKey("\(memberCount) bots")
+                    )
                     .type(12)
                     .foregroundStyle(Theme.text3)
+                }
             }
             Spacer(minLength: 4)
             Button {

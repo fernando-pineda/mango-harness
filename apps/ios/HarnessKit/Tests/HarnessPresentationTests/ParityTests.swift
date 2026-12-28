@@ -159,6 +159,22 @@ struct ParityTests {
         #expect(
             !ChatScrollStickiness.isNearBottom(
                 contentHeight: 2000, contentInsetBottom: 0, offsetY: 800, containerHeight: 600))
+        // Content growth while pinned to bottom re-anchors; never re-anchors while scrolled up or dragging.
+        #expect(
+            ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 600, containerHeight: 600,
+                previousContentHeight: 900, contentHeight: 2400,
+                isPinnedToBottom: true, isUserScrolling: false))
+        #expect(
+            !ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 600, containerHeight: 600,
+                previousContentHeight: 900, contentHeight: 2400,
+                isPinnedToBottom: false, isUserScrolling: false))
+        #expect(
+            !ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 600, containerHeight: 600,
+                previousContentHeight: 900, contentHeight: 2400,
+                isPinnedToBottom: true, isUserScrolling: true))
     }
 
     @Test func botFormattingAvoidsDoubleHashAndEmptyRoleDot() {

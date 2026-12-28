@@ -20,6 +20,7 @@ struct WatchersIndicator: View {
             if app.chat.isWatchersOpen {
                 app.chat.isLearningOpen = false
                 app.chat.isPickerOpen = false
+                app.chat.isSubagentsOpen = false
             }
         } label: {
             HStack(spacing: 5) {

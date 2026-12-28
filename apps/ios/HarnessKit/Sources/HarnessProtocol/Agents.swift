@@ -668,6 +668,51 @@ public enum Agents {
         }
     }
 
+    public enum ToolCallStatus: String, Model, DefaultValue {
+        case running, done, failed
+
+        public static let defaultValue = ToolCallStatus.running
+    }
+
+    public struct ToolCall: Model, Identifiable {
+        public var id: String
+        @Default public var kind: Chat.ActivityKind
+        @Default public var title: String
+        public var target: String?
+        @Default public var targets: [String]
+        public var detail: String?
+        @Default public var status: ToolCallStatus
+        @Default public var startedAt: Int
+        public var finishedAt: Int?
+        public var afterMessage: String?
+
+        public init(
+            id: String,
+            kind: Chat.ActivityKind = .running,
+            title: String = "",
+            target: String? = nil,
+            targets: [String] = [],
+            detail: String? = nil,
+            status: ToolCallStatus = .running,
+            startedAt: Int = 0,
+            finishedAt: Int? = nil,
+            afterMessage: String? = nil
+        ) {
+            self.id = id
+            self.kind = kind
+            self.title = title
+            self.target = target
+            self.targets = targets
+            self.detail = detail
+            self.status = status
+            self.startedAt = startedAt
+            self.finishedAt = finishedAt
+            self.afterMessage = afterMessage
+        }
+    }
+
+    public static let maxAgentToolCalls = 200
+
     public struct Agent: Model, Identifiable {
         public var id: String
         @Default public var name: String
@@ -691,6 +736,7 @@ public enum Agents {
         public var activity: Chat.ChiefActivity?
         @Default public var plan: [PlanStep]
         @Default public var messages: [Message]
+        @Default public var toolCalls: [ToolCall]
         @Default public var archived: Bool
         @Default public var recovered: Bool
         public var bot: BotConfig?
@@ -822,6 +868,15 @@ public enum Agents {
                 appendRef(chief)
             }
             return out
+        }
+
+        public func groupWorkingBots(_ group: Group) -> [Agent] {
+            let working = groupMemberBots(group).filter {
+                !$0.isBotPaused && ($0.status == .planning || $0.status == .running)
+            }
+            let chiefs = working.filter { group.matchesChief($0) }
+            let others = working.filter { !group.matchesChief($0) }
+            return chiefs + others
         }
 
         public func orderedBotItems(pinned: Bool) -> [BotListItem] {
@@ -1170,6 +1225,11 @@ public enum Agents {
         public var activity: Chat.ChiefActivity?
     }
 
+    public struct AgentToolCallUpdate: Decodable, Sendable {
+        public var agent: String
+        public var toolCall: ToolCall
+    }
+
     public struct AgentMessageUpdate: Decodable, Sendable {
         public var agent: String
         public var message: Message
@@ -1201,6 +1261,7 @@ public enum Agents {
         case agentUpserted(Agent)
         case agentProgress(Progress)
         case agentActivity(AgentActivityUpdate)
+        case agentToolCallUpserted(AgentToolCallUpdate)
         case agentMessageUpserted(AgentMessageUpdate)
         case agentTextAppended(AgentTextDelta)
         case agentRemoved(id: String)
@@ -1218,6 +1279,7 @@ public enum Agents {
             case "agent_upserted": self = .agentUpserted(try tagged.data())
             case "agent_progress": self = .agentProgress(try tagged.data())
             case "agent_activity": self = .agentActivity(try tagged.data())
+            case "agent_tool_call_upserted": self = .agentToolCallUpserted(try tagged.data())
             case "agent_message_upserted": self = .agentMessageUpserted(try tagged.data())
             case "agent_text_appended": self = .agentTextAppended(try tagged.data())
             case "agent_removed": self = .agentRemoved(id: try tagged.field("id"))
@@ -1261,10 +1323,21 @@ extension Agents.State {
                 $0.output = live.output
                 if live.status == .done || live.status == .failed {
                     $0.activity = nil
+                    let finalTool: Agents.ToolCallStatus = live.status == .failed ? .failed : .done
+                    for idx in $0.toolCalls.indices where $0.toolCalls[idx].status == .running {
+                        $0.toolCalls[idx].status = finalTool
+                    }
                 }
             }
         case .agentActivity(let update):
             agents.update(update.id) { $0.activity = update.activity }
+        case .agentToolCallUpserted(let update):
+            agents.update(update.agent) {
+                $0.toolCalls.upsert(update.toolCall)
+                if $0.toolCalls.count > Agents.maxAgentToolCalls {
+                    $0.toolCalls.removeFirst($0.toolCalls.count - Agents.maxAgentToolCalls)
+                }
+            }
         case .agentMessageUpserted(let update):
             agents.update(update.agent) { $0.messages.upsert(update.message) }
         case .agentTextAppended(let delta):

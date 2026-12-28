@@ -3,10 +3,11 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, El, LiveRev, Shape, canvas_with, canvas_with_live, col, el, icon, row, text,
+    Color, Cursor, El, LineCap, LiveRev, Path, Shape, canvas, canvas_with, canvas_with_live, col,
+    el, icon, row, text,
 };
 
-use super::{icons, sans};
+use super::{icons, mono, sans};
 use crate::theme::Tokens;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,299 @@ pub enum StepState {
 pub struct ProgressStep {
     pub label: String,
     pub state: StepState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubagentItemState {
+    Running,
+    Done,
+    Gate,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentItem {
+    pub id: String,
+    pub name: String,
+    pub task: String,
+    pub status: SubagentItemState,
+    pub detail: Option<String>,
+    pub elapsed: Option<String>,
+}
+
+pub struct SubagentsPopoverSpec<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub minimize_label: &'a str,
+    pub active_count: usize,
+    pub any_failed: bool,
+    pub items: &'a [SubagentItem],
+}
+
+fn draw_spinner_ring(size: f32, stroke: f32, color: Color, phase: f32) -> Shape {
+    let c = [size * 0.5, size * 0.5];
+    let r = (size - stroke) * 0.5;
+    let full = Path::arc(c, r, 0.0, TAU);
+    let tail = Path::arc(c, r, phase - TAU * 0.14, phase + TAU * 0.02);
+    let arc = Path::arc(c, r, phase, phase + TAU * 0.58);
+    Shape::new()
+        .stroke_path(&full, stroke, LineCap::Butt, color.alpha(0.18))
+        .stroke_path(&tail, stroke, LineCap::Round, color.alpha(0.45))
+        .stroke_path(&arc, stroke, LineCap::Round, color)
+}
+
+pub fn spinner_ring_live(
+    color: Color,
+    size: f32,
+    stroke: f32,
+    rev: &LiveRev,
+    step: &Rc<Cell<u64>>,
+    animated: bool,
+) -> El {
+    let step = Rc::clone(step);
+    canvas_with_live(rev, move |_, _, _| {
+        let phase = if animated {
+            (step.get() as f32) * 0.53
+        } else {
+            0.78 * TAU
+        };
+        draw_spinner_ring(size, stroke, color, phase)
+    })
+    .size(size, size)
+    .shrink()
+    .a11y_hidden()
+}
+
+pub fn failed_circle(t: &Tokens, size: f32) -> El {
+    let bg = t.red;
+    let ink = t.done_ink;
+    canvas(
+        Shape::new()
+            .rounded_rect([0.0, 0.0, size, size], size * 0.5, bg)
+            .line(
+                [size * 0.34, size * 0.34],
+                [size * 0.66, size * 0.66],
+                (size * 0.12).max(1.2),
+                LineCap::Round,
+                ink,
+            )
+            .line(
+                [size * 0.66, size * 0.34],
+                [size * 0.34, size * 0.66],
+                (size * 0.12).max(1.2),
+                LineCap::Round,
+                ink,
+            ),
+    )
+    .size(size, size)
+    .shrink()
+    .a11y_hidden()
+}
+
+fn gate_circle(t: &Tokens, size: f32) -> El {
+    let r = (size - 1.8) * 0.5;
+    let c = [size * 0.5, size * 0.5];
+    canvas(Shape::new().stroke_path(&Path::arc(c, r, 0.0, TAU), 1.8, LineCap::Butt, t.amber))
+        .size(size, size)
+        .shrink()
+        .a11y_hidden()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn subagents_pill(
+    t: &Tokens,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    active_count: usize,
+    any_failed: bool,
+    open: bool,
+    rev: &LiveRev,
+    step: &Rc<Cell<u64>>,
+    animated: bool,
+) -> El {
+    let label = label.into();
+    let indicator = if active_count > 0 {
+        spinner_ring_live(t.orange_spinner, 14.0, 2.0, rev, step, animated)
+    } else if any_failed {
+        failed_circle(t, 14.0)
+    } else {
+        completed_check(t, 14.0)
+    };
+    let bg = if open { t.selected } else { t.hover };
+    row()
+        .key(key.into())
+        .role("button")
+        .label(label.clone())
+        .expanded(open)
+        .h(22.0)
+        .pl(5.0)
+        .pr(6.0)
+        .gap(5.0)
+        .center_y()
+        .shrink()
+        .radius(11.0)
+        .fill(bg)
+        .hover_fill(t.selected)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(indicator)
+        .child(
+            text(label)
+                .font(sans(11.5, 500.0, 14.0, -0.004))
+                .color(if open { t.text } else { t.text_2 })
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(
+            icon(&icons::CHEVRON_DOWN_SMALL, 12.0)
+                .color(t.text_3)
+                .rotate(if open { PI } else { 0.0 })
+                .a11y_hidden(),
+        )
+}
+
+pub fn subagents_popover(
+    t: &Tokens,
+    spec: SubagentsPopoverSpec<'_>,
+    rev: &LiveRev,
+    step: &Rc<Cell<u64>>,
+    animated: bool,
+    on_minimize: impl Fn(&mut crate::app::AppState) + 'static,
+) -> El {
+    let title = spec.title.to_owned();
+    let minimize_label = spec.minimize_label.to_owned();
+    let head_glyph = if spec.active_count > 0 {
+        spinner_ring_live(t.orange_spinner, 16.0, 2.2, rev, step, animated)
+    } else if spec.any_failed {
+        failed_circle(t, 16.0)
+    } else {
+        completed_check(t, 16.0)
+    };
+    let head = row()
+        .w_full()
+        .h(22.0)
+        .px(2.0)
+        .gap(8.0)
+        .center_y()
+        .child(head_glyph)
+        .child(
+            text(title.clone())
+                .font(sans(13.0, 500.0, 18.0, -0.008))
+                .color(t.text_2)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            el().key("subagents-popover-minimize")
+                .role("button")
+                .label(minimize_label.clone())
+                .help(minimize_label)
+                .size(20.0, 20.0)
+                .radius(5.0)
+                .center()
+                .fill(t.min_bg)
+                .hover_fill(t.hover)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                .child(
+                    icon(&icons::MINIMIZE_BAR, 11.0)
+                        .color(t.min_ink)
+                        .a11y_hidden(),
+                )
+                .on_press(on_minimize),
+        );
+
+    let mut list = col()
+        .w_full()
+        .max_h(220.0)
+        .scroll(rune::ScrollSpec::default())
+        .gap(3.0);
+    for item in spec.items {
+        let is_active = item.status == SubagentItemState::Running;
+        let glyph = match item.status {
+            SubagentItemState::Running => {
+                spinner_ring_live(t.orange_spinner, 15.0, 1.8, rev, step, animated)
+            }
+            SubagentItemState::Done => completed_check(t, 15.0),
+            SubagentItemState::Gate => gate_circle(t, 15.0),
+            SubagentItemState::Failed => failed_circle(t, 15.0),
+        };
+        let title_color = match item.status {
+            SubagentItemState::Running => t.text,
+            SubagentItemState::Failed => t.red,
+            SubagentItemState::Gate => t.text_2,
+            SubagentItemState::Done => t.text_3,
+        };
+        let weight = if is_active { 500.0 } else { 400.0 };
+        let show_task_inline = !item.task.is_empty() && !item.task.eq_ignore_ascii_case(&item.name);
+        let subtitle = match (show_task_inline, item.detail.as_deref()) {
+            (true, Some(d)) => Some(format!("{} · {d}", item.task)),
+            (true, None) => Some(item.task.clone()),
+            (false, Some(d)) => Some(d.to_owned()),
+            (false, None) => None,
+        };
+        list = list.child(
+            row()
+                .key(format!("subagent-pop-{}", item.id))
+                .w_full()
+                .min_h(30.0)
+                .px(6.0)
+                .py(5.0)
+                .gap(8.0)
+                .items_start()
+                .radius(12.0)
+                .fill(if is_active {
+                    t.board.background_primary_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .child(el().pt(1.5).child(glyph))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.5)
+                        .child(
+                            row()
+                                .w_full()
+                                .min_w(0.0)
+                                .gap(6.0)
+                                .center_y()
+                                .child(
+                                    text(item.name.clone())
+                                        .font(sans(12.5, weight, 16.0, -0.004))
+                                        .color(title_color)
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .children(item.elapsed.as_ref().map(|e| {
+                                    text(e.clone())
+                                        .font(mono(10.5, 400.0, 14.0, -0.02))
+                                        .color(t.text_3)
+                                })),
+                        )
+                        .children(subtitle.map(|sub| {
+                            text(sub)
+                                .font(sans(11.5, 400.0, 15.0, 0.0))
+                                .color(t.text_3)
+                                .truncate()
+                        })),
+                ),
+        );
+    }
+
+    super::popover(t, spec.key, title)
+        .w(336.0)
+        .radius(16.0)
+        .padding(12.0)
+        .gap(8.0)
+        .child(head)
+        .child(list)
 }
 
 const STAR_LAYOUT: [(f32, f32, f32, f32); 5] = [
@@ -303,7 +597,11 @@ pub fn agent_progress_popover(
                 .on_press(on_minimize),
         );
 
-    let mut list = col().w_full().gap(3.0);
+    let mut list = col()
+        .w_full()
+        .max_h(220.0)
+        .scroll(rune::ScrollSpec::default())
+        .gap(3.0);
     for step in steps {
         let color = match step.state {
             StepState::Done => t.text_3,

@@ -60,9 +60,10 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
+    #[default]
     Thinking,
     Reading,
     Editing,
@@ -73,11 +74,36 @@ pub enum ActivityKind {
     Replying,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChiefActivity {
     pub kind: ActivityKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentRunStatus {
+    #[default]
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChiefSubagent {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    pub status: SubagentRunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ChiefActivity>,
+    #[serde(default)]
+    pub started_at: UnixMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<UnixMs>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -86,6 +112,8 @@ pub struct State {
     pub chief_busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chief_activity: Option<ChiefActivity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chief_subagents: Vec<ChiefSubagent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +149,7 @@ pub enum Event {
     MessageRemoved { id: MessageId },
     ChiefBusy(bool),
     ChiefActivity(Option<ChiefActivity>),
+    ChiefSubagents(Vec<ChiefSubagent>),
 }
 
 impl State {
@@ -140,9 +169,11 @@ impl State {
                 self.chief_busy = *b;
                 if !*b {
                     self.chief_activity = None;
+                    self.chief_subagents.clear();
                 }
             }
             Event::ChiefActivity(activity) => self.chief_activity = activity.clone(),
+            Event::ChiefSubagents(subagents) => self.chief_subagents = subagents.clone(),
         }
     }
 }
@@ -243,6 +274,28 @@ mod tests {
             "chief_busy": true,
         }))
         .unwrap();
-        assert!(old.chief_busy && old.chief_activity.is_none());
+        assert!(old.chief_busy && old.chief_activity.is_none() && old.chief_subagents.is_empty());
+    }
+
+    #[test]
+    fn chief_subagents_update_and_clear_when_idle() {
+        let mut state = State::default();
+        state.apply(&Event::ChiefBusy(true));
+        let sub = ChiefSubagent {
+            id: "sub-1".into(),
+            name: "Research".into(),
+            task: "Inspect routes".into(),
+            status: SubagentRunStatus::Running,
+            activity: Some(ChiefActivity {
+                kind: ActivityKind::Reading,
+                target: Some("router.rs".into()),
+            }),
+            started_at: 10,
+            finished_at: None,
+        };
+        state.apply(&Event::ChiefSubagents(vec![sub.clone()]));
+        assert_eq!(state.chief_subagents, vec![sub]);
+        state.apply(&Event::ChiefBusy(false));
+        assert!(state.chief_subagents.is_empty());
     }
 }

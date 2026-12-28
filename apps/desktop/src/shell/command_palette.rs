@@ -360,12 +360,17 @@ pub fn execute(s: &mut AppState, target: PaletteTarget, tx: &mut Tx) {
                 .any(|a| a.id == id && a.is_bot());
             if is_bot {
                 s.nav.drawer = None;
+                s.panel.progress_popover = None;
+                s.panel.subagents_popover = None;
                 s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
-                s.panel.bots.joined = Some(crate::panel::bots::JoinedSelection::Bot(id));
-                s.panel.bots.bot_tab = crate::panel::bots::BotViewTab::Chat;
+                s.panel.bots.open_bot(id);
+                tx.scroll_to_bottom("drawer-body");
             } else {
                 s.panel.bots.tab = crate::panel::bots::PanelTab::Deployed;
+                s.panel.progress_popover = None;
+                s.panel.subagents_popover = None;
                 s.nav.drawer = Some(Drawer::Inspector(id));
+                tx.scroll_to_bottom("drawer-body");
                 tx.focus(crate::panel::drawer::CLOSE_KEY, false);
             }
         }
@@ -374,9 +379,11 @@ pub fn execute(s: &mut AppState, target: PaletteTarget, tx: &mut Tx) {
             s.nav.journeys = None;
             s.nav.drawer = None;
             s.nav.panel_open = true;
+            s.panel.progress_popover = None;
+            s.panel.subagents_popover = None;
             s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
-            s.panel.bots.joined = Some(crate::panel::bots::JoinedSelection::BotGroup(id));
-            s.panel.bots.group_tab = crate::panel::bots::BotGroupViewTab::Chat;
+            s.panel.bots.open_group(id);
+            tx.scroll_to_bottom(crate::shell::group_chat::GROUP_SCROLL);
         }
         PaletteTarget::Project(id) => {
             settings::close(s);

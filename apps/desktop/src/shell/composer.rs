@@ -16,6 +16,8 @@ pub const COMPOSER_AREA: &str = "chief-composer-area";
 pub const COMPOSER_BOX: &str = "composer";
 pub const COMPOSER_SEND: &str = "composer-send";
 pub const COMPOSER_STOP: &str = "composer-stop";
+pub const CHIEF_SUBAGENTS_KEY: &str = "chief-composer-subagents";
+const CHIEF_SUBAGENTS_POPOVER_KEY: &str = "chief-subagents-popover";
 pub const PROVIDER_TRIGGER: &str = "composer-provider";
 pub const PROVIDER_MENU: &str = "composer-provider-menu";
 pub const MODEL_SEARCH: &str = "composer-model-search";
@@ -125,13 +127,69 @@ pub fn area(s: &AppState, now: UnixMs) -> El {
     } else if s.shell.working.shown {
         left = left.child(working::line(s, &t));
     }
+    let subagents = crate::panel::progress::build_chief_subagents(
+        t.lang,
+        &s.client.state().chat.chief_subagents,
+        now,
+    );
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let (rev, step) = s.shell.working.agent_spinner_live();
+    let chief_subagents_pill = subagents.map(|sub| {
+        let open = s.shell.chief_subagents_open;
+        let mut pill = ui::subagents_pill(
+            &t,
+            CHIEF_SUBAGENTS_KEY,
+            sub.label.clone(),
+            sub.active_count,
+            sub.any_failed,
+            open,
+            rev,
+            step,
+            animated,
+        )
+        .mb(8.0)
+        .on_press(|s: &mut AppState| {
+            s.shell.watchers_open = false;
+            s.shell.learning_open = false;
+            s.shell.chief_subagents_open = !s.shell.chief_subagents_open;
+        });
+        if open {
+            let panel = ui::subagents_popover(
+                &t,
+                ui::SubagentsPopoverSpec {
+                    key: CHIEF_SUBAGENTS_POPOVER_KEY,
+                    title: &sub.title,
+                    minimize_label: crate::panel::texts::MINIMIZE_SUBAGENTS.get(t.lang),
+                    active_count: sub.active_count,
+                    any_failed: sub.any_failed,
+                    items: &sub.items,
+                },
+                rev,
+                step,
+                animated,
+                |s: &mut AppState| s.shell.chief_subagents_open = false,
+            );
+            let panel = ui::attach(panel, CHIEF_SUBAGENTS_KEY, Side::Top, Align::End, 10.0);
+            let panel = ui::dismissable(panel, CHIEF_SUBAGENTS_KEY, |s: &mut AppState, _| {
+                s.shell.chief_subagents_open = false;
+            });
+            pill = pill.portal(ui::POPOVERS, panel);
+        }
+        pill
+    });
+    let right = row()
+        .center_y()
+        .gap(6.0)
+        .shrink()
+        .children(chief_subagents_pill)
+        .child(watchers::indicator(s, &t));
     let status = row()
         .w_full()
         .items_center()
         .justify_between()
         .gap(12.0)
         .child(left)
-        .child(watchers::indicator(s, &t));
+        .child(right);
     col().w_full().child(status).child(composer)
 }
 

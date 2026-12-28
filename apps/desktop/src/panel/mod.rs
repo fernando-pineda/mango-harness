@@ -36,6 +36,12 @@ pub enum ProgressPopover {
     Group(GroupId, AgentId),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubagentsPopover {
+    Drawer(AgentId),
+    Group(GroupId, AgentId),
+}
+
 #[derive(Default)]
 pub struct PanelState {
     effort_open: bool,
@@ -43,7 +49,10 @@ pub struct PanelState {
     model_query: TextEdit,
     pub(crate) search: TextEdit,
     pub(crate) progress_popover: Option<ProgressPopover>,
+    pub(crate) subagents_popover: Option<SubagentsPopover>,
     pub(crate) collapsed_cards: HashSet<String>,
+    pub(crate) expanded_tools: HashSet<String>,
+    pub(crate) expanded_tool_groups: HashSet<String>,
     pub(crate) demo_steps: HashMap<AgentId, Vec<crate::ui::ProgressStep>>,
     pub(crate) demo_task_cards: HashMap<AgentId, Vec<agent_cards::AgentCard>>,
     pub(crate) agent_composers: HashMap<AgentId, TextEdit>,
@@ -505,5 +514,33 @@ pub mod scenes {
             target_group: None,
             target_position: None,
         });
+    }
+
+    pub fn agent_tool_calls_subagents(s: &mut AppState) {
+        seed_seamless_agents(s);
+        s.demo_fullscreen = Some(true);
+        s.nav.drawer = Some(Drawer::Inspector("milo".into()));
+        s.shell.working.agent_elapsed = 14.2;
+        s.panel.expanded_tools.insert("milo-tc-1".into());
+        s.panel.expanded_tools.insert("milo-tc-2".into());
+        s.panel.subagents_popover = Some(super::SubagentsPopover::Drawer("milo".into()));
+    }
+
+    pub fn bot_group_working(s: &mut AppState) {
+        seed_bots_home(s);
+        let lang = s.lang();
+        s.shell.working.agent_elapsed = 11.4;
+        s.edit_offline(|state| {
+            if let Some(sol) = state.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                sol.status = mh_protocol::agents::Status::Running;
+                sol.finished_at = None;
+                sol.activity = Some(mh_protocol::chat::ChiefActivity {
+                    kind: mh_protocol::chat::ActivityKind::Searching,
+                    target: Some(super::texts::DEMO_CPA_METRICS.get(lang).into()),
+                });
+            }
+        });
+        s.panel.bots.open_group("bot-group-growth".into());
+        s.panel.bots.group_tab = super::bots::BotGroupViewTab::Chat;
     }
 }

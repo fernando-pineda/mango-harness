@@ -564,3 +564,33 @@ async fn a_failed_turn_says_why_without_internal_words_and_the_next_one_works() 
         "{reason}"
     );
 }
+
+#[tokio::test]
+async fn chief_tracks_active_subagents_and_clears_them_when_idle() {
+    use mh_protocol::chat::SubagentRunStatus;
+
+    let world = World::new("resume").await;
+    world
+        .send("!busy\n!child Audit\n!say Working with subagent.\n!result\n!answer\n!until done\n!grown Audit\n!idle")
+        .await;
+    world
+        .until("chief subagent running", |state| {
+            state
+                .chat
+                .chief_subagents
+                .iter()
+                .find(|sub| {
+                    (sub.name == "Audit" || sub.task == "Audit")
+                        && sub.status == SubagentRunStatus::Running
+                })
+                .map(|_| ())
+        })
+        .await;
+
+    world.reach("done");
+    world.idle().await;
+    assert!(
+        world.state().chat.chief_subagents.is_empty(),
+        "chief subagents must clear once Chief finishes and goes idle"
+    );
+}

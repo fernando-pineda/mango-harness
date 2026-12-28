@@ -18,6 +18,7 @@ use crate::panel::list::{folder, joined_rail_width, separator};
 use crate::panel::texts as panel_texts;
 use crate::settings;
 use crate::shell::group_chat::{self, GroupChatOptions};
+use crate::shell::working;
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
@@ -562,7 +563,7 @@ fn bot_chat_body(s: &AppState, t: &Tokens, bot: &Agent, content_w: f32, now: i64
             )
     });
 
-    drawer::embedded_chat(s, t, bot, content_w, ChatOptions::bot(status_row))
+    drawer::embedded_chat(s, t, bot, content_w, now, ChatOptions::bot(status_row))
 }
 
 /* ---------- Bot Scheduled Tasks Tab ---------- */
@@ -1381,6 +1382,43 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
         more_trigger
     };
 
+    let working_bots = s.client.state().agents.group_working_bots(group);
+    let member_count = s.client.state().agents.group_member_bots(group).len();
+    let subtitle = if let Some(lead) = working_bots.first() {
+        let is_chief_working = group.matches_chief(lead);
+        let extra = working_bots.len().saturating_sub(1);
+        row()
+            .key(format!("bot-group-head-working-{}", group.id))
+            .min_w(0.0)
+            .gap(6.0)
+            .center_y()
+            .child(working::agent_activity_row(
+                s,
+                t,
+                &lead.name,
+                lead.activity.as_ref(),
+                true,
+            ))
+            .children(is_chief_working.then(|| {
+                text(texts::SUPERVISOR.get(t.lang))
+                    .font(sans(10.0, 500.0, 14.0, 0.0))
+                    .color(t.board.accent_500)
+            }))
+            .children((extra > 0).then(|| {
+                text(format!("+{extra}"))
+                    .font(mono(10.0, 500.0, 14.0, -0.02))
+                    .color(t.text_3)
+            }))
+    } else {
+        text(format!(
+            "{} · {}",
+            texts::bots_count(t.lang, member_count),
+            texts::BOT_GROUP.get(t.lang)
+        ))
+        .font(sans(11.5, 400.0, 15.0, 0.0))
+        .color(t.text_3)
+    };
+
     row()
         .h(58.0)
         .pl(14.0)
@@ -1407,7 +1445,7 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
                         .child(icon(&icons::BACK, 15.0).color(t.text_3).a11y_hidden())
                         .on_press(|s: &mut AppState| s.panel.bots.close_joined()),
                 )
-                .child(group_avatar_stack(s, group, 21.0))
+                .child(group_avatar_stack(s, t, group, 21.0))
                 .child(
                     col()
                         .min_w(0.0)
@@ -1428,15 +1466,7 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
                                         .map(|p| folder(t, &format!("#{p}"), 10.0)),
                                 ),
                         )
-                        .child(
-                            text(format!(
-                                "{} · {}",
-                                texts::bots_count(t.lang, group.members.len()),
-                                texts::BOT_GROUP.get(t.lang)
-                            ))
-                            .font(sans(11.5, 400.0, 15.0, 0.0))
-                            .color(t.text_3),
-                        ),
+                        .child(subtitle),
                 ),
         )
         .child(row().gap(6.0).center_y().child(bell_btn).child(more_btn))

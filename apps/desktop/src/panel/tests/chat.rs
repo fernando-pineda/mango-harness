@@ -311,6 +311,7 @@ fn few_messages_start_at_the_top_like_the_chief_chat() {
             paco.recovered = true;
             paco.task.clear();
             paco.answer.clear();
+            paco.tool_calls.clear();
             paco.messages = vec![message("only", AgentMessageSender::Agent, "Hola")];
         });
     });
@@ -628,4 +629,181 @@ fn agent_drawer_renders_inline_file_media_without_raw_file_urls() {
             .as_deref()
             .is_some_and(|k| k.starts_with("chat-file-pdf-"))
     }));
+}
+
+#[test]
+fn deployed_agent_chat_renders_live_tool_calls_inline_and_expands_details() {
+    use mh_protocol::agents::{ToolCall, ToolCallStatus};
+    use mh_protocol::chat::ActivityKind;
+
+    let mut ui = opened("milo");
+    // Milo fixture already has live tool calls anchored after milo-1 and milo-2
+    assert!(ui.shows("agent-tool-milo-tc-1"));
+    assert!(ui.shows("agent-tool-milo-tc-2"));
+    let text = drawn_text(&ui);
+    assert!(text.contains("build.gradle.kts"), "{text}");
+    assert!(!text.contains("ACP") && !text.contains("acp:"), "{text}");
+
+    // Live ToolCallUpserted appends a new running tool call inline
+    ui.receive(&Event::Agents(AgentEvent::AgentToolCallUpserted {
+        agent: "milo".into(),
+        tool_call: Box::new(ToolCall {
+            id: "milo-tc-live".into(),
+            kind: ActivityKind::Editing,
+            title: "edit_file".into(),
+            target: Some("SigningConfig.kt".into()),
+            targets: vec!["SigningConfig.kt".into(), "ProGuard.pro".into()],
+            detail: Some("Updated release signing alias".into()),
+            status: ToolCallStatus::Running,
+            started_at: 2000,
+            finished_at: None,
+            after_message: Some("milo-2".into()),
+        }),
+    }));
+    assert!(ui.shows("agent-tool-milo-tc-live"));
+
+    // Expanding the tool call shows detail text
+    ui.click("agent-tool-milo-tc-live");
+    assert!(drawn_text(&ui).contains("Updated release signing alias"));
+
+    // Adding >4 tool calls in one group collapses into a summary group that toggles open
+    for idx in 1..=6 {
+        ui.receive(&Event::Agents(AgentEvent::AgentToolCallUpserted {
+            agent: "milo".into(),
+            tool_call: Box::new(ToolCall {
+                id: format!("milo-burst-{idx}"),
+                kind: ActivityKind::Reading,
+                title: "read_file".into(),
+                target: Some(format!("File{idx}.kt")),
+                targets: Vec::new(),
+                detail: None,
+                status: ToolCallStatus::Done,
+                started_at: 3000 + idx,
+                finished_at: Some(3005 + idx),
+                after_message: Some("milo-2".into()),
+            }),
+        }));
+    }
+    let toggle_key = "agent-tool-group-tools-milo-tc-2";
+    assert!(ui.shows(toggle_key));
+    ui.click(toggle_key);
+    assert!(ui.shows("agent-tool-milo-burst-6"));
+}
+
+#[test]
+fn subagents_pill_renders_left_of_steps_left_and_opens_mutually_exclusive_popover() {
+    use mh_protocol::agents::{PlanStep, PlanStepStatus};
+
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.plan = vec![
+                PlanStep {
+                    title: "Build release bundle".into(),
+                    status: PlanStepStatus::Completed,
+                },
+                PlanStep {
+                    title: "Verify APK signatures".into(),
+                    status: PlanStepStatus::InProgress,
+                },
+            ];
+        });
+    });
+    ui.click(&list::row_key("milo"));
+    assert!(ui.shows("agent-composer-subagents"));
+    assert!(ui.shows("agent-composer-progress"));
+
+    let sub_rect = rect(&ui, "agent-composer-subagents");
+    let prog_rect = rect(&ui, "agent-composer-progress");
+    assert!(
+        sub_rect[0] + sub_rect[2] <= prog_rect[0] + 1.0,
+        "subagents pill ({sub_rect:?}) must sit to the left of progress pill ({prog_rect:?})"
+    );
+
+    // Clicking subagents pill opens popover with active + finished subagents
+    ui.click("agent-composer-subagents");
+    assert!(ui.shows("agent-subagents-popover"));
+    let text = drawn_text(&ui);
+    assert!(text.contains("Duna"), "{text}");
+    assert!(text.contains("Rolo"), "{text}");
+
+    // Clicking progress pill closes subagents popover and opens progress popover
+    ui.click("agent-composer-progress");
+    assert!(!ui.shows("agent-subagents-popover"));
+    assert!(ui.shows("agent-progress-popover"));
+
+    // Clicking subagents pill again closes progress popover
+    ui.click("agent-composer-subagents");
+    assert!(ui.shows("agent-subagents-popover"));
+    assert!(!ui.shows("agent-progress-popover"));
+}
+
+#[test]
+fn opening_chat_with_many_long_multiline_messages_shows_latest_message_immediately() {
+    let long_paragraph = "This is a realistic multi-paragraph agent update covering protocol changes, \
+        runtime event persistence, UI virtualization, and SwiftUI parity checks. \
+        It intentionally wraps across many visual lines so that the real row height \
+        is much larger than the virtual list estimate (400px+ vs 104px).\n\n\
+        Second paragraph with bullet details:\n\
+        - Verified backwards compatibility with #[serde(default)]\n\
+        - Checked dark and light themes in English and Spanish\n\
+        - Confirmed scroll anchoring stays at the latest message on initial open.";
+
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let paco = agent(&mut state.agents, "paco");
+            paco.status = Status::Done;
+            paco.archived = false;
+            paco.tool_calls.clear();
+            paco.messages = (0..22)
+                .map(|i| {
+                    let sender = if i % 2 == 0 {
+                        AgentMessageSender::Owner
+                    } else {
+                        AgentMessageSender::Agent
+                    };
+                    message(
+                        &format!("tall-{i}"),
+                        sender,
+                        &format!("Update #{i}\n\n{long_paragraph}"),
+                    )
+                })
+                .collect();
+        });
+    });
+
+    ui.click(&list::row_key("paco"));
+    let [_, body_top, _, _] = rect(&ui, "drawer-body");
+    let composer_top = rect(&ui, "drawer-composer")[1];
+    assert!(
+        ui.shows("agent-msg-tall-21"),
+        "latest message must be visible immediately on open without manual scroll"
+    );
+    let last = rect(&ui, "agent-msg-tall-21");
+    let last_bottom = last[1] + last[3];
+    assert!(
+        last_bottom <= composer_top + 1.0 && last_bottom > body_top,
+        "last message rect={last:?}, body_top={body_top}, composer_top={composer_top}"
+    );
+    let bottom_offset = ui.scrolled("drawer-body");
+    assert!(bottom_offset > 0.0);
+
+    // Scrolling up keeps the reader's position when a new message arrives
+    wheel(&mut ui, 2200.0);
+    let scrolled_up = ui.scrolled("drawer-body");
+    assert!(scrolled_up < bottom_offset);
+
+    ui.receive(&Event::Agents(AgentEvent::AgentMessageUpserted {
+        agent: "paco".into(),
+        message: Box::new(message(
+            "tall-22",
+            AgentMessageSender::Agent,
+            "Brand new incoming reply while user reads history.",
+        )),
+    }));
+    let after_incoming = ui.scrolled("drawer-body");
+    assert!(
+        after_incoming < ui.0.scroll_max_f64("drawer-body").unwrap().1 - 10.0,
+        "incoming message must not yank user back to bottom (after={after_incoming})"
+    );
 }

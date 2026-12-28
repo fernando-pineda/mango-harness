@@ -121,6 +121,10 @@ fn plan_with_io(
         }
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status { all, finished } => Plan::Print(status(state, now, all, finished)),
+        Verb::Tools { agent, limit } => Plan::Print(agent_tools(state, &agent, limit, now)?),
+        Verb::Subagents { agent, chief } => {
+            Plan::Print(subagents_list(state, agent.as_deref(), chief, now)?)
+        }
         Verb::Journey(verb) => journey(verb, state)?,
         Verb::Memories {
             first,
@@ -314,12 +318,29 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                         .as_deref()
                         .map(|p| format!("  project: #{p}"))
                         .unwrap_or_default();
+                    let working = state.agents.group_working_bots(g);
+                    let activity_str = if working.is_empty() {
+                        "idle".to_owned()
+                    } else {
+                        let names: Vec<String> = working
+                            .iter()
+                            .map(|bot| {
+                                if g.matches_chief(bot) {
+                                    format!("{} (supervisor)", bot.name)
+                                } else {
+                                    bot.name.clone()
+                                }
+                            })
+                            .collect();
+                        format!("working: {}", names.join(", "))
+                    };
                     format!(
-                        "{}  {}  [{}]  chief: {}{project}  {} messages",
+                        "{}  {}  [{}]  chief: {}{project}  {}  {} messages",
                         g.id,
                         g.name,
                         g.members.join(", "),
                         g.chief.as_deref().unwrap_or("none"),
+                        activity_str,
                         g.messages.len()
                     )
                 })
@@ -514,6 +535,59 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     if on { "enabled" } else { "muted" }
                 ),
             ))
+        }
+        GroupVerb::Status { group } => {
+            let found = state
+                .agents
+                .bot_groups()
+                .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
+                .with_context(|| format!("there is no bot group {group}"))?;
+            let members = state.agents.group_member_bots(found);
+            let working = state.agents.group_working_bots(found);
+            let mut lines = vec![format!(
+                "{} ({})  status: {}",
+                found.name,
+                found.id,
+                if working.is_empty() {
+                    "idle".to_owned()
+                } else {
+                    format!("working ({} active)", working.len())
+                }
+            )];
+            for bot in members {
+                let role_tag = if found.matches_chief(bot) {
+                    " [supervisor]"
+                } else {
+                    ""
+                };
+                let state_str = if bot.is_bot_paused() {
+                    "paused"
+                } else if matches!(bot.status, Status::Planning | Status::Running) {
+                    "working"
+                } else {
+                    "idle"
+                };
+                let act = bot
+                    .activity
+                    .as_ref()
+                    .map(|a| format!("  activity: {}", format_activity_cli(a)))
+                    .unwrap_or_default();
+                let active_subs = state
+                    .agents
+                    .subagents(&bot.id)
+                    .filter(|s| matches!(s.status, Status::Planning | Status::Running))
+                    .count();
+                let subs = if active_subs > 0 {
+                    format!("  subagents: {active_subs} active")
+                } else {
+                    String::new()
+                };
+                lines.push(format!(
+                    "  {} ({}){}  {}{}{}",
+                    bot.name, bot.id, role_tag, state_str, act, subs
+                ));
+            }
+            Ok(Plan::Print(lines.join("\n")))
         }
         GroupVerb::Send {
             group,
@@ -797,12 +871,29 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                         BotListItem::Group { id } => {
                             if let Some(group) = state.agents.bot_groups().find(|g| g.id == id) {
                                 let pin_tag = if group.pinned { " [pinned]" } else { "" };
+                                let working = state.agents.group_working_bots(group);
+                                let work_tag = if working.is_empty() {
+                                    String::new()
+                                } else {
+                                    let who: Vec<String> = working
+                                        .iter()
+                                        .map(|b| {
+                                            if group.matches_chief(b) {
+                                                format!("{} (supervisor)", b.name)
+                                            } else {
+                                                b.name.clone()
+                                            }
+                                        })
+                                        .collect();
+                                    format!("  [working: {}]", who.join(", "))
+                                };
                                 lines.push(format!(
-                                    "group:{}  {}{}  ({} bots)",
+                                    "group:{}  {}{}  ({} bots){}",
                                     group.id,
                                     group.name,
                                     pin_tag,
-                                    state.agents.group_member_bots(group).len()
+                                    state.agents.group_member_bots(group).len(),
+                                    work_tag
                                 ));
                                 for bot in state.agents.group_member_bots(group) {
                                     lines.push(format_bot_line(bot, "  "));
@@ -2861,6 +2952,137 @@ fn row(agent: &Agent, now: i64) -> String {
     parts.join("  ")
 }
 
+fn format_activity_cli(activity: &mh_protocol::chat::ChiefActivity) -> String {
+    use mh_protocol::chat::ActivityKind;
+    let verb = match activity.kind {
+        ActivityKind::Thinking => "thinking",
+        ActivityKind::Reading => "reading",
+        ActivityKind::Editing => "editing",
+        ActivityKind::Searching => "searching",
+        ActivityKind::Running => "running",
+        ActivityKind::Browsing => "browsing",
+        ActivityKind::Delegating => "delegating",
+        ActivityKind::Replying => "replying",
+    };
+    match activity.target.as_deref().filter(|t| !t.trim().is_empty()) {
+        Some(target) => format!("{verb} {target}"),
+        None => verb.to_owned(),
+    }
+}
+
+fn agent_tools(
+    state: &WorkspaceState,
+    wanted: &str,
+    limit: Option<usize>,
+    now: i64,
+) -> anyhow::Result<String> {
+    let found = named(state, wanted)?;
+    if found.tool_calls.is_empty() {
+        return Ok(format!("{} has no recorded tool calls.", found.name));
+    }
+    let slice = match limit {
+        Some(n) if n < found.tool_calls.len() => &found.tool_calls[found.tool_calls.len() - n..],
+        _ => &found.tool_calls[..],
+    };
+    let mut lines = Vec::with_capacity(slice.len());
+    for tc in slice {
+        let status = match tc.status {
+            mh_protocol::agents::ToolCallStatus::Running => "running",
+            mh_protocol::agents::ToolCallStatus::Done => "done",
+            mh_protocol::agents::ToolCallStatus::Failed => "failed",
+        };
+        let dur = elapsed(tc.finished_at.unwrap_or(now) - tc.started_at);
+        let target = if tc.targets.len() > 1 {
+            format!("  {}", tc.targets.join(", "))
+        } else {
+            tc.target
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("  {s}"))
+                .unwrap_or_default()
+        };
+        let detail = tc
+            .detail
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("  | {s}"))
+            .unwrap_or_default();
+        let label = if tc.title.is_empty() {
+            format_activity_cli(&mh_protocol::chat::ChiefActivity {
+                kind: tc.kind,
+                target: None,
+            })
+        } else {
+            tc.title.clone()
+        };
+        lines.push(format!("{status}  {dur}  {label}{target}{detail}"));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn subagents_list(
+    state: &WorkspaceState,
+    wanted: Option<&str>,
+    chief_only: bool,
+    now: i64,
+) -> anyhow::Result<String> {
+    let mut lines = Vec::new();
+    let show_chief = chief_only || wanted.is_none();
+    if show_chief {
+        for sub in &state.chat.chief_subagents {
+            let status = match sub.status {
+                mh_protocol::chat::SubagentRunStatus::Running => "running",
+                mh_protocol::chat::SubagentRunStatus::Done => "done",
+                mh_protocol::chat::SubagentRunStatus::Failed => "failed",
+            };
+            let dur = elapsed(sub.finished_at.unwrap_or(now) - sub.started_at);
+            let act = sub
+                .activity
+                .as_ref()
+                .map(|a| format!("  {}", format_activity_cli(a)))
+                .unwrap_or_default();
+            lines.push(format!("chief  {}  {}  {}{}", sub.name, status, dur, act));
+        }
+    }
+    if !chief_only {
+        let parents: Vec<&Agent> = match wanted {
+            Some(name) => vec![named(state, name)?],
+            None => state
+                .agents
+                .agents
+                .iter()
+                .filter(|a| a.parent.is_none())
+                .collect(),
+        };
+        for parent in parents {
+            for sub in state.agents.subagents(&parent.id) {
+                let status = match sub.status {
+                    Status::Planning => "planning",
+                    Status::Running => "running",
+                    Status::Gate => "gate",
+                    Status::Done => "done",
+                    Status::Failed => "failed",
+                };
+                let dur = elapsed(sub.finished_at.unwrap_or(now) - sub.started_at);
+                let act = sub
+                    .activity
+                    .as_ref()
+                    .map(|a| format!("  {}", format_activity_cli(a)))
+                    .unwrap_or_default();
+                let task = sub.task.lines().next().unwrap_or("");
+                lines.push(format!(
+                    "{}  {}  {}  {}  {}{}",
+                    parent.name, sub.name, status, dur, task, act
+                ));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return Ok("No active or recorded subagents.".to_owned());
+    }
+    Ok(lines.join("\n"))
+}
+
 fn elapsed(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
     match seconds / 60 {
@@ -3292,6 +3514,7 @@ mod tests {
             activity: None,
             plan: Vec::new(),
             messages: Vec::new(),
+            tool_calls: Vec::new(),
             archived: false,
             recovered: false,
             bot: None,
@@ -5368,6 +5591,7 @@ mod tests {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
+                tool_calls: Vec::new(),
                 bot: Some(mh_protocol::agents::BotConfig {
                     role: "Analyst".into(),
                     ..Default::default()
@@ -6042,5 +6266,241 @@ mod tests {
             .is_err(),
             "cannot reorder unpinned bot into pinned section"
         );
+    }
+
+    #[test]
+    fn tools_subagents_and_group_status_cli_commands_report_live_state() {
+        use mh_protocol::agents::{BotConfig, Group, ToolCall, ToolCallStatus};
+        use mh_protocol::chat::{ActivityKind, ChiefActivity, ChiefSubagent, SubagentRunStatus};
+
+        let mut state = state();
+        state.chat.chief_busy = true;
+        state.chat.chief_subagents = vec![ChiefSubagent {
+            id: "chief-sub-1".into(),
+            name: "Codebase Reviewer".into(),
+            task: "Check protocol".into(),
+            status: SubagentRunStatus::Running,
+            activity: Some(ChiefActivity {
+                kind: ActivityKind::Reading,
+                target: Some("drawer.rs".into()),
+            }),
+            started_at: 1000,
+            finished_at: None,
+        }];
+        state.agents.agents[0].tool_calls = vec![
+            ToolCall {
+                id: "tc-1".into(),
+                kind: ActivityKind::Reading,
+                title: "read_file".into(),
+                target: Some("migrations/001.sql".into()),
+                targets: vec!["migrations/001.sql".into()],
+                detail: None,
+                status: ToolCallStatus::Done,
+                started_at: 1000,
+                finished_at: Some(1500),
+                after_message: None,
+            },
+            ToolCall {
+                id: "tc-2".into(),
+                kind: ActivityKind::Running,
+                title: "run_command".into(),
+                target: Some("cargo test".into()),
+                targets: Vec::new(),
+                detail: Some("cargo test --locked".into()),
+                status: ToolCallStatus::Running,
+                started_at: 2000,
+                finished_at: None,
+                after_message: None,
+            },
+        ];
+        // Add a subagent under nori-1
+        state.agents.agents.push(Agent {
+            id: "sub-duna".into(),
+            name: "Duna".into(),
+            folder: "shield".into(),
+            provider: "openai".into(),
+            model: None,
+            effort: None,
+            task: "Verify SQL migration".into(),
+            status: Status::Running,
+            started_at: 1200,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: Some("nori-1".into()),
+            avatar: AgentAvatar {
+                shape: "bean".into(),
+                color: "menta".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: Some(ChiefActivity {
+                kind: ActivityKind::Searching,
+                target: Some("policy.sql".into()),
+            }),
+            plan: Vec::new(),
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            archived: false,
+            recovered: false,
+            bot: None,
+        });
+        // Add a bot group where Group Chief (bot-sol) is working and omitted from members
+        state.agents.agents.push(Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: "Growth supervisor".into(),
+            status: Status::Running,
+            started_at: 1000,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "flower".into(),
+                color: "#f59e0b".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: Some(ChiefActivity {
+                kind: ActivityKind::Thinking,
+                target: Some("Coordinating launch".into()),
+            }),
+            plan: Vec::new(),
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            archived: false,
+            recovered: false,
+            bot: Some(BotConfig {
+                role: "Supervisor".into(),
+                ..BotConfig::default()
+            }),
+        });
+        state.agents.agents.push(Agent {
+            id: "bot-vera".into(),
+            name: "Vera".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: "Copy".into(),
+            status: Status::Done,
+            started_at: 1000,
+            finished_at: Some(2000),
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "flower".into(),
+                color: "#38bdf8".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            archived: false,
+            recovered: false,
+            bot: Some(BotConfig {
+                role: "Copy".into(),
+                ..BotConfig::default()
+            }),
+        });
+        state.agents.groups.push(Group {
+            id: "bot-group-growth".into(),
+            name: "Growth".into(),
+            members: vec!["bot-vera".into()],
+            chief: Some("bot-sol".into()),
+            rules: String::new(),
+            messages: Vec::new(),
+            project: Some("shield".into()),
+            is_bot_group: true,
+            pinned: false,
+            notifications: true,
+            created_at: 0,
+            updated_at: 0,
+        });
+
+        // mh tools <agent> --limit 2
+        let Plan::Print(tools_out) = run_connector(
+            &state,
+            Some("chief"),
+            &["tools", "nori-1", "--limit", "2"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected Print for mh tools");
+        };
+        assert!(tools_out.contains("read_file"), "{tools_out}");
+        assert!(tools_out.contains("migrations/001.sql"), "{tools_out}");
+        assert!(tools_out.contains("cargo test --locked"), "{tools_out}");
+        assert!(
+            !tools_out.contains("ACP") && !tools_out.contains("acp:"),
+            "{tools_out}"
+        );
+
+        // mh subagents --chief
+        let Plan::Print(chief_subs) =
+            run_connector(&state, Some("chief"), &["subagents", "--chief"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh subagents --chief");
+        };
+        assert!(chief_subs.contains("Codebase Reviewer"), "{chief_subs}");
+        assert!(chief_subs.contains("running"), "{chief_subs}");
+
+        // mh subagents nori-1
+        let Plan::Print(nori_subs) =
+            run_connector(&state, Some("chief"), &["subagents", "nori-1"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh subagents nori-1");
+        };
+        assert!(nori_subs.contains("Duna"), "{nori_subs}");
+        assert!(nori_subs.contains("running"), "{nori_subs}");
+
+        // mh group status Growth includes Group Chief (supervisor) even when omitted from members
+        let Plan::Print(group_status) = run_connector(
+            &state,
+            Some("chief"),
+            &["group", "status", "Growth"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected Print for mh group status");
+        };
+        assert!(group_status.contains("Sol"), "{group_status}");
+        assert!(group_status.contains("[supervisor]"), "{group_status}");
+        assert!(group_status.contains("working"), "{group_status}");
+
+        // mh group list and mh bot list surface live working indicators
+        let Plan::Print(group_list) =
+            run_connector(&state, Some("chief"), &["group", "list"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh group list");
+        };
+        assert!(group_list.contains("working"), "{group_list}");
+        assert!(group_list.contains("Sol"), "{group_list}");
+
+        let Plan::Print(bot_list) =
+            run_connector(&state, Some("chief"), &["bot", "list"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh bot list");
+        };
+        assert!(bot_list.contains("working"), "{bot_list}");
     }
 }
