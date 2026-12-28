@@ -32,7 +32,7 @@ use tokio::time::{sleep, sleep_until, timeout};
 use url::Url;
 
 use credentials::Vault;
-use gateway::Process;
+use gateway::{ActiveGateway, Process};
 use jungle::{Jungle, Registration, ServerInput};
 use relay::{Access, Route};
 use session::{Refusal, Session};
@@ -107,7 +107,8 @@ impl Service {
                 routes: Mutex::default(),
                 wanted: watch::Sender::new(false),
                 stopping: watch::Sender::new(false),
-                detaching: AtomicBool::new(false),
+                detaching: Arc::new(AtomicBool::new(false)),
+                active_gateway: Arc::new(Mutex::new(None)),
                 relaunch: Notify::new(),
                 background: Mutex::default(),
                 phase: watch::Sender::new(Phase::Idle),
@@ -123,6 +124,32 @@ impl Service {
             }),
             tasks: Mutex::default(),
         }
+    }
+
+    pub fn begin_detach(&self) {
+        self.inner.detaching.store(true, Ordering::Release);
+    }
+
+    pub fn force_stop_sync(&self) {
+        self.inner.stopping.send_replace(true);
+        lock(&self.tasks).abort_all();
+        lock(&self.inner.background).abort_all();
+        if !self.inner.detaching.load(Ordering::Acquire)
+            && let Some(handle) = self
+                .inner
+                .active_gateway
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        {
+            handle.kill_now();
+        }
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.force_stop_sync();
     }
 }
 
@@ -220,7 +247,8 @@ struct Inner {
     routes: Mutex<HashMap<String, Route>>,
     wanted: watch::Sender<bool>,
     stopping: watch::Sender<bool>,
-    detaching: AtomicBool,
+    detaching: Arc<AtomicBool>,
+    active_gateway: ActiveGateway,
     relaunch: Notify,
     background: Mutex<JoinSet<()>>,
     phase: watch::Sender<Phase>,
@@ -1127,7 +1155,11 @@ async fn keep_running(inner: &Inner, process: &mut Option<Process>) {
                 e.get(Lang::En).into()
             }
         };
-        *process = None;
+        if let Some(mut running) = process.take()
+            && let Err(e) = running.stop().await
+        {
+            tracing::warn!("mcpjungle stop: {e}");
+        }
         tracing::warn!("mcpjungle: {reason}");
         failures = if started.elapsed() > STABLE_RUN {
             0
@@ -1139,7 +1171,14 @@ async fn keep_running(inner: &Inner, process: &mut Option<Process>) {
 }
 
 async fn run(inner: &Inner, slot: &mut Option<Process>) -> Result<String, Text> {
-    let launched = Process::launch(&inner.options.binary, &inner.dir, &inner.gateway).await;
+    let launched = Process::launch(
+        &inner.options.binary,
+        &inner.dir,
+        &inner.gateway,
+        inner.active_gateway.clone(),
+        inner.detaching.clone(),
+    )
+    .await;
     let process = slot.insert(launched?);
     let missing = inner.reconcile(process).await?;
     inner.set_phase(Phase::Ready(process.api.clone()));

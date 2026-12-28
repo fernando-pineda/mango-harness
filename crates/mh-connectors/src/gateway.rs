@@ -3,11 +3,15 @@ use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mh_i18n::Text;
 use reqwest::Client;
-use rustix::process::{Pid, Signal, WaitOptions, kill_process, test_kill_process, waitpid};
+use rustix::process::{
+    Pid, Signal, WaitOptions, getpgid, kill_process, kill_process_group, test_kill_process, waitpid,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::process::{Child, Command};
@@ -94,6 +98,74 @@ enum Handle {
     Adopted(Pid),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct KillHandle {
+    pid: Pid,
+    is_group_leader: bool,
+    database: PathBuf,
+    state: PathBuf,
+    pid_file: PathBuf,
+    killed: Arc<Mutex<bool>>,
+}
+
+impl KillHandle {
+    fn new(pid: Pid, is_group_leader: bool, files: &Files, killed: Arc<Mutex<bool>>) -> Self {
+        Self {
+            pid,
+            is_group_leader,
+            database: files.database.clone(),
+            state: files.state.clone(),
+            pid_file: files.pid.clone(),
+            killed,
+        }
+    }
+
+    pub(crate) fn kill_now(&self) {
+        let mut killed = self
+            .killed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *killed {
+            return;
+        }
+        *killed = true;
+        if self.is_group_leader {
+            let _ = kill_process_group(self.pid, Signal::KILL);
+            let _ = kill_process(self.pid, Signal::KILL);
+            reap_briefly(self.pid);
+        } else if is_ours_sync(self.pid, &self.database) {
+            if getpgid(Some(self.pid)) == Ok(self.pid) {
+                let _ = kill_process_group(self.pid, Signal::KILL);
+            }
+            let _ = kill_process(self.pid, Signal::KILL);
+            reap_briefly(self.pid);
+        }
+        remove_runtime_files_for_pid(&self.state, &self.pid_file, self.pid);
+    }
+}
+
+pub(crate) type ActiveGateway = Arc<Mutex<Option<KillHandle>>>;
+
+fn set_active(slot: &ActiveGateway, handle: KillHandle) {
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+}
+
+fn clear_active(slot: &ActiveGateway, pid: Option<Pid>) {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let matches = match (guard.as_ref(), pid) {
+        (Some(current), Some(expected)) => current.pid == expected,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if matches {
+        guard.take();
+    }
+}
+
 pub struct Process {
     handle: Handle,
     http: Client,
@@ -103,6 +175,11 @@ pub struct Process {
     port: u16,
     binary_sha256: String,
     adopted_grant: Option<AdoptedGrant>,
+    detached: bool,
+    stopped: bool,
+    detaching: Arc<AtomicBool>,
+    killed: Arc<Mutex<bool>>,
+    active: ActiveGateway,
     pub api: Jungle,
 }
 
@@ -145,29 +222,57 @@ impl Files {
     }
 }
 
-struct SpawnGuard(Option<Child>);
+struct SpawnGuard {
+    child: Option<Child>,
+    handle: Option<KillHandle>,
+    active: ActiveGateway,
+}
 
 impl SpawnGuard {
-    fn new(child: Child) -> Self {
-        Self(Some(child))
+    fn new(child: Child, files: &Files, active: ActiveGateway) -> Self {
+        let handle = child.id().and_then(process_id).map(|pid| {
+            let handle = KillHandle::new(pid, true, files, Arc::new(Mutex::new(false)));
+            set_active(&active, handle.clone());
+            handle
+        });
+        Self {
+            child: Some(child),
+            handle,
+            active,
+        }
     }
 
     fn as_mut(&mut self) -> &mut Child {
-        self.0.as_mut().expect("child still owned")
+        self.child.as_mut().expect("child still owned")
     }
 
-    fn disarm(mut self) -> Child {
-        self.0.take().expect("child still owned")
+    fn disarm(mut self) -> (Child, Arc<Mutex<bool>>) {
+        let child = self.child.take().expect("child still owned");
+        let killed = self
+            .handle
+            .take()
+            .map_or_else(|| Arc::new(Mutex::new(false)), |h| h.killed);
+        (child, killed)
     }
 }
 
 impl Drop for SpawnGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if let Some(pid) = child.id().and_then(process_id) {
-                let _ = kill_process(pid, Signal::KILL);
+        if let Some(mut child) = self.child.take() {
+            let pid = child.id().and_then(process_id);
+            clear_active(&self.active, pid);
+            if let Some(handle) = self.handle.take() {
+                handle.kill_now();
+            } else if !matches!(child.try_wait(), Ok(Some(_))) {
+                if let Some(pid) = pid {
+                    let _ = kill_process_group(pid, Signal::KILL);
+                    let _ = kill_process(pid, Signal::KILL);
+                    reap_briefly(pid);
+                } else {
+                    let _ = child.start_kill();
+                }
             }
-            let _ = child.start_kill();
+            let _ = child.try_wait();
         }
     }
 }
@@ -191,7 +296,13 @@ pub fn update_grant_state(dir: &Path, token: &str, client_name: &str, grant: u64
 }
 
 impl Process {
-    pub async fn launch(binary: &Path, dir: &Path, http: &Client) -> Result<Self, LaunchError> {
+    pub async fn launch(
+        binary: &Path,
+        dir: &Path,
+        http: &Client,
+        active: ActiveGateway,
+        detaching: Arc<AtomicBool>,
+    ) -> Result<Self, LaunchError> {
         create_private_dir(dir)?;
         let files = Files::new(dir);
         let binary_path = binary.to_path_buf();
@@ -207,7 +318,14 @@ impl Process {
             .unwrap_or_default();
 
         if !binary_sha256.is_empty()
-            && let Some(adopted) = try_adopt(&files, &binary_sha256, http).await
+            && let Some(adopted) = try_adopt(
+                &files,
+                &binary_sha256,
+                http,
+                active.clone(),
+                detaching.clone(),
+            )
+            .await
         {
             tracing::info!(pid = ?adopted.pid, port = adopted.port, "reusing running mcpjungle");
             return Ok(adopted);
@@ -216,8 +334,8 @@ impl Process {
         stop_orphan(&files).await?;
         files.remove_runtime_files();
         let mut other_ports = 0..OTHER_PORTS;
-        let (mut guard, port, base) = loop {
-            match start(binary, http, &files).await {
+        let (guard, port, base) = loop {
+            match start(binary, http, &files, active.clone()).await {
                 Err(LaunchError::Exited(reason))
                     if reason.contains(PORT_TAKEN) && other_ports.next().is_some() => {}
                 started => break started?,
@@ -225,19 +343,19 @@ impl Process {
         };
         let api = match authenticate(http, &base, &files).await {
             Err(LaunchError::LostCredential) => {
-                let _ = guard.as_mut().kill().await;
+                drop(guard);
                 files.remove_runtime_files();
                 files.remove_database()?;
                 return Err(LaunchError::LostCredential);
             }
             Err(error) => {
-                let _ = guard.as_mut().kill().await;
+                drop(guard);
                 files.remove_runtime_files();
                 return Err(error);
             }
             Ok(api) => api,
         };
-        let child = guard.disarm();
+        let (child, killed) = guard.disarm();
         let pid = child.id();
         let process = Self {
             handle: Handle::Spawned(child),
@@ -248,6 +366,11 @@ impl Process {
             port,
             binary_sha256,
             adopted_grant: None,
+            detached: false,
+            stopped: false,
+            detaching,
+            killed,
+            active,
             api,
         };
         process.write_state(None, None, 0);
@@ -289,24 +412,57 @@ impl Process {
         }
     }
 
-    pub fn detach(self) {
+    pub fn detach(mut self) {
         // Intentionally leave the running mcpjungle process and runtime state file intact
         // so the restarted daemon can adopt it without interrupting active MCP clients.
+        self.detached = true;
+        *self
+            .killed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        clear_active(&self.active, self.pid.and_then(process_id));
     }
 
     pub async fn stop(&mut self) -> io::Result<()> {
+        if self.stopped {
+            return Ok(());
+        }
+        // Keep `active` armed and `killed == false` during the graceful SIGTERM wait so
+        // cancellation or `Service::force_stop_sync` can still escalate to SIGKILL.
         let result = match &mut self.handle {
             Handle::Spawned(child) => {
-                if let Some(pid) = child.id().and_then(process_id) {
+                let pid = child.id().and_then(process_id);
+                if let Some(pid) = pid {
                     let _ = kill_process(pid, Signal::TERM);
                 }
                 match timeout(STOP_TIMEOUT, child.wait()).await {
                     Ok(status) => status.map(drop),
-                    Err(_) => child.kill().await,
+                    Err(_) => {
+                        {
+                            let mut killed = self
+                                .killed
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if !*killed {
+                                *killed = true;
+                                if let Some(pid) = pid {
+                                    let _ = kill_process_group(pid, Signal::KILL);
+                                }
+                                let _ = child.start_kill();
+                            }
+                        }
+                        child.wait().await.map(drop)
+                    }
                 }
             }
-            Handle::Adopted(pid) => terminate_pid(*pid).await,
+            Handle::Adopted(pid) => terminate_pid(*pid, &self.files.database).await,
         };
+        *self
+            .killed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        clear_active(&self.active, self.pid.and_then(process_id));
+        self.stopped = true;
         self.files.remove_runtime_files();
         result
     }
@@ -320,6 +476,12 @@ impl Process {
                 Handle::Spawned(child) => {
                     tokio::select! {
                         status = child.wait() => {
+                            self.stopped = true;
+                            *self
+                                .killed
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                            clear_active(&self.active, self.pid.and_then(process_id));
                             self.files.remove_runtime_files();
                             return status.map_or_else(|e| e.to_string(), |s| s.to_string());
                         }
@@ -330,6 +492,12 @@ impl Process {
                     let pid = *pid;
                     tokio::select! {
                         () = wait_adopted_exit(pid) => {
+                            self.stopped = true;
+                            *self
+                                .killed
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                            clear_active(&self.active, self.pid.and_then(process_id));
                             self.files.remove_runtime_files();
                             return "adopted process exited".to_owned();
                         }
@@ -350,7 +518,54 @@ impl Process {
     }
 }
 
-async fn try_adopt(files: &Files, expected_sha256: &str, http: &Client) -> Option<Process> {
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.detached || self.stopped || self.detaching.load(Ordering::Acquire) {
+            return;
+        }
+        clear_active(&self.active, self.pid.and_then(process_id));
+        let mut killed = self
+            .killed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *killed {
+            return;
+        }
+        *killed = true;
+        match &mut self.handle {
+            Handle::Spawned(child) => {
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    if let Some(pid) = child.id().and_then(process_id) {
+                        let _ = kill_process_group(pid, Signal::KILL);
+                        let _ = kill_process(pid, Signal::KILL);
+                        reap_briefly(pid);
+                    } else {
+                        let _ = child.start_kill();
+                    }
+                    let _ = child.try_wait();
+                }
+            }
+            Handle::Adopted(pid) => {
+                if is_ours_sync(*pid, &self.files.database) {
+                    if getpgid(Some(*pid)) == Ok(*pid) {
+                        let _ = kill_process_group(*pid, Signal::KILL);
+                    }
+                    let _ = kill_process(*pid, Signal::KILL);
+                    reap_briefly(*pid);
+                }
+            }
+        }
+        self.files.remove_runtime_files();
+    }
+}
+
+async fn try_adopt(
+    files: &Files,
+    expected_sha256: &str,
+    http: &Client,
+    active: ActiveGateway,
+    detaching: Arc<AtomicBool>,
+) -> Option<Process> {
     let bytes = fs::read(&files.state).ok()?;
     let state: RuntimeState = serde_json::from_slice(&bytes).ok()?;
     if state.binary_sha256 != expected_sha256 {
@@ -377,6 +592,8 @@ async fn try_adopt(files: &Files, expected_sha256: &str, http: &Client) -> Optio
         }),
         _ => None,
     };
+    let killed = Arc::new(Mutex::new(false));
+    set_active(&active, KillHandle::new(pid, false, files, killed.clone()));
     Some(Process {
         handle: Handle::Adopted(pid),
         http: http.clone(),
@@ -386,6 +603,11 @@ async fn try_adopt(files: &Files, expected_sha256: &str, http: &Client) -> Optio
         port: state.port,
         binary_sha256: expected_sha256.to_owned(),
         adopted_grant,
+        detached: false,
+        stopped: false,
+        detaching,
+        killed,
+        active,
         api,
     })
 }
@@ -399,8 +621,8 @@ async fn wait_adopted_exit(pid: Pid) {
     }
 }
 
-async fn terminate_pid(pid: Pid) -> io::Result<()> {
-    if !pid_alive(pid) {
+async fn terminate_pid(pid: Pid, database: &Path) -> io::Result<()> {
+    if !is_ours_sync(pid, database) {
         return Ok(());
     }
     let _ = kill_process(pid, Signal::TERM);
@@ -411,8 +633,42 @@ async fn terminate_pid(pid: Pid) -> io::Result<()> {
         }
         sleep(START_POLL).await;
     }
-    let _ = kill_process(pid, Signal::KILL);
+    if is_ours_sync(pid, database) {
+        if getpgid(Some(pid)) == Ok(pid) {
+            let _ = kill_process_group(pid, Signal::KILL);
+        }
+        let _ = kill_process(pid, Signal::KILL);
+    }
     Ok(())
+}
+
+fn is_ours_sync(pid: Pid, database: &Path) -> bool {
+    if !pid_alive(pid) {
+        return false;
+    }
+    let pid_text = pid.as_raw_nonzero().to_string();
+    let Ok(comm_output) = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid_text])
+        .output()
+    else {
+        return false;
+    };
+    if !comm_output.status.success() {
+        return false;
+    }
+    let comm = String::from_utf8_lossy(&comm_output.stdout);
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid_text])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let line = String::from_utf8_lossy(&output.stdout);
+    let db = database.display().to_string();
+    command_matches_mcpjungle(&comm, &line, &db)
 }
 
 fn pid_alive(pid: Pid) -> bool {
@@ -506,13 +762,48 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(hex)
 }
 
+fn reap_briefly(pid: Pid) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match waitpid(Some(pid), WaitOptions::NOHANG) {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(rustix::io::Errno::CHILD) => {
+                if !pid_alive(pid) {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn remove_runtime_files_for_pid(state_path: &Path, pid_path: &Path, pid: Pid) {
+    let raw = pid.as_raw_nonzero().get() as u32;
+    if let Ok(bytes) = fs::read(state_path)
+        && serde_json::from_slice::<RuntimeState>(&bytes).is_ok_and(|s| s.pid == raw)
+    {
+        let _ = fs::remove_file(state_path);
+    }
+    if let Ok(text) = fs::read_to_string(pid_path)
+        && text.trim().parse::<u32>().ok() == Some(raw)
+    {
+        let _ = fs::remove_file(pid_path);
+    }
+}
+
 async fn start(
     binary: &Path,
     http: &Client,
     files: &Files,
+    active: ActiveGateway,
 ) -> Result<(SpawnGuard, u16, Url), LaunchError> {
     let port = free_port()?;
-    let mut guard = SpawnGuard::new(spawn(binary, port, files)?);
+    let mut guard = SpawnGuard::new(spawn(binary, port, files)?, files, active);
     if let Some(pid) = guard.as_mut().id() {
         write_private(&files.pid, pid.to_string().as_bytes())?;
     }

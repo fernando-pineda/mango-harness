@@ -23,7 +23,7 @@ pub struct OneShot {
 
 impl OneShots {
     pub fn new(ctx: Ctx, options: Options) -> Self {
-        Self(Arc::new(Host::new(ctx, options)))
+        Self(Arc::new(Host::new_direct(ctx, options)))
     }
 
     pub fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {

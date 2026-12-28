@@ -1,5 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,7 +17,8 @@ use crate::error::ProviderError;
 use crate::lock;
 use crate::rules::{Guard, Rules, Verdict};
 use crate::sidecar::{
-    self, ClientFrame, MH_SESSION_PROTOCOL, READY_LINE, ServerFrame, SidecarEvent, SidecarSpec,
+    self, ClientFrame, MH_SESSION_PROTOCOL, READY_LINE, ServerFrame, SidecarEvent, SidecarRecord,
+    SidecarSpec,
 };
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -83,16 +83,81 @@ enum Backend {
     Direct {
         outgoing: mpsc::UnboundedSender<Value>,
         group: Option<Pid>,
-        _child: Child,
+        child: Child,
     },
     Sidecar {
         outgoing: mpsc::UnboundedSender<ClientFrame>,
         meta_path: PathBuf,
-        socket_path: PathBuf,
+        record: SidecarRecord,
         detached: Arc<AtomicBool>,
         host_detaching: Arc<AtomicBool>,
         detached_ack: Arc<Notify>,
+        killed: Arc<AtomicBool>,
     },
+}
+
+struct SidecarSpawnGuard {
+    child: Option<Child>,
+    meta_path: PathBuf,
+    socket_path: PathBuf,
+}
+
+impl SidecarSpawnGuard {
+    fn new(child: Child, meta_path: PathBuf, socket_path: PathBuf) -> Self {
+        Self {
+            child: Some(child),
+            meta_path,
+            socket_path,
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("sidecar child still owned")
+    }
+
+    fn disarm(mut self) -> Child {
+        self.child.take().expect("sidecar child still owned")
+    }
+}
+
+impl Drop for SidecarSpawnGuard {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let child_pid = child.id();
+        if let Some(rec) = sidecar::read_record(&self.meta_path)
+            && Some(rec.pid) == child_pid
+        {
+            let _ = sidecar::kill_sidecar_record(Some(&self.meta_path), rec);
+            let _ = child.try_wait();
+            sidecar::remove_socket_and_empty_dir(&self.socket_path);
+            return;
+        }
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            if let Some(pid) = child_pid
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw)
+            {
+                // Snapshot descendants before SIGKILLing mh-session so any provider spawned
+                // in its own process group before sidecar.json was written is also killed.
+                let children = running_processes()
+                    .map(|listed| descendants(pid, &listed))
+                    .unwrap_or_default();
+                let _ = kill_process_group(pid, Signal::KILL);
+                let _ = kill_process(pid, Signal::KILL);
+                for desc in children {
+                    let _ = kill_process_group(desc, Signal::KILL);
+                    let _ = kill_process(desc, Signal::KILL);
+                }
+                sidecar::reap_briefly(pid);
+            } else {
+                let _ = child.start_kill();
+            }
+            let _ = child.try_wait();
+        }
+        sidecar::remove_socket_and_empty_dir(&self.socket_path);
+    }
 }
 
 pub(crate) struct Connection {
@@ -151,7 +216,7 @@ impl Connection {
                 backend: Backend::Direct {
                     outgoing,
                     group,
-                    _child: child,
+                    child,
                 },
                 pending,
                 closed,
@@ -168,6 +233,7 @@ impl Connection {
         data_dir: &Path,
         key: &str,
         host_detaching: Arc<AtomicBool>,
+        watchdog: Option<Duration>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Notice>), ProviderError> {
         let failed = |reason: String| {
             tracing::error!(key, %reason, "session sidecar did not start");
@@ -192,9 +258,12 @@ impl Connection {
             socket_path: socket_path.clone(),
             meta_path: meta_path.clone(),
             detached_idle_secs: 3_600,
+            watchdog_ms: watchdog.map_or(sidecar::DEFAULT_WATCHDOG_MS, |d| {
+                d.as_millis().min(60_000) as u64
+            }),
         };
         let encoded = serde_json::to_vec(&spec).map_err(|e| failed(e.to_string()))?;
-        let mut child = Command::new(sidecar_bin)
+        let child = Command::new(sidecar_bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -202,15 +271,14 @@ impl Connection {
             .kill_on_drop(false)
             .spawn()
             .map_err(|e| failed(e.to_string()))?;
-        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+        let mut guard = SidecarSpawnGuard::new(child, meta_path.clone(), socket_path);
+        let (Some(mut stdin), Some(stdout)) =
+            (guard.as_mut().stdin.take(), guard.as_mut().stdout.take())
+        else {
             return Err(failed("sidecar missing stdio pipes".to_owned()));
         };
         if let Err(e) = stdin.write_all(&encoded).await {
             drop(stdin);
-            let _ = child.start_kill();
-            let _ = child.wait().await;
             return Err(failed(format!("cannot write sidecar spec: {e}")));
         }
         drop(stdin);
@@ -218,29 +286,22 @@ impl Connection {
         let ready = match tokio::time::timeout(READY_TIMEOUT, lines.next_line()).await {
             Ok(Ok(line)) => line,
             Ok(Err(e)) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
                 return Err(failed(format!("cannot read sidecar ready line: {e}")));
             }
             Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
                 return Err(failed("sidecar did not report ready in time".to_owned()));
             }
         };
         if ready.as_deref().map(str::trim) != Some(READY_LINE) {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
             return Err(failed(format!("unexpected sidecar ready line: {ready:?}")));
         }
         let attached = match Self::attach(&meta_path, 0, None, host_detaching).await {
             Ok(attached) => attached,
             Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
                 return Err(failed("cannot connect to spawned sidecar".to_owned()));
             }
         };
+        let mut child = guard.disarm();
         // Reap the sidecar if it exits while this daemon is still running.
         tokio::spawn(async move {
             let _ = child.wait().await;
@@ -342,10 +403,11 @@ impl Connection {
             backend: Backend::Sidecar {
                 outgoing,
                 meta_path: meta_path.to_path_buf(),
-                socket_path: record.socket_path,
+                record,
                 detached,
                 host_detaching,
                 detached_ack,
+                killed: Arc::new(AtomicBool::new(false)),
             },
             pending,
             closed,
@@ -493,9 +555,11 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        match &self.backend {
-            Backend::Direct { group, .. } => {
+        match &mut self.backend {
+            Backend::Direct { group, child, .. } => {
                 let Some(group) = *group else {
+                    let _ = child.start_kill();
+                    let _ = child.try_wait();
                     return;
                 };
                 let tools = running_processes()
@@ -511,31 +575,25 @@ impl Drop for Connection {
                         tracing::warn!(%error, "cannot stop a provider process");
                     }
                 }
+                let _ = child.start_kill();
+                sidecar::reap_briefly(group);
+                let _ = child.try_wait();
             }
             Backend::Sidecar {
-                outgoing,
                 meta_path,
-                socket_path,
+                record,
                 detached,
                 host_detaching,
+                killed,
                 ..
             } => {
                 if detached.load(Ordering::Acquire) || host_detaching.load(Ordering::Acquire) {
                     return;
                 }
-                if outgoing.send(ClientFrame::Kill).is_ok() {
+                if killed.swap(true, Ordering::AcqRel) {
                     return;
                 }
-                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) {
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                    if let Ok(frame) = serde_json::to_string(&ClientFrame::Kill) {
-                        let _ = stream.write_all(frame.as_bytes());
-                        let _ = stream.write_all(b"\n");
-                        let _ = stream.flush();
-                        return;
-                    }
-                }
-                let _ = sidecar::kill_sidecar(meta_path);
+                let _ = sidecar::kill_sidecar_record(Some(meta_path), record.clone());
             }
         }
     }

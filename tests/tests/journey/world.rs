@@ -15,9 +15,9 @@ const AGENT_TOOLS: [&str; 7] = ["env", "sh", "git", "curl", "jq", "sed", "tail"]
 const AGENT_SCRIPTS: [&str; 3] = ["browser", "publish", "amend"];
 
 pub struct World {
-    dir: TempDir,
-    pub endpoint: Endpoint,
     daemon: Option<Child>,
+    pub endpoint: Endpoint,
+    dir: TempDir,
 }
 
 impl World {
@@ -145,7 +145,7 @@ impl Drop for World {
             }
         }
         if let Some(daemon) = self.daemon.take() {
-            let _ = terminate(daemon);
+            let _ = hard_stop(daemon);
         }
     }
 }
@@ -154,6 +154,21 @@ fn terminate(mut daemon: Child) -> std::io::Result<ExitStatus> {
     Command::new("kill")
         .args(["-s", "TERM", &daemon.id().to_string()])
         .status()?;
+    daemon.wait()
+}
+
+fn hard_stop(mut daemon: Child) -> std::io::Result<ExitStatus> {
+    let _ = Command::new("kill")
+        .args(["-s", "INT", &daemon.id().to_string()])
+        .status();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = daemon.try_wait()? {
+            return Ok(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let _ = daemon.kill();
     daemon.wait()
 }
 

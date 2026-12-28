@@ -31,6 +31,7 @@ const MAX_RING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PINNED_EVENTS: usize = 256;
 const MAX_SUN_PATH_BYTES: usize = 96;
 const DEFAULT_DETACHED_IDLE_SECS: u64 = 3_600;
+pub(crate) const DEFAULT_WATCHDOG_MS: u64 = 5_000;
 const EXITED_LINGER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,10 +48,16 @@ pub(crate) struct SidecarSpec {
     pub meta_path: PathBuf,
     #[serde(default = "default_detached_idle_secs")]
     pub detached_idle_secs: u64,
+    #[serde(default = "default_watchdog_ms")]
+    pub watchdog_ms: u64,
 }
 
 fn default_detached_idle_secs() -> u64 {
     DEFAULT_DETACHED_IDLE_SECS
+}
+
+fn default_watchdog_ms() -> u64 {
+    DEFAULT_WATCHDOG_MS
 }
 
 fn default_next_client_id() -> u64 {
@@ -216,15 +223,45 @@ pub(crate) fn read_record(path: &Path) -> Option<SidecarRecord> {
     serde_json::from_slice(&bytes).ok()
 }
 
-pub(crate) fn is_mh_session_pid(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
     let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
         return false;
     };
-    let _ = waitpid(Some(raw), WaitOptions::NOHANG);
-    if !matches!(
+    match waitpid(Some(raw), WaitOptions::NOHANG) {
+        Ok(Some(_)) => return false,
+        Ok(None) => return true,
+        Err(rustix::io::Errno::CHILD) => {}
+        Err(_) => {}
+    }
+    matches!(
         test_kill_process(raw),
         Ok(()) | Err(rustix::io::Errno::PERM)
-    ) {
+    )
+}
+
+pub(crate) fn reap_briefly(pid: Pid) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let raw = pid.as_raw_nonzero().get() as u32;
+    loop {
+        match waitpid(Some(pid), WaitOptions::NOHANG) {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(rustix::io::Errno::CHILD) => {
+                if !pid_alive(raw) {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn is_mh_session_pid(pid: u32) -> bool {
+    if !pid_alive(pid) {
         return false;
     }
     let Ok(output) = std::process::Command::new("ps")
@@ -367,41 +404,111 @@ pub(crate) fn kill_sidecar(meta: &Path) -> bool {
 }
 
 pub(crate) fn kill_sidecar_record(meta: Option<&Path>, record: SidecarRecord) -> bool {
-    let mut killed = false;
+    let mut got_eof = false;
     if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&record.socket_path) {
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         if let Ok(frame) = serde_json::to_string(&ClientFrame::Kill)
             && stream.write_all(frame.as_bytes()).is_ok()
             && stream.write_all(b"\n").is_ok()
             && stream.flush().is_ok()
         {
-            // Confirm clean EOF (sidecar finished shutdown) before trusting graceful exit.
+            // Wait for EOF (sidecar sends EOF only after killing & reaping its provider tree
+            // and unlinking its files).
             let mut buf = [0u8; 16];
             if matches!(stream.read(&mut buf), Ok(0)) {
-                killed = true;
+                got_eof = true;
             }
         }
     }
-    if !killed {
-        if let Some(provider_pid) = record.provider_pid {
-            kill_tree(provider_pid);
+    if got_eof {
+        if let Some(pid) = i32::try_from(record.pid).ok().and_then(Pid::from_raw) {
+            reap_briefly(pid);
+        }
+        if let Some(provider_pid) = record.provider_pid
+            && let Some(pid) = i32::try_from(provider_pid).ok().and_then(Pid::from_raw)
+        {
+            reap_briefly(pid);
         }
         if is_mh_session_pid(record.pid)
             && let Some(pid) = i32::try_from(record.pid).ok().and_then(Pid::from_raw)
         {
             let _ = kill_process(pid, Signal::KILL);
+            reap_briefly(pid);
+        }
+        return true;
+    }
+
+    let mut killed = false;
+    let sidecar_alive = is_mh_session_pid(record.pid);
+    if sidecar_alive {
+        if let Some(provider_pid) = record.provider_pid {
+            kill_tree(provider_pid);
+            if let Some(pid) = i32::try_from(provider_pid).ok().and_then(Pid::from_raw) {
+                reap_briefly(pid);
+            }
+        }
+        if let Some(pid) = i32::try_from(record.pid).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, Signal::KILL);
+            reap_briefly(pid);
             killed = true;
         }
-        let _ = fs::remove_file(&record.socket_path);
-        if let Some(meta) = meta
-            && read_record(meta)
-                .is_some_and(|rec| rec.pid == record.pid && rec.socket_path == record.socket_path)
-        {
-            let _ = fs::remove_file(meta);
-        }
+    }
+    remove_socket_and_empty_dir(&record.socket_path);
+    if let Some(meta) = meta
+        && read_record(meta)
+            .is_some_and(|rec| rec.pid == record.pid && rec.socket_path == record.socket_path)
+    {
+        let _ = fs::remove_file(meta);
     }
     killed
+}
+
+pub(crate) fn remove_socket_and_empty_dir(socket_path: &Path) {
+    let _ = fs::remove_file(socket_path);
+    if let Some(parent) = socket_path.parent()
+        && parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("mh-"))
+    {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
+fn is_unreachable(spec: &SidecarSpec, own_pid: u32) -> bool {
+    if let Err(err) = fs::symlink_metadata(&spec.socket_path) {
+        return err.kind() == std::io::ErrorKind::NotFound;
+    }
+    match fs::read(&spec.meta_path) {
+        Ok(bytes) => serde_json::from_slice::<SidecarRecord>(&bytes)
+            .is_ok_and(|rec| rec.pid != own_pid || rec.socket_path != spec.socket_path),
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+struct ProviderGuard {
+    provider_pid: Option<u32>,
+    socket_path: PathBuf,
+    meta_path: PathBuf,
+    own_pid: u32,
+}
+
+impl Drop for ProviderGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.provider_pid {
+            kill_tree(pid);
+            if let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+                reap_briefly(raw);
+            }
+        }
+        remove_socket_and_empty_dir(&self.socket_path);
+        if read_record(&self.meta_path)
+            .is_some_and(|rec| rec.pid == self.own_pid && rec.socket_path == self.socket_path)
+        {
+            let _ = fs::remove_file(&self.meta_path);
+        }
+    }
 }
 
 pub(crate) fn kill_tree(group_pid: u32) {
@@ -632,12 +739,16 @@ async fn run_sidecar(spec: SidecarSpec) -> anyhow::Result<()> {
         .with_context(|| format!("cannot spawn provider {program}"))?;
 
     let provider_pid = child.id();
+    let own_pid = std::process::id();
+    let guard = ProviderGuard {
+        provider_pid,
+        socket_path: spec.socket_path.clone(),
+        meta_path: spec.meta_path.clone(),
+        own_pid,
+    };
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        if let Some(pid) = provider_pid {
-            kill_tree(pid);
-        }
         bail!("provider missing stdio pipes");
     };
 
@@ -689,9 +800,12 @@ async fn run_sidecar(spec: SidecarSpec) -> anyhow::Result<()> {
     ));
 
     let idle_limit = Duration::from_secs(spec.detached_idle_secs.max(60));
-    let mut watchdog = tokio::time::interval(Duration::from_secs(5));
+    let watchdog_every = Duration::from_millis(spec.watchdog_ms.clamp(50, 60_000));
+    let mut watchdog = tokio::time::interval(watchdog_every);
+    watchdog.tick().await;
     let active_client: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>> =
         Arc::new(Mutex::new(None));
+    let (shutdown_done_tx, shutdown_done_rx) = tokio::sync::watch::channel(false);
     let mut sigterm = signal(SignalKind::terminate()).ok();
 
     loop {
@@ -713,6 +827,7 @@ async fn run_sidecar(spec: SidecarSpec) -> anyhow::Result<()> {
                     state.clone(),
                     wake.clone(),
                     shutdown.clone(),
+                    shutdown_done_rx.clone(),
                     to_provider.clone(),
                     active_client.clone(),
                 ));
@@ -724,37 +839,32 @@ async fn run_sidecar(spec: SidecarSpec) -> anyhow::Result<()> {
                 break;
             }
             _ = watchdog.tick() => {
-                let should_exit = {
+                let (should_exit, detached) = {
                     let guard = state.lock().await;
-                    if guard.kill_requested {
+                    let detached = guard.attached_gen.is_none();
+                    let should_exit = if guard.kill_requested {
                         true
                     } else if !guard.alive {
-                        guard.attached_gen.is_none()
+                        detached
                             && guard.exited_at.is_some_and(|at| at.elapsed() >= EXITED_LINGER)
                     } else {
-                        guard.attached_gen.is_none()
+                        detached
                             && guard.in_flight.is_empty()
                             && !guard.has_background()
                             && guard.detached_since.is_some_and(|at| at.elapsed() >= idle_limit)
-                    }
+                    };
+                    (should_exit, detached)
                 };
-                if should_exit {
+                if should_exit || (detached && is_unreachable(&spec, own_pid)) {
                     break;
                 }
             }
         }
     }
 
-    if let Some(pid) = provider_pid {
-        kill_tree(pid);
-    }
-    let _ = fs::remove_file(&spec.socket_path);
-    let own_pid = std::process::id();
-    if read_record(&spec.meta_path)
-        .is_some_and(|rec| rec.pid == own_pid && rec.socket_path == spec.socket_path)
-    {
-        let _ = fs::remove_file(&spec.meta_path);
-    }
+    drop(guard);
+    let _ = shutdown_done_tx.send(true);
+    tokio::task::yield_now().await;
     Ok(())
 }
 
@@ -885,6 +995,7 @@ async fn handle_client(
     state: Arc<Mutex<SharedState>>,
     wake: Arc<Notify>,
     shutdown: Arc<Notify>,
+    mut shutdown_done: tokio::sync::watch::Receiver<bool>,
     to_provider: mpsc::UnboundedSender<Value>,
     active_client: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
 ) {
@@ -905,6 +1016,9 @@ async fn handle_client(
         ClientFrame::Kill => {
             state.lock().await.kill_requested = true;
             shutdown.notify_waiters();
+            let _ =
+                tokio::time::timeout(Duration::from_secs(3), shutdown_done.wait_for(|done| *done))
+                    .await;
         }
         ClientFrame::Hello { protocol, last_seq } => {
             if protocol != MH_SESSION_PROTOCOL {
@@ -1107,6 +1221,11 @@ async fn handle_client(
                             ClientFrame::Kill => {
                                 state.lock().await.kill_requested = true;
                                 shutdown.notify_waiters();
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(3),
+                                    shutdown_done.wait_for(|done| *done),
+                                )
+                                .await;
                                 break;
                             }
                             ClientFrame::Probe => {

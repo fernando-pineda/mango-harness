@@ -92,6 +92,7 @@ pub(crate) struct SidecarConfig<'a> {
     pub data_dir: &'a Path,
     pub key: &'a str,
     pub host_detaching: Arc<AtomicBool>,
+    pub watchdog: Option<Duration>,
 }
 
 pub(crate) struct Setup<'a> {
@@ -875,6 +876,7 @@ impl Session {
                     cfg.data_dir,
                     cfg.key,
                     cfg.host_detaching.clone(),
+                    cfg.watchdog,
                 )
                 .await?
             }

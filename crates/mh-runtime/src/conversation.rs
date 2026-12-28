@@ -951,6 +951,7 @@ impl Conversation {
                 data_dir: &self.host.ctx.data_dir,
                 key: &self.key,
                 host_detaching: self.host.detaching_flag(),
+                watchdog: self.host.options.sidecar_watchdog,
             }),
         };
         let session = Session::open(setup).await?;

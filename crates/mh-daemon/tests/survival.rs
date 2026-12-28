@@ -195,3 +195,74 @@ async fn daemon_restart_preserves_running_chief_token_and_sidecar() {
     drop(hub);
     daemon.stop().await.unwrap();
 }
+
+fn pid_alive(pid: &str) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_daemon_without_stop_kills_sidecar_and_provider() {
+    let (fake_agent, session_bin) = fake_bins();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = daemon_config(dir.path(), session_bin);
+    let token = cfg.token.clone();
+
+    let daemon = Daemon::start(cfg).await.unwrap();
+    daemon.started().await;
+    let addr = daemon.addr();
+    let hub = daemon.hub();
+    hub.emit(setup_fake_provider(dir.path(), &fake_agent));
+
+    let mut owner = Wire::hello(endpoint(addr, &token), None).await;
+    owner.snapshot().await;
+    owner
+        .command(
+            1,
+            Command::Chat(chat::Command::Send {
+                text: "!say alpha \n!until go\n!say beta".into(),
+                reply_to: None,
+                attachments: Vec::new(),
+            }),
+        )
+        .await;
+
+    until("first chunk appears in Chief chat", || {
+        hub.snapshot()
+            .chat
+            .messages
+            .iter()
+            .any(|m| m.role == Role::Chief && m.text.contains("alpha"))
+    })
+    .await;
+
+    let (status, body) = http(addr, "GET", "/v1/sessions", Some(&token), "").await;
+    assert_eq!(status, 200, "{body}");
+    let sessions: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let sidecar_pid = sessions[0]["pid"].as_u64().unwrap().to_string();
+    let provider_pid = read_chief_rules_requests(dir.path())[0]["pid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(pid_alive(&sidecar_pid));
+    assert!(pid_alive(&provider_pid));
+
+    // Intentionally drop Daemon without calling daemon.stop().await (simulates test panic).
+    drop(owner);
+    drop(hub);
+    drop(daemon);
+
+    assert!(
+        !pid_alive(&sidecar_pid),
+        "mh-session (pid {sidecar_pid}) leaked after Daemon drop"
+    );
+    assert!(
+        !pid_alive(&provider_pid),
+        "provider (pid {provider_pid}) leaked after Daemon drop"
+    );
+}

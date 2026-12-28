@@ -76,6 +76,10 @@ impl Runtime {
         runtime.replace_unknown_avatars();
         runtime
     }
+
+    pub fn force_stop_sync(&self) {
+        self.host.force_stop_sync();
+    }
 }
 
 pub struct Chat(pub Arc<Runtime>);
@@ -85,6 +89,10 @@ pub struct Providers(pub Arc<Runtime>);
 impl Chat {
     pub fn begin_detach(&self) {
         self.0.host.begin_detach();
+    }
+
+    pub fn force_stop_sync(&self) {
+        self.0.force_stop_sync();
     }
 }
 

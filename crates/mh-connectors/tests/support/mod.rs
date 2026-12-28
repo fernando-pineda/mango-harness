@@ -20,9 +20,9 @@ use url::Url;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 pub struct Harness {
-    pub dir: Arc<tempfile::TempDir>,
-    pub hub: Arc<Store>,
     pub service: Service,
+    pub hub: Arc<Store>,
+    pub dir: Arc<tempfile::TempDir>,
 }
 
 pub fn token(value: &str) -> Credentials {

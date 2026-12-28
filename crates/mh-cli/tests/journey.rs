@@ -24,10 +24,10 @@ const PNG: &[u8] =
 \0\0\0\rIDATx\xdac\x64\xf8\xcf\x50\x0f\0\x03\x86\x01\x80\x5a\x34\x7d\x6b\0\0\0\0IEND\xaeB\x60\x82";
 
 struct Office {
-    dir: tempfile::TempDir,
     daemon: Daemon,
     addr: SocketAddr,
     env: Vec<(String, String)>,
+    dir: tempfile::TempDir,
 }
 
 impl Office {
