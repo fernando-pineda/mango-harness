@@ -940,12 +940,11 @@ private struct AgentToolCallGroupView: View {
         }
     }
 
-    @ViewBuilder
     private func summaryTitle(count: Int, running: Int) -> Text {
         if running > 0 {
-            count == 1 ? Text("Running 1 tool") : Text("Using \(count) tools")
+            return count == 1 ? Text("Running 1 tool") : Text("Using \(count) tools")
         } else {
-            count == 1 ? Text("Used 1 tool") : Text("Used \(count) tools")
+            return count == 1 ? Text("Used 1 tool") : Text("Used \(count) tools")
         }
     }
 
