@@ -44,7 +44,10 @@ pub use sidecar::{
 };
 pub use thread::transcript;
 pub use watcher_poll::PollOutcome;
-pub use watchers::{IngestOutcome, TriageDecision, Watchers, matches_filter};
+pub use watchers::{
+    ActiveAgentCandidate, IngestOutcome, MatchConfidence, TriageDecision, TriageRoute, Watchers,
+    matches_filter,
+};
 
 use host::Host;
 

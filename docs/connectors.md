@@ -208,7 +208,27 @@ and the scopes are not secret: both are part of the login page's address.
 
 Event watchers live in `<data dir>/connectors/watchers.json` (mode 0600) with per-watcher polling
 cursors in `<data dir>/connectors/watcher-cursors.json` (mode 0600). Manage them from
-Settings > Connectors > Watchers (desktop and iOS) or with `mh watcher list|save|toggle|remove`.
+Settings > Connectors > Watchers (desktop and iOS) or with `mh watcher list|show|save|toggle|remove`.
+
+### Active-agent follow-up routing
+
+When `update_active_agents` is enabled (default `true`, configurable via `--update-active-agents` or
+Settings > Connectors > Watchers), triage also inspects currently running top-level deployed agents
+(`Planning` or `Running`, excluding bots, subagents, archived agents, finished/failed agents, and
+agents waiting on an open approval gate). If the watcher configures `target_project`, candidates are
+scoped strictly to that project.
+
+A live note (equivalent to `mh send`) is delivered directly to a running agent only when all safety
+checks pass:
+- The triage decision picks an exact eligible `target_agent_id` with `confidence: "high"` and
+  `ambiguous: false`.
+- Any project returned by triage matches the chosen agent's folder.
+- Deterministic strong-reference checks (ticket keys like `MED-412`, `PR #42`, Slack `thread_ts`)
+  find no conflict with another running agent and no multi-agent mixed batch.
+- At delivery time under the agent lock, the agent is still actively running and has no open gate.
+
+When any check fails or the event is new work, the watcher falls back to its normal Chief escalation
+or project dispatch flow.
 
 ### Slack polling and event selection
 

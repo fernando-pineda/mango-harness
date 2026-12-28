@@ -16,7 +16,10 @@ use mh_protocol::connectors::{
     WatcherRouting, WatcherSource, WatcherStatus,
 };
 use mh_protocol::{Event, WorkspaceState};
-use mh_runtime::{IngestOutcome, Options, PollOutcome, Runtime, TriageDecision, Watchers};
+use mh_runtime::{
+    IngestOutcome, MatchConfidence, Options, PollOutcome, Runtime, TriageDecision, TriageRoute,
+    Watchers,
+};
 use serde_json::{Value, json};
 use support::{World, options};
 use tokio::net::TcpListener;
@@ -129,6 +132,7 @@ async fn debounce_groups_events_and_dismissed_does_not_wake_chief() {
                 actionable: false,
                 summary: "Known noisy bot error".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -181,6 +185,7 @@ async fn escalated_and_always_notify_wake_chief_and_persist_across_restart() {
                 actionable: true,
                 summary: "CI check failed on main".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -215,6 +220,7 @@ async fn escalated_and_always_notify_wake_chief_and_persist_across_restart() {
                 actionable: false,
                 summary: "Heartbeat warning".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -950,6 +956,7 @@ Text:
                 actionable: true,
                 summary: "Alice asked about deploy and Carol requested PR review".into(),
                 project: Some("winlabs".into()),
+                ..TriageDecision::default()
             })
         })
         .await
@@ -1100,6 +1107,7 @@ Text:
                 actionable: false,
                 summary: "Draft saved".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -1770,6 +1778,7 @@ async fn generic_mcp_poll_works_for_any_gateway_connector_with_dedupe_and_restar
                 actionable: true,
                 summary: "VIP billing email arrived".into(),
                 project: Some("lyddia".into()),
+                ..TriageDecision::default()
             })
         })
         .await
@@ -1886,6 +1895,7 @@ async fn generic_mcp_poll_supports_direct_mcp_endpoint_url_and_blocks_mutating_p
                 actionable: true,
                 summary: "Fatal payment crash detected".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -2182,6 +2192,7 @@ Text:
                 actionable: false,
                 summary: "Triaged all 6 events".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -2319,6 +2330,7 @@ Text:
                 actionable: true,
                 summary: "Urgent shield export fix".into(),
                 project: Some("shield".into()),
+                ..TriageDecision::default()
             })
         })
         .await
@@ -2437,6 +2449,7 @@ Message TS: 1798980020.000001
                 actionable: false,
                 summary: "Handled fallback channel message".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -2665,6 +2678,7 @@ Text:
                 actionable: false,
                 summary: "Handled owner shield message".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -3032,6 +3046,7 @@ Message TS: 1799100016.000001
                 actionable: false,
                 summary: "Triaged all-channels batch".into(),
                 project: None,
+                ..TriageDecision::default()
             })
         })
         .await
@@ -3239,4 +3254,679 @@ Text:
     );
 
     server_handle.abort();
+}
+
+#[tokio::test]
+async fn watcher_sends_live_note_to_running_agent_and_routes_new_work_to_chief() {
+    let world = World::new("resume,system").await;
+    // Dispatch a real running agent in #shield working on ticket MED-412.
+    let agent_id = world
+        .dispatch("Revisar ticket MED-412 de Rubén sobre login\n!say En progreso.\n!wait")
+        .await
+        .id;
+    world
+        .until("running agent started", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == agent_id)?;
+            a.messages
+                .iter()
+                .any(|m| {
+                    m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                        && m.text.contains("En progreso.")
+                })
+                .then_some(())
+        })
+        .await;
+
+    let watchers = Watchers(world.runtime.clone());
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "slack-medstone".into(),
+            name: "Slack Medstone".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            provider: "anthropic".into(),
+            effort: "low".into(),
+            routing: WatcherRouting::DispatchToProject,
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // 1. Follow-up Slack message on MED-412: real triage session receives active running agent
+    //    and returns high-confidence `update_agent`.
+    let triage_reply = json!({
+        "actionable": true,
+        "route": "update_agent",
+        "summary": "Rubén added auth stacktrace for MED-412",
+        "project": "shield",
+        "target_agent_id": agent_id,
+        "confidence": "high",
+        "ambiguous": false,
+        "agent_note": "Rubén shared extra context on MED-412: check auth middleware."
+    });
+    std::fs::write(
+        world.dir.path().join("fake").join("script"),
+        format!("!say {triage_reply}\n"),
+    )
+    .unwrap();
+
+    watchers.ingest(
+        "slack-medstone",
+        json!({
+            "source": "mcp_poll",
+            "event": {
+                "type": "message",
+                "channel": "C03RVKMPKPG",
+                "channel_name": "#medstone-dev",
+                "user": "U0RUBEN01",
+                "user_name": "Rubén",
+                "ts": "1798200150.000200",
+                "thread_ts": "1798200100.000100",
+                "text": "Sobre MED-412, aquí está el stacktrace del middleware de auth."
+            }
+        }),
+    );
+
+    let (updated, chief_alert) = watchers.flush("slack-medstone").await.unwrap();
+    assert_eq!(updated.status, WatcherStatus::Escalated);
+    assert_eq!(updated.routed_agent.as_deref(), Some(agent_id.as_str()));
+    assert_eq!(updated.escalated_to.as_deref(), Some("shield"));
+    assert!(
+        chief_alert.is_none(),
+        "matching active-agent follow-up must not wake Chief: {chief_alert:?}"
+    );
+    assert!(
+        world.state().chat.messages.is_empty(),
+        "Chief chat must remain empty when live note goes directly to running agent"
+    );
+
+    // Verify the triage prompt actually included the running agent's id, name, project, and task.
+    let prompts = world.prompts();
+    let triage_prompt = prompts
+        .iter()
+        .find(|p| p.contains("Active running agents (1):"))
+        .expect("triage prompt should list active running agents");
+    assert!(triage_prompt.contains(&agent_id), "{triage_prompt}");
+    assert!(triage_prompt.contains("MED-412"), "{triage_prompt}");
+
+    // Verify the running agent received the live note (steered directly like `mh send`).
+    world
+        .until("running agent received watcher live note", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == agent_id)?;
+            a.messages
+                .iter()
+                .any(|m| {
+                    m.text.contains("[Watcher · Slack Medstone]")
+                        && m.text.contains("check auth middleware")
+                        && m.text.contains("thread:1798200100.000100")
+                })
+                .then_some(())
+        })
+        .await;
+    world
+        .until("running agent provider session processed live note", |_| {
+            world
+                .prompts()
+                .iter()
+                .any(|p| {
+                    p.contains("[Watcher · Slack Medstone]") && p.contains("check auth middleware")
+                })
+                .then_some(())
+        })
+        .await;
+
+    // 2. Unrelated new work (Rubén asks to review a new ticket MED-500): must escalate to Chief
+    //    with DispatchToProject directive instead of hijacking the existing agent.
+    let new_work_reply = json!({
+        "actionable": true,
+        "route": "new_task",
+        "summary": "Rubén requested review of new ticket MED-500",
+        "project": "shield",
+        "target_agent_id": null,
+        "confidence": "low",
+        "ambiguous": false
+    });
+    std::fs::write(
+        world.dir.path().join("fake").join("script"),
+        format!("!say {new_work_reply}\n"),
+    )
+    .unwrap();
+    watchers.ingest(
+        "slack-medstone",
+        json!({
+            "source": "mcp_poll",
+            "event": {
+                "type": "message",
+                "channel": "C03RVKMPKPG",
+                "channel_name": "#medstone-dev",
+                "user": "U0RUBEN01",
+                "user_name": "Rubén",
+                "ts": "1798200300.000300",
+                "text": "Porfa revisen el nuevo ticket MED-500 de facturación."
+            }
+        }),
+    );
+
+    let (updated2, alert2) = watchers.flush("slack-medstone").await.unwrap();
+    assert_eq!(updated2.status, WatcherStatus::Escalated);
+    assert_eq!(updated2.routed_agent, None);
+    assert_eq!(updated2.escalated_to.as_deref(), Some("shield"));
+    let alert_text = alert2.expect("new work must escalate to Chief");
+    assert!(alert_text.contains("MED-500"), "{alert_text}");
+    assert!(
+        alert_text.contains("Dispatch an agent to #shield to handle this."),
+        "{alert_text}"
+    );
+    assert_eq!(world.state().chat.messages.len(), 1);
+    let agent_after = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.id == agent_id)
+        .unwrap();
+    assert!(
+        !agent_after
+            .messages
+            .iter()
+            .any(|m| m.text.contains("MED-500")),
+        "new work must never be delivered as a live note to an unrelated running agent"
+    );
+
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn watcher_falls_back_to_chief_on_ambiguity_low_confidence_strong_ref_conflict_and_mixed_batch()
+ {
+    let world = World::new("resume,system").await;
+    let agent_a = world
+        .dispatch("Fix MED-101 checkout crash\n!until hold-a\n!say done a")
+        .await
+        .id;
+    let agent_b = world
+        .dispatch("Review MED-202 invoice export\n!until hold-b\n!say done b")
+        .await
+        .id;
+    world
+        .until("both agents running", |state| {
+            let count = state
+                .agents
+                .agents
+                .iter()
+                .filter(|a| {
+                    (a.id == agent_a || a.id == agent_b)
+                        && matches!(
+                            a.status,
+                            mh_protocol::agents::Status::Planning
+                                | mh_protocol::agents::Status::Running
+                        )
+                })
+                .count();
+            (count == 2).then_some(())
+        })
+        .await;
+
+    let watchers = Watchers(world.runtime.clone());
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "slack-medstone".into(),
+            name: "Slack Medstone".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            routing: WatcherRouting::DispatchToProject,
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // Case 1: Explicit ambiguity -> falls back to Chief.
+    watchers.ingest(
+        "slack-medstone",
+        json!({ "event": { "text": "Oye, ¿ya quedó ese fix?" } }),
+    );
+    let (w1, alert1) = watchers
+        .flush_with("slack-medstone", |_w, _b| {
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Ambiguous follow-up question".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(agent_a.clone()),
+                confidence: MatchConfidence::High,
+                ambiguous: true,
+                agent_note: Some("Should not be sent".into()),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(w1.routed_agent, None);
+    assert!(alert1.is_some());
+
+    // Case 2: Medium confidence -> falls back to Chief.
+    watchers.ingest(
+        "slack-medstone",
+        json!({ "event": { "text": "Revisa también los logs" } }),
+    );
+    let (w2, alert2) = watchers
+        .flush_with("slack-medstone", |_w, _b| {
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Uncertain match".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(agent_a.clone()),
+                confidence: MatchConfidence::Medium,
+                ambiguous: false,
+                agent_note: Some("Should not be sent".into()),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(w2.routed_agent, None);
+    assert!(alert2.is_some());
+
+    // Case 3: Strong-ref conflict (event mentions MED-202, LLM mistakenly picks agent_a on MED-101)
+    // -> deterministic guard blocks misdelivery and falls back to Chief.
+    watchers.ingest(
+        "slack-medstone",
+        json!({ "event": { "text": "Update on MED-202: add totals column" } }),
+    );
+    let (w3, alert3) = watchers
+        .flush_with("slack-medstone", |_w, _b| {
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Update on MED-202".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(agent_a.clone()),
+                confidence: MatchConfidence::High,
+                ambiguous: false,
+                agent_note: Some("Wrongly routed MED-202 note".into()),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(w3.routed_agent, None);
+    assert!(alert3.is_some());
+
+    // Case 4: Mixed debounced batch mentioning both MED-101 and MED-202 -> blocked as multi-candidate!
+    watchers.ingest(
+        "slack-medstone",
+        json!({ "event": { "text": "Extra context on MED-101" } }),
+    );
+    watchers.ingest(
+        "slack-medstone",
+        json!({ "event": { "text": "Extra context on MED-202" } }),
+    );
+    let (w4, alert4) = watchers
+        .flush_with("slack-medstone", |_w, _b| {
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Mixed updates for MED-101 and MED-202".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(agent_a.clone()),
+                confidence: MatchConfidence::High,
+                ambiguous: false,
+                agent_note: Some("Mixed note".into()),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(w4.routed_agent, None);
+    assert!(alert4.is_some());
+
+    // Neither agent received any watcher live note across all 4 fallback cases.
+    let state = world.state();
+    for id in [&agent_a, &agent_b] {
+        let a = state.agents.agents.iter().find(|a| &a.id == id).unwrap();
+        assert!(
+            !a.messages
+                .iter()
+                .any(|m| m.text.contains("[Watcher · Slack Medstone]")),
+            "agent {id} must not receive ambiguous or conflicting watcher notes: {:?}",
+            a.messages
+        );
+    }
+
+    world.reach("hold-a");
+    world.reach("hold-b");
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watcher_refuses_gated_agent_race_and_respects_update_active_agents_toggle() {
+    let world = World::new("resume,system").await;
+    let agent_id = world
+        .dispatch("Migrate MED-777 schema\n!say Working.\n!until hold-gate\n!say done")
+        .await
+        .id;
+    world
+        .until("agent running with worktree ready", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.id == agent_id)
+                .filter(|a| {
+                    matches!(
+                        a.status,
+                        mh_protocol::agents::Status::Planning
+                            | mh_protocol::agents::Status::Running
+                    ) && a.messages.iter().any(|m| {
+                        m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                            && m.text.contains("Working.")
+                    })
+                })
+                .map(|_| ())
+        })
+        .await;
+
+    let watchers = Watchers(world.runtime.clone());
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "slack-ops".into(),
+            name: "Slack Ops".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            routing: WatcherRouting::NotifyChiefIfActionable,
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    // Simulate race condition: agent was Running when candidates were snapshotted, then opens a
+    // gate right before triage finishes. Atomic delivery check must refuse and preserve the gate!
+    watchers.ingest(
+        "slack-ops",
+        json!({ "event": { "text": "Update on MED-777" } }),
+    );
+    let rt_clone = world.runtime.clone();
+    let aid_clone = agent_id.clone();
+    let (updated, alert) = watchers
+        .flush_with("slack-ops", move |_w, _b| {
+            let agents = mh_runtime::Agents(rt_clone);
+            let fut = agents.handle_from(
+                Sender::Agent(aid_clone.clone()),
+                mh_protocol::agents::Command::OpenGate(Box::new(
+                    mh_protocol::agents::GateRequest {
+                        agent: aid_clone.clone(),
+                        title: "Run migration".into(),
+                        summary: "Needs approval".into(),
+                        facts: Vec::new(),
+                        paths: Vec::new(),
+                    },
+                )),
+            );
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
+                .unwrap();
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Update on MED-777".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(aid_clone),
+                confidence: MatchConfidence::High,
+                ambiguous: false,
+                agent_note: Some("Should never bypass gate".into()),
+            })
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(updated.routed_agent, None);
+    assert!(alert.is_some(), "refused delivery must fall back to Chief");
+    let gated = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.id == agent_id)
+        .unwrap();
+    assert_eq!(
+        gated.status,
+        mh_protocol::agents::Status::Gate,
+        "open gate must stay intact"
+    );
+    assert!(
+        !gated
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Should never bypass gate")),
+        "gated agent must never receive watcher note"
+    );
+
+    // Disable `update_active_agents` and verify None preserves `false` (0.0.6 compat).
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "slack-ops".into(),
+            name: "Slack Ops".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            update_active_agents: Some(false),
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert!(!world.state().connectors.watchers[0].update_active_agents);
+
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "slack-ops".into(),
+            name: "Slack Ops".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            update_active_agents: None,
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    assert!(
+        !world.state().connectors.watchers[0].update_active_agents,
+        "omitting update_active_agents must preserve stored false"
+    );
+
+    // With `update_active_agents: false`, even a running agent must NOT receive a live note,
+    // and triage must fall back to Chief.
+    let active_id = world
+        .dispatch("Work on MED-888 checkout\n!say Active.\n!until hold-off\n!say done")
+        .await
+        .id;
+    world
+        .until("second agent running", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.id == active_id)
+                .is_some_and(|a| {
+                    a.messages.iter().any(|m| {
+                        m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                            && m.text.contains("Active.")
+                    })
+                })
+                .then_some(())
+        })
+        .await;
+    watchers.ingest(
+        "slack-ops",
+        json!({ "event": { "text": "Update on MED-888" } }),
+    );
+    let aid_off = active_id.clone();
+    let (off_updated, off_alert) = watchers
+        .flush_with("slack-ops", move |_w, _b| {
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Update on MED-888".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(aid_off),
+                confidence: MatchConfidence::High,
+                ambiguous: false,
+                agent_note: Some("Must not be delivered while disabled".into()),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(off_updated.routed_agent, None);
+    assert!(off_alert.is_some());
+    assert!(
+        !world
+            .state()
+            .agents
+            .agents
+            .iter()
+            .find(|a| a.id == active_id)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Must not be delivered while disabled"))
+    );
+
+    // Pausing a watcher mid-triage cancels delivery and escalation completely.
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "slack-ops".into(),
+            name: "Slack Ops".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            update_active_agents: Some(true),
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+    let chief_before_pause = world.state().chat.messages.len();
+    watchers.ingest(
+        "slack-ops",
+        json!({ "event": { "text": "Update on MED-888 while pausing" } }),
+    );
+    let pause_rt = world.runtime.clone();
+    let aid_pause = active_id.clone();
+    let paused_res = watchers
+        .flush_with("slack-ops", move |_w, _b| {
+            let w = Watchers(pause_rt);
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(w.handle(Command::SetWatcherEnabled {
+                    id: "slack-ops".into(),
+                    enabled: false,
+                }))
+            })
+            .unwrap();
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "Update while paused".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(aid_pause),
+                confidence: MatchConfidence::High,
+                ambiguous: false,
+                agent_note: Some("Should never arrive after pause".into()),
+            })
+        })
+        .await;
+    assert!(paused_res.is_none());
+    assert_eq!(world.state().chat.messages.len(), chief_before_pause);
+    assert!(
+        !world
+            .state()
+            .agents
+            .agents
+            .iter()
+            .find(|a| a.id == active_id)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Should never arrive after pause"))
+    );
+
+    world.reach("hold-off");
+    world.reach("hold-gate");
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn watcher_always_notify_chief_delivers_live_note_and_informs_chief_without_new_dispatch() {
+    let world = World::new("resume,system").await;
+    let agent_id = world
+        .dispatch("Investigate MED-909 latency\n!say Working.\n!wait")
+        .await
+        .id;
+    world
+        .until("agent started", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.id == agent_id)
+                .is_some_and(|a| a.messages.iter().any(|m| m.text.contains("Working.")))
+                .then_some(())
+        })
+        .await;
+
+    let watchers = Watchers(world.runtime.clone());
+    watchers
+        .handle(Command::UpsertWatcher(Box::new(WatcherConfig {
+            id: "ops-always".into(),
+            name: "Ops Always".into(),
+            enabled: true,
+            source: WatcherSource::Slack,
+            routing: WatcherRouting::AlwaysNotifyChief,
+            target_project: Some("#shield".into()),
+            ..WatcherConfig::default()
+        })))
+        .await
+        .unwrap();
+
+    watchers.ingest(
+        "ops-always",
+        json!({ "event": { "text": "MED-909 p99 now at 2.4s" } }),
+    );
+    let aid = agent_id.clone();
+    let (updated, alert) = watchers
+        .flush_with("ops-always", move |_w, _b| {
+            Ok(TriageDecision {
+                actionable: true,
+                summary: "MED-909 latency metric updated".into(),
+                project: Some("shield".into()),
+                route: Some(TriageRoute::UpdateAgent),
+                target_agent_id: Some(aid),
+                confidence: MatchConfidence::High,
+                ambiguous: false,
+                agent_note: Some("p99 latency spiked to 2.4s on MED-909.".into()),
+            })
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(updated.routed_agent.as_deref(), Some(agent_id.as_str()));
+    let alert_text = alert.expect("AlwaysNotifyChief must still notify Chief");
+    assert!(
+        alert_text.contains("Live update delivered to active agent")
+            && alert_text.contains("no new dispatch needed"),
+        "{alert_text}"
+    );
+    world
+        .until("live note delivered to running agent", |state| {
+            state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.id == agent_id)
+                .is_some_and(|a| {
+                    a.messages
+                        .iter()
+                        .any(|m| m.text.contains("p99 latency spiked to 2.4s"))
+                })
+                .then_some(())
+        })
+        .await;
+
+    world.stop().await;
 }

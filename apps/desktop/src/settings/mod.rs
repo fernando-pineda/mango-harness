@@ -295,6 +295,19 @@ pub mod scenes {
     pub fn settings_watchers_slack(s: &mut AppState) {
         open(s, SettingsSection::Connectors);
         s.settings.connectors_tab = 1;
+        s.edit_offline(|state| {
+            let agent_id = state.agents.agents.first().map(|a| a.id.clone());
+            if let Some(w) = state
+                .connectors
+                .watchers
+                .iter_mut()
+                .find(|w| w.id == "slack-alerts")
+            {
+                w.status = mh_protocol::connectors::WatcherStatus::Escalated;
+                w.escalated_to = Some("shield".into());
+                w.routed_agent = agent_id;
+            }
+        });
         super::watchers::expand(s, "slack-alerts");
     }
 

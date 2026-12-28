@@ -75,9 +75,10 @@ private struct WatcherRow: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Dot(color: watcher.statusColor, size: 6)
-                        Text(watcher.statusLabel)
+                        statusLabelView
                             .type(13, .medium)
                             .foregroundStyle(Theme.text2)
+                            .layoutPriority(1)
                         Text(verbatim: "·").type(13).foregroundStyle(Theme.muted)
                         Text(verbatim: modelLabel)
                             .type(13)
@@ -117,6 +118,19 @@ private struct WatcherRow: View {
     }
 
     @ViewBuilder
+    private var statusLabelView: some View {
+        if watcher.enabled, watcher.status == .escalated,
+            let agentId = watcher.routedAgent, !agentId.isEmpty
+        {
+            let agentName =
+                client.workspace.agents.agents.first(where: { $0.id == agentId })?.name ?? agentId
+            Text("Updated agent") + Text(verbatim: " · \(agentName)")
+        } else {
+            Text(watcher.statusLabel)
+        }
+    }
+
+    @ViewBuilder
     private func watcherSourceIcon(_ source: Connectors.WatcherSource) -> some View {
         switch source {
         case .github: ConnectorIcon(id: "github")
@@ -153,6 +167,7 @@ private struct WatcherEditorSheet: View {
     @State private var model = ""
     @State private var effort = "low"
     @State private var routing: Connectors.WatcherRouting = .notifyChiefIfActionable
+    @State private var updateActiveAgents = true
     @State private var targetProject = ""
     @State private var instructions = ""
     @State private var secret = ""
@@ -358,6 +373,14 @@ private struct WatcherEditorSheet: View {
                         }
                     }
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        ToggleRow(title: "Update running agents", isOn: $updateActiveAgents)
+                        Help(
+                            text:
+                                "Send matching follow-ups as live notes to running agents instead of starting a new one."
+                        )
+                    }
+
                     if !client.workspace.settings.projects.isEmpty {
                         ChoiceField(
                             label: "Target project",
@@ -549,6 +572,7 @@ private struct WatcherEditorSheet: View {
             model = existing.model
             effort = existing.effort.isEmpty ? "low" : existing.effort
             routing = existing.routing
+            updateActiveAgents = existing.updateActiveAgents
             targetProject = existing.targetProject ?? ""
             instructions = existing.instructions
         } else {
@@ -633,6 +657,7 @@ private struct WatcherEditorSheet: View {
             model: model,
             effort: effort,
             routing: routing,
+            updateActiveAgents: updateActiveAgents,
             targetProject: trimmedProject.isEmpty ? nil : trimmedProject,
             instructions: trimmedInstructions,
             secret: trimmedSecret.isEmpty ? nil : trimmedSecret)

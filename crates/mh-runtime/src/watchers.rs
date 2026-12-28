@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mh_core::{BoxFuture, Domain, DomainError, Sender};
-use mh_protocol::Event as AnyEvent;
+use mh_protocol::agents::{Agent, Inspector, Status as AgentStatus, find_project};
 use mh_protocol::connectors::{
     Command, DEFAULT_WATCHER_POLL_SECS, Event, SLACK_EVENT_CHANNEL_MESSAGES, SLACK_EVENT_DM,
     SLACK_EVENT_MENTION, Watcher, WatcherConfig, WatcherRouting, WatcherSource, WatcherStatus,
 };
+use mh_protocol::settings::Project;
+use mh_protocol::{Event as AnyEvent, WorkspaceState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,8 +26,22 @@ const MAX_WATCHER_EVENTS: usize = 20;
 const MAX_WATCHER_CHANNELS: usize = 20;
 const MAX_SUMMARY_CHARS: usize = 160;
 const MAX_EVENT_PREVIEW_CHARS: usize = 800;
+const MAX_ACTIVE_AGENT_CANDIDATES: usize = 20;
+const MAX_AGENT_TASK_PREVIEW_CHARS: usize = 480;
+const MAX_AGENT_OUTPUT_PREVIEW_CHARS: usize = 160;
+const MAX_AGENT_NOTE_PREVIEW_CHARS: usize = 220;
+const MAX_RECENT_AGENT_NOTES: usize = 3;
+const MAX_WATCHER_LIVE_NOTE_CHARS: usize = 2000;
 const DEFAULT_DEBOUNCE_SECS: u64 = 30;
 const MAX_DEBOUNCE_SECS: u64 = 3600;
+
+/// Common technical hyphenated prefixes that look like `WORD-123` but are not ticket/issue keys.
+const NON_TICKET_PREFIXES: &[&str] = &[
+    "AES", "AWS", "BASE", "CARGO", "CHROME", "CLAUDE", "CODEX", "ERR", "ERROR", "ES", "GEMINI",
+    "GPT", "HAIKU", "HTTP", "HTTPS", "IOS", "IPV", "ISO", "LINE", "MACOS", "MD", "NEXT", "NODE",
+    "OPUS", "PAGE", "PHASE", "PORT", "POSTGRES", "RC", "REACT", "RSA", "RUST", "SHA", "SONNET",
+    "SSL", "STATUS", "STEP", "TLS", "UTF",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IngestOutcome {
@@ -35,11 +51,59 @@ pub enum IngestOutcome {
     NotFound,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MatchConfidence {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriageRoute {
+    Dismiss,
+    NewTask,
+    UpdateAgent,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TriageDecision {
     pub actionable: bool,
     pub summary: String,
     pub project: Option<String>,
+    pub route: Option<TriageRoute>,
+    pub target_agent_id: Option<String>,
+    pub confidence: MatchConfidence,
+    pub ambiguous: bool,
+    pub agent_note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveAgentCandidate {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub status: AgentStatus,
+    pub task: String,
+    pub output: String,
+    pub pr_summary: Option<String>,
+    pub recent_notes: Vec<String>,
+    pub strong_refs: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveAgentSkipReason {
+    FeatureDisabled,
+    NoCandidates,
+    RouteNotUpdateAgent,
+    NoTargetSelected,
+    AmbiguousFlag,
+    InsufficientConfidence,
+    UnknownOrIneligibleTarget,
+    ProjectMismatch,
+    StrongRefConflict,
+    AmbiguousMultiCandidate,
+    UntrackedWorkItemRef,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -697,6 +761,495 @@ fn numeric_compare(payload: &Value, key: &str, rhs: &str, cmp: impl Fn(f64, f64)
     num.is_some_and(|n| cmp(n, target))
 }
 
+fn clamp_text(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut chars = collapsed.chars();
+    for ch in chars.by_ref().take(max_chars) {
+        out.push(ch);
+    }
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
+fn projects_match(projects: &[Project], left: &str, right: &str) -> bool {
+    let l = left.trim().trim_start_matches('#');
+    let r = right.trim().trim_start_matches('#');
+    if l.is_empty() || r.is_empty() {
+        return false;
+    }
+    if l.eq_ignore_ascii_case(r) {
+        return true;
+    }
+    let resolved_l = find_project(projects, l)
+        .map(|p| p.id.as_str())
+        .unwrap_or(l);
+    let resolved_r = find_project(projects, r)
+        .map(|p| p.id.as_str())
+        .unwrap_or(r);
+    resolved_l.eq_ignore_ascii_case(resolved_r)
+}
+
+fn is_valid_slack_ts(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some((secs, frac)) = trimmed.split_once('.') else {
+        return false;
+    };
+    (9..=12).contains(&secs.len())
+        && (4..=8).contains(&frac.len())
+        && secs.bytes().all(|b| b.is_ascii_digit())
+        && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_work_item_ref(reference: &str) -> bool {
+    reference.starts_with("ticket:") || reference.starts_with("pr:")
+}
+
+fn extract_strong_refs_from_text(text: &str, out: &mut BTreeSet<String>) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Ticket / issue keys like MED-412, JIRA-99, ENG-1234 (including inside URLs like
+        // `/issue/MED-412/fix` or at sentence end `MED-412.`), and `PR-42` / `pr-42` -> `pr:42`.
+        if bytes[i].is_ascii_alphabetic() {
+            let prev_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'_' | b'-' | b'.'));
+            if prev_ok {
+                let start = i;
+                while i < len && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                let prefix_len = i - start;
+                if (2..=10).contains(&prefix_len) && i < len && bytes[i] == b'-' {
+                    let digit_start = i + 1;
+                    let mut d = digit_start;
+                    while d < len && bytes[d].is_ascii_digit() {
+                        d += 1;
+                    }
+                    let digit_len = d - digit_start;
+                    let decimal_dot =
+                        d + 1 < len && bytes[d] == b'.' && bytes[d + 1].is_ascii_digit();
+                    let hyphen_num_or_upper = d + 1 < len
+                        && bytes[d] == b'-'
+                        && (bytes[d + 1].is_ascii_digit() || bytes[d + 1].is_ascii_uppercase());
+                    let next_ok = d == len
+                        || (!decimal_dot
+                            && !hyphen_num_or_upper
+                            && !(bytes[d].is_ascii_alphanumeric() || bytes[d] == b'_'));
+                    if (1..=6).contains(&digit_len) && next_ok {
+                        let raw_prefix = &text[start..i];
+                        let digits = &text[digit_start..d];
+                        if raw_prefix.eq_ignore_ascii_case("pr") {
+                            out.insert(format!("pr:{digits}"));
+                        } else if raw_prefix.bytes().all(|b| b.is_ascii_uppercase())
+                            && !NON_TICKET_PREFIXES.contains(&raw_prefix)
+                        {
+                            out.insert(format!(
+                                "ticket:{}-{}",
+                                raw_prefix.to_ascii_lowercase(),
+                                digits
+                            ));
+                        }
+                        i = d;
+                        continue;
+                    }
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // Explicit PR references: `PR #42`, `pr#42`, `pull/42`, `pull request #42`.
+    let lower = text.to_ascii_lowercase();
+    let lbytes = lower.as_bytes();
+    let mut pos = 0;
+    while pos < lbytes.len() {
+        for marker in ["pull/", "pull request #", "pr #", "pr#"] {
+            if lbytes[pos..].starts_with(marker.as_bytes()) {
+                let boundary_ok = pos == 0 || !lbytes[pos - 1].is_ascii_alphanumeric();
+                if boundary_ok {
+                    let mut d = pos + marker.len();
+                    while d < lbytes.len() && lbytes[d] == b' ' {
+                        d += 1;
+                    }
+                    let num_start = d;
+                    while d < lbytes.len() && lbytes[d].is_ascii_digit() {
+                        d += 1;
+                    }
+                    let num_len = d - num_start;
+                    let end_ok = d == lbytes.len() || !lbytes[d].is_ascii_alphanumeric();
+                    if (1..=6).contains(&num_len) && end_ok {
+                        out.insert(format!("pr:{}", &lower[num_start..d]));
+                    }
+                }
+            }
+        }
+        // Embedded Slack thread_ts references (e.g. `thread:1798165837.596039` or `thread_ts=1798...`).
+        for marker in ["thread:", "thread_ts=", "thread_ts:"] {
+            if lbytes[pos..].starts_with(marker.as_bytes()) {
+                let boundary_ok = pos == 0 || !lbytes[pos - 1].is_ascii_alphanumeric();
+                if boundary_ok {
+                    let start = pos + marker.len();
+                    let mut end = start;
+                    while end < lbytes.len()
+                        && (lbytes[end].is_ascii_digit() || lbytes[end] == b'.')
+                    {
+                        end += 1;
+                    }
+                    let end_ok = end == lbytes.len() || !lbytes[end].is_ascii_alphanumeric();
+                    let candidate = &lower[start..end];
+                    if end_ok && is_valid_slack_ts(candidate) {
+                        out.insert(format!("thread:{candidate}"));
+                    }
+                }
+            }
+        }
+        pos += 1;
+    }
+}
+
+fn extract_strong_refs_from_event(payload: &Value, out: &mut BTreeSet<String>) {
+    let event = payload.get("event").unwrap_or(payload);
+    for key in ["thread_ts", "ts"] {
+        if let Some(ts) = event.get(key).and_then(Value::as_str)
+            && is_valid_slack_ts(ts)
+        {
+            // Include both `thread_ts` and root `ts` so a reply referencing `thread_ts == root.ts`
+            // shares a `thread:` continuity ref with the earlier note.
+            out.insert(format!("thread:{}", ts.trim()));
+        }
+    }
+    for key in ["text", "title", "message", "subject", "body", "summary"] {
+        if let Some(s) = event.get(key).and_then(Value::as_str) {
+            extract_strong_refs_from_text(s, out);
+        }
+        if let Some(s) = payload.get(key).and_then(Value::as_str) {
+            extract_strong_refs_from_text(s, out);
+        }
+    }
+    if let Some(pr_num) = payload
+        .get("pull_request")
+        .and_then(|pr| pr.get("number"))
+        .and_then(Value::as_u64)
+        .or_else(|| payload.get("pr").and_then(Value::as_u64))
+    {
+        out.insert(format!("pr:{pr_num}"));
+    }
+    if let Some(pr) = payload.get("pull_request") {
+        if let Some(pr_title) = pr.get("title").and_then(Value::as_str) {
+            extract_strong_refs_from_text(pr_title, out);
+        }
+        if let Some(branch) = pr
+            .get("head")
+            .and_then(|h| h.get("ref"))
+            .and_then(Value::as_str)
+        {
+            extract_strong_refs_from_text(branch, out);
+        }
+    }
+    if let Some(issue) = payload.get("issue") {
+        if issue.get("pull_request").is_some()
+            && let Some(pr_num) = issue.get("number").and_then(Value::as_u64)
+        {
+            out.insert(format!("pr:{pr_num}"));
+        }
+        if let Some(title) = issue.get("title").and_then(Value::as_str) {
+            extract_strong_refs_from_text(title, out);
+        }
+    }
+    if let Some(comment_body) = payload
+        .get("comment")
+        .and_then(|c| c.get("body"))
+        .and_then(Value::as_str)
+    {
+        extract_strong_refs_from_text(comment_body, out);
+    }
+    if let Some(item) = event.get("item") {
+        for key in ["title", "text", "body", "key", "identifier", "name"] {
+            if let Some(s) = item.get(key).and_then(Value::as_str) {
+                extract_strong_refs_from_text(s, out);
+            }
+        }
+    }
+}
+
+fn extract_strong_refs_from_events(events: &[Value]) -> BTreeSet<String> {
+    let mut refs = BTreeSet::new();
+    for event in events {
+        extract_strong_refs_from_event(event, &mut refs);
+    }
+    refs
+}
+
+fn candidate_from_agent(agent: &Agent) -> ActiveAgentCandidate {
+    let task = clamp_text(&agent.task, MAX_AGENT_TASK_PREVIEW_CHARS);
+    let output = clamp_text(&agent.output, MAX_AGENT_OUTPUT_PREVIEW_CHARS);
+    let pr_summary = match &agent.inspector {
+        Some(Inspector::Pr(pr)) => Some(format!(
+            "PR #{} ({}): {}",
+            pr.number,
+            pr.branch,
+            clamp_text(&pr.title, 120)
+        )),
+        _ => None,
+    };
+    let recent_notes: Vec<String> = agent
+        .messages
+        .iter()
+        .rev()
+        .take(MAX_RECENT_AGENT_NOTES)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|m| clamp_text(&m.text, MAX_AGENT_NOTE_PREVIEW_CHARS))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut strong_refs = BTreeSet::new();
+    extract_strong_refs_from_text(&agent.task, &mut strong_refs);
+    extract_strong_refs_from_text(&agent.output, &mut strong_refs);
+    if let Some(Inspector::Pr(pr)) = &agent.inspector {
+        strong_refs.insert(format!("pr:{}", pr.number));
+        extract_strong_refs_from_text(&pr.title, &mut strong_refs);
+        extract_strong_refs_from_text(&pr.branch, &mut strong_refs);
+    }
+    for msg in agent.messages.iter().rev().take(MAX_RECENT_AGENT_NOTES) {
+        extract_strong_refs_from_text(&msg.text, &mut strong_refs);
+    }
+
+    ActiveAgentCandidate {
+        id: agent.id.clone(),
+        name: agent.name.clone(),
+        folder: agent.folder.clone(),
+        status: agent.status,
+        task,
+        output,
+        pr_summary,
+        recent_notes,
+        strong_refs,
+    }
+}
+
+pub fn collect_active_agent_candidates(
+    state: &WorkspaceState,
+    watcher: &Watcher,
+) -> Vec<ActiveAgentCandidate> {
+    if !watcher.update_active_agents {
+        return Vec::new();
+    }
+    let projects = &state.settings.projects;
+    let mut eligible: Vec<&Agent> = state
+        .agents
+        .agents
+        .iter()
+        .filter(|agent| {
+            !agent.is_bot()
+                && agent.parent.is_none()
+                && !agent.archived
+                && matches!(agent.status, AgentStatus::Planning | AgentStatus::Running)
+                && watcher
+                    .target_project
+                    .as_deref()
+                    .is_none_or(|target| projects_match(projects, &agent.folder, target))
+        })
+        .collect();
+    eligible.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    eligible.truncate(MAX_ACTIVE_AGENT_CANDIDATES);
+    eligible.into_iter().map(candidate_from_agent).collect()
+}
+
+fn resolve_active_agent_target<'a>(
+    watcher: &Watcher,
+    decision: &TriageDecision,
+    events: &[Value],
+    candidates: &'a [ActiveAgentCandidate],
+    projects: &[Project],
+) -> Result<&'a ActiveAgentCandidate, ActiveAgentSkipReason> {
+    if !watcher.update_active_agents {
+        return Err(ActiveAgentSkipReason::FeatureDisabled);
+    }
+    if candidates.is_empty() {
+        return Err(ActiveAgentSkipReason::NoCandidates);
+    }
+    if decision.route != Some(TriageRoute::UpdateAgent) {
+        return Err(ActiveAgentSkipReason::RouteNotUpdateAgent);
+    }
+    if decision.ambiguous {
+        return Err(ActiveAgentSkipReason::AmbiguousFlag);
+    }
+    if decision.confidence != MatchConfidence::High {
+        return Err(ActiveAgentSkipReason::InsufficientConfidence);
+    }
+    let Some(target_id) = decision
+        .target_agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(ActiveAgentSkipReason::NoTargetSelected);
+    };
+    let Some(chosen) = candidates.iter().find(|c| c.id == target_id) else {
+        return Err(ActiveAgentSkipReason::UnknownOrIneligibleTarget);
+    };
+    if let Some(target_project) = watcher
+        .target_project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !projects_match(projects, &chosen.folder, target_project)
+    {
+        return Err(ActiveAgentSkipReason::ProjectMismatch);
+    }
+    if let Some(decision_project) = decision.project.as_deref()
+        && !projects_match(projects, &chosen.folder, decision_project)
+    {
+        return Err(ActiveAgentSkipReason::ProjectMismatch);
+    }
+    let batch_refs = extract_strong_refs_from_events(events);
+    if !batch_refs.is_empty() {
+        let matching_candidates: Vec<&ActiveAgentCandidate> = candidates
+            .iter()
+            .filter(|c| !c.strong_refs.is_disjoint(&batch_refs))
+            .collect();
+        if matching_candidates.len() > 1 {
+            return Err(ActiveAgentSkipReason::AmbiguousMultiCandidate);
+        }
+        if let Some(only) = matching_candidates.first()
+            && only.id != chosen.id
+        {
+            return Err(ActiveAgentSkipReason::StrongRefConflict);
+        }
+
+        // Guard against mixed update+new-ticket batches and hallucinated matches on untracked
+        // tickets/PRs (e.g. batch mentions MED-500 while chosen agent is working on MED-101).
+        let batch_work_items: Vec<&String> =
+            batch_refs.iter().filter(|r| is_work_item_ref(r)).collect();
+        if !batch_work_items.is_empty() {
+            let has_untracked = batch_work_items
+                .iter()
+                .any(|r| !chosen.strong_refs.contains(r.as_str()));
+            if has_untracked {
+                let chosen_has_work_item = chosen.strong_refs.iter().any(|r| is_work_item_ref(r));
+                let shares_thread = batch_refs
+                    .iter()
+                    .any(|r| r.starts_with("thread:") && chosen.strong_refs.contains(r));
+                if chosen_has_work_item || batch_work_items.len() > 1 || !shares_thread {
+                    return Err(ActiveAgentSkipReason::UntrackedWorkItemRef);
+                }
+            }
+        }
+    }
+    Ok(chosen)
+}
+
+fn format_event_source_context(events: &[Value]) -> Option<String> {
+    let mut parts = Vec::new();
+    for payload in events.iter().take(3) {
+        let event = payload.get("event").unwrap_or(payload);
+        let channel = event
+            .get("channel_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                event
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            });
+        let user = event
+            .get("user_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                event
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            });
+        let thread = event
+            .get("thread_ts")
+            .and_then(Value::as_str)
+            .filter(|s| is_valid_slack_ts(s))
+            .or_else(|| {
+                event
+                    .get("ts")
+                    .and_then(Value::as_str)
+                    .filter(|s| is_valid_slack_ts(s))
+            });
+        let mut line_bits = Vec::new();
+        if let Some(ch) = channel {
+            line_bits.push(ch.to_owned());
+        }
+        if let Some(u) = user {
+            line_bits.push(format!("from {u}"));
+        }
+        if let Some(ts) = thread {
+            line_bits.push(format!("thread:{ts}"));
+        }
+        if !line_bits.is_empty() {
+            let entry = line_bits.join(" · ");
+            if !parts.contains(&entry) {
+                parts.push(entry);
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+fn format_watcher_agent_note(
+    watcher: &Watcher,
+    events: &[Value],
+    decision: &TriageDecision,
+) -> String {
+    let count = events.len();
+    let header = format!(
+        "[Watcher · {}] Live update ({count} {}):",
+        watcher.name,
+        if count == 1 { "event" } else { "events" }
+    );
+    let body = decision
+        .agent_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| clamp_text(s, MAX_WATCHER_LIVE_NOTE_CHARS))
+        .unwrap_or_else(|| clamp_summary(&decision.summary));
+    let mut lines = vec![format!("{header} {body}")];
+    if let Some(ctx) = format_event_source_context(events) {
+        lines.push(format!("Context: {ctx}"));
+    }
+    if decision
+        .agent_note
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        for payload in events.iter().take(3) {
+            let event = payload.get("event").unwrap_or(payload);
+            if let Some(txt) = event
+                .get("text")
+                .or_else(|| event.get("message"))
+                .or_else(|| event.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(format!("- {}", clamp_text(txt, 360)));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 fn parse_triage_json(raw: &str) -> Result<TriageDecision, String> {
     let trimmed = raw.trim();
     let stripped = if let Some(rest) = trimmed.strip_prefix("```json") {
@@ -733,21 +1286,83 @@ fn parse_triage_json(raw: &str) -> Result<TriageDecision, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
         .map(|s| s.trim_start_matches('#').to_owned());
+    let route = value
+        .get("route")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"))
+        .and_then(|s| match s.as_str() {
+            "update_agent" | "update" | "live_note" | "send_note" => Some(TriageRoute::UpdateAgent),
+            "new_task" | "dispatch" | "notify_chief" | "escalate" => Some(TriageRoute::NewTask),
+            "dismiss" | "ignore" => Some(TriageRoute::Dismiss),
+            _ => None,
+        });
+    let mut target_agent_id = value
+        .get("target_agent_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty() && !s.eq_ignore_ascii_case("null") && !s.eq_ignore_ascii_case("none")
+        })
+        .map(str::to_owned);
+    if matches!(route, Some(TriageRoute::NewTask | TriageRoute::Dismiss)) {
+        target_agent_id = None;
+    }
+    let confidence = value
+        .get("confidence")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| match s.as_str() {
+            "high" => MatchConfidence::High,
+            "medium" => MatchConfidence::Medium,
+            _ => MatchConfidence::Low,
+        })
+        .unwrap_or(MatchConfidence::Low);
+    let ambiguous = match value.get("ambiguous") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("false") => false,
+        Some(_) => true,
+    };
+    let agent_note = value
+        .get("agent_note")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
+        .map(|s| clamp_text(s, MAX_WATCHER_LIVE_NOTE_CHARS));
     Ok(TriageDecision {
         actionable,
         summary,
         project,
+        route,
+        target_agent_id,
+        confidence,
+        ambiguous,
+        agent_note,
     })
 }
 
-fn watcher_system(settings: &mh_protocol::settings::State, watcher: &Watcher) -> String {
+fn watcher_system(
+    settings: &mh_protocol::settings::State,
+    watcher: &Watcher,
+    has_active_agents: bool,
+) -> String {
     let mut sections = vec![
         "You are an event watcher for Mango Harness.\n\
          You have access to Mango's global MCP tools (`connectors`) to inspect context or take follow-up actions according to the owner's rules and watcher instructions (for example, saving a draft reply with `slack_send_message_draft` when nothing needs to be delegated as a task or fix).\n\
          Never print secrets.\n\
-         If you already handled the event yourself (e.g. saved a draft) and no task or fix needs Chief delegation, return `\"actionable\": false` with a concise summary of what you did."
+         If you already handled the event yourself (e.g. saved a draft) and neither an active agent nor the Chief needs to act, return `\"actionable\": false` with a concise summary of what you did."
             .to_owned(),
     ];
+    if has_active_agents {
+        sections.push(
+            "Active running agents check:\n\
+             Before requesting a new task or waking the Chief, review the `Active running agents` list provided in the prompt.\n\
+             - If the incoming event(s) are clearly an update, extra context, clarification, or follow-up for ONE specific running agent's ongoing task (matching ticket/issue ID, PR/branch, thread, or the exact same in-progress task) AND do not contain separate new work, route directly to that agent (`\"route\": \"update_agent\"`, exact `\"target_agent_id\"`, `\"confidence\": \"high\"`, `\"ambiguous\": false`, and a clear `\"agent_note\"`).\n\
+             - If the event is new work (e.g., a new ticket or new request), keep `\"route\": \"new_task\"` and `\"target_agent_id\": null` so the Chief can route or dispatch a new agent.\n\
+             - If there is ANY ambiguity (multiple running agents could match, the batch mixes an update with a new request, or you are unsure), set `\"ambiguous\": true`, `\"target_agent_id\": null`, `\"confidence\": \"low\"`, and `\"route\": \"new_task\"` so it safely falls back to the Chief."
+                .to_owned(),
+        );
+    }
     let rules = settings.rules.text.trim();
     if !rules.is_empty() {
         sections.push(format!("Owner rules:\n{rules}"));
@@ -786,13 +1401,26 @@ fn watcher_cwd(
         .map_err(|err| format!("watcher scratch directory unavailable: {err}"))
 }
 
-fn triage_prompt(watcher: &Watcher, events: &[Value]) -> String {
+fn triage_prompt(
+    watcher: &Watcher,
+    events: &[Value],
+    candidates: &[ActiveAgentCandidate],
+) -> String {
     let mut lines = String::new();
-    lines.push_str(
-        "Evaluate the grouped incoming events, run any appropriate global MCP tools per your rules/instructions, and decide whether the Chief should be notified.\n\
-         Your final message MUST be JSON ONLY (no prose, no markdown): \
-         {\"actionable\": true|false, \"summary\": \"short reason or action taken under 120 chars\", \"project\": \"optional folder id or null\"}.\n\n",
-    );
+    if candidates.is_empty() {
+        lines.push_str(
+            "Evaluate the grouped incoming events, run any appropriate global MCP tools per your rules/instructions, and decide whether the Chief should be notified.\n\
+             Your final message MUST be JSON ONLY (no prose, no markdown): \
+             {\"actionable\": true|false, \"summary\": \"short reason or action taken under 120 chars\", \"project\": \"optional folder id or null\"}.\n\n",
+        );
+    } else {
+        lines.push_str(
+            "Evaluate the grouped incoming events, check whether they belong to one of the active running agents below, run any appropriate global MCP tools per your rules/instructions, and return your routing decision.\n\
+             Your final message MUST be JSON ONLY (no prose, no markdown): \
+             {\"actionable\": true|false, \"route\": \"update_agent\"|\"new_task\"|\"dismiss\", \"summary\": \"short reason or action taken under 120 chars\", \"project\": \"optional folder id or null\", \"target_agent_id\": \"exact id from Active running agents or null\", \"confidence\": \"high\"|\"medium\"|\"low\", \"ambiguous\": true|false, \"agent_note\": \"concise live update with relevant event details for the matched agent, or null\"}.\n\
+             Only choose \"update_agent\" with \"confidence\": \"high\" and \"ambiguous\": false when the events clearly belong to that single active agent and contain no separate new request.\n\n",
+        );
+    }
     lines.push_str(&format!("Watcher: {}\n", watcher.name));
     lines.push_str(&format!("Source: {:?}\n", watcher.source));
     if !watcher.events.is_empty() {
@@ -812,6 +1440,41 @@ fn triage_prompt(watcher: &Watcher, events: &[Value]) -> String {
     lines.push_str(&format!("Filter: {}\n", watcher.filter));
     if let Some(target) = &watcher.target_project {
         lines.push_str(&format!("Configured target project: #{target}\n"));
+    }
+    if !candidates.is_empty() {
+        lines.push_str(&format!(
+            "\nActive running agents ({}):\n",
+            candidates.len()
+        ));
+        for (idx, agent) in candidates.iter().enumerate() {
+            let status_label = match agent.status {
+                AgentStatus::Planning => "planning",
+                AgentStatus::Running => "running",
+                _ => "active",
+            };
+            lines.push_str(&format!(
+                "{}. id=\"{}\" | name=\"{}\" | project=\"#{}\" | status={}\n   task: {}\n",
+                idx + 1,
+                agent.id,
+                agent.name,
+                agent.folder,
+                status_label,
+                agent.task
+            ));
+            if !agent.output.is_empty() {
+                lines.push_str(&format!("   progress: {}\n", agent.output));
+            }
+            if let Some(pr) = &agent.pr_summary {
+                lines.push_str(&format!("   pr: {pr}\n"));
+            }
+            if !agent.recent_notes.is_empty() {
+                lines.push_str("   recent_notes:\n");
+                for note in &agent.recent_notes {
+                    lines.push_str(&format!("     - {note}\n"));
+                }
+            }
+        }
+        lines.push('\n');
     }
     lines.push_str(&format!("Grouped events ({}):\n", events.len()));
     for (idx, event) in events.iter().enumerate() {
@@ -937,6 +1600,9 @@ impl Runtime {
                 .map(|r| r.watcher.instructions.clone())
                 .unwrap_or_default(),
         };
+        let update_active_agents = config
+            .update_active_agents
+            .unwrap_or_else(|| existing.is_none_or(|r| r.watcher.update_active_agents));
         let watcher = Watcher {
             id: id.clone(),
             name,
@@ -952,6 +1618,7 @@ impl Runtime {
             model: config.model.trim().to_owned(),
             effort: config.effort.trim().to_owned(),
             routing: config.routing,
+            update_active_agents,
             target_project,
             instructions,
             has_secret: secret.as_ref().is_some_and(|s| !s.is_empty()),
@@ -959,6 +1626,7 @@ impl Runtime {
             grouped_events: existing.map_or(0, |r| r.watcher.grouped_events),
             last_summary: existing.and_then(|r| r.watcher.last_summary.clone()),
             escalated_to: existing.and_then(|r| r.watcher.escalated_to.clone()),
+            routed_agent: existing.and_then(|r| r.watcher.routed_agent.clone()),
             last_event_at: existing.and_then(|r| r.watcher.last_event_at),
             last_evaluated_at: existing.and_then(|r| r.watcher.last_evaluated_at),
         };
@@ -1097,11 +1765,17 @@ impl Runtime {
         let Some(watcher) = self.mark_evaluating(id, batch.len() as u64) else {
             return;
         };
-        let result = self.evaluate_watcher_with_provider(&watcher, &batch).await;
-        self.finish_watcher_triage(id, batch.len() as u64, result);
+        let candidates = self.active_agent_candidates_for(&watcher);
+        let result = self
+            .evaluate_watcher_with_provider(&watcher, &batch, &candidates)
+            .await;
+        self.finish_watcher_triage(id, &batch, &candidates, result);
     }
 
-    pub(crate) async fn flush_watcher(&self, id: &str) -> Option<(Watcher, Option<String>)> {
+    pub(crate) async fn flush_watcher(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Option<(Watcher, Option<String>)> {
         let batch = {
             let mut pending = lock(&self.watchers.pending);
             pending.remove(id).map(|b| b.events).unwrap_or_default()
@@ -1110,12 +1784,15 @@ impl Runtime {
             return None;
         }
         let watcher = self.mark_evaluating(id, batch.len() as u64)?;
-        let result = self.evaluate_watcher_with_provider(&watcher, &batch).await;
-        self.finish_watcher_triage(id, batch.len() as u64, result)
+        let candidates = self.active_agent_candidates_for(&watcher);
+        let result = self
+            .evaluate_watcher_with_provider(&watcher, &batch, &candidates)
+            .await;
+        self.finish_watcher_triage(id, &batch, &candidates, result)
     }
 
     pub(crate) async fn flush_watcher_with<F>(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         evaluator: F,
     ) -> Option<(Watcher, Option<String>)>
@@ -1130,8 +1807,14 @@ impl Runtime {
             return None;
         }
         let watcher = self.mark_evaluating(id, batch.len() as u64)?;
+        let candidates = self.active_agent_candidates_for(&watcher);
         let result = evaluator(watcher.clone(), batch.clone());
-        self.finish_watcher_triage(id, batch.len() as u64, result)
+        self.finish_watcher_triage(id, &batch, &candidates, result)
+    }
+
+    fn active_agent_candidates_for(&self, watcher: &Watcher) -> Vec<ActiveAgentCandidate> {
+        let state = self.host.ctx.hub.snapshot();
+        collect_active_agent_candidates(&state, watcher)
     }
 
     fn mark_evaluating(&self, id: &str, count: u64) -> Option<Watcher> {
@@ -1153,6 +1836,7 @@ impl Runtime {
         &self,
         watcher: &Watcher,
         events: &[Value],
+        candidates: &[ActiveAgentCandidate],
     ) -> Result<TriageDecision, String> {
         let provider = if watcher.provider.is_empty() {
             self.host.default_provider()
@@ -1160,13 +1844,13 @@ impl Runtime {
             watcher.provider.clone()
         };
         let settings = self.host.ctx.hub.snapshot().settings;
-        let system = watcher_system(&settings, watcher);
+        let system = watcher_system(&settings, watcher, !candidates.is_empty());
         let cwd = watcher_cwd(&self.host.ctx.data_dir, &settings, watcher)?;
         let mut shot = OneShots::on(self.host.clone())
             .open_watcher(&provider, &watcher.model, &watcher.effort, &system, cwd)
             .await
             .map_err(|err| format!("triage unavailable: {err}"))?;
-        let prompt = triage_prompt(watcher, events);
+        let prompt = triage_prompt(watcher, events, candidates);
         let reply = shot.ask(&prompt).await;
         shot.close().await;
         let text = reply.map_err(|err| format!("triage failed: {err}"))?;
@@ -1174,59 +1858,145 @@ impl Runtime {
     }
 
     fn finish_watcher_triage(
-        &self,
+        self: &Arc<Self>,
         id: &str,
-        count: u64,
+        batch: &[Value],
+        candidates: &[ActiveAgentCandidate],
         result: Result<TriageDecision, String>,
     ) -> Option<(Watcher, Option<String>)> {
+        let count = batch.len() as u64;
+        let watcher_snapshot = {
+            let records = lock(&self.watchers.records);
+            records.get(id)?.watcher.clone()
+        };
+        if !watcher_snapshot.enabled {
+            return None;
+        }
+        let projects = self.host.ctx.hub.snapshot().settings.projects;
+
+        // Try direct live-note delivery outside the watcher records lock to avoid lock inversion.
+        let mut delivered_to: Option<(String, String, String)> = None;
+        if let Ok(decision) = &result {
+            let wants_update = matches!(decision.route, Some(TriageRoute::UpdateAgent));
+            let should_act = decision.actionable
+                || wants_update
+                || watcher_snapshot.routing != WatcherRouting::NotifyChiefIfActionable;
+            if should_act {
+                match resolve_active_agent_target(
+                    &watcher_snapshot,
+                    decision,
+                    batch,
+                    candidates,
+                    &projects,
+                ) {
+                    Ok(candidate) => {
+                        let live_note =
+                            format_watcher_agent_note(&watcher_snapshot, batch, decision);
+                        match self.deliver_watcher_note(id, &candidate.id, live_note) {
+                            Ok(agent_name) => {
+                                delivered_to = Some((
+                                    candidate.id.clone(),
+                                    agent_name,
+                                    candidate.folder.clone(),
+                                ));
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    ?err,
+                                    watcher = %id,
+                                    agent = %candidate.id,
+                                    "watcher live note delivery refused; falling back to Chief"
+                                );
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        if decision.target_agent_id.is_some() || decision.ambiguous {
+                            tracing::info!(
+                                watcher = %id,
+                                ?reason,
+                                target = ?decision.target_agent_id,
+                                "watcher skipped direct active-agent delivery; falling back to Chief"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         let now = now_ms();
         let (updated, chief_alert) = {
             let mut records = lock(&self.watchers.records);
             let record = records.get_mut(id)?;
+            if !record.watcher.enabled {
+                return None;
+            }
             record.watcher.last_evaluated_at = Some(now);
             record.watcher.grouped_events = count;
             let alert = match result {
                 Ok(decision) => {
-                    let should_escalate = decision.actionable
-                        || record.watcher.routing != WatcherRouting::NotifyChiefIfActionable;
-                    record.watcher.last_summary = Some(clamp_summary(&decision.summary));
-                    if should_escalate {
-                        let dest = record
-                            .watcher
-                            .target_project
-                            .clone()
-                            .or(decision.project)
-                            .unwrap_or_else(|| "chief".to_owned());
+                    let summary = clamp_summary(&decision.summary);
+                    record.watcher.last_summary = Some(summary.clone());
+                    if let Some((agent_id, agent_name, agent_folder)) = delivered_to {
                         record.watcher.status = WatcherStatus::Escalated;
-                        record.watcher.escalated_to = Some(dest.clone());
-                        let project_hint = if dest == "chief" {
-                            String::new()
+                        record.watcher.escalated_to = Some(agent_folder.clone());
+                        record.watcher.routed_agent = Some(agent_id);
+                        if record.watcher.routing == WatcherRouting::AlwaysNotifyChief {
+                            Some(format!(
+                                "[Watcher · {}] ({count} events) {summary} Live update delivered to active agent {agent_name} (#{agent_folder}); no new dispatch needed.",
+                                record.watcher.name,
+                            ))
                         } else {
-                            format!(" Target: #{dest}.")
-                        };
-                        let directive = if record.watcher.routing
-                            == WatcherRouting::DispatchToProject
-                            && dest != "chief"
-                        {
-                            format!(" Dispatch an agent to #{dest} to handle this.")
-                        } else {
-                            String::new()
-                        };
-                        Some(format!(
-                            "[Watcher · {}] ({count} events) {}{project_hint}{directive}",
-                            record.watcher.name,
-                            clamp_summary(&decision.summary),
-                        ))
+                            None
+                        }
                     } else {
-                        record.watcher.status = WatcherStatus::Dismissed;
-                        record.watcher.escalated_to = None;
-                        None
+                        let wants_update = matches!(decision.route, Some(TriageRoute::UpdateAgent));
+                        let should_escalate = decision.actionable
+                            || wants_update
+                            || record.watcher.routing != WatcherRouting::NotifyChiefIfActionable;
+                        if should_escalate {
+                            let dest = record
+                                .watcher
+                                .target_project
+                                .clone()
+                                .or(decision.project)
+                                .unwrap_or_else(|| "chief".to_owned());
+                            record.watcher.status = WatcherStatus::Escalated;
+                            record.watcher.escalated_to = Some(dest.clone());
+                            record.watcher.routed_agent = None;
+                            let project_hint = if dest == "chief" {
+                                String::new()
+                            } else {
+                                format!(" Target: #{dest}.")
+                            };
+                            let directive = if record.watcher.routing
+                                == WatcherRouting::DispatchToProject
+                                && dest != "chief"
+                            {
+                                format!(" Dispatch an agent to #{dest} to handle this.")
+                            } else {
+                                String::new()
+                            };
+                            let source_hint = format_event_source_context(batch)
+                                .map(|ctx| format!(" [{ctx}]"))
+                                .unwrap_or_default();
+                            Some(format!(
+                                "[Watcher · {}] ({count} events) {summary}{source_hint}{project_hint}{directive}",
+                                record.watcher.name,
+                            ))
+                        } else {
+                            record.watcher.status = WatcherStatus::Dismissed;
+                            record.watcher.escalated_to = None;
+                            record.watcher.routed_agent = None;
+                            None
+                        }
                     }
                 }
                 Err(reason) => {
                     record.watcher.status = WatcherStatus::Error;
                     record.watcher.last_summary = Some(clamp_summary(&reason));
                     record.watcher.escalated_to = None;
+                    record.watcher.routed_agent = None;
                     None
                 }
             };
@@ -1466,11 +2236,393 @@ mod tests {
         assert!(!d.actionable);
         assert_eq!(d.summary, "Transient 502 recovered");
         assert_eq!(d.project, None);
+        assert_eq!(d.route, None);
+        assert_eq!(d.target_agent_id, None);
+        assert_eq!(d.confidence, MatchConfidence::Low);
+        assert!(!d.ambiguous);
+        assert_eq!(d.agent_note, None);
 
         let fenced = "```json\n{\"actionable\":true,\"summary\":\"Checkout broken\",\"project\":\"#medstone-web\"}\n```";
         let d = parse_triage_json(fenced).unwrap();
         assert!(d.actionable);
         assert_eq!(d.summary, "Checkout broken");
         assert_eq!(d.project.as_deref(), Some("medstone-web"));
+
+        let update = r#"{"actionable":true,"route":"update_agent","summary":"Extra log for MED-412","project":"medstone","target_agent_id":"brisa-1","confidence":"high","ambiguous":false,"agent_note":"Ruben added stacktrace for MED-412."}"#;
+        let d = parse_triage_json(update).unwrap();
+        assert!(d.actionable);
+        assert_eq!(d.route, Some(TriageRoute::UpdateAgent));
+        assert_eq!(d.target_agent_id.as_deref(), Some("brisa-1"));
+        assert_eq!(d.confidence, MatchConfidence::High);
+        assert!(!d.ambiguous);
+        assert_eq!(
+            d.agent_note.as_deref(),
+            Some("Ruben added stacktrace for MED-412.")
+        );
+
+        // `route: "new_task"` clears any stray target_agent_id.
+        let new_task = r#"{"actionable":true,"route":"new_task","summary":"New ticket MED-500","target_agent_id":"brisa-1","confidence":"high","ambiguous":false}"#;
+        let d = parse_triage_json(new_task).unwrap();
+        assert_eq!(d.route, Some(TriageRoute::NewTask));
+        assert_eq!(d.target_agent_id, None);
+
+        // Non-bool truthy `"ambiguous": "true"` fails closed as ambiguous=true.
+        let string_ambig = r#"{"actionable":true,"route":"update_agent","summary":"Maybe","target_agent_id":"brisa-1","confidence":"high","ambiguous":"true"}"#;
+        let d = parse_triage_json(string_ambig).unwrap();
+        assert!(d.ambiguous);
+    }
+
+    #[test]
+    fn extract_strong_refs_finds_tickets_prs_threads_and_skips_technical_tokens() {
+        let mut refs = BTreeSet::new();
+        extract_strong_refs_from_text(
+            "Check https://linear.app/team/issue/MED-412/fix-login, sentence JIRA-99., PR #88, PR-42, pull/91 on thread:1798165837.596039, ignore UTF-8, GPT-4, SHA-256, claude-haiku-4.5, error-500, status-404, line-42, port-8080, brisa-1a2b, and work-123-abc",
+            &mut refs,
+        );
+        assert!(refs.contains("ticket:med-412"), "{refs:?}");
+        assert!(refs.contains("ticket:jira-99"), "{refs:?}");
+        assert!(refs.contains("pr:88"), "{refs:?}");
+        assert!(refs.contains("pr:42"), "{refs:?}");
+        assert!(refs.contains("pr:91"), "{refs:?}");
+        assert!(refs.contains("thread:1798165837.596039"), "{refs:?}");
+        for ignored in [
+            "utf-8",
+            "gpt-4",
+            "sha-256",
+            "haiku",
+            "error-500",
+            "status-404",
+            "line-42",
+            "port-8080",
+            "brisa",
+            "work-123",
+        ] {
+            assert!(
+                !refs.iter().any(|r| r.contains(ignored)),
+                "must ignore {ignored}: {refs:?}"
+            );
+        }
+
+        // GitHub issue_comment & pull_request.head.ref extraction.
+        let mut gh_refs = BTreeSet::new();
+        extract_strong_refs_from_event(
+            &json!({
+                "pull_request": { "number": 77, "head": { "ref": "fix/MED-610-auth" } },
+                "issue": { "number": 77, "pull_request": {}, "title": "Auth bug" },
+                "comment": { "body": "Also see JIRA-12." }
+            }),
+            &mut gh_refs,
+        );
+        assert!(gh_refs.contains("pr:77"), "{gh_refs:?}");
+        assert!(gh_refs.contains("ticket:med-610"), "{gh_refs:?}");
+        assert!(gh_refs.contains("ticket:jira-12"), "{gh_refs:?}");
+    }
+
+    fn sample_agent(id: &str, name: &str, folder: &str, status: AgentStatus, task: &str) -> Agent {
+        Agent {
+            id: id.into(),
+            name: name.into(),
+            folder: folder.into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: task.into(),
+            status,
+            started_at: 100,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "brisa".into(),
+                color: "#a3e0df".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            bot: None,
+        }
+    }
+
+    #[test]
+    fn collect_active_agent_candidates_filters_ineligible_and_scopes_by_project() {
+        let mut state = WorkspaceState::default();
+        state.settings.projects = vec![
+            Project {
+                id: "medstone".into(),
+                name: "Medstone".into(),
+                path: "/tmp/medstone".into(),
+                instructions: String::new(),
+            },
+            Project {
+                id: "shield".into(),
+                name: "Shield".into(),
+                path: "/tmp/shield".into(),
+                instructions: String::new(),
+            },
+        ];
+        let mut running_med = sample_agent(
+            "brisa-1",
+            "Brisa",
+            "medstone",
+            AgentStatus::Running,
+            "Fix MED-412 login",
+        );
+        running_med.started_at = 200;
+        let mut planning_med = sample_agent(
+            "tito-2",
+            "Tito",
+            "medstone",
+            AgentStatus::Planning,
+            "Investigate MED-415 export",
+        );
+        planning_med.started_at = 150;
+        let gate_med = sample_agent(
+            "nori-3",
+            "Nori",
+            "medstone",
+            AgentStatus::Gate,
+            "Migration MED-416",
+        );
+        let done_med = sample_agent(
+            "milo-4",
+            "Milo",
+            "medstone",
+            AgentStatus::Done,
+            "Done MED-410",
+        );
+        let mut archived_med = sample_agent(
+            "sora-5",
+            "Sora",
+            "medstone",
+            AgentStatus::Running,
+            "Archived MED-411",
+        );
+        archived_med.archived = true;
+        let mut sub_med = sample_agent(
+            "paco-6",
+            "Paco",
+            "medstone",
+            AgentStatus::Running,
+            "Subagent MED-412",
+        );
+        sub_med.parent = Some("brisa-1".into());
+        let mut bot_med = sample_agent(
+            "bot-sol",
+            "Sol",
+            "medstone",
+            AgentStatus::Running,
+            "Bot task",
+        );
+        bot_med.bot = Some(mh_protocol::agents::BotConfig::default());
+        let running_other = sample_agent(
+            "kira-7",
+            "Kira",
+            "shield",
+            AgentStatus::Running,
+            "Shield RLS audit",
+        );
+        state.agents.agents = vec![
+            running_med,
+            planning_med,
+            gate_med,
+            done_med,
+            archived_med,
+            sub_med,
+            bot_med,
+            running_other,
+        ];
+
+        let scoped = Watcher {
+            id: "slack-medstone".into(),
+            target_project: Some("medstone".into()),
+            update_active_agents: true,
+            ..Watcher::default()
+        };
+        let ids: Vec<String> = collect_active_agent_candidates(&state, &scoped)
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec!["brisa-1", "tito-2"]);
+
+        let unscoped = Watcher {
+            id: "slack-all".into(),
+            target_project: None,
+            update_active_agents: true,
+            ..Watcher::default()
+        };
+        let all_ids: Vec<String> = collect_active_agent_candidates(&state, &unscoped)
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(all_ids, vec!["brisa-1", "tito-2", "kira-7"]);
+
+        let disabled = Watcher {
+            update_active_agents: false,
+            ..scoped
+        };
+        assert!(collect_active_agent_candidates(&state, &disabled).is_empty());
+    }
+
+    #[test]
+    fn resolve_active_agent_target_blocks_ambiguity_low_confidence_and_strong_ref_conflicts() {
+        let projects = vec![Project {
+            id: "medstone".into(),
+            name: "Medstone".into(),
+            path: "/tmp/medstone".into(),
+            instructions: String::new(),
+        }];
+        let watcher = Watcher {
+            id: "slack-medstone".into(),
+            name: "Slack Medstone".into(),
+            target_project: Some("medstone".into()),
+            update_active_agents: true,
+            ..Watcher::default()
+        };
+        let c1 = candidate_from_agent(&sample_agent(
+            "brisa-1",
+            "Brisa",
+            "medstone",
+            AgentStatus::Running,
+            "Fix MED-101 checkout crash",
+        ));
+        let c2 = candidate_from_agent(&sample_agent(
+            "tito-2",
+            "Tito",
+            "medstone",
+            AgentStatus::Running,
+            "Review MED-202 invoice export",
+        ));
+        let candidates = vec![c1, c2];
+
+        // High-confidence unambiguous match on MED-202 -> accepted.
+        let ok_decision = TriageDecision {
+            actionable: true,
+            summary: "Extra detail for MED-202".into(),
+            project: Some("medstone".into()),
+            route: Some(TriageRoute::UpdateAgent),
+            target_agent_id: Some("tito-2".into()),
+            confidence: MatchConfidence::High,
+            ambiguous: false,
+            agent_note: Some("Include CSV totals in MED-202.".into()),
+        };
+        let event_202 = vec![json!({ "event": { "text": "Also check MED-202 CSV totals" } })];
+        let matched =
+            resolve_active_agent_target(&watcher, &ok_decision, &event_202, &candidates, &projects)
+                .unwrap();
+        assert_eq!(matched.id, "tito-2");
+
+        // Medium confidence -> rejected.
+        let med_conf = TriageDecision {
+            confidence: MatchConfidence::Medium,
+            ..ok_decision.clone()
+        };
+        assert_eq!(
+            resolve_active_agent_target(&watcher, &med_conf, &event_202, &candidates, &projects),
+            Err(ActiveAgentSkipReason::InsufficientConfidence)
+        );
+
+        // Explicit ambiguous flag -> rejected.
+        let ambig = TriageDecision {
+            ambiguous: true,
+            ..ok_decision.clone()
+        };
+        assert_eq!(
+            resolve_active_agent_target(&watcher, &ambig, &event_202, &candidates, &projects),
+            Err(ActiveAgentSkipReason::AmbiguousFlag)
+        );
+
+        // Strong-ref conflict: event explicitly names MED-202 (Tito), LLM mistakenly picks Brisa (MED-101) -> blocked!
+        let wrong_agent = TriageDecision {
+            target_agent_id: Some("brisa-1".into()),
+            ..ok_decision.clone()
+        };
+        assert_eq!(
+            resolve_active_agent_target(&watcher, &wrong_agent, &event_202, &candidates, &projects),
+            Err(ActiveAgentSkipReason::StrongRefConflict)
+        );
+
+        // Mixed batch mentioning both MED-101 and MED-202 -> blocked as multi-candidate ambiguous!
+        let mixed = vec![
+            json!({ "event": { "text": "Update on MED-101" } }),
+            json!({ "event": { "text": "And also check MED-202" } }),
+        ];
+        assert_eq!(
+            resolve_active_agent_target(&watcher, &ok_decision, &mixed, &candidates, &projects),
+            Err(ActiveAgentSkipReason::AmbiguousMultiCandidate)
+        );
+
+        // Project mismatch -> blocked.
+        let wrong_project = TriageDecision {
+            project: Some("shield".into()),
+            ..ok_decision.clone()
+        };
+        assert_eq!(
+            resolve_active_agent_target(
+                &watcher,
+                &wrong_project,
+                &event_202,
+                &candidates,
+                &projects
+            ),
+            Err(ActiveAgentSkipReason::ProjectMismatch)
+        );
+
+        // Missing or non-UpdateAgent route -> blocked even with high confidence and target_agent_id.
+        let missing_route = TriageDecision {
+            route: None,
+            ..ok_decision.clone()
+        };
+        assert_eq!(
+            resolve_active_agent_target(
+                &watcher,
+                &missing_route,
+                &event_202,
+                &candidates,
+                &projects
+            ),
+            Err(ActiveAgentSkipReason::RouteNotUpdateAgent)
+        );
+
+        // Untracked ticket hallucination (event mentions MED-500, chosen agent works on MED-202) -> blocked.
+        let event_500 = vec![json!({ "event": { "text": "Please review MED-500." } })];
+        assert_eq!(
+            resolve_active_agent_target(&watcher, &ok_decision, &event_500, &candidates, &projects),
+            Err(ActiveAgentSkipReason::UntrackedWorkItemRef)
+        );
+
+        // Mixed batch: tracked MED-202 + untracked new MED-500 -> blocked so MED-500 is not lost!
+        let mixed_new = vec![
+            json!({ "event": { "text": "Extra note on MED-202" } }),
+            json!({ "event": { "text": "And new ticket MED-500" } }),
+        ];
+        assert_eq!(
+            resolve_active_agent_target(&watcher, &ok_decision, &mixed_new, &candidates, &projects),
+            Err(ActiveAgentSkipReason::UntrackedWorkItemRef)
+        );
+
+        // Mid-triage watcher target_project narrowing -> blocked.
+        let narrowed_watcher = Watcher {
+            target_project: Some("shield".into()),
+            ..watcher.clone()
+        };
+        assert_eq!(
+            resolve_active_agent_target(
+                &narrowed_watcher,
+                &ok_decision,
+                &event_202,
+                &candidates,
+                &projects
+            ),
+            Err(ActiveAgentSkipReason::ProjectMismatch)
+        );
     }
 }

@@ -218,7 +218,8 @@ struct ContractTests {
                         filter: "level:fatal OR error.unhandled", events: ["error"], channels: [],
                         debounceSecs: 30, pollSecs: 30,
                         provider: "anthropic", model: "claude-haiku-4.5", effort: "low",
-                        routing: .notifyChiefIfActionable, targetProject: nil,
+                        routing: .notifyChiefIfActionable, updateActiveAgents: true,
+                        targetProject: nil,
                         instructions: "Leave a Slack draft if no fix needs delegation.",
                         secret: "whsec-1"))),
             .connectors(.setWatcherEnabled(id: "sentry-prod", enabled: false)),
@@ -400,12 +401,19 @@ struct LeniencyTests {
         let missing = try Wire.decoder().decode(
             Connectors.Watcher.self, from: Data(#"{"id":"w1"}"#.utf8))
         #expect(missing.pollSecs == 30)
+        #expect(missing.updateActiveAgents == true)
+        #expect(missing.routedAgent == nil)
         #expect(missing.events.isEmpty)
         #expect(missing.channels.isEmpty)
 
         let disabled = try Wire.decoder().decode(
-            Connectors.Watcher.self, from: Data(#"{"id":"w2","poll_secs":0}"#.utf8))
+            Connectors.Watcher.self,
+            from: Data(
+                #"{"id":"w2","poll_secs":0,"update_active_agents":false,"routed_agent":"brisa-1"}"#
+                    .utf8))
         #expect(disabled.pollSecs == 0)
+        #expect(disabled.updateActiveAgents == false)
+        #expect(disabled.routedAgent == "brisa-1")
 
         let configured = try Wire.decoder().decode(
             Connectors.Watcher.self,
