@@ -126,6 +126,7 @@ public enum Connectors {
         public var model: String
         public var effort: String
         public var routing: WatcherRouting
+        public var updateActiveAgents: Bool?
         public var targetProject: String?
         public var instructions: String?
         public var secret: String?
@@ -136,6 +137,7 @@ public enum Connectors {
             channels: [String]? = nil, debounceSecs: UInt64 = 30,
             pollSecs: UInt64? = nil, provider: String = "", model: String = "",
             effort: String = "", routing: WatcherRouting = .notifyChiefIfActionable,
+            updateActiveAgents: Bool? = nil,
             targetProject: String? = nil, instructions: String? = nil, secret: String? = nil
         ) {
             self.id = id
@@ -152,6 +154,7 @@ public enum Connectors {
             self.model = model
             self.effort = effort
             self.routing = routing
+            self.updateActiveAgents = updateActiveAgents
             self.targetProject = targetProject
             self.instructions = instructions
             self.secret = secret
@@ -190,6 +193,7 @@ public enum Connectors {
         @Default public var model: String
         @Default public var effort: String
         @Default public var routing: WatcherRouting
+        @DefaultTrue public var updateActiveAgents: Bool
         public var targetProject: String?
         @Default public var instructions: String
         @Default public var hasSecret: Bool
@@ -197,6 +201,7 @@ public enum Connectors {
         @Default public var groupedEvents: UInt64
         public var lastSummary: String?
         public var escalatedTo: String?
+        public var routedAgent: String?
         public var lastEventAt: Int64?
         public var lastEvaluatedAt: Int64?
     }

@@ -42,6 +42,7 @@ pub struct WatchersUiState {
     pub draft_model: String,
     pub draft_effort: String,
     pub draft_routing: WatcherRouting,
+    pub draft_update_active_agents: bool,
     pub open_select: Option<String>,
 }
 
@@ -91,6 +92,7 @@ impl WatchersUiState {
         self.draft_model = w.model.clone();
         self.draft_effort = w.effort.clone();
         self.draft_routing = w.routing;
+        self.draft_update_active_agents = w.update_active_agents;
         self.open_select = None;
     }
 
@@ -121,6 +123,7 @@ impl WatchersUiState {
             default_effort.into()
         };
         self.draft_routing = WatcherRouting::NotifyChiefIfActionable;
+        self.draft_update_active_agents = true;
         self.open_select = None;
     }
 
@@ -253,7 +256,7 @@ fn routing_label(lang: Lang, routing: WatcherRouting) -> &'static str {
     }
 }
 
-fn status_meta(t: &Tokens, w: &Watcher) -> (Color, String) {
+fn status_meta(s: &AppState, t: &Tokens, w: &Watcher) -> (Color, String) {
     let b = t.board;
     if !w.enabled {
         return (b.text_tertiary, texts::WATCHER_PAUSED.get(t.lang).into());
@@ -277,6 +280,24 @@ fn status_meta(t: &Tokens, w: &Watcher) -> (Color, String) {
             (b.text_tertiary, label)
         }
         WatcherStatus::Escalated => {
+            if let Some(agent_id) = w.routed_agent.as_deref().filter(|id| !id.is_empty()) {
+                let agent_label = s
+                    .client
+                    .state()
+                    .agents
+                    .agents
+                    .iter()
+                    .find(|a| a.id == agent_id)
+                    .map(|a| a.name.as_str())
+                    .unwrap_or(agent_id);
+                return (
+                    t.green,
+                    format!(
+                        "{} · {agent_label}",
+                        texts::WATCHER_UPDATED_AGENT.get(t.lang)
+                    ),
+                );
+            }
             let mut label = texts::WATCHER_ESCALATED.get(t.lang).to_owned();
             if let Some(dest) = w.escalated_to.as_deref().filter(|s| !s.is_empty()) {
                 label.push_str(&format!(" · #{dest}"));
@@ -293,9 +314,46 @@ fn status_meta(t: &Tokens, w: &Watcher) -> (Color, String) {
     }
 }
 
+fn update_active_agents_row(t: &Tokens, key: String, on: bool) -> El {
+    let b = t.board;
+    row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(16.0)
+        .py(4.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(line(
+                    texts::WATCHER_UPDATE_ACTIVE_AGENTS.get(t.lang),
+                    body_medium(),
+                    b.text_primary,
+                ))
+                .child(help(
+                    texts::WATCHER_UPDATE_ACTIVE_AGENTS_ABOUT.get(t.lang),
+                    t,
+                )),
+        )
+        .child(
+            switch(
+                t,
+                key,
+                texts::WATCHER_UPDATE_ACTIVE_AGENTS.get(t.lang).to_owned(),
+                on,
+            )
+            .on_press(|s: &mut AppState| {
+                s.settings.watchers.draft_update_active_agents =
+                    !s.settings.watchers.draft_update_active_agents;
+            }),
+        )
+}
+
 fn watcher_row(s: &AppState, t: &Tokens, w: &Watcher, expanded: bool, top_border: f32) -> El {
     let b = t.board;
-    let (dot_color, status_text) = status_meta(t, w);
+    let (dot_color, status_text) = status_meta(s, t, w);
 
     let toggle_id = w.id.clone();
     let toggle_on = w.enabled;
@@ -868,6 +926,11 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         .child(events_section(s, t, &format!("watcher-{id}")))
         .child(fields_grid)
         .child(extra_row)
+        .child(update_active_agents_row(
+            t,
+            format!("watcher-update-active-agents-{id}"),
+            ui_state.draft_update_active_agents,
+        ))
         .child(instructions_block)
         .children(w.has_secret.then(|| {
             text(texts::WATCHER_SECRET_SET.get(t.lang))
@@ -1061,6 +1124,11 @@ fn new_watcher_form(s: &AppState, t: &Tokens) -> El {
         .border_layout()
         .child(grid)
         .child(events_section(s, t, "watcher-new"))
+        .child(update_active_agents_row(
+            t,
+            "watcher-new-update-active-agents".to_owned(),
+            ui_state.draft_update_active_agents,
+        ))
         .child(instructions_block)
         .child(actions)
 }
@@ -1139,6 +1207,7 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
         model: ui_state.draft_model.clone(),
         effort: ui_state.draft_effort.clone(),
         routing: ui_state.draft_routing,
+        update_active_agents: Some(ui_state.draft_update_active_agents),
         target_project,
         instructions: Some(ui_state.draft_instructions.text.trim().to_owned()),
         secret,

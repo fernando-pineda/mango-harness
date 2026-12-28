@@ -683,6 +683,13 @@ pub const WATCHER_DEBOUNCING: Text = Text::new("Grouping events", "Agrupando eve
 pub const WATCHER_EVALUATING: Text = Text::new("Evaluating", "Evaluando");
 pub const WATCHER_DISMISSED: Text = Text::new("Dismissed", "Descartado");
 pub const WATCHER_ESCALATED: Text = Text::new("Escalated", "Escalado");
+pub const WATCHER_UPDATED_AGENT: Text = Text::new("Updated agent", "Agente actualizado");
+pub const WATCHER_UPDATE_ACTIVE_AGENTS: Text =
+    Text::new("Update running agents", "Actualizar agentes activos");
+pub const WATCHER_UPDATE_ACTIVE_AGENTS_ABOUT: Text = Text::new(
+    "Send matching follow-ups as live notes to running agents instead of starting a new one.",
+    "Envía seguimientos relacionados como nota viva a agentes activos en vez de crear uno nuevo.",
+);
 pub const WATCHER_ERROR: Text = Text::new("Error", "Error");
 pub const WATCHER_TARGET_PROJECT: Text = Text::new("Target #folder", "#folder destino");
 pub const WATCHER_TARGET_HINT: Text = Text::new("Optional (e.g. shield)", "Opcional (ej. shield)");

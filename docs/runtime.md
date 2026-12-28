@@ -218,7 +218,7 @@ With `self_learning.enabled` off, nothing runs, and tasks that end meanwhile are
 mh projects | status | state
 mh provider list | refresh | set ID [--enabled BOOL] [--command CMD] [--model MODEL] [--effort EFFORT]
 mh connector list | add | connect | expose | hide | tools SERVER | enable-tool SERVER TOOL | disable-tool SERVER TOOL | remove SERVER
-mh watcher list | save ID "Name" [--source S] [--connector C] [--events LIST] [--channels LIST] [--filter EXPR] [--poll-secs N] [--debounce N] | toggle ID on|off | enable ID | disable ID | remove ID
+mh watcher list | show ID | save ID "Name" [--source S] [--connector C] [--events LIST] [--channels LIST] [--filter EXPR] [--poll-secs N] [--debounce N] [--update-active-agents BOOL] | toggle ID on|off | enable ID | disable ID | remove ID
 mh dispatch '#folder' "task" [--provider ID]
 mh report [--progress N] ["status"]
 mh gate "title" [--summary S] [--fact F]... [--warn W]... [--path FILE]...

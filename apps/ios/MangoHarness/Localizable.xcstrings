@@ -3495,16 +3495,6 @@
         }
       }
     },
-    "Finished": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Listo"
-          }
-        }
-      }
-    },
     "Failed": {
       "localizations": {
         "es": {
@@ -3611,6 +3601,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Filtrar tareas"
+          }
+        }
+      }
+    },
+    "Finished": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo"
           }
         }
       }
@@ -6705,6 +6705,16 @@
         }
       }
     },
+    "Send matching follow-ups as live notes to running agents instead of starting a new one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envía seguimientos relacionados como nota viva a agentes activos en vez de crear uno nuevo."
+          }
+        }
+      }
+    },
     "Send message": {
       "localizations": {
         "es": {
@@ -7571,6 +7581,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Formato multimedia no soportado."
+          }
+        }
+      }
+    },
+    "Update running agents": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizar agentes activos"
+          }
+        }
+      }
+    },
+    "Updated agent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agente actualizado"
           }
         }
       }

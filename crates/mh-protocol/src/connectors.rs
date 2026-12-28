@@ -20,6 +20,10 @@ fn default_poll_secs() -> u64 {
     DEFAULT_WATCHER_POLL_SECS
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
@@ -261,6 +265,8 @@ pub struct WatcherConfig {
     pub model: String,
     pub effort: String,
     pub routing: WatcherRouting,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_active_agents: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +295,8 @@ pub struct Watcher {
     pub model: String,
     pub effort: String,
     pub routing: WatcherRouting,
+    #[serde(default = "default_true")]
+    pub update_active_agents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_project: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -300,6 +308,8 @@ pub struct Watcher {
     pub last_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub escalated_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -323,6 +333,7 @@ impl Default for Watcher {
             model: String::new(),
             effort: String::new(),
             routing: WatcherRouting::default(),
+            update_active_agents: true,
             target_project: None,
             instructions: String::new(),
             has_secret: false,
@@ -330,6 +341,7 @@ impl Default for Watcher {
             grouped_events: 0,
             last_summary: None,
             escalated_to: None,
+            routed_agent: None,
             last_event_at: None,
             last_evaluated_at: None,
         }
@@ -705,10 +717,32 @@ mod tests {
         assert!(!minimal_watcher.has_secret);
         assert_eq!(minimal_watcher.grouped_events, 0);
         assert_eq!(minimal_watcher.poll_secs, DEFAULT_WATCHER_POLL_SECS);
+        assert!(minimal_watcher.update_active_agents);
+        assert_eq!(minimal_watcher.routed_agent, None);
         assert!(minimal_watcher.events.is_empty());
         assert!(minimal_watcher.channels.is_empty());
-        let poll_off: Watcher = serde_json::from_str(r#"{"id":"w2","poll_secs":0}"#).unwrap();
+        let poll_off: Watcher = serde_json::from_str(
+            r#"{"id":"w2","poll_secs":0,"update_active_agents":false,"routed_agent":"brisa-1"}"#,
+        )
+        .unwrap();
         assert_eq!(poll_off.poll_secs, 0);
+        assert!(!poll_off.update_active_agents);
+        assert_eq!(poll_off.routed_agent.as_deref(), Some("brisa-1"));
+
+        let old_cfg: WatcherConfig =
+            serde_json::from_str(r#"{"id":"w1","name":"Sentry","enabled":true}"#).unwrap();
+        assert_eq!(old_cfg.update_active_agents, None);
+        assert!(
+            !json!(old_cfg)
+                .as_object()
+                .unwrap()
+                .contains_key("update_active_agents")
+        );
+        let explicit_off: WatcherConfig = serde_json::from_str(
+            r#"{"id":"w1","name":"Sentry","enabled":true,"update_active_agents":false}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit_off.update_active_agents, Some(false));
 
         let slack_watcher: Watcher = serde_json::from_str(
             r##"{"id":"w3","source":"slack","events":["dm","mention","channel_messages"],"channels":["#comsec-shield"]}"##,

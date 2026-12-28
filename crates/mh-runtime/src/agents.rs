@@ -1571,6 +1571,78 @@ impl Runtime {
         self.deliver_note_with_meta(handle, sender, text, attachments, group, None, None, true)
     }
 
+    pub(crate) fn deliver_watcher_note(
+        self: &Arc<Self>,
+        watcher_id: &str,
+        agent_id: &str,
+        text: String,
+    ) -> Result<String, Refusal> {
+        if text.trim().is_empty() {
+            return Err(Refusal::EmptyNote);
+        }
+        let handle = {
+            let live = lock(&self.agents.live);
+            live.get(agent_id).cloned()
+        };
+        let handle = match handle {
+            Some(handle) => handle,
+            None => {
+                let exact = self
+                    .known_agents()
+                    .into_iter()
+                    .find(|agent| agent.id == agent_id)
+                    .ok_or(Refusal::NoAgent)?;
+                if exact.is_bot() || exact.parent.is_some() || exact.archived || !working(&exact) {
+                    return Err(Refusal::NoAgent);
+                }
+                self.handle(&exact.id)?
+            }
+        };
+        let sender = Sender::Agent(format!("watcher:{watcher_id}"));
+        let mut desk = lock(&handle.desk);
+        if desk.dismissed
+            || desk.agent.id != agent_id
+            || desk.agent.is_bot()
+            || desk.agent.parent.is_some()
+            || desk.agent.archived
+        {
+            return Err(Refusal::NoAgent);
+        }
+        if desk.papers.gate.is_some() {
+            return Err(Refusal::OpenGate);
+        }
+        if !working(&desk.agent) {
+            return Err(Refusal::Ended);
+        }
+        let note = Note {
+            steer: true,
+            ..Note::new(&sender, text.clone())
+        };
+        let msg = AgentMessage {
+            id: note.id.clone(),
+            sender: AgentMessageSender::Chief,
+            text,
+            at: now_ms(),
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        };
+        let target_id = desk.agent.id.clone();
+        let target_name = desk.agent.name.clone();
+        desk.agent.messages.push(msg.clone());
+        let res = self.hand_over(&handle, &mut desk, note, false);
+        if res.is_ok() {
+            handle.steer.send_modify(|epoch| *epoch += 1);
+            self.emit_agent(Event::AgentMessageUpserted {
+                agent: target_id,
+                message: Box::new(msg),
+            });
+        } else {
+            desk.agent.messages.pop();
+        }
+        res.map(|()| target_name)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn deliver_note_with_meta(
         &self,

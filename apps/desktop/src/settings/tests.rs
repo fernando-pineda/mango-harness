@@ -1988,6 +1988,8 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
     assert!(shows(&rt, "Events to listen"));
 
     // Expanding Slack watcher shows selectable Slack events + Channels input and persists toggles.
+    rt.update(|_, tx| tx.scroll_into_view("watcher-new-cancel"));
+    rt.frame(STEP.into());
     click(&mut rt, "watcher-new-cancel");
     click(&mut rt, "watcher-row-slack-alerts");
     assert!(shows(&rt, "Events to listen"));
@@ -2024,4 +2026,55 @@ fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
                 && cfg.events.as_deref().is_some_and(|e| e.iter().any(|x| x == "channel_messages"))
                 && cfg.channels.as_deref() == Some(&[][..])
     )));
+}
+
+#[test]
+fn settings_watchers_update_active_agents_toggle_and_routed_agent_status_en_es() {
+    let mut rt = at(SettingsSection::Connectors);
+    // Simulate a watcher that routed a live update to an active running agent.
+    let agent_id = rt.state.client.state().agents.agents[0].id.clone();
+    let agent_name = rt.state.client.state().agents.agents[0].name.clone();
+    let aid_for_state = agent_id.clone();
+    rt.state.edit_offline(|state| {
+        if let Some(w) = state
+            .connectors
+            .watchers
+            .iter_mut()
+            .find(|w| w.id == "slack-alerts")
+        {
+            w.status = connectors::WatcherStatus::Escalated;
+            w.escalated_to = Some("medstone".into());
+            w.routed_agent = Some(aid_for_state);
+            w.update_active_agents = true;
+        }
+    });
+    rt.invalidate();
+    rt.frame(STEP.into());
+    click(&mut rt, "connectors-tab-watchers");
+    assert!(shows(&rt, &format!("Updated agent · {agent_name}")));
+
+    // Toggle "Update running agents" off inside the expanded editor and verify UpsertWatcher payload.
+    click(&mut rt, "watcher-row-slack-alerts");
+    assert!(shows(&rt, "Update running agents"));
+    rt.update(|_, tx| tx.scroll_into_view("watcher-update-active-agents-slack-alerts"));
+    rt.frame(STEP.into());
+    click(&mut rt, "watcher-update-active-agents-slack-alerts");
+    rt.update(|_, tx| tx.scroll_into_view("watcher-save-slack-alerts"));
+    rt.frame(STEP.into());
+    click(&mut rt, "watcher-save-slack-alerts");
+    assert!(sent(&rt).iter().any(|cmd| matches!(
+        cmd,
+        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
+            if cfg.id == "slack-alerts" && cfg.update_active_agents == Some(false)
+    )));
+
+    // Spanish localization displays "Agente actualizado · <name>" and "Actualizar agentes activos".
+    rt.state.edit_offline(|state| {
+        state.settings.general.language = "es".into();
+    });
+    rt.invalidate();
+    rt.frame(STEP.into());
+    assert!(shows(&rt, &format!("Agente actualizado · {agent_name}")));
+    click(&mut rt, "watcher-row-slack-alerts");
+    assert!(shows(&rt, "Actualizar agentes activos"));
 }

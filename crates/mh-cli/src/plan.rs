@@ -2032,6 +2032,10 @@ fn watcher_plan(
 ) -> anyhow::Result<Plan> {
     match verb {
         WatcherVerb::List => Ok(Plan::Print(format_watchers(&state.connectors.watchers))),
+        WatcherVerb::Show { id } => {
+            let found = find_watcher(state, &id)?;
+            Ok(Plan::Print(format_watcher_detail(state, found)))
+        }
         WatcherVerb::Save(args) => save_watcher_plan(*args, state, get_env, read_stdin),
         WatcherVerb::Toggle { id, state: raw } => {
             let enabled = parse_toggle_state(&raw)?;
@@ -2188,6 +2192,7 @@ fn save_watcher_plan(
                 model,
                 effort,
                 routing,
+                update_active_agents: args.update_active_agents,
                 target_project,
                 instructions,
                 secret,
@@ -2501,6 +2506,12 @@ fn format_watcher(watcher: &Watcher) -> String {
         parts.push(target);
     }
     parts.push(format!("route:{routing}"));
+    if !watcher.update_active_agents {
+        parts.push("active_agents:off".to_owned());
+    }
+    if let Some(agent_id) = watcher.routed_agent.as_deref().filter(|a| !a.is_empty()) {
+        parts.push(format!("routed_agent:{agent_id}"));
+    }
     if let Some(project) = watcher.target_project.as_deref().filter(|p| !p.is_empty()) {
         parts.push(format!("project:#{project}"));
     }
@@ -2552,6 +2563,143 @@ fn format_watchers(watchers: &[Watcher]) -> String {
         .map(format_watcher)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn format_watcher_detail(state: &WorkspaceState, watcher: &Watcher) -> String {
+    let mut lines = vec![
+        format!("id: {}", watcher.id),
+        format!("name: {}", watcher.name),
+        format!(
+            "enabled: {}",
+            if watcher.enabled { "true" } else { "false" }
+        ),
+        format!("source: {}", watcher_source_name(watcher.source)),
+        format!("connector: {}", watcher.connector),
+        format!("status: {}", watcher_status_name(watcher.status)),
+        format!("routing: {}", watcher_routing_name(watcher.routing)),
+        format!(
+            "update_active_agents: {}",
+            if watcher.update_active_agents {
+                "on"
+            } else {
+                "off"
+            }
+        ),
+        format!("debounce: {}s", watcher.debounce_secs),
+        format!(
+            "poll: {}",
+            if watcher.poll_secs == 0 {
+                "off".to_owned()
+            } else {
+                format!("{}s", watcher.poll_secs)
+            }
+        ),
+    ];
+    if !watcher.provider.is_empty() || !watcher.model.is_empty() {
+        let mut target = if watcher.model.is_empty() {
+            watcher.provider.clone()
+        } else if watcher.provider.is_empty() {
+            watcher.model.clone()
+        } else {
+            format!("{}/{}", watcher.provider, watcher.model)
+        };
+        if !watcher.effort.is_empty() {
+            target.push_str(&format!(" ({})", watcher.effort));
+        }
+        lines.push(format!("triage: {target}"));
+    }
+    if let Some(project) = watcher.target_project.as_deref().filter(|p| !p.is_empty()) {
+        lines.push(format!("project: #{project}"));
+    }
+    if !watcher.events.is_empty() {
+        lines.push(format!("events: {}", watcher.events.join(", ")));
+    }
+    if !watcher.channels.is_empty() {
+        lines.push(format!("channels: {}", watcher.channels.join(", ")));
+    }
+    if !watcher.filter.is_empty() {
+        lines.push(format!("filter: {}", watcher.filter));
+    }
+    if let Some(dest) = watcher.escalated_to.as_deref().filter(|d| !d.is_empty()) {
+        lines.push(format!("escalated_to: #{dest}"));
+    }
+    if let Some(agent_id) = watcher.routed_agent.as_deref().filter(|a| !a.is_empty()) {
+        let label = state
+            .agents
+            .agents
+            .iter()
+            .find(|a| a.id == agent_id)
+            .map(|a| format!("{} ({})", a.name, a.id))
+            .unwrap_or_else(|| agent_id.to_owned());
+        lines.push(format!("routed_agent: {label}"));
+    }
+    if let Some(summary) = watcher.last_summary.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("last_summary: {summary}"));
+    }
+    if !watcher.instructions.trim().is_empty() {
+        lines.push(format!("instructions: {}", watcher.instructions.trim()));
+    }
+    lines.push(format!(
+        "secret: {}",
+        if watcher.has_secret { "set" } else { "none" }
+    ));
+
+    if watcher.update_active_agents {
+        let target_project = watcher
+            .target_project
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| p.trim_start_matches('#'));
+        let mut candidates: Vec<&Agent> = state
+            .agents
+            .agents
+            .iter()
+            .filter(|a| {
+                !a.is_bot()
+                    && a.parent.is_none()
+                    && !a.archived
+                    && matches!(a.status, Status::Planning | Status::Running)
+                    && target_project.is_none_or(|target| {
+                        let resolved = find_project(&state.settings.projects, target)
+                            .map(|p| p.id.as_str())
+                            .unwrap_or(target);
+                        a.folder.eq_ignore_ascii_case(resolved)
+                            || a.folder.eq_ignore_ascii_case(target)
+                    })
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if candidates.is_empty() {
+            lines.push("active_candidates: none".to_owned());
+        } else {
+            let total = candidates.len();
+            lines.push(format!("active_candidates ({total}):"));
+            for agent in candidates.into_iter().take(20) {
+                let st = match agent.status {
+                    Status::Planning => "planning",
+                    Status::Running => "running",
+                    _ => "active",
+                };
+                let title = agent.task.lines().next().unwrap_or("").trim();
+                lines.push(format!(
+                    "  {}  {}  #{}  {}  {}",
+                    agent.id, agent.name, agent.folder, st, title
+                ));
+            }
+            if total > 20 {
+                lines.push(format!("  ... and {} more", total - 20));
+            }
+        }
+    } else {
+        lines.push("active_candidates: disabled".to_owned());
+    }
+
+    lines.join("\n")
 }
 
 pub fn added_connector<'a>(
@@ -5328,6 +5476,151 @@ mod tests {
             cfg.secret.as_ref().map(Secret::expose),
             Some("stdin-watcher-secret")
         );
+    }
+
+    #[test]
+    fn watcher_show_and_update_active_agents_flag_work_and_list_eligible_candidates() {
+        let mut state = watcher_state();
+        state.connectors.watchers[0].routed_agent = Some("brisa-1".to_owned());
+        state.connectors.watchers[0].last_summary = Some("MED-412 stacktrace received".to_owned());
+        state.connectors.watchers[0].status = WatcherStatus::Escalated;
+        state.agents.agents = vec![
+            Agent {
+                id: "brisa-1".into(),
+                name: "Brisa".into(),
+                folder: "shield".into(),
+                provider: "anthropic".into(),
+                model: None,
+                effort: None,
+                task: "Fix MED-412 login\nDetails".into(),
+                status: Status::Running,
+                started_at: 200,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: None,
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "brisa".into(),
+                    color: "#a3e0df".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: None,
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                tool_calls: Vec::new(),
+                bot: None,
+            },
+            Agent {
+                id: "tito-2".into(),
+                name: "Tito".into(),
+                folder: "shield".into(),
+                provider: "anthropic".into(),
+                model: None,
+                effort: None,
+                task: "Gated migration".into(),
+                status: Status::Gate,
+                started_at: 210,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: None,
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "tito".into(),
+                    color: "#a3e0df".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: None,
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                tool_calls: Vec::new(),
+                bot: None,
+            },
+        ];
+
+        // `mh watcher list` displays `routed_agent:<id>`.
+        let Plan::Print(list_out) =
+            run_connector(&state, Some("chief"), &["watcher", "list"], &[], "").unwrap()
+        else {
+            panic!("expected print");
+        };
+        assert!(list_out.contains("routed_agent:brisa-1"), "{list_out}");
+
+        // `mh watcher show` (and alias `inspect`) prints full config + active running candidates only.
+        for sub in ["show", "inspect"] {
+            let Plan::Print(detail) = run_connector(
+                &state,
+                Some("chief"),
+                &["watcher", sub, "sentry-prod"],
+                &[],
+                "",
+            )
+            .unwrap() else {
+                panic!("expected print");
+            };
+            assert!(detail.contains("update_active_agents: on"), "{detail}");
+            assert!(detail.contains("routed_agent: Brisa (brisa-1)"), "{detail}");
+            assert!(detail.contains("active_candidates (1):"), "{detail}");
+            assert!(
+                detail.contains("brisa-1  Brisa  #shield  running  Fix MED-412 login"),
+                "{detail}"
+            );
+            assert!(
+                !detail.contains("tito-2"),
+                "gated agent must be excluded: {detail}"
+            );
+        }
+
+        // `--update-active-agents false` sets Some(false); omitting it sends None.
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg)),
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "watcher",
+                "save",
+                "sentry-prod",
+                "Sentry Prod",
+                "--update-active-agents",
+                "false",
+            ],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg.update_active_agents, Some(false));
+
+        let Plan::Send {
+            command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(cfg2)),
+            ..
+        } = run_connector(
+            &state,
+            Some("chief"),
+            &["watcher", "save", "sentry-prod", "Sentry Prod"],
+            &[],
+            "",
+        )
+        .unwrap()
+        else {
+            panic!("expected UpsertWatcher");
+        };
+        assert_eq!(cfg2.update_active_agents, None);
     }
 
     #[test]

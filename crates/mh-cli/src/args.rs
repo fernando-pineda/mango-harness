@@ -634,6 +634,13 @@ pub struct SaveWatcherArgs {
     /// Routing policy: notify_chief_if_actionable, always_notify_chief, or dispatch_to_project
     #[arg(long, alias = "routing", value_name = "ROUTE")]
     pub route: Option<String>,
+    /// Route matching updates as live notes to active running agents before launching a new one (defaults to true)
+    #[arg(
+        long = "update-active-agents",
+        value_name = "BOOL",
+        action = clap::ArgAction::Set
+    )]
+    pub update_active_agents: Option<bool>,
     /// Whether the watcher is enabled (defaults to true for new watchers)
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub enabled: Option<bool>,
@@ -653,6 +660,12 @@ pub struct SaveWatcherArgs {
 pub enum WatcherVerb {
     /// List configured event watchers (no secrets shown)
     List,
+    /// Inspect full details and active-agent routing candidates of a watcher
+    #[command(alias = "inspect")]
+    Show {
+        /// Watcher id or name
+        id: String,
+    },
     /// Create or update an event watcher
     Save(Box<SaveWatcherArgs>),
     /// Enable or pause a watcher (`on` / `off` / `enable` / `disable`)
