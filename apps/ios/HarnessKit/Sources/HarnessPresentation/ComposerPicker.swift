@@ -132,18 +132,6 @@ public enum ComposerPicker {
     ) -> [MentionCandidate] {
         var candidates: [MentionCandidate] = []
         var seen = Set<String>()
-        for profile in workspace.settings.agents {
-            let key = profile.name.lowercased()
-            if seen.insert(key).inserted {
-                let provider = Providers.displayLabel(for: profile.provider)
-                candidates.append(
-                    MentionCandidate(
-                        id: "profile-\(profile.id)",
-                        name: profile.name,
-                        detail: provider,
-                        face: .profile(profile.avatar)))
-            }
-        }
         for agent in workspace.agents.agents where agent.isActiveInPanel {
             let key = agent.name.lowercased()
             if seen.insert(key).inserted {

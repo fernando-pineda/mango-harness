@@ -16,7 +16,7 @@ use mh_protocol::agents::{
     ShotFile, Status, TaskRun, TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
-use mh_protocol::settings::AgentProfile;
+use mh_protocol::settings::Project;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
@@ -527,23 +527,6 @@ impl Runtime {
         state.agent_group(agent).map(|group| group.id.clone())
     }
 
-    fn resolve_profile(
-        &self,
-        profiles: &[AgentProfile],
-        wanted: Option<&str>,
-    ) -> Option<AgentProfile> {
-        let wanted = wanted.map(str::trim).filter(|w| !w.is_empty())?;
-        profiles
-            .iter()
-            .find(|p| p.id.eq_ignore_ascii_case(wanted))
-            .or_else(|| {
-                profiles
-                    .iter()
-                    .find(|p| p.name.eq_ignore_ascii_case(wanted))
-            })
-            .cloned()
-    }
-
     fn update(&self, desk: &Mutex<Desk>, change: impl FnOnce(&mut Desk)) {
         let mut desk = lock(desk);
         change(&mut desk);
@@ -640,7 +623,7 @@ impl Runtime {
                 provider,
                 model,
                 effort,
-                agent_profile,
+                agent_profile: _,
                 name,
                 avatar,
                 parent,
@@ -652,18 +635,8 @@ impl Runtime {
                     _ => None,
                 });
                 let task = Note::new(&sender, task);
-                self.dispatch(
-                    &project,
-                    task,
-                    provider,
-                    model,
-                    effort,
-                    agent_profile,
-                    name,
-                    avatar.map(|a| *a),
-                    effective_parent,
-                )
-                .await
+                self.dispatch(&project, task, provider, model, effort, name, avatar.map(|a| *a), effective_parent)
+                    .await
             }
             Command::SetEffort { agent, effort } => {
                 let handle = self.handle(&agent)?;
@@ -1586,7 +1559,6 @@ impl Runtime {
         provider: Option<String>,
         model: Option<String>,
         effort: Option<String>,
-        agent_profile: Option<String>,
         name_override: Option<String>,
         avatar_override: Option<AgentAvatar>,
         parent: Option<AgentId>,
@@ -1596,15 +1568,8 @@ impl Runtime {
         if task.text.trim().is_empty() {
             return Err(Refusal::EmptyTask);
         }
-        let profile = self.resolve_profile(&settings.agents, agent_profile.as_deref());
         let provider = provider
             .filter(|id| !id.trim().is_empty())
-            .or_else(|| {
-                profile
-                    .as_ref()
-                    .map(|p| p.provider.clone())
-                    .filter(|id| !id.trim().is_empty())
-            })
             .unwrap_or_else(|| self.host.default_provider());
         self.host.command(&provider).await?;
         let by_chief = parent.as_deref() == Some(CHIEF);
@@ -1615,66 +1580,14 @@ impl Runtime {
         let parent = parent_agent.as_ref().map(|agent| agent.id.clone());
         let model = model
             .filter(|m| !m.trim().is_empty())
-            .or_else(|| {
-                profile
-                    .as_ref()
-                    .map(|p| p.model.clone())
-                    .filter(|m| !m.trim().is_empty())
-            })
             .unwrap_or_else(|| self.host.default_model(&provider));
         let effort = effort
             .filter(|e| !e.trim().is_empty())
-            .or_else(|| {
-                profile
-                    .as_ref()
-                    .map(|p| p.effort.clone())
-                    .filter(|e| !e.trim().is_empty())
-            })
             .unwrap_or_else(|| self.host.default_effort(&provider));
-        let profile_instructions = profile
-            .as_ref()
-            .map(|p| p.instructions.clone())
-            .unwrap_or_default();
-        let profile_id = profile.as_ref().map(|p| p.id.clone());
         let group = task.group.clone().or_else(|| {
             parent_agent
                 .as_ref()
                 .and_then(|agent| self.inherited_group(agent))
-        });
-        let profile_face = profile.as_ref().map(|p| {
-            let base_shape = AgentAvatar::canonical_fold_shape(&p.avatar.shape)
-                .map(str::to_owned)
-                .or_else(|| {
-                    let trimmed = p.avatar.shape.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                })
-                .unwrap_or_else(|| "slender".to_owned());
-            let base_avatar = AgentAvatar {
-                shape: base_shape.clone(),
-                color: if p.avatar.color.is_empty() {
-                    "durazno".into()
-                } else {
-                    p.avatar.color.clone()
-                },
-                expression: if AgentAvatar::canonical_fold_shape(&base_shape).is_some() {
-                    Some(if !p.avatar.expression.trim().is_empty() {
-                        p.avatar.expression.clone()
-                    } else {
-                        "neutral".to_owned()
-                    })
-                } else {
-                    None
-                },
-            };
-            let avatar = match &avatar_override {
-                Some(ov) => names::merge_avatar_override(base_avatar, ov),
-                None => base_avatar,
-            };
-            let name = name_override
-                .as_deref()
-                .and_then(names::sanitize_explicit_name)
-                .unwrap_or_else(|| p.name.clone());
-            (name, avatar)
         });
         let initial_sender = if by_chief || parent_agent.is_some() {
             AgentMessageSender::Chief
@@ -1699,18 +1612,15 @@ impl Runtime {
                 repo: under_home(&project.path),
                 model: model.clone(),
                 effort: effort.clone(),
-                instructions: profile_instructions,
                 pending: vec![task.clone()],
                 ..Papers::default()
             },
             move |runtime| {
-                profile_face.unwrap_or_else(|| {
-                    runtime.task_face(
-                        &task_text,
-                        name_override.as_deref(),
-                        avatar_override.as_ref(),
-                    )
-                })
+                runtime.task_face(
+                    &task_text,
+                    name_override.as_deref(),
+                    avatar_override.as_ref(),
+                )
             },
             |name, avatar| {
                 let slug_prefix = names::slug(&name, 24);
@@ -1737,7 +1647,7 @@ impl Runtime {
                     parent,
                     avatar,
                     inspector: None,
-                    profile_id,
+                    profile_id: None,
                     group,
                     activity: None,
                     plan: Vec::new(),
@@ -1747,7 +1657,6 @@ impl Runtime {
                     total_messages: 0,
                     has_more_messages: false,
                     bot: None,
-                }
             },
         )?;
         if by_chief {
@@ -4248,30 +4157,7 @@ impl Runtime {
     }
 
     fn scheduled_task_prompt(&self, task: &ScheduledTask, header: &str) -> String {
-        let profile_note = task
-            .agent_profile
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|wanted| {
-                let settings = self.host.ctx.hub.snapshot().settings;
-                if let Some(profile) = settings
-                    .agents
-                    .iter()
-                    .find(|p| p.id == wanted || p.name.eq_ignore_ascii_case(wanted))
-                {
-                    let inst = profile.instructions.trim();
-                    if inst.is_empty() {
-                        format!("[Agent profile: {}]\n", profile.name)
-                    } else {
-                        format!("[Agent profile: {}]\n{inst}\n\n", profile.name)
-                    }
-                } else {
-                    format!("[Agent profile: {wanted}]\n")
-                }
-            })
-            .unwrap_or_default();
-        format!("{header}\n{profile_note}{}", task.prompt)
+        format!("{header}\n{}", task.prompt)
     }
 
     fn execute_scheduled_task(

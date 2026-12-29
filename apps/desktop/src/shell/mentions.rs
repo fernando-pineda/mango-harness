@@ -138,17 +138,10 @@ fn targets_version(state: &WorkspaceState) -> u64 {
     let chief = &state.settings.chief;
     chief.name.hash(&mut hasher);
     hash_avatar(&chief.avatar, &mut hasher);
-    state.settings.agents.len().hash(&mut hasher);
-    for profile in &state.settings.agents {
-        profile.id.hash(&mut hasher);
-        profile.name.hash(&mut hasher);
-        hash_avatar(&profile.avatar, &mut hasher);
-    }
     state.agents.agents.len().hash(&mut hasher);
     for agent in &state.agents.agents {
         agent.id.hash(&mut hasher);
         agent.name.hash(&mut hasher);
-        agent.profile_id.hash(&mut hasher);
         agent.avatar.shape.hash(&mut hasher);
         agent.avatar.color.hash(&mut hasher);
         agent.avatar.expression.hash(&mut hasher);
@@ -197,14 +190,8 @@ pub fn targets(state: &WorkspaceState) -> Vec<MentionTarget> {
         MentionAvatar::Chief(chief.avatar.clone()),
     );
 
-    for profile in &state.settings.agents {
-        push(
-            profile.name.clone(),
-            MentionAvatar::Chief(profile.avatar.clone()),
-        );
-    }
     for agent in &state.agents.agents {
-        push(agent.name.clone(), deployed_avatar(agent, state));
+        push(agent.name.clone(), deployed_avatar(agent));
     }
 
     out.sort_by_key(|a| std::cmp::Reverse(a.lower.len()));
@@ -590,16 +577,9 @@ fn render_prose_chunk(s: &AppState, t: &Tokens, body: &str, writing: bool, max_w
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mh_protocol::settings::AgentProfile;
 
     fn state() -> WorkspaceState {
-        let mut state = mh_fixtures::demo();
-        state.settings.agents.push(AgentProfile {
-            id: "builder".into(),
-            name: "Builder".into(),
-            ..Default::default()
-        });
-        state
+        mh_fixtures::demo()
     }
 
     #[test]
@@ -637,38 +617,36 @@ mod tests {
     fn mentions_require_an_explicit_at_sign() {
         let state = state();
         let list = targets(&state);
-        assert!(mentions("builder", &list).is_empty());
-        assert!(mentions("Builder", &list).is_empty());
+        assert!(mentions("tito", &list).is_empty());
+        assert!(mentions("Tito", &list).is_empty());
         assert_eq!(
-            mentions("Levanta un @builder para #mango-harness", &list),
-            ["@builder:Builder"]
+            mentions("Levanta un @tito para #mango-harness", &list),
+            ["@tito:Tito"]
         );
-        assert_eq!(mentions("@Builder", &list), ["@Builder:Builder"]);
-        assert_eq!(mentions("@tito", &list), ["@tito:Tito"]);
-        assert_eq!(mentions("@Reviewer", &list), ["@Reviewer:Reviewer"]);
+        assert_eq!(mentions("@Tito", &list), ["@Tito:Tito"]);
+        assert_eq!(mentions("@milo", &list), ["@milo:Milo"]);
         assert_eq!(mentions("@Chief", &list), ["@Chief:Chief"]);
         assert!(mentions("Chief", &list).is_empty());
+        // Legacy saved agent profiles in settings.agents are no longer mention targets.
+        assert!(mentions("@Reviewer", &list).is_empty());
     }
 
     #[test]
     fn mentions_skip_code_spans_and_keep_word_boundaries() {
         let state = state();
         let list = targets(&state);
-        assert!(mentions("usa `@builder` en el ejemplo", &list).is_empty());
-        assert_eq!(
-            mentions("`codigo` y @Builder.", &list),
-            ["@Builder:Builder"]
-        );
-        assert!(mentions("@builders", &list).is_empty());
-        assert!(mentions("mail@builder.com", &list).is_empty());
+        assert!(mentions("usa `@tito` en el ejemplo", &list).is_empty());
+        assert_eq!(mentions("`codigo` y @Tito.", &list), ["@Tito:Tito"]);
+        assert!(mentions("@titos", &list).is_empty());
+        assert!(mentions("mail@tito.com", &list).is_empty());
     }
 
     #[test]
     fn targets_and_segments_are_cached_between_renders() {
         let state = AppState::with(state());
         let t = state.tokens();
-        let prose = "Levanta un @builder para #mango-harness";
-        let owner = "builder sin arroba y @builder";
+        let prose = "Levanta un @tito para #mango-harness";
+        let owner = "tito sin arroba y @tito";
         let _ = render_prose(&state, &t, prose, false, 632.0);
         let _ = render_owner_text(&state, &t, owner);
         assert_eq!(state.mentions.target_builds(), 1);
@@ -689,7 +667,7 @@ mod tests {
     fn cached_mentions_follow_relevant_agents_not_prs_or_diffs() {
         let mut app = AppState::with(state());
         let t = app.tokens();
-        let text = "Levanta un @builder para #mango-harness";
+        let text = "Levanta un @tito para #mango-harness";
         let _ = render_prose(&app, &t, text, false, 632.0);
         let first = app.mentions.targets(app.client.state());
         let target_builds = app.mentions.target_builds();
@@ -709,7 +687,7 @@ mod tests {
         assert_eq!(app.mentions.split_builds(), split_builds);
 
         app.edit_offline(|state| {
-            state.settings.agents.last_mut().unwrap().avatar.shape = "star".into();
+            state.agents.agents[0].avatar.shape = "star".into();
         });
         let _ = render_prose(&app, &t, text, false, 632.0);
         let rebuilt = app.mentions.targets(app.client.state());

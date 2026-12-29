@@ -3556,3 +3556,89 @@ async fn agent_completion_queues_without_interrupting_active_bot_scheduled_task(
         )
         .await;
 }
+
+#[tokio::test]
+async fn dispatch_ignores_legacy_saved_agent_profiles_and_deploys_dynamically() {
+    let world = World::new("done").await;
+    // Seed a legacy saved agent profile in settings.agents (wire/store compat).
+    world.hub.emit(AnyEvent::Settings(
+        mh_protocol::settings::Event::AgentUpserted(Box::new(
+            mh_protocol::settings::AgentProfile {
+                id: "legacy-reviewer".into(),
+                name: "Legacy Reviewer".into(),
+                avatar: mh_protocol::settings::Avatar {
+                    expression: "thinking".into(),
+                    shape: "shield".into(),
+                    color: "menta".into(),
+                },
+                provider: "other-missing-provider".into(),
+                model: "legacy-model".into(),
+                effort: "low".into(),
+                instructions: "LEGACY_PROFILE_SECRET_INSTRUCTIONS".into(),
+                default_project: Some("shield".into()),
+            },
+        )),
+    ));
+
+    // 1. Dispatch without agent_profile must NOT auto-pick the matching default_project profile.
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Fix auth redirect".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+
+    // 2. Dispatch from a legacy client passing agent_profile must ignore it gracefully.
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Audit billing retries".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: Some("legacy-reviewer".into()),
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+
+    world
+        .until("both dynamically dispatched agents finish", |state| {
+            let done = state
+                .agents
+                .agents
+                .iter()
+                .filter(|a| a.bot.is_none() && a.status == Status::Done)
+                .count();
+            (done == 2).then_some(())
+        })
+        .await;
+
+    let deployed: Vec<_> = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .filter(|a| a.bot.is_none())
+        .collect();
+    assert_eq!(deployed.len(), 2);
+    for agent in &deployed {
+        assert_eq!(agent.profile_id, None, "must not attach legacy profile_id");
+        assert_ne!(agent.name, "Legacy Reviewer");
+        assert_ne!(agent.provider, "other-missing-provider");
+        assert_ne!(agent.model.as_deref(), Some("legacy-model"));
+    }
+    assert!(
+        world
+            .prompts()
+            .iter()
+            .all(|p| !p.contains("LEGACY_PROFILE_SECRET_INSTRUCTIONS")),
+        "legacy saved agent profile instructions must not be injected"
+    );
+}

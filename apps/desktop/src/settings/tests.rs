@@ -1878,73 +1878,13 @@ fn amounts_agree_with_their_noun_in_both_languages() {
     assert_eq!(policy(2, 1), "2 permitidas · 1 desactivada");
 }
 #[test]
-fn agent_editor_footer_wraps_help_and_keeps_cancel_inside_modal() {
-    let mut rt = at(SettingsSection::Agents);
-    rt.update(|s, _| {
-        super::agents::open_new_agent(s);
-        s.settings.agent_editor.instructions = TextEdit::new(
-            "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12",
-        );
-    });
-    rt.frame(STEP.into());
-    let elements = rt.elements();
-    let page = elements
-        .iter()
-        .find(|e| e.key.as_deref() == Some("settings-agent-editor-page"))
-        .expect("editor page")
-        .rect;
-    let cancel = elements
-        .iter()
-        .find(|e| e.key.as_deref() == Some("agent-form-cancel"))
-        .expect("cancel button")
-        .rect;
-    let help_text = elements
-        .iter()
-        .find(|e| {
-            e.text
-                .as_deref()
-                .is_some_and(|t| t.starts_with("Plain text"))
-        })
-        .expect("help text")
-        .rect;
-    assert!(
-        cancel[0] + cancel[2] <= page[0] + page[2] + 0.5,
-        "cancel {cancel:?} overflows page {page:?}"
-    );
-    assert!(
-        help_text[0] + help_text[2] <= cancel[0] - 8.0,
-        "help {help_text:?} collides with cancel {cancel:?}"
-    );
-}
-
-#[test]
-fn settings_agents_hides_saved_agents_row_and_confirms_before_delete() {
-    let mut state = AppState::demo();
-    super::scenes::settings_agents(&mut state);
-    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
-    rt.frame(0.0);
-
-    assert!(!shows(&rt, "SAVED AGENTS"));
-    assert!(!shows(&rt, "2 agents"));
-    assert!(shows(&rt, "Builder"));
-    assert!(shows(&rt, "Contador"));
-
-    click(&mut rt, "agent-delete-builder");
-    assert!(shows(&rt, "Delete agent?"));
-    assert!(sent(&rt).is_empty());
-
-    // Cancel closes the dialog without deleting.
-    click(&mut rt, "agent-delete-cancel");
-    assert!(!shows(&rt, "Delete agent?"));
-    assert!(sent(&rt).is_empty());
-
-    // Confirm sends RemoveAgent.
-    click(&mut rt, "agent-delete-builder");
-    click(&mut rt, "agent-delete-confirm");
-    assert!(sent(&rt).iter().any(|cmd| matches!(
-        cmd,
-        Command::Settings(settings::Command::RemoveAgent { id }) if id == "builder"
-    )));
+fn settings_navigation_omits_saved_agents_section() {
+    let rt = at(SettingsSection::General);
+    let has_key = |key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+    assert!(has_key("settings-nav-general"));
+    assert!(has_key("settings-nav-chief"));
+    assert!(has_key("settings-nav-projects"));
+    assert!(!has_key("settings-nav-agents"));
 }
 
 #[test]

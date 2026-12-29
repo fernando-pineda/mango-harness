@@ -82,7 +82,7 @@ mobile, CLI) sees the same state.
 11. CLI parity: every new user-facing feature or domain command must expose `mh` CLI commands
     (`crates/mh-cli`) over the daemon protocol so the Chief can inspect and manage it without ever
     touching `workspace.sqlite3` or storage files directly (for example `mh watcher`, `mh connector`,
-    `mh agent`, `mh group`, `mh project`). Never print secrets in CLI output or logs.
+    `mh bot`, `mh group`, `mh project`). Never print secrets in CLI output or logs.
 
 ## Language
 

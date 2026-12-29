@@ -15,13 +15,13 @@ use mh_protocol::connectors::{
 use mh_protocol::journeys;
 use mh_protocol::learning::{self, Category, Store};
 use mh_protocol::providers;
-use mh_protocol::settings::{self, AgentProfile, Avatar, Project, ProviderConfig};
+use mh_protocol::settings::{self, Project, ProviderConfig};
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{
-    AddConnectorArgs, AgentVerb, BotMemoryVerb, BotVerb, BotWikiVerb, ConnectConnectorArgs,
-    ConnectorVerb, CredentialArgs, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, MediaVerb,
-    ProjectVerb, ProviderRegistryVerb, ProviderVerb, SaveBotArgs, SaveTaskArgs, SaveWatcherArgs,
+    AddConnectorArgs, BotMemoryVerb, BotVerb, BotWikiVerb, ConnectConnectorArgs, ConnectorVerb,
+    CredentialArgs, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, MediaVerb, ProjectVerb,
+    ProviderRegistryVerb, ProviderVerb, SaveBotArgs, SaveTaskArgs, SaveWatcherArgs,
     SetProviderArgs, TaskVerb, Verb, WatcherVerb,
 };
 use crate::journey::comments;
@@ -210,7 +210,6 @@ fn plan_with_io(
             provider,
             model,
             effort,
-            agent,
             name,
             avatar,
         } => {
@@ -237,7 +236,7 @@ fn plan_with_io(
                     provider,
                     model,
                     effort,
-                    agent_profile: agent,
+                    agent_profile: None,
                     name,
                     avatar,
                     parent: me.map(str::to_owned),
@@ -256,7 +255,6 @@ fn plan_with_io(
                 done,
             )
         }
-        Verb::Agent(verb) => agent_profile(verb, state)?,
         Verb::Bot(verb) => bot_plan(verb, state, me, now)?,
         Verb::Task(verb) => task_plan(verb, state)?,
         Verb::Group(verb) => group_plan(verb, state)?,
@@ -326,65 +324,6 @@ fn plan_with_io(
         }
         Verb::Dismiss { agent } => send(Command::Dismiss { agent }, "Agent off the panel."),
     })
-}
-
-fn agent_profile(verb: AgentVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
-    match verb {
-        AgentVerb::List => {
-            let list = &state.settings.agents;
-            if list.is_empty() {
-                return Ok(Plan::Print(
-                    "No saved reusable agents yet. Create one with `mh agent save` or Settings > Agents.".into(),
-                ));
-            }
-            let out = list
-                .iter()
-                .map(|a| {
-                    format!(
-                        "{}  {}  {}  {}  {}",
-                        a.id, a.name, a.provider, a.model, a.effort
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Plan::Print(out))
-        }
-        AgentVerb::Save(args) => {
-            let crate::args::SaveAgentArgs {
-                id,
-                name,
-                provider,
-                model,
-                effort,
-                instructions,
-                shape,
-                color,
-                expression,
-                project,
-            } = *args;
-            Ok(Plan::Send {
-                command: AnyCommand::Settings(settings::Command::UpsertAgent(AgentProfile {
-                    id,
-                    name: name.clone(),
-                    avatar: Avatar {
-                        expression,
-                        shape,
-                        color,
-                    },
-                    provider,
-                    model,
-                    effort,
-                    instructions,
-                    default_project: project,
-                })),
-                done: format!("Saved agent {name}."),
-            })
-        }
-        AgentVerb::Remove { id } => Ok(Plan::Send {
-            command: AnyCommand::Settings(settings::Command::RemoveAgent { id }),
-            done: "Saved agent removed.".into(),
-        }),
-    }
 }
 
 fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
@@ -1595,7 +1534,6 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 prompt,
                 bot,
                 group,
-                agent_profile,
                 assignees,
                 preset,
                 days,
@@ -1645,11 +1583,7 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     name: name.clone(),
                     prompt,
                     target,
-                    agent_profile: match agent_profile {
-                        Some(raw) if raw.trim().is_empty() => None,
-                        Some(raw) => Some(raw.trim().to_owned()),
-                        None => prev_task.and_then(|t| t.agent_profile.clone()),
-                    },
+                    agent_profile: prev_task.and_then(|t| t.agent_profile.clone()),
                     schedule: TaskSchedule {
                         preset,
                         days,
@@ -3177,21 +3111,6 @@ fn full_state(state: &WorkspaceState, now: i64) -> String {
         state.settings.projects.len(),
         projects(state)
     ));
-    let saved = if state.settings.agents.is_empty() {
-        "none".to_owned()
-    } else {
-        state
-            .settings
-            .agents
-            .iter()
-            .map(|a| format!("{} ({}, {})", a.name, a.id, a.provider))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    sections.push(format!(
-        "Saved agents ({}): {saved}",
-        state.settings.agents.len()
-    ));
     sections.push(format!(
         "Deployed agents:\n{}",
         status(state, now, true, false)
@@ -3417,18 +3336,6 @@ fn member_id(state: &WorkspaceState, wanted: &str) -> String {
         })
     {
         return bot.id.clone();
-    }
-    let profiles = &state.settings.agents;
-    if let Some(profile) = profiles
-        .iter()
-        .find(|profile| profile.id == wanted)
-        .or_else(|| {
-            profiles
-                .iter()
-                .find(|profile| profile.name.eq_ignore_ascii_case(wanted))
-        })
-    {
-        return profile.id.clone();
     }
     let agents = &state.agents.agents;
     agents
@@ -4479,6 +4386,39 @@ mod tests {
         );
         assert!(run(None, &["dispatch", "#shield", "top-level"]).is_ok());
         assert!(run(Some("chief"), &["dispatch", "#shield", "top-level"]).is_ok());
+    }
+
+    #[test]
+    fn saved_agent_subcommand_and_dispatch_flag_are_removed() {
+        assert!(Cli::try_parse_from(["mh", "agent", "list"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "mh", "dispatch", "#shield", "fix bug", "--agent", "reviewer"
+            ])
+            .is_err()
+        );
+        let cmd = agents_command(run(Some("chief"), &["dispatch", "#shield", "fix bug"]).unwrap());
+        assert!(matches!(
+            cmd,
+            Command::Dispatch {
+                agent_profile: None,
+                ..
+            }
+        ));
+
+        let mut legacy = state();
+        legacy
+            .settings
+            .agents
+            .push(mh_protocol::settings::AgentProfile {
+                id: "reviewer".into(),
+                name: "Reviewer".into(),
+                ..Default::default()
+            });
+        let Plan::Print(summary) = run_in(&legacy, Some("chief"), &["state"]).unwrap() else {
+            panic!("expected state print");
+        };
+        assert!(!summary.contains("Saved agents"), "{summary}");
     }
 
     #[test]

@@ -10,7 +10,6 @@ use rune::{
 use super::{ProgressPopover, actions, drawer, progress, texts, time};
 use crate::app::AppState;
 use crate::avatar;
-use crate::settings;
 use crate::shell::working;
 use crate::theme::Tokens;
 use crate::ui::{
@@ -117,7 +116,7 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
     if idle {
         let waiting = s.startup_notice.is_none().then(|| placeholders(&t));
         return pane.children(if s.ready {
-            Some(no_agents(&t, s.client.state().settings.agents.is_empty()))
+            Some(no_agents(&t))
         } else {
             waiting
         });
@@ -319,9 +318,6 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 ContextEntry::item("open", texts::OPEN_CHAT.get(lang))
                     .icon(&icons::CHAT)
                     .symbol("bubble.left"),
-                ContextEntry::item("settings", texts::MANAGE_AGENTS.get(lang))
-                    .icon(&icons::SETTINGS)
-                    .symbol("gear"),
                 ContextEntry::item("copy_id", texts::COPY_ID.get(lang))
                     .icon(&icons::COPY)
                     .symbol("doc.on.doc"),
@@ -347,7 +343,6 @@ fn pressable_row(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 entries,
                 move |s, picked, tx| match picked {
                     "open" => actions::open_agent(s, aid.clone(), tx),
-                    "settings" => settings::open(s, crate::app::SettingsSection::Agents),
                     "copy_id" => {
                         tx.copy_then(aid.clone(), |_: &mut AppState, _, _| {});
                     }
@@ -692,7 +687,7 @@ fn no_matches(t: &Tokens) -> El {
         )
 }
 
-fn no_agents(t: &Tokens, no_saved_agents: bool) -> El {
+fn no_agents(t: &Tokens) -> El {
     let art = [
         (&EMPTY_EDGE, t.empty_edge),
         (&EMPTY_PAPER, t.empty_paper),
@@ -721,13 +716,4 @@ fn no_agents(t: &Tokens, no_saved_agents: bool) -> El {
                 .max_w(248.0)
                 .wrap(),
         )
-        .children(no_saved_agents.then(|| {
-            el().mt(16.0).child(
-                Button::new("agents-empty-add", texts::ADD_AGENT.get(t.lang))
-                    .kind(ButtonKind::Secondary)
-                    .size(ButtonSize::Small)
-                    .build(t)
-                    .on_press(|s: &mut AppState| settings::open_add_agent(s)),
-            )
-        }))
 }
