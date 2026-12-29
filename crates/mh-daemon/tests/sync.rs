@@ -507,6 +507,9 @@ async fn large_chats_and_pr_diffs_send_bounded_snapshots_and_paginate_over_http(
                 .collect(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(mh_protocol::agents::BotConfig::default()),
         }),
     )));
@@ -599,6 +602,166 @@ async fn large_chats_and_pr_diffs_send_bounded_snapshots_and_paginate_over_http(
     assert_eq!(diff_resp.files.len(), 25);
     let full_lines: usize = diff_resp.files.iter().map(|f| f.lines.len()).sum();
     assert_eq!(full_lines, 25 * 40);
+
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_activity_endpoint_serves_deployed_agents_only_and_keeps_bots_empty() {
+    use mh_protocol::agents::{Agent, AgentAvatar, BotConfig, Event as AgentEvent, Status};
+    use mh_protocol::chat::ActivityKind;
+    use mh_protocol::history::{
+        AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+
+    let mut deployed = Agent {
+        id: "milo".into(),
+        name: "Milo".into(),
+        folder: "proj".into(),
+        provider: "anthropic".into(),
+        model: None,
+        effort: None,
+        task: "Inspect activity".into(),
+        status: Status::Running,
+        started_at: 1_000,
+        finished_at: None,
+        progress: Some(50),
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: AgentAvatar {
+            shape: "milo".into(),
+            color: "mint".into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        tool_count: 1,
+        thinking_count: 1,
+        activity_rev: 2,
+        bot: None,
+    };
+    let mut child = deployed.clone();
+    child.id = "sub-duna".into();
+    child.name = "Duna".into();
+    child.parent = Some("milo".into());
+    child.tool_count = 0;
+    child.thinking_count = 0;
+    child.activity_rev = 0;
+
+    let mut bot = deployed.clone();
+    bot.id = "bot-sol".into();
+    bot.name = "Sol".into();
+    bot.bot = Some(BotConfig::default());
+    bot.tool_count = 0;
+    bot.thinking_count = 0;
+    bot.activity_rev = 0;
+    deployed.tool_count = 1;
+
+    daemon
+        .hub()
+        .emit(Event::Agents(AgentEvent::AgentUpserted(Box::new(deployed))));
+    daemon
+        .hub()
+        .emit(Event::Agents(AgentEvent::AgentUpserted(Box::new(child))));
+    daemon
+        .hub()
+        .emit(Event::Agents(AgentEvent::AgentUpserted(Box::new(bot))));
+
+    // Write persisted activity files on disk for both milo and (hypothetically) bot-sol
+    let milo_dir = dir.path().join("data").join("sessions").join("milo");
+    std::fs::create_dir_all(&milo_dir).unwrap();
+    let payload = AgentActivityResponse {
+        agent_id: "milo".into(),
+        tool_calls: vec![AgentToolCall {
+            id: "tc-1".into(),
+            kind: ActivityKind::Editing,
+            title: "edit_file".into(),
+            target: Some("drawer.rs".into()),
+            targets: vec!["drawer.rs".into()],
+            detail: Some("update drawer".into()),
+            output: Some("ok".into()),
+            status: ToolCallStatus::Done,
+            started_at: 1_100,
+            finished_at: Some(1_900),
+            after_message: None,
+        }],
+        thinking: vec![AgentThinkingSegment {
+            id: "th-1".into(),
+            text: "Checking layout constraints.".into(),
+            started_at: 1_050,
+            finished_at: Some(1_100),
+            active: false,
+            after_message: None,
+        }],
+        subagents_count: 0,
+        revision: 2,
+    };
+    std::fs::write(
+        milo_dir.join("activity.json"),
+        serde_json::to_vec(&payload).unwrap(),
+    )
+    .unwrap();
+
+    let bot_dir = dir.path().join("data").join("sessions").join("bot-sol");
+    std::fs::create_dir_all(&bot_dir).unwrap();
+    std::fs::write(
+        bot_dir.join("activity.json"),
+        serde_json::to_vec(&payload).unwrap(),
+    )
+    .unwrap();
+
+    let ep = daemon.endpoint();
+    let (milo_act, bot_act, missing_err, traversal_err) = tokio::task::spawn_blocking(move || {
+        (
+            mh_client::fetch_agent_activity(&ep, "milo").unwrap(),
+            mh_client::fetch_agent_activity(&ep, "bot-sol").unwrap(),
+            mh_client::fetch_agent_activity(&ep, "does-not-exist").is_err(),
+            mh_client::fetch_agent_activity(&ep, "../etc").is_err(),
+        )
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(milo_act.agent_id, "milo");
+    assert_eq!(milo_act.tool_calls.len(), 1);
+    assert_eq!(milo_act.thinking.len(), 1);
+    assert_eq!(milo_act.subagents_count, 1);
+
+    // Bots always return empty activity even if a stale file existed
+    assert_eq!(bot_act.agent_id, "bot-sol");
+    assert!(bot_act.tool_calls.is_empty());
+    assert!(bot_act.thinking.is_empty());
+    assert_eq!(bot_act.subagents_count, 0);
+
+    assert!(missing_err);
+    assert!(traversal_err);
+
+    // Oversized activity.json (> 2 MiB) is safely skipped rather than causing unbounded reads.
+    std::fs::write(
+        milo_dir.join("activity.json"),
+        vec![b'x'; 2 * 1024 * 1024 + 64],
+    )
+    .unwrap();
+    let ep2 = daemon.endpoint();
+    let oversized_act =
+        tokio::task::spawn_blocking(move || mh_client::fetch_agent_activity(&ep2, "milo").unwrap())
+            .await
+            .unwrap();
+    assert!(oversized_act.tool_calls.is_empty());
+    assert!(oversized_act.thinking.is_empty());
+    assert_eq!(oversized_act.subagents_count, 1);
 
     daemon.stop().await.unwrap();
 }

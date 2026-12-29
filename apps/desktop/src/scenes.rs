@@ -283,6 +283,7 @@ pub const SCENES: &[Scene] = scenes! {
     "agent-subagents" => panel::scenes::agent_subagents,
     "bot-group-working" => panel::scenes::bot_group_working,
     "chief-subagents" => shell::scenes::chief_subagents,
+    "deployed-agent-activity" => panel::scenes::deployed_agent_activity,
     "bots-v2-home" => bots_v2_home,
     "bots-v2-sidebar" => bots_v2_sidebar,
     "bots-v2-group-chat" => bots_v2_group_chat,

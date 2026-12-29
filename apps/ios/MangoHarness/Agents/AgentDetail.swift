@@ -20,7 +20,8 @@ struct AgentDetail: View {
                     agent: agent,
                     showProviderPicker: true,
                     showTaskFallback: true,
-                    showStatusPills: true,
+                    showActivity: !agent.isBot,
+                    showPills: !agent.isBot,
                     nextTask: nil
                 )
                 .id(agent.id)
@@ -82,11 +83,21 @@ struct AgentChatBody: View {
     let agent: Agents.Agent
     let showProviderPicker: Bool
     let showTaskFallback: Bool
-    var showStatusPills: Bool = true
+    let showActivity: Bool
+    let showPills: Bool
     let nextTask: Agents.ScheduledTask?
     var onOpenBotLearning: ((Learning.Store) -> Void)? = nil
 
+    private struct ActivityFetchKey: Equatable {
+        let id: String
+        let rev: Int
+        let online: Bool
+    }
+
     @State private var draft = ""
+    @State private var activity: AgentActivityResponse?
+    @State private var expandedTools: Set<String> = []
+    @State private var expandedThinking: Set<String> = []
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
     @State private var isPhotoPickerOpen = false
     @State private var isFileImporterOpen = false
@@ -124,6 +135,15 @@ struct AgentChatBody: View {
         }
         .onChange(of: focus) { _, next in
             if next == nil { isPickerOpen = false }
+        }
+        .task(
+            id: ActivityFetchKey(
+                id: agent.id, rev: agent.activityRev, online: client.link == .online)
+        ) {
+            guard showActivity, !agent.isBot, client.link == .online else { return }
+            if let loaded = try? await client.fetchAgentActivity(agentID: agent.id) {
+                activity = loaded
+            }
         }
         .onDisappear {
             scrollTask?.cancel()
@@ -176,14 +196,15 @@ struct AgentChatBody: View {
 
     private func agentConversation(_ agent: Agents.Agent) -> some View {
         let lines = buildLines(for: agent)
+        let timeline = buildTimeline(lines: lines, activity: showActivity && !agent.isBot ? activity : nil)
         let lastLine = lines.last
-        let lastItemId = lastLine?.id
+        let lastItemId = timeline.last?.id
         let lastAgentId = lines.last(where: { $0.sender == .agent })?.id
         let lastLineTextCount = lastLine?.text.count ?? 0
 
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if agent.hasMoreMessages {
                         LoadOlderMessagesButton(isLoading: isLoadingOlder) {
                             guard !isLoadingOlder else { return }
@@ -207,29 +228,68 @@ struct AgentChatBody: View {
                                 }
                             }
                         }
+                        .padding(.bottom, 12)
                     }
-                    ForEach(lines) { line in
+                    ForEach(Array(timeline.enumerated()), id: \.element.id) { index, entry in
+                        let nextIsMessage = index + 1 < timeline.count
+                            && timeline[index + 1].isMessage
                         Group {
-                            if let notice = line.scheduledRun {
-                                ScheduledRunNoticePill(notice: notice, isGroup: false)
-                            } else if let notice = line.agentCompletion {
-                                AgentCompletionNoticePill(notice: notice)
-                            } else {
-                                AgentMessageRow(
-                                    line: line,
-                                    agent: agent,
-                                    isArriving: agent.isActive && line.id == lastAgentId,
-                                    onCopy: { text in
-                                        UIPasteboard.general.string = text
-                                        app.notify("Copied")
-                                    },
-                                    onReuse: { text in
-                                        appendDraft(text)
-                                        focus = .message
-                                    })
+                            switch entry {
+                            case .message(let line):
+                                if let notice = line.scheduledRun {
+                                    ScheduledRunNoticePill(notice: notice, isGroup: false)
+                                } else if let notice = line.agentCompletion {
+                                    AgentCompletionNoticePill(notice: notice)
+                                } else {
+                                    AgentMessageRow(
+                                        line: line,
+                                        agent: agent,
+                                        isArriving: agent.isActive && line.id == lastAgentId,
+                                        onCopy: { text in
+                                            UIPasteboard.general.string = text
+                                            app.notify("Copied")
+                                        },
+                                        onReuse: { text in
+                                            appendDraft(text)
+                                            focus = .message
+                                        })
+                                }
+                            case .thinking(let segment):
+                                AgentThinkingRow(
+                                    segment: segment,
+                                    isAgentActive: agent.isActive,
+                                    isExpanded: expandedThinking.contains(segment.id)
+                                ) {
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        if expandedThinking.contains(segment.id) {
+                                            expandedThinking.remove(segment.id)
+                                        } else {
+                                            expandedThinking.insert(segment.id)
+                                        }
+                                    }
+                                }
+                            case .toolCall(let toolCall):
+                                AgentToolCallRow(
+                                    toolCall: toolCall,
+                                    isExpanded: expandedTools.contains(toolCall.id)
+                                ) {
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        if expandedTools.contains(toolCall.id) {
+                                            expandedTools.remove(toolCall.id)
+                                        } else {
+                                            expandedTools.insert(toolCall.id)
+                                        }
+                                    }
+                                }
                             }
                         }
-                        .id(line.id)
+                        .padding(
+                            .bottom,
+                            index + 1 == timeline.count
+                                ? 0
+                                : (entry.isMessage ? 16 : (nextIsMessage ? 12 : 2))
+                        )
+                        .id(entry.id)
                     }
                     Color.clear
                         .frame(height: 1)
@@ -359,14 +419,14 @@ struct AgentChatBody: View {
 
     private func agentComposerDock(_ agent: Agents.Agent) -> some View {
         let isWorking = agent.isActive
-        let showPills = showStatusPills && !agent.isBot
+        let allowPills = showPills && !agent.isBot
         let isBotLearning =
             agent.isBot
             && client.workspace.learning.isBotLearning(
                 agent.id, agents: client.workspace.agents.agents)
-        let progressModel = showPills ? AgentProgressModel.build(for: agent) : nil
+        let progressModel = allowPills ? AgentProgressModel.build(for: agent) : nil
         let subagentsModel =
-            showPills ? SubagentsModel.build(for: agent.id, in: client.workspace.agents) : nil
+            allowPills ? SubagentsModel.build(for: agent.id, in: client.workspace.agents) : nil
         let providerId = Providers.canonicalId(agent.provider)
         let providerInfo = client.workspace.providers.providers.first {
             Providers.canonicalId($0.id) == providerId
@@ -616,6 +676,66 @@ struct AgentChatBody: View {
         .animation(.easeOut(duration: 0.16), value: isSubagentsOpen)
     }
 
+    private func buildTimeline(
+        lines: [AgentChatLine], activity: AgentActivityResponse?
+    ) -> [AgentTimelineItem] {
+        guard let activity, !activity.thinking.isEmpty || !activity.toolCalls.isEmpty else {
+            return lines.map { .message($0) }
+        }
+        struct Pending {
+            let startedAt: Int
+            let kindOrder: Int
+            let index: Int
+            let item: AgentTimelineItem
+        }
+        let lineIDs = Set(lines.map(\.id))
+        var head: [Pending] = []
+        var byMessage: [String: [Pending]] = [:]
+
+        for (idx, seg) in activity.thinking.enumerated() {
+            let entry = Pending(
+                startedAt: seg.startedAt, kindOrder: 0, index: idx, item: .thinking(seg))
+            if let after = seg.afterMessage, lineIDs.contains(after) {
+                byMessage[after, default: []].append(entry)
+            } else {
+                head.append(entry)
+            }
+        }
+        for (idx, tc) in activity.toolCalls.enumerated() {
+            let entry = Pending(
+                startedAt: tc.startedAt, kindOrder: 1, index: idx, item: .toolCall(tc))
+            if let after = tc.afterMessage, lineIDs.contains(after) {
+                byMessage[after, default: []].append(entry)
+            } else {
+                head.append(entry)
+            }
+        }
+
+        let sortPending: (Pending, Pending) -> Bool = { a, b in
+            if a.startedAt != b.startedAt { return a.startedAt < b.startedAt }
+            if a.kindOrder != b.kindOrder { return a.kindOrder < b.kindOrder }
+            return a.index < b.index
+        }
+        head.sort(by: sortPending)
+
+        var out: [AgentTimelineItem] = []
+        out.reserveCapacity(lines.count + activity.thinking.count + activity.toolCalls.count)
+        let firstIsTask = lines.first?.id == "task-0"
+        if firstIsTask, let first = lines.first {
+            out.append(.message(first))
+        }
+        out.append(contentsOf: head.map(\.item))
+        for (idx, line) in lines.enumerated() {
+            if idx == 0 && firstIsTask { continue }
+            out.append(.message(line))
+            if var attached = byMessage[line.id] {
+                attached.sort(by: sortPending)
+                out.append(contentsOf: attached.map(\.item))
+            }
+        }
+        return out
+    }
+
     private func buildLines(for agent: Agents.Agent) -> [AgentChatLine] {
         var lines: [AgentChatLine] = []
         if showTaskFallback {
@@ -824,6 +944,24 @@ struct AgentChatBody: View {
         } catch {
             stagedAttachments.removeAll { $0.id == staged.id }
             app.notify("Could not upload \(name).")
+        }
+    }
+}
+
+private enum AgentTimelineItem: Identifiable {
+    case message(AgentChatLine)
+    case thinking(AgentThinkingSegment)
+    case toolCall(AgentToolCall)
+
+    var isMessage: Bool {
+        if case .message = self { true } else { false }
+    }
+
+    var id: String {
+        switch self {
+        case .message(let line): line.id
+        case .thinking(let seg): "thinking-\(seg.id)"
+        case .toolCall(let tc): "tool-\(tc.id)"
         }
     }
 }

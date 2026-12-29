@@ -771,6 +771,9 @@ public enum Agents {
         @Default public var messages: [Message]
         @Default public var totalMessages: Int
         @Default public var hasMoreMessages: Bool
+        @Default public var toolCount: Int
+        @Default public var thinkingCount: Int
+        @Default public var activityRev: Int
         @Default public var archived: Bool
         @Default public var recovered: Bool
         public var bot: BotConfig?
@@ -1290,6 +1293,13 @@ public enum Agents {
         public var activity: Chat.ChiefActivity?
     }
 
+    public struct AgentActivityCountsUpdate: Decodable, Sendable {
+        public var id: String
+        @Default public var toolCount: Int
+        @Default public var thinkingCount: Int
+        @Default public var activityRev: Int
+    }
+
     public struct AgentMessageUpdate: Decodable, Sendable {
         public var agent: String
         public var message: Message
@@ -1321,6 +1331,7 @@ public enum Agents {
         case agentUpserted(Agent)
         case agentProgress(Progress)
         case agentActivity(AgentActivityUpdate)
+        case agentActivityUpdated(AgentActivityCountsUpdate)
         case agentMessageUpserted(AgentMessageUpdate)
         case agentTextAppended(AgentTextDelta)
         case agentRemoved(id: String)
@@ -1338,6 +1349,7 @@ public enum Agents {
             case "agent_upserted": self = .agentUpserted(try tagged.data())
             case "agent_progress": self = .agentProgress(try tagged.data())
             case "agent_activity": self = .agentActivity(try tagged.data())
+            case "agent_activity_updated": self = .agentActivityUpdated(try tagged.data())
             case "agent_message_upserted": self = .agentMessageUpserted(try tagged.data())
             case "agent_text_appended": self = .agentTextAppended(try tagged.data())
             case "agent_removed": self = .agentRemoved(id: try tagged.field("id"))
@@ -1451,6 +1463,12 @@ extension Agents.State {
             }
         case .agentActivity(let update):
             agents.update(update.id) { $0.activity = update.activity }
+        case .agentActivityUpdated(let update):
+            agents.update(update.id) {
+                $0.toolCount = update.toolCount
+                $0.thinkingCount = update.thinkingCount
+                $0.activityRev = update.activityRev
+            }
         case .agentMessageUpserted(let update):
             agents.update(update.agent) {
                 let before = $0.messages.count

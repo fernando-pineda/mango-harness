@@ -258,4 +258,62 @@ struct AgentTests {
             from: Data(#"{"shape":"nori","color":"menta"}"#.utf8))
         #expect(legacySprite.foldAvatar == nil)
     }
+
+    @Test func deployedAgentActivityDecodesAndUpdatesCountersCleanly() throws {
+        let activityJson = #"""
+            {
+              "agent_id": "milo",
+              "tool_calls": [
+                {
+                  "id": "tc-1",
+                  "kind": "editing",
+                  "title": "edit_file",
+                  "target": "AgentDetail.swift",
+                  "targets": ["AgentDetail.swift"],
+                  "detail": "Add thinking and tool rows",
+                  "output": "Updated 1 file",
+                  "status": "done",
+                  "started_at": 1000,
+                  "finished_at": 2200,
+                  "after_message": "m1"
+                }
+              ],
+              "thinking": [
+                {
+                  "id": "th-1",
+                  "text": "Checking SwiftUI layout parity.",
+                  "started_at": 800,
+                  "finished_at": 1000,
+                  "active": false,
+                  "after_message": "m1"
+                }
+              ],
+              "subagents_count": 2,
+              "revision": 5
+            }
+            """#
+        let decoded = try Wire.decoder().decode(
+            AgentActivityResponse.self, from: Data(activityJson.utf8))
+        #expect(decoded.agentId == "milo")
+        #expect(decoded.toolCalls.count == 1)
+        #expect(decoded.toolCalls[0].status == .done)
+        #expect(decoded.toolCalls[0].target == "AgentDetail.swift")
+        #expect(decoded.thinking.count == 1)
+        #expect(!decoded.thinking[0].active)
+        #expect(decoded.subagentsCount == 2)
+        #expect(decoded.revision == 5)
+
+        var state = try Wire.decoder().decode(
+            WorkspaceState.self,
+            from: Data(#"{"agents":{"agents":[{"id":"milo","name":"Milo","status":"running"}]}}"#.utf8)
+        ).agents
+        let evJson = #"""
+            {"type":"agent_activity_updated","data":{"id":"milo","tool_count":3,"thinking_count":2,"activity_rev":6}}
+            """#
+        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(evJson.utf8)))
+        let milo = try #require(state.agents.first { $0.id == "milo" })
+        #expect(milo.toolCount == 3)
+        #expect(milo.thinkingCount == 2)
+        #expect(milo.activityRev == 6)
+    }
 }

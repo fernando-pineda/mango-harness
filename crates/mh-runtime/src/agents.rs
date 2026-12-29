@@ -16,6 +16,10 @@ use mh_protocol::agents::{
     ShotFile, Status, TaskRun, TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
+use mh_protocol::history::{
+    AgentActivityResponse, AgentThinkingSegment, AgentToolCall, MAX_THINKING_CHARS, ToolCallStatus,
+    bound_activity,
+};
 use mh_protocol::settings::Project;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -30,7 +34,7 @@ use crate::conversation::{Conversation, Input, Need, Reattached, RestEvent, Turn
 use crate::error::{ProviderError, Refusal, failed};
 use crate::opencode;
 use crate::scheduler::{compute_next_run_at, is_no_reply, parse_bot_mentions};
-use crate::session::{End, Step, SubagentState};
+use crate::session::{End, Step, SubagentState, ToolCallDraft, sanitize_preserving_whitespace};
 use crate::texts;
 use crate::thread::{TurnProgress, write_atomic};
 use crate::{CHIEF, Runtime, git, lock, names, now_ms, random, routing, unique};
@@ -40,6 +44,7 @@ const NOTE_CHARS: usize = 600;
 const COMPLETION_SUMMARY_CHARS: usize = 360;
 const ANSWER_CHARS: usize = 20_000;
 const TITLE_CHARS: usize = 80;
+const THINKING_EMIT_THROTTLE_MS: i64 = 300;
 
 #[derive(Default)]
 pub(crate) struct Agents {
@@ -209,10 +214,56 @@ impl Papers {
     }
 }
 
+struct ActivityLog {
+    file: PathBuf,
+    data: AgentActivityResponse,
+    last_emitted_ms: mh_protocol::UnixMs,
+}
+
+impl ActivityLog {
+    fn open(data_dir: &Path, agent_id: &str, is_bot: bool) -> Self {
+        let file = activity_file(data_dir, agent_id);
+        let mut data = if is_bot {
+            AgentActivityResponse {
+                agent_id: agent_id.to_owned(),
+                ..AgentActivityResponse::default()
+            }
+        } else {
+            std::fs::read(&file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<AgentActivityResponse>(&bytes).ok())
+                .unwrap_or_else(|| AgentActivityResponse {
+                    agent_id: agent_id.to_owned(),
+                    ..AgentActivityResponse::default()
+                })
+        };
+        data.agent_id = agent_id.to_owned();
+        bound_activity(&mut data);
+        Self {
+            file,
+            data,
+            last_emitted_ms: 0,
+        }
+    }
+
+    fn flush(&self) {
+        if let Ok(bytes) = serde_json::to_vec(&self.data)
+            && let Err(error) = write_atomic(&self.file, &bytes)
+        {
+            tracing::warn!(
+                ?error,
+                agent = self.data.agent_id,
+                "cannot store agent activity"
+            );
+        }
+    }
+}
+
 struct Desk {
     agent: Agent,
     papers: Papers,
     file: PathBuf,
+    activity: ActivityLog,
     dismissed: bool,
 }
 
@@ -342,6 +393,10 @@ fn working(agent: &Agent) -> bool {
 
 fn papers_file(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("sessions").join(id).join("agent.json")
+}
+
+fn activity_file(data_dir: &Path, id: &str) -> PathBuf {
+    data_dir.join("sessions").join(id).join("activity.json")
 }
 
 fn output(agent: &Agent, papers: &Papers) -> String {
@@ -1684,11 +1739,18 @@ impl Runtime {
         Ok(id)
     }
 
-    fn desk(&self, agent: Agent, papers: Papers) -> Desk {
+    fn desk(&self, mut agent: Agent, papers: Papers) -> Desk {
+        let activity = ActivityLog::open(&self.host.ctx.data_dir, &agent.id, agent.is_bot());
+        if !agent.is_bot() {
+            agent.tool_count = activity.data.tool_calls.len().min(u32::MAX as usize) as u32;
+            agent.thinking_count = activity.data.thinking.len().min(u32::MAX as usize) as u32;
+            agent.activity_rev = activity.data.revision.min(u32::MAX as u64) as u32;
+        }
         Desk {
             file: papers_file(&self.host.ctx.data_dir, &agent.id),
             agent,
             papers,
+            activity,
             dismissed: false,
         }
     }
@@ -2064,6 +2126,182 @@ impl Runtime {
         Ok(())
     }
 
+    fn sync_activity_counts(desk: &mut Desk) -> (AgentId, u32, u32, u32) {
+        bound_activity(&mut desk.activity.data);
+        desk.activity.data.revision = desk.activity.data.revision.saturating_add(1);
+        let tool_count = desk.activity.data.tool_calls.len().min(u32::MAX as usize) as u32;
+        let thinking_count = desk.activity.data.thinking.len().min(u32::MAX as usize) as u32;
+        let activity_rev = desk.activity.data.revision.min(u32::MAX as u64) as u32;
+        desk.agent.tool_count = tool_count;
+        desk.agent.thinking_count = thinking_count;
+        desk.agent.activity_rev = activity_rev;
+        (
+            desk.agent.id.clone(),
+            tool_count,
+            thinking_count,
+            activity_rev,
+        )
+    }
+
+    fn record_thinking_chunk(&self, desk: &Mutex<Desk>, raw_chunk: &str) {
+        let mut desk = lock(desk);
+        if desk.dismissed || desk.agent.is_bot() {
+            return;
+        }
+        let now = now_ms();
+        let started_new = if let Some(last) = desk
+            .activity
+            .data
+            .thinking
+            .last_mut()
+            .filter(|seg| seg.active)
+        {
+            if !raw_chunk.is_empty() && last.text.chars().count() < MAX_THINKING_CHARS {
+                last.text.push_str(raw_chunk);
+                if last.text.to_ascii_lowercase().contains("acp") {
+                    last.text = sanitize_preserving_whitespace(&last.text, MAX_THINKING_CHARS);
+                }
+            }
+            false
+        } else {
+            let after_message = desk.agent.messages.last().map(|m| m.id.clone());
+            let initial = if raw_chunk.to_ascii_lowercase().contains("acp") {
+                sanitize_preserving_whitespace(raw_chunk, MAX_THINKING_CHARS)
+            } else {
+                raw_chunk.to_owned()
+            };
+            desk.activity.data.thinking.push(AgentThinkingSegment {
+                id: unique("th"),
+                text: initial,
+                started_at: now,
+                finished_at: None,
+                active: true,
+                after_message,
+            });
+            true
+        };
+        if !started_new
+            && now.saturating_sub(desk.activity.last_emitted_ms) < THINKING_EMIT_THROTTLE_MS
+        {
+            return;
+        }
+        desk.activity.last_emitted_ms = now;
+        let (id, tool_count, thinking_count, activity_rev) = Self::sync_activity_counts(&mut desk);
+        desk.activity.flush();
+        drop(desk);
+        self.emit_agent(Event::AgentActivityUpdated {
+            id,
+            tool_count,
+            thinking_count,
+            activity_rev,
+        });
+    }
+
+    fn finish_active_thinking(&self, desk: &Mutex<Desk>) {
+        let mut desk = lock(desk);
+        if desk.dismissed || desk.agent.is_bot() {
+            return;
+        }
+        let now = now_ms();
+        let mut changed = false;
+        for seg in &mut desk.activity.data.thinking {
+            if seg.active {
+                seg.active = false;
+                seg.finished_at.get_or_insert(now);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        desk.activity.last_emitted_ms = now;
+        let (id, tool_count, thinking_count, activity_rev) = Self::sync_activity_counts(&mut desk);
+        desk.activity.flush();
+        drop(desk);
+        self.emit_agent(Event::AgentActivityUpdated {
+            id,
+            tool_count,
+            thinking_count,
+            activity_rev,
+        });
+    }
+
+    fn record_tool_call(&self, desk: &Mutex<Desk>, draft: ToolCallDraft) {
+        let mut desk = lock(desk);
+        if desk.dismissed || desk.agent.is_bot() {
+            return;
+        }
+        let now = now_ms();
+        for seg in &mut desk.activity.data.thinking {
+            if seg.active {
+                seg.active = false;
+                seg.finished_at.get_or_insert(now);
+            }
+        }
+        let changed = if let Some(existing) = desk
+            .activity
+            .data
+            .tool_calls
+            .iter_mut()
+            .find(|tc| tc.id == draft.id)
+        {
+            let before = existing.clone();
+            if !draft.title.is_empty() {
+                existing.title = draft.title;
+            }
+            if draft.target.is_some() {
+                existing.target = draft.target;
+            }
+            if !draft.targets.is_empty() {
+                for item in draft.targets {
+                    if existing.targets.len() < 8 && !existing.targets.iter().any(|s| s == &item) {
+                        existing.targets.push(item);
+                    }
+                }
+            }
+            if draft.detail.is_some() {
+                existing.detail = draft.detail;
+            }
+            if draft.output.is_some() {
+                existing.output = draft.output;
+            }
+            existing.status = draft.status;
+            if draft.status != ToolCallStatus::Running {
+                existing.finished_at.get_or_insert(now);
+            }
+            *existing != before
+        } else {
+            let after_message = desk.agent.messages.last().map(|m| m.id.clone());
+            desk.activity.data.tool_calls.push(AgentToolCall {
+                id: draft.id,
+                kind: draft.kind,
+                title: draft.title,
+                target: draft.target,
+                targets: draft.targets,
+                detail: draft.detail,
+                output: draft.output,
+                status: draft.status,
+                started_at: now,
+                finished_at: (draft.status != ToolCallStatus::Running).then_some(now),
+                after_message,
+            });
+            true
+        };
+        if !changed {
+            return;
+        }
+        desk.activity.last_emitted_ms = now;
+        let (id, tool_count, thinking_count, activity_rev) = Self::sync_activity_counts(&mut desk);
+        desk.activity.flush();
+        drop(desk);
+        self.emit_agent(Event::AgentActivityUpdated {
+            id,
+            tool_count,
+            thinking_count,
+            activity_rev,
+        });
+    }
+
     fn settle(&self, desk: &mut Desk, status: Status, note: &str) {
         if status == Status::Failed {
             desk.papers.gate = None;
@@ -2075,10 +2313,59 @@ impl Runtime {
         if desk.papers.gate.is_some() {
             desk.agent.status = Status::Gate;
             desk.agent.archived = false;
+            if !desk.agent.is_bot() {
+                let now = now_ms();
+                let mut activity_changed = false;
+                for seg in &mut desk.activity.data.thinking {
+                    if seg.active {
+                        seg.active = false;
+                        seg.finished_at.get_or_insert(now);
+                        activity_changed = true;
+                    }
+                }
+                for tc in &mut desk.activity.data.tool_calls {
+                    if tc.status == ToolCallStatus::Running {
+                        tc.status = ToolCallStatus::Done;
+                        tc.finished_at.get_or_insert(now);
+                        activity_changed = true;
+                    }
+                }
+                if activity_changed {
+                    Self::sync_activity_counts(desk);
+                    desk.activity.flush();
+                }
+            }
         } else if desk.papers.pending.is_empty() {
+            let now = now_ms();
             desk.agent.status = status;
-            desk.agent.finished_at = Some(now_ms());
+            desk.agent.finished_at = Some(now);
             desk.agent.archived = false;
+            if !desk.agent.is_bot() {
+                let final_tool = if status == Status::Failed {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Done
+                };
+                let mut activity_changed = false;
+                for seg in &mut desk.activity.data.thinking {
+                    if seg.active {
+                        seg.active = false;
+                        seg.finished_at.get_or_insert(now);
+                        activity_changed = true;
+                    }
+                }
+                for tc in &mut desk.activity.data.tool_calls {
+                    if tc.status == ToolCallStatus::Running {
+                        tc.status = final_tool;
+                        tc.finished_at.get_or_insert(now);
+                        activity_changed = true;
+                    }
+                }
+                if activity_changed {
+                    Self::sync_activity_counts(desk);
+                    desk.activity.flush();
+                }
+            }
         } else {
             desk.agent.status = Status::Running;
             desk.agent.archived = false;
@@ -2196,6 +2483,7 @@ impl Runtime {
             }
         }
         let _ = crate::sidecar::kill_sidecar_by_key(&self.host.ctx.data_dir, &agent.id);
+        let _ = std::fs::remove_file(activity_file(&self.host.ctx.data_dir, &agent.id));
         let removed = Event::AgentRemoved {
             id: agent.id.clone(),
         };
@@ -3053,11 +3341,15 @@ impl Worker {
                 }
             }
             _ if stop.has_changed().unwrap_or(true) => {}
-            Step::Thinking => set_activity(ChiefActivity {
-                kind: ActivityKind::Thinking,
-                target: None,
-            }),
+            Step::Thinking { text } => {
+                set_activity(ChiefActivity {
+                    kind: ActivityKind::Thinking,
+                    target: None,
+                });
+                runtime.record_thinking_chunk(&desk, text);
+            }
             Step::Text { text, .. } if !text.is_empty() => {
+                runtime.finish_active_thinking(&desk);
                 set_activity(ChiefActivity {
                     kind: ActivityKind::Replying,
                     target: None,
@@ -3093,13 +3385,27 @@ impl Worker {
                     *lock(&streaming_cb) = Some(mid);
                 }
             }
-            Step::Tool { kind, activity } => {
+            Step::Tool {
+                kind,
+                activity,
+                call,
+            } => {
                 if starts_work(kind) {
                     runtime.advance(&desk, Status::Running, None);
                 }
                 if let Some(activity) = activity {
                     set_activity(activity);
                 }
+                if let Some(call) = call {
+                    runtime.record_tool_call(&desk, call);
+                } else {
+                    runtime.finish_active_thinking(&desk);
+                }
+            }
+            Step::ToolFailed {
+                call: Some(call), ..
+            } => {
+                runtime.record_tool_call(&desk, call);
             }
             Step::Plan {
                 steps,
@@ -3490,6 +3796,9 @@ impl Runtime {
                 messages: Vec::new(),
                 total_messages: 0,
                 has_more_messages: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: None,
                 ..desk.agent.clone()
             };
@@ -3749,6 +4058,9 @@ impl Runtime {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(cfg),
         };
         let papers = Papers {
@@ -4577,6 +4889,9 @@ mod tests {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: None,
         }
     }
@@ -4807,5 +5122,135 @@ mod tests {
                 .contains("PR: #482 (https://github.com/org/shield/pull/482)")
         );
         assert!(built.prompt.contains("Summary:"));
+    }
+
+    #[test]
+    fn deployed_agents_persist_activity_on_disk_while_bots_stay_clean() {
+        struct LocalHub {
+            state: Mutex<mh_protocol::WorkspaceState>,
+            tx: tokio::sync::broadcast::Sender<Arc<(u64, mh_protocol::Event)>>,
+        }
+        impl mh_core::Hub for LocalHub {
+            fn emit(&self, event: mh_protocol::Event) {
+                self.state.lock().unwrap().apply(&event);
+                let _ = self.tx.send(Arc::new((1, event)));
+            }
+            fn snapshot(&self) -> mh_protocol::WorkspaceState {
+                self.state.lock().unwrap().clone()
+            }
+            fn subscribe(
+                &self,
+            ) -> tokio::sync::broadcast::Receiver<Arc<(u64, mh_protocol::Event)>> {
+                self.tx.subscribe()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _) = tokio::sync::broadcast::channel(32);
+        let hub = Arc::new(LocalHub {
+            state: Mutex::default(),
+            tx,
+        });
+        let rt = Runtime::new(mh_core::Ctx {
+            data_dir: dir.path().to_path_buf(),
+            hub: hub.clone(),
+        });
+
+        let deployed = agent(Status::Running, None);
+        let deployed_desk = Mutex::new(rt.desk(deployed, Papers::default()));
+        // Verify chunk-boundary sanitization preserves whitespace and catches split "AC"+"P" / "ac"+"px".
+        rt.record_thinking_chunk(&deployed_desk, "Checking AC");
+        rt.record_thinking_chunk(&deployed_desk, "P and ac");
+        rt.record_thinking_chunk(&deployed_desk, "px compatibility in protocol.");
+        rt.record_tool_call(
+            &deployed_desk,
+            ToolCallDraft {
+                id: "tc-read".into(),
+                kind: ActivityKind::Reading,
+                title: "read_file".into(),
+                target: Some("history.rs".into()),
+                targets: vec!["history.rs".into()],
+                detail: Some("read history.rs".into()),
+                output: None,
+                status: ToolCallStatus::Running,
+            },
+        );
+        rt.record_tool_call(
+            &deployed_desk,
+            ToolCallDraft {
+                id: "tc-read".into(),
+                kind: ActivityKind::Reading,
+                title: "read_file".into(),
+                target: Some("history.rs".into()),
+                targets: vec!["history.rs".into()],
+                detail: Some("read history.rs".into()),
+                output: Some("120 lines read".into()),
+                status: ToolCallStatus::Done,
+            },
+        );
+
+        let disk_path = activity_file(dir.path(), "nori-1");
+        let saved: AgentActivityResponse =
+            serde_json::from_slice(&std::fs::read(&disk_path).unwrap()).unwrap();
+        assert_eq!(saved.thinking.len(), 1);
+        assert!(!saved.thinking[0].active);
+        assert!(!saved.thinking[0].text.to_ascii_lowercase().contains("acp"));
+        assert_eq!(
+            saved.thinking[0].text,
+            "Checking provider and provider compatibility in protocol."
+        );
+        assert_eq!(saved.tool_calls.len(), 1);
+        assert_eq!(saved.tool_calls[0].status, ToolCallStatus::Done);
+        assert_eq!(
+            saved.tool_calls[0].output.as_deref(),
+            Some("120 lines read")
+        );
+        {
+            let locked = lock(&deployed_desk);
+            assert_eq!(locked.agent.tool_count, 1);
+            assert_eq!(locked.agent.thinking_count, 1);
+            assert!(locked.agent.activity_rev >= 2);
+        }
+
+        // Bots NEVER persist or emit tool calls or thinking traces.
+        let mut bot = agent(Status::Running, None);
+        bot.id = "bot-sol".into();
+        bot.bot = Some(BotConfig::default());
+        let bot_desk = Mutex::new(rt.desk(bot, Papers::default()));
+        rt.record_thinking_chunk(&bot_desk, "secret bot thought");
+        rt.record_tool_call(
+            &bot_desk,
+            ToolCallDraft {
+                id: "tc-bot".into(),
+                kind: ActivityKind::Running,
+                title: "bash".into(),
+                target: None,
+                targets: Vec::new(),
+                detail: None,
+                output: None,
+                status: ToolCallStatus::Running,
+            },
+        );
+        assert!(!activity_file(dir.path(), "bot-sol").exists());
+        let bot_locked = lock(&bot_desk);
+        assert_eq!(bot_locked.agent.tool_count, 0);
+        assert_eq!(bot_locked.agent.thinking_count, 0);
+        assert_eq!(bot_locked.agent.activity_rev, 0);
+
+        // Entering Status::Gate finishes active thinking & running tools so UIs never spin at idle.
+        let gate_agent = agent(Status::Running, None);
+        let gate_papers = Papers {
+            gate: Some(gate("g-gate")),
+            ..Papers::default()
+        };
+        let gate_desk = Mutex::new(rt.desk(gate_agent, gate_papers));
+        rt.record_thinking_chunk(&gate_desk, "Waiting for approval");
+        {
+            let mut locked = lock(&gate_desk);
+            rt.settle(&mut locked, Status::Done, "");
+            assert_eq!(locked.agent.status, Status::Gate);
+            assert!(!locked.activity.data.thinking[0].active);
+            assert!(locked.activity.data.thinking[0].finished_at.is_some());
+        }
     }
 }

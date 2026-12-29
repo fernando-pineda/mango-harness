@@ -4,6 +4,7 @@ use mh_protocol::agents::{
     Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status,
 };
 use mh_protocol::chat::Attachment;
+use mh_protocol::history::{AgentActivityResponse, ToolCallStatus};
 use mh_protocol::{AgentId, UnixMs};
 use rune::{
     Align, Cx, El, GrowthSpec, Icon, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, memo, row,
@@ -56,6 +57,8 @@ pub(crate) struct ChatOptions {
     pub show_cards: bool,
     pub show_task_fallback: bool,
     pub show_status_pills: bool,
+    pub show_activity: bool,
+    pub show_pills: bool,
     pub padding_x: f32,
     pub top_notice: Option<El>,
     pub popover_boundary: Option<&'static str>,
@@ -68,6 +71,8 @@ impl ChatOptions {
             show_cards: true,
             show_task_fallback: true,
             show_status_pills: true,
+            show_activity: true,
+            show_pills: true,
             padding_x: BODY_PX,
             top_notice: None,
             popover_boundary: Some("drawer"),
@@ -80,6 +85,8 @@ impl ChatOptions {
             show_cards: false,
             show_task_fallback: false,
             show_status_pills: false,
+            show_activity: false,
+            show_pills: false,
             padding_x: 22.0,
             top_notice,
             popover_boundary: None,
@@ -92,6 +99,8 @@ impl ChatOptions {
             show_cards: false,
             show_task_fallback: false,
             show_status_pills: false,
+            show_activity: false,
+            show_pills: false,
             padding_x: 36.0,
             top_notice,
             popover_boundary: None,
@@ -125,8 +134,10 @@ pub(crate) fn embedded_chat(
             t,
             agent,
             content_w,
+            now,
             options.show_cards,
             options.show_task_fallback,
+            options.show_activity && !agent.is_bot(),
             options.padding_x,
         ))
         .child(composer(s, t, agent, now, options))
@@ -801,23 +812,91 @@ fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
 enum TimelineEntry {
     Task,
     Message(usize),
+    Thinking(usize),
+    ToolCall(usize),
     Answer,
     Note,
 }
 
-fn build_timeline(agent: &Agent, show_task_fallback: bool) -> (Vec<TimelineEntry>, Option<&str>) {
+impl TimelineEntry {
+    fn is_activity(&self) -> bool {
+        matches!(self, Self::Thinking(_) | Self::ToolCall(_))
+    }
+}
+
+fn format_activity_duration_ms(ms: i64) -> String {
+    let clamped = ms.max(0);
+    if clamped < 10_000 {
+        format!("{:.1}s", clamped as f64 / 1000.0)
+    } else if clamped < 60_000 {
+        format!("{}s", clamped / 1000)
+    } else {
+        let secs = clamped / 1000;
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
+fn build_timeline<'a>(
+    agent: &'a Agent,
+    activity: Option<&AgentActivityResponse>,
+    show_task_fallback: bool,
+    show_activity: bool,
+) -> (Vec<TimelineEntry>, Option<&'a str>) {
     let (show_task, show_answer, note, _) = row_layout(agent, show_task_fallback);
+    let activity = show_activity.then_some(activity).flatten();
+    let extra_cap = activity.map_or(0, |a| a.thinking.len() + a.tool_calls.len());
     let mut entries = Vec::with_capacity(
         usize::from(show_task)
             + agent.messages.len()
+            + extra_cap
             + usize::from(show_answer)
             + usize::from(note.is_some()),
     );
+
+    let mut head_items: Vec<(i64, u8, usize, TimelineEntry)> = Vec::new();
+    let mut by_msg: std::collections::HashMap<&str, Vec<(i64, u8, usize, TimelineEntry)>> =
+        std::collections::HashMap::new();
+
+    if let Some(act) = activity {
+        let msg_ids: std::collections::HashSet<&str> =
+            agent.messages.iter().map(|m| m.id.as_str()).collect();
+        for (idx, seg) in act.thinking.iter().enumerate() {
+            let item = (seg.started_at, 0u8, idx, TimelineEntry::Thinking(idx));
+            match seg.after_message.as_deref() {
+                Some(mid) if msg_ids.contains(mid) => {
+                    by_msg.entry(mid).or_default().push(item);
+                }
+                _ => head_items.push(item),
+            }
+        }
+        for (idx, tc) in act.tool_calls.iter().enumerate() {
+            let item = (tc.started_at, 1u8, idx, TimelineEntry::ToolCall(idx));
+            match tc.after_message.as_deref() {
+                Some(mid) if msg_ids.contains(mid) => {
+                    by_msg.entry(mid).or_default().push(item);
+                }
+                _ => head_items.push(item),
+            }
+        }
+        head_items.sort_by_key(|(ts, kind, idx, _)| (*ts, *kind, *idx));
+        for items in by_msg.values_mut() {
+            items.sort_by_key(|(ts, kind, idx, _)| (*ts, *kind, *idx));
+        }
+    }
+
     if show_task {
         entries.push(TimelineEntry::Task);
     }
-    for i in 0..agent.messages.len() {
+    for (_, _, _, entry) in head_items {
+        entries.push(entry);
+    }
+    for (i, msg) in agent.messages.iter().enumerate() {
         entries.push(TimelineEntry::Message(i));
+        if let Some(items) = by_msg.remove(msg.id.as_str()) {
+            for (_, _, _, entry) in items {
+                entries.push(entry);
+            }
+        }
     }
     if show_answer {
         entries.push(TimelineEntry::Answer);
@@ -828,6 +907,26 @@ fn build_timeline(agent: &Agent, show_task_fallback: bool) -> (Vec<TimelineEntry
     (entries, note)
 }
 
+fn activity_row_hash<T: Hash>(
+    s: &AppState,
+    t: &Tokens,
+    agent_id: &str,
+    item: &T,
+    layout: (bool, bool, f32, f32),
+) -> u64 {
+    let (expanded, animated, bottom_gap, content_w) = layout;
+    let mut h = DefaultHasher::new();
+    agent_id.hash(&mut h);
+    item.hash(&mut h);
+    expanded.hash(&mut h);
+    animated.hash(&mut h);
+    bottom_gap.to_bits().hash(&mut h);
+    s.dark().hash(&mut h);
+    std::mem::discriminant(&t.lang).hash(&mut h);
+    content_w.to_bits().hash(&mut h);
+    h.finish()
+}
+
 const EST_MSG_H: f32 = 96.0;
 
 #[allow(clippy::too_many_arguments)]
@@ -836,13 +935,22 @@ fn conversation(
     t: &Tokens,
     agent: &Agent,
     content_w: f32,
+    now: UnixMs,
     show_cards: bool,
     show_task_fallback: bool,
+    show_activity: bool,
     padding_x: f32,
 ) -> El {
     let (show_task, show_answer, _, _) = row_layout(agent, show_task_fallback);
-    let (timeline, note) = build_timeline(agent, show_task_fallback);
+    let activity = show_activity
+        .then(|| s.panel.activity.get(&agent.id))
+        .flatten();
+    let (timeline, note) = build_timeline(agent, activity, show_task_fallback, show_activity);
     let total = timeline.len();
+    let timeline = Rc::new(timeline);
+    let timeline_key = Rc::clone(&timeline);
+    let timeline_build = Rc::clone(&timeline);
+    let act_sig = activity.map(|a| (a.revision, a.thinking.len(), a.tool_calls.len()));
     let version = (
         agent.id.as_str(),
         total,
@@ -851,6 +959,8 @@ fn conversation(
         show_answer,
         note.is_some(),
         show_task_fallback,
+        show_activity,
+        act_sig,
     );
     let cards = if show_cards {
         agent_cards::cards_for(s, agent)
@@ -901,12 +1011,26 @@ fn conversation(
                     .iter()
                     .find(|a| a.id == aid_key)
                 {
-                    let (entries, _) = build_timeline(agent, show_task_fallback);
-                    match entries.get(index) {
+                    let act = show_activity
+                        .then(|| s.panel.activity.get(&agent.id))
+                        .flatten();
+                    match timeline_key.get(index) {
                         Some(TimelineEntry::Task) => format_agent_row_key("task-0", emit),
                         Some(TimelineEntry::Message(i)) => {
                             let id = agent.messages.get(*i).map_or("", |m| m.id.as_str());
                             format_agent_row_key(id, emit);
+                        }
+                        Some(TimelineEntry::Thinking(i)) => {
+                            let id = act
+                                .and_then(|a| a.thinking.get(*i))
+                                .map_or("", |seg| seg.id.as_str());
+                            emit(&format!("agent-thinking-row-{id}"));
+                        }
+                        Some(TimelineEntry::ToolCall(i)) => {
+                            let id = act
+                                .and_then(|a| a.tool_calls.get(*i))
+                                .map_or("", |tc| tc.id.as_str());
+                            emit(&format!("agent-tool-row-{id}"));
                         }
                         Some(TimelineEntry::Answer) => format_agent_row_key("task-1", emit),
                         Some(TimelineEntry::Note) => format_agent_row_key("task-note", emit),
@@ -928,12 +1052,136 @@ fn conversation(
                     return el();
                 };
                 let t = s.tokens();
-                let (entries, note) = build_timeline(agent, show_task_fallback);
-                let total = entries.len();
-                let Some(entry) = entries.get(index) else {
+                let act = show_activity
+                    .then(|| s.panel.activity.get(&agent.id))
+                    .flatten();
+                let total = timeline_build.len();
+                let Some(entry) = timeline_build.get(index) else {
                     return el();
                 };
-                let (_, show_answer, _, _) = row_layout(agent, show_task_fallback);
+                let next_is_message = timeline_build
+                    .get(index + 1)
+                    .is_some_and(|next| !next.is_activity());
+                let activity_bottom_gap = if next_is_message { 12.0 } else { 2.0 };
+                if let TimelineEntry::Thinking(i) = entry {
+                    let Some(seg) = act.and_then(|a| a.thinking.get(*i)) else {
+                        return el();
+                    };
+                    let key = format!("agent-thinking-{}", seg.id);
+                    let row_key = format!("agent-thinking-row-{}", seg.id);
+                    let toggle_key = format!("{}:{}", agent.id, seg.id);
+                    let expanded = s.panel.activity.is_thinking_expanded(&toggle_key);
+                    let animated = s.frozen_now.is_none() && !s.disconnected();
+                    let hash = activity_row_hash(
+                        s,
+                        &t,
+                        &agent.id,
+                        seg,
+                        (expanded, animated, activity_bottom_gap, content_w),
+                    );
+                    return memo(row_key, hash, || {
+                        let (rev, step) = s.shell.working.agent_spinner_live();
+                        let shimmer = s.shell.working.agent_shimmer_live();
+                        let live_timer = seg.active.then(|| s.panel.activity.thinking_timer_live());
+                        let (label, elapsed) = if seg.active {
+                            let secs = if seg.started_at > 0 && now > seg.started_at {
+                                format_activity_duration_ms(now - seg.started_at)
+                            } else {
+                                "0.0s".to_owned()
+                            };
+                            (texts::THINKING_ACTIVE.get(t.lang).to_owned(), Some(secs))
+                        } else if let Some(fin) = seg.finished_at
+                            && fin > seg.started_at
+                            && seg.started_at > 0
+                        {
+                            let dur = format_activity_duration_ms(fin - seg.started_at);
+                            (texts::thought_for(t.lang, &dur), None)
+                        } else {
+                            (texts::THOUGHT_LABEL.get(t.lang).to_owned(), None)
+                        };
+                        let tk = toggle_key.clone();
+                        ui::agent_thinking_row(
+                            &t,
+                            ui::ThinkingSpec {
+                                key: &key,
+                                label: &label,
+                                elapsed: elapsed.as_deref(),
+                                reasoning: &seg.text,
+                                active: seg.active,
+                                expanded,
+                                bottom_gap: activity_bottom_gap,
+                                max_w: content_w,
+                            },
+                            rev,
+                            step,
+                            shimmer,
+                            live_timer,
+                            animated,
+                            move |s: &mut AppState| s.panel.activity.toggle_thinking(tk.clone()),
+                        )
+                    });
+                }
+                if let TimelineEntry::ToolCall(i) = entry {
+                    let Some(tc) = act.and_then(|a| a.tool_calls.get(*i)) else {
+                        return el();
+                    };
+                    let key = format!("agent-tool-{}", tc.id);
+                    let row_key = format!("agent-tool-row-{}", tc.id);
+                    let toggle_key = format!("{}:{}", agent.id, tc.id);
+                    let expanded = s.panel.activity.is_tool_expanded(&toggle_key);
+                    let animated = s.frozen_now.is_none() && !s.disconnected();
+                    let hash = activity_row_hash(
+                        s,
+                        &t,
+                        &agent.id,
+                        tc,
+                        (expanded, animated, activity_bottom_gap, content_w),
+                    );
+                    return memo(row_key, hash, || {
+                        let (rev, step) = s.shell.working.agent_spinner_live();
+                        let shimmer = s.shell.working.agent_shimmer_live();
+                        let title = if tc.title.trim().is_empty() {
+                            texts::default_tool_title(t.lang, tc.kind)
+                        } else {
+                            tc.title.as_str()
+                        };
+                        let duration = match tc.status {
+                            ToolCallStatus::Running => None,
+                            _ => tc
+                                .finished_at
+                                .filter(|&fin| fin > tc.started_at && tc.started_at > 0)
+                                .map(|fin| format_activity_duration_ms(fin - tc.started_at)),
+                        };
+                        let target = tc
+                            .target
+                            .as_deref()
+                            .or_else(|| tc.targets.first().map(String::as_str));
+                        let tk = toggle_key.clone();
+                        ui::chat_tool_row(
+                            &t,
+                            ui::ChatToolSpec {
+                                key: &key,
+                                title,
+                                kind: tc.kind,
+                                target,
+                                targets: &tc.targets,
+                                detail: tc.detail.as_deref(),
+                                output: tc.output.as_deref(),
+                                status: tc.status,
+                                duration: duration.as_deref(),
+                                expanded,
+                                bottom_gap: activity_bottom_gap,
+                                max_w: content_w,
+                            },
+                            rev,
+                            step,
+                            shimmer,
+                            animated,
+                            move |s: &mut AppState| s.panel.activity.toggle_tool(tk.clone()),
+                        )
+                    });
+                }
+                let (_, show_answer, note, _) = row_layout(agent, show_task_fallback);
                 let is_working = matches!(agent.status, Status::Planning | Status::Running);
                 let last_agent = if note.is_some() {
                     Some("task-note")
@@ -994,6 +1242,7 @@ fn conversation(
                             agent_completion: None,
                         }
                     }
+                    TimelineEntry::Thinking(_) | TimelineEntry::ToolCall(_) => unreachable!(),
                 };
                 let writing = is_working && last_agent == Some(line.id);
                 let hash = row_hash(s, &t, agent, &line, index + 1 < total, writing, content_w);
@@ -1166,17 +1415,17 @@ fn status_progress_row(
     agent: &Agent,
     is_working: bool,
     now: UnixMs,
-    show_status_pills: bool,
+    show_pills: bool,
     popover_boundary: Option<&'static str>,
 ) -> Option<El> {
-    let show_pills = show_status_pills && !agent.is_bot();
-    let model = show_pills
+    let allow_pills = show_pills && !agent.is_bot();
+    let model = allow_pills
         .then(|| {
             let demo = s.panel.demo_steps.get(&agent.id).map(Vec::as_slice);
             progress::build(t.lang, agent, &s.client.state().agents, demo)
         })
         .flatten();
-    let subagents = show_pills
+    let subagents = allow_pills
         .then(|| progress::build_subagents(t.lang, &agent.id, &s.client.state().agents, now))
         .flatten();
     let bot_learning = agent.is_bot() && crate::shell::learning::bot_visible(s, &agent.id);
@@ -1326,7 +1575,7 @@ fn status_progress_row(
 fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatOptions) -> El {
     let ChatOptions {
         show_provider_picker,
-        show_status_pills,
+        show_pills,
         top_notice,
         padding_x,
         popover_boundary,
@@ -1502,7 +1751,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatO
             agent,
             is_working,
             now,
-            show_status_pills,
+            show_pills,
             popover_boundary,
         ))
         .child(card)

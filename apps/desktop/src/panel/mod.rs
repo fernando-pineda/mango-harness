@@ -1,4 +1,5 @@
 pub(crate) mod actions;
+pub(crate) mod activity;
 pub(crate) mod agent_cards;
 pub(crate) mod bots;
 mod browser;
@@ -50,6 +51,7 @@ pub struct PanelState {
     pub(crate) search: TextEdit,
     pub(crate) progress_popover: Option<ProgressPopover>,
     pub(crate) subagents_popover: Option<SubagentsPopover>,
+    pub(crate) activity: activity::ActivityState,
     pub(crate) collapsed_cards: HashSet<String>,
     pub(crate) demo_steps: HashMap<AgentId, Vec<crate::ui::ProgressStep>>,
     pub(crate) demo_task_cards: HashMap<AgentId, Vec<agent_cards::AgentCard>>,
@@ -175,8 +177,8 @@ pub fn behind_journeys(s: &AppState, surface: El) -> El {
     }
 }
 
-pub fn poll(s: &mut AppState, _tx: &mut Tx) -> bool {
-    let mut changed = images::poll(s);
+pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
+    let mut changed = images::poll(s) | activity::poll(s, tx);
     if s.panel.bots.floating_agents_open && !bots::workspace::has_floating_deployed_agents(s) {
         s.panel.bots.floating_agents_open = false;
         s.panel.bots.floating_agents_hovered = None;
@@ -633,6 +635,96 @@ pub mod scenes {
             }
         });
         s.panel.subagents_popover = Some(super::SubagentsPopover::Drawer("milo".into()));
+    }
+
+    pub fn deployed_agent_activity(s: &mut AppState) {
+        use mh_protocol::chat::ActivityKind;
+        use mh_protocol::history::{
+            AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+        };
+
+        seed_seamless_agents(s);
+        let lang = s.lang();
+        s.demo_fullscreen = Some(true);
+        s.nav.drawer = Some(Drawer::Inspector("milo".into()));
+        s.shell.working.agent_elapsed = 6.4;
+        s.edit_offline(|state| {
+            if let Some(milo) = state.agents.agents.iter_mut().find(|a| a.id == "milo") {
+                milo.tool_count = 3;
+                milo.thinking_count = 2;
+                milo.activity_rev = 5;
+            }
+        });
+        s.panel.activity.seed(
+            "milo",
+            AgentActivityResponse {
+                agent_id: "milo".into(),
+                thinking: vec![
+                    AgentThinkingSegment {
+                        id: "th-1".into(),
+                        text: texts::DEMO_THOUGHT_DONE.get(lang).into(),
+                        started_at: mh_fixtures::NOW_MS - 18_000,
+                        finished_at: Some(mh_fixtures::NOW_MS - 14_800),
+                        active: false,
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentThinkingSegment {
+                        id: "th-2".into(),
+                        text: texts::DEMO_THOUGHT_ACTIVE.get(lang).into(),
+                        started_at: mh_fixtures::NOW_MS - 4_200,
+                        finished_at: None,
+                        active: true,
+                        after_message: Some("milo-2".into()),
+                    },
+                ],
+                tool_calls: vec![
+                    AgentToolCall {
+                        id: "tc-1".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read_file".into(),
+                        target: Some("build.gradle.kts".into()),
+                        targets: vec!["build.gradle.kts".into(), "keystore.properties".into()],
+                        detail: Some(texts::DEMO_TOOL_READ_DETAIL.get(lang).into()),
+                        output: Some(texts::DEMO_TOOL_READ_OUTPUT.get(lang).into()),
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 14_600,
+                        finished_at: Some(mh_fixtures::NOW_MS - 13_900),
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-2".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some(texts::DEMO_TOOL_GRADLE_TARGET.get(lang).into()),
+                        targets: Vec::new(),
+                        detail: Some("./gradlew :app:assembleRelease --stacktrace".into()),
+                        output: None,
+                        status: ToolCallStatus::Running,
+                        started_at: mh_fixtures::NOW_MS - 6_400,
+                        finished_at: None,
+                        after_message: Some("milo-2".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-3".into(),
+                        kind: ActivityKind::Running,
+                        title: "apksigner".into(),
+                        target: Some("app-release-unsigned.apk".into()),
+                        targets: Vec::new(),
+                        detail: Some(texts::DEMO_TOOL_SIGNER_DETAIL.get(lang).into()),
+                        output: Some(texts::DEMO_TOOL_SIGNER_ERROR.get(lang).into()),
+                        status: ToolCallStatus::Failed,
+                        started_at: mh_fixtures::NOW_MS - 12_000,
+                        finished_at: Some(mh_fixtures::NOW_MS - 11_400),
+                        after_message: Some("milo-1".into()),
+                    },
+                ],
+                subagents_count: 2,
+                revision: 5,
+            },
+        );
+        s.panel.activity.toggle_thinking("milo:th-1".into());
+        s.panel.activity.toggle_tool("milo:tc-1".into());
+        s.panel.activity.toggle_tool("milo:tc-3".into());
     }
 
     pub fn bot_group_working(s: &mut AppState) {

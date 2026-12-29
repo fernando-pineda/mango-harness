@@ -233,6 +233,9 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         messages: Vec::new(),
         total_messages: 0,
         has_more_messages: false,
+        tool_count: 0,
+        thinking_count: 0,
+        activity_rev: 0,
         bot: None,
     }
 }
@@ -701,6 +704,9 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             ],
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: if es {
                     "Analista de crecimiento"
@@ -762,6 +768,9 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: "Media buyer".into(),
                 soul: if es {
@@ -817,6 +826,9 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: if es {
                     "Guionista y creativos"
@@ -869,6 +881,9 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: if es { "PM de producto" } else { "Product PM" }.into(),
                 soul: String::new(),
@@ -916,6 +931,9 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: if es {
                     "Contenido orgánico"

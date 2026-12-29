@@ -923,6 +923,12 @@ pub struct Agent {
     pub total_messages: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_more_messages: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tool_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thinking_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub activity_rev: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotConfig>,
 }
@@ -1462,6 +1468,18 @@ impl State {
                     a.activity = activity.clone();
                 }
             }
+            Event::AgentActivityUpdated {
+                id,
+                tool_count,
+                thinking_count,
+                activity_rev,
+            } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == id) {
+                    a.tool_count = *tool_count;
+                    a.thinking_count = *thinking_count;
+                    a.activity_rev = *activity_rev;
+                }
+            }
             Event::AgentMessageUpserted { agent, message } => {
                 if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent) {
                     match a.messages.iter_mut().find(|m| m.id == message.id) {
@@ -1798,6 +1816,15 @@ pub enum Event {
         id: AgentId,
         activity: Option<ChiefActivity>,
     },
+    AgentActivityUpdated {
+        id: AgentId,
+        #[serde(default)]
+        tool_count: u32,
+        #[serde(default)]
+        thinking_count: u32,
+        #[serde(default)]
+        activity_rev: u32,
+    },
     AgentMessageUpserted {
         agent: AgentId,
         message: Box<AgentMessage>,
@@ -1869,6 +1896,9 @@ mod tests {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: None,
         }))
     }

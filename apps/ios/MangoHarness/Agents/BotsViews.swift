@@ -1400,7 +1400,8 @@ struct BotDetailView: View {
             agent: bot,
             showProviderPicker: true,
             showTaskFallback: false,
-            showStatusPills: false,
+            showActivity: false,
+            showPills: false,
             nextTask: nextTask,
             onOpenBotLearning: { store in
                 optionsInitialSection = .learning

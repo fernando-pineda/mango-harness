@@ -1,5 +1,6 @@
 mod breadcrumb;
 mod button;
+pub mod chat_tool;
 mod chip;
 mod composer;
 pub mod context_menu;
@@ -26,6 +27,7 @@ mod switch;
 pub mod syntax;
 mod tabs;
 mod text;
+pub mod thinking;
 mod toast;
 mod tree;
 mod usage;
@@ -49,6 +51,7 @@ pub use button::{
     Button, ButtonKind, ButtonSize, CloseSize, LinkButton, LinkKind, close_button, icon_button,
     shadowed,
 };
+pub use chat_tool::{ChatToolSpec, chat_tool_row};
 pub use chip::{ChipColor, chip, chip_button};
 pub use composer::{
     composer_add, composer_card, composer_mic, composer_send, composer_stop, with_tokens,
@@ -83,6 +86,7 @@ pub use surface::{dot, hairline, scrim, tooltip_look};
 pub use switch::{locked_switch, switch};
 pub use tabs::{tab_list, underline_tab};
 pub use text::*;
+pub use thinking::{ThinkingSpec, agent_thinking_row};
 use toast::toast_sample;
 pub use toast::{ToastStatus, Toasts};
 pub use tree::{Elbow, Guides, tree_guides, tree_row};

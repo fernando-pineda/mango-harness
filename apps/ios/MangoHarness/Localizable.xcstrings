@@ -1785,6 +1785,16 @@
         }
       }
     },
+    "Browse": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consultar web"
+          }
+        }
+      }
+    },
     "Browser preview appears here when the bot navigates.": {
       "localizations": {
         "es": {
@@ -3111,6 +3121,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Editar grupo de bots"
+          }
+        }
+      }
+    },
+    "Edit file": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editó archivo"
           }
         }
       }
@@ -5775,6 +5795,16 @@
         }
       }
     },
+    "Read file": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leyó archivo"
+          }
+        }
+      }
+    },
     "Read files": {
       "localizations": {
         "es": {
@@ -6211,6 +6241,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reglas guardadas"
+          }
+        }
+      }
+    },
+    "Run command": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutar comando"
           }
         }
       }
@@ -7025,6 +7065,16 @@
         }
       }
     },
+    "Subagent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subagente"
+          }
+        }
+      }
+    },
     "Summarize digest": {
       "localizations": {
         "es": {
@@ -7451,6 +7501,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este servidor ya no existe."
+          }
+        }
+      }
+    },
+    "Thought": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pensamiento"
+          }
+        }
+      }
+    },
+    "Thought for %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pensó durante %@"
           }
         }
       }

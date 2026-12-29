@@ -667,9 +667,10 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
         });
     });
 
-    // Working indicator stays above bot composer without subagents or steps-left pills
+    // Bot chat stays minimal: working indicator shown, NO steps/subagents pills or tool/thinking clutter
     assert!(ui.shows("drawer-status-row"));
     assert!(!ui.shows("agent-composer-progress"));
+    assert!(!ui.shows("agent-composer-subagents"));
     assert!(!ui.shows("agent-progress-popover"));
     assert!(!ui.shows("agent-composer-subagents"));
     assert!(!ui.shows("agent-subagents-popover"));
@@ -1100,6 +1101,9 @@ fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
                 messages: Vec::new(),
                 total_messages: 0,
                 has_more_messages: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: None,
             });
         });

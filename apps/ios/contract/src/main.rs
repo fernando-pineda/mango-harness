@@ -216,6 +216,9 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         has_more_messages: false,
         archived: status == agents::Status::Done,
         recovered: false,
+        tool_count: 0,
+        thinking_count: 0,
+        activity_rev: 0,
         bot: None,
     })))
 }
@@ -278,6 +281,12 @@ fn agent_events() -> Vec<Event> {
             status: Status::Running,
             progress: Some(81),
             output: s("81%"),
+        }),
+        Event::Agents(agents::Event::AgentActivityUpdated {
+            id: s("milo"),
+            tool_count: 3,
+            thinking_count: 1,
+            activity_rev: 4,
         }),
         agent("nori", Status::Running, None),
         Event::Agents(agents::Event::GroupUpserted(Box::new(agents::Group {
@@ -359,6 +368,9 @@ fn agent_events() -> Vec<Event> {
             }],
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(agents::BotConfig {
                 role: s("Growth analyst"),
                 soul: s("Direct and concise."),

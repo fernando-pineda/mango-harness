@@ -24,6 +24,99 @@ public struct AgentDiffResponse: Model {
     }
 }
 
+public enum ToolCallStatus: String, Model, DefaultValue {
+    case running, done, failed
+
+    public static let defaultValue = ToolCallStatus.running
+}
+
+public struct AgentToolCall: Model, Identifiable {
+    public var id: String
+    @Default public var kind: Chat.ActivityKind
+    @Default public var title: String
+    public var target: String?
+    @Default public var targets: [String]
+    public var detail: String?
+    public var output: String?
+    @Default public var status: ToolCallStatus
+    @Default public var startedAt: Int
+    public var finishedAt: Int?
+    public var afterMessage: String?
+
+    public init(
+        id: String,
+        kind: Chat.ActivityKind = .running,
+        title: String = "",
+        target: String? = nil,
+        targets: [String] = [],
+        detail: String? = nil,
+        output: String? = nil,
+        status: ToolCallStatus = .running,
+        startedAt: Int = 0,
+        finishedAt: Int? = nil,
+        afterMessage: String? = nil
+    ) {
+        self.id = id
+        self._kind = Default(wrappedValue: kind)
+        self._title = Default(wrappedValue: title)
+        self.target = target
+        self._targets = Default(wrappedValue: targets)
+        self.detail = detail
+        self.output = output
+        self._status = Default(wrappedValue: status)
+        self._startedAt = Default(wrappedValue: startedAt)
+        self.finishedAt = finishedAt
+        self.afterMessage = afterMessage
+    }
+}
+
+public struct AgentThinkingSegment: Model, Identifiable {
+    public var id: String
+    @Default public var text: String
+    @Default public var startedAt: Int
+    public var finishedAt: Int?
+    @Default public var active: Bool
+    public var afterMessage: String?
+
+    public init(
+        id: String,
+        text: String = "",
+        startedAt: Int = 0,
+        finishedAt: Int? = nil,
+        active: Bool = false,
+        afterMessage: String? = nil
+    ) {
+        self.id = id
+        self._text = Default(wrappedValue: text)
+        self._startedAt = Default(wrappedValue: startedAt)
+        self.finishedAt = finishedAt
+        self._active = Default(wrappedValue: active)
+        self.afterMessage = afterMessage
+    }
+}
+
+public struct AgentActivityResponse: Model {
+    @Default public var agentId: String
+    @Default public var toolCalls: [AgentToolCall]
+    @Default public var thinking: [AgentThinkingSegment]
+    @Default public var subagentsCount: Int
+    @Default public var revision: Int
+
+    public init(
+        agentId: String = "",
+        toolCalls: [AgentToolCall] = [],
+        thinking: [AgentThinkingSegment] = [],
+        subagentsCount: Int = 0,
+        revision: Int = 0
+    ) {
+        self._agentId = Default(wrappedValue: agentId)
+        self._toolCalls = Default(wrappedValue: toolCalls)
+        self._thinking = Default(wrappedValue: thinking)
+        self._subagentsCount = Default(wrappedValue: subagentsCount)
+        self._revision = Default(wrappedValue: revision)
+    }
+}
+
 public struct WorkspaceState: Model {
     @Default public var chat: Chat.State
     @Default public var agents: Agents.State

@@ -295,6 +295,17 @@ extension SyncClient {
         return try Wire.decoder().decode(AgentDiffResponse.self, from: data)
     }
 
+    public func fetchAgentActivity(agentID: String) async throws -> AgentActivityResponse {
+        guard link == .online else { throw CommandError.offline }
+        let encodedID = Self.percentEncodeQuery(agentID)
+        let (data, response) = try await URLSession.shared.data(
+            for: endpoint.request("/v1/agents/\(encodedID)/activity"))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try Wire.decoder().decode(AgentActivityResponse.self, from: data)
+    }
+
     private static func percentEncodeQuery(_ value: String) -> String {
         var out = ""
         out.reserveCapacity(value.utf8.count)

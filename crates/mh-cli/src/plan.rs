@@ -52,6 +52,10 @@ pub enum Plan {
         agent_id: String,
         name: String,
     },
+    FetchAgentActivity {
+        agent_id: String,
+        name: String,
+    },
     Publish {
         id: String,
         file: PathBuf,
@@ -188,6 +192,20 @@ fn plan_with_io(
             Plan::FetchAgentDiff {
                 agent_id: found.id.clone(),
                 name: found.name.clone(),
+            }
+        }
+        Verb::Activity { agent } => {
+            let found = named(state, &agent)?;
+            if found.is_bot() {
+                Plan::Print(format!(
+                    "{} is a bot; tool calls and thinking traces are only recorded for deployed agents.",
+                    found.name
+                ))
+            } else {
+                Plan::FetchAgentActivity {
+                    agent_id: found.id.clone(),
+                    name: found.name.clone(),
+                }
             }
         }
         Verb::Journey(verb) => journey(verb, state)?,
@@ -3653,6 +3671,86 @@ pub fn format_agent_diff(name: &str, diff: &mh_protocol::history::AgentDiffRespo
     out.join("\n")
 }
 
+pub fn format_agent_activity(
+    name: &str,
+    activity: &mh_protocol::history::AgentActivityResponse,
+    now: i64,
+) -> String {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut out = Vec::new();
+    out.push(format!(
+        "{name} activity — {}, {}, {}",
+        plural(activity.tool_calls.len(), "tool call", "tool calls"),
+        plural(
+            activity.thinking.len(),
+            "thinking segment",
+            "thinking segments"
+        ),
+        plural(activity.subagents_count as usize, "subagent", "subagents"),
+    ));
+    if !activity.thinking.is_empty() {
+        out.push("Thinking:".to_owned());
+        for seg in &activity.thinking {
+            let dur = elapsed(seg.finished_at.unwrap_or(now) - seg.started_at);
+            let state = if seg.active { "thinking" } else { "done" };
+            let excerpt: String = seg
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect();
+            out.push(format!("  - [{state} {dur}] {excerpt}"));
+        }
+    }
+    if !activity.tool_calls.is_empty() {
+        out.push("Tool calls:".to_owned());
+        for tc in &activity.tool_calls {
+            let status = match tc.status {
+                mh_protocol::history::ToolCallStatus::Running => "running",
+                mh_protocol::history::ToolCallStatus::Done => "done",
+                mh_protocol::history::ToolCallStatus::Failed => "failed",
+            };
+            let dur = elapsed(tc.finished_at.unwrap_or(now) - tc.started_at);
+            let target = tc
+                .target
+                .as_deref()
+                .or_else(|| tc.targets.first().map(String::as_str))
+                .map(|t| format!(" ({t})"))
+                .unwrap_or_default();
+            let detail = tc
+                .detail
+                .as_deref()
+                .map(|d| format!(" — {d}"))
+                .unwrap_or_default();
+            let output = if tc.status == mh_protocol::history::ToolCallStatus::Failed {
+                tc.output
+                    .as_deref()
+                    .map(|o| {
+                        let snippet: String = o
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(140)
+                            .collect();
+                        format!(" [error: {snippet}]")
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            out.push(format!(
+                "  - [{status} {dur}] {}{}{}{}",
+                tc.title, target, detail, output
+            ));
+        }
+    }
+    out.join("\n")
+}
+
 fn subagents_list(
     state: &WorkspaceState,
     wanted: Option<&str>,
@@ -4153,6 +4251,9 @@ mod tests {
             has_more_messages: false,
             archived: false,
             recovered: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: None,
         });
         state.learning.entries.push(Entry {
@@ -6142,6 +6243,9 @@ mod tests {
                 messages: Vec::new(),
                 total_messages: 0,
                 has_more_messages: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: None,
             },
             Agent {
@@ -6175,6 +6279,9 @@ mod tests {
                 messages: Vec::new(),
                 total_messages: 0,
                 has_more_messages: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: None,
             },
         ];
@@ -6517,6 +6624,9 @@ mod tests {
                 messages: Vec::new(),
                 total_messages: 0,
                 has_more_messages: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: Some(mh_protocol::agents::BotConfig {
                     role: "Analyst".into(),
                     ..Default::default()
@@ -7251,6 +7361,9 @@ mod tests {
             has_more_messages: false,
             archived: false,
             recovered: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: None,
         });
         // Add a bot group where Group Chief (bot-sol) is working and omitted from members
@@ -7288,6 +7401,9 @@ mod tests {
             has_more_messages: false,
             archived: false,
             recovered: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: "Supervisor".into(),
                 ..BotConfig::default()
@@ -7324,6 +7440,9 @@ mod tests {
             has_more_messages: false,
             archived: false,
             recovered: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(BotConfig {
                 role: "Copy".into(),
                 ..BotConfig::default()
@@ -7465,6 +7584,9 @@ mod tests {
                 messages: Vec::new(),
                 total_messages: 0,
                 has_more_messages: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: Some(mh_protocol::agents::BotConfig {
                     role: "Growth".into(),
                     wiki: if id == "bot-sol" {
@@ -7819,5 +7941,103 @@ mod tests {
             panic!("expected all bot agents output");
         };
         assert!(all_out.contains("nori-1"), "{all_out}");
+    }
+
+    #[test]
+    fn activity_command_fetches_for_deployed_agents_and_skips_bots() {
+        let mut state = WorkspaceState::default();
+        let milo = mh_protocol::agents::Agent {
+            id: "milo".into(),
+            name: "Milo".into(),
+            folder: "proj".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: "Build".into(),
+            status: mh_protocol::agents::Status::Running,
+            started_at: 1,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "milo".into(),
+                color: "mint".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
+            tool_count: 1,
+            thinking_count: 1,
+            activity_rev: 3,
+            bot: None,
+        };
+        let mut sol = milo.clone();
+        sol.id = "bot-sol".into();
+        sol.name = "Sol".into();
+        sol.tool_count = 0;
+        sol.thinking_count = 0;
+        sol.activity_rev = 0;
+        sol.bot = Some(mh_protocol::agents::BotConfig::default());
+        state.agents.agents.push(milo);
+        state.agents.agents.push(sol);
+
+        let Plan::FetchAgentActivity { agent_id, name } =
+            run_connector(&state, Some("chief"), &["activity", "milo"], &[], "").unwrap()
+        else {
+            panic!("expected FetchAgentActivity");
+        };
+        assert_eq!(agent_id, "milo");
+        assert_eq!(name, "Milo");
+
+        let Plan::Print(bot_msg) =
+            run_connector(&state, Some("chief"), &["activity", "Sol"], &[], "").unwrap()
+        else {
+            panic!("expected Print notice for bot");
+        };
+        assert!(bot_msg.contains("bot"), "{bot_msg}");
+
+        let formatted = format_agent_activity(
+            "Milo",
+            &mh_protocol::history::AgentActivityResponse {
+                agent_id: "milo".into(),
+                tool_calls: vec![mh_protocol::history::AgentToolCall {
+                    id: "tc-1".into(),
+                    kind: mh_protocol::chat::ActivityKind::Running,
+                    title: "cargo test".into(),
+                    target: Some("mh-daemon".into()),
+                    targets: vec!["mh-daemon".into()],
+                    detail: Some("cargo test -p mh-daemon".into()),
+                    output: Some("12 passed".into()),
+                    status: mh_protocol::history::ToolCallStatus::Done,
+                    started_at: 1_000,
+                    finished_at: Some(2_500),
+                    after_message: None,
+                }],
+                thinking: vec![mh_protocol::history::AgentThinkingSegment {
+                    id: "th-1".into(),
+                    text: "Reviewing daemon history routes.".into(),
+                    started_at: 500,
+                    finished_at: Some(1_000),
+                    active: false,
+                    after_message: None,
+                }],
+                subagents_count: 2,
+                revision: 3,
+            },
+            3_000,
+        );
+        assert!(formatted.contains("1 tool call, 1 thinking segment, 2 subagents"));
+        assert!(formatted.contains("cargo test"));
+        assert!(formatted.contains("Reviewing daemon history routes."));
     }
 }

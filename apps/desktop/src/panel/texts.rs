@@ -145,6 +145,55 @@ pub const SUBAGENT_DONE: Text = Text::new("Done", "Listo");
 pub const SUBAGENT_FAILED: Text = Text::new("Failed", "Falló");
 pub const SUBAGENT_GATE: Text = Text::new("Needs review", "Por revisar");
 pub const SUBAGENT_WORKING: Text = Text::new("Working", "Trabajando");
+pub const THINKING_ACTIVE: Text = Text::new("Thinking", "Pensando");
+pub const THOUGHT_LABEL: Text = Text::new("Thought", "Pensamiento");
+
+pub fn thought_for(lang: Lang, duration: &str) -> String {
+    match lang {
+        En => format!("Thought for {duration}"),
+        Es => format!("Pensó durante {duration}"),
+    }
+}
+
+pub fn default_tool_title(lang: Lang, kind: mh_protocol::chat::ActivityKind) -> &'static str {
+    use mh_protocol::chat::ActivityKind;
+    match kind {
+        ActivityKind::Reading => Text::new("Read file", "Leyó archivo").get(lang),
+        ActivityKind::Editing => Text::new("Edit file", "Editó archivo").get(lang),
+        ActivityKind::Searching => Text::new("Search", "Buscar").get(lang),
+        ActivityKind::Browsing => Text::new("Browse", "Consultar web").get(lang),
+        ActivityKind::Running => Text::new("Run command", "Ejecutar comando").get(lang),
+        ActivityKind::Delegating => Text::new("Subagent", "Subagente").get(lang),
+        ActivityKind::Thinking => Text::new("Thinking", "Pensando").get(lang),
+        ActivityKind::Replying => Text::new("Reply", "Responder").get(lang),
+    }
+}
+
+pub const DEMO_THOUGHT_DONE: Text = Text::new(
+    "Comparing release signing properties against keystore alias and checking APK v2/v3 blocks before running assembleRelease.",
+    "Comparando propiedades de firma release contra el alias del keystore y verificando bloques APK v2/v3 antes de ejecutar assembleRelease.",
+);
+pub const DEMO_THOUGHT_ACTIVE: Text = Text::new(
+    "Inspecting final APK signature verification output from subagent Rolo.",
+    "Inspeccionando la salida de verificación de firma APK del subagente Rolo.",
+);
+pub const DEMO_TOOL_READ_DETAIL: Text = Text::new(
+    "Read Android release signing config",
+    "Leer configuración de firma release de Android",
+);
+pub const DEMO_TOOL_READ_OUTPUT: Text = Text::new(
+    "release signingConfig verified (v2 + v3 enabled)",
+    "signingConfig release verificado (v2 + v3 activos)",
+);
+pub const DEMO_TOOL_GRADLE_TARGET: Text = Text::new("gradle-assemble", "gradle-assemble");
+pub const DEMO_TOOL_SIGNER_DETAIL: Text = Text::new(
+    "apksigner verify --verbose app-release-unsigned.apk",
+    "apksigner verify --verbose app-release-unsigned.apk",
+);
+pub const DEMO_TOOL_SIGNER_ERROR: Text = Text::new(
+    "DOES NOT VERIFY: missing release signature block",
+    "NO VERIFICA: falta el bloque de firma release",
+);
 pub const MODEL: Text = Text::new("Models", "Modelos");
 pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
 pub const SEARCH_MODELS: Text = Text::new("Search models...", "Buscar modelos...");
