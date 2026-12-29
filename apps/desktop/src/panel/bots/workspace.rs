@@ -21,12 +21,11 @@ use super::{
     BotModalSection, JoinedSelection, LearningViewTab, open_new_bot_modal, open_new_group_modal,
     texts,
 };
-use crate::app::{AppState, SettingsSection};
+use crate::app::AppState;
 use crate::avatar;
 use crate::panel::actions;
 use crate::panel::drawer::{self, ChatOptions};
 use crate::panel::texts as panel_texts;
-use crate::settings;
 use crate::settings::chief::{self, AvatarTarget};
 use crate::shell::group_chat::{self, GroupChatOptions};
 use crate::shell::texts as shell_texts;
@@ -413,54 +412,6 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
         list_col = list_col.child(sidebar_group_row(s, t, group, selected));
     }
 
-    let chief = &s.client.state().settings.chief;
-    let footer = row()
-        .key("bots-v2-profile-footer")
-        .w_full()
-        .h(52.0)
-        .px(14.0)
-        .gap(10.0)
-        .center_y()
-        .justify_between()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
-        .border_layout()
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(9.0)
-                .center_y()
-                .child(avatar::chief(&chief.avatar, 26.0))
-                .child(
-                    text(chief.name.clone())
-                        .font(sans(13.0, 500.0, 17.0, -0.008))
-                        .color(t.text)
-                        .truncate(),
-                ),
-        )
-        .child(
-            row()
-                .gap(4.0)
-                .center_y()
-                .child(crate::shell::command_palette::inline_trigger(s))
-                .child(
-                    el().key("bots-v2-footer-settings")
-                        .role("button")
-                        .label(texts::SETTINGS_BTN.get(t.lang))
-                        .size(28.0, 28.0)
-                        .radius(8.0)
-                        .center()
-                        .hover_fill(t.hover)
-                        .cursor(Cursor::Pointer)
-                        .focusable(true)
-                        .press_on_return()
-                        .child(icon(&icons::SETTINGS, 15.0).color(t.text_3).a11y_hidden())
-                        .on_press(|s: &mut AppState| {
-                            settings::open(s, SettingsSection::General);
-                        }),
-                ),
-        );
-
     col()
         .key("bots-v2-sidebar")
         .role("navigation")
@@ -476,7 +427,6 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
         .children(search_bar)
         .children(pinned_grid)
         .child(list_col)
-        .child(footer)
 }
 
 fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El {

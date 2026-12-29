@@ -768,12 +768,9 @@ mod tests {
 
     #[test]
     fn command_palette_toggles_filters_navigates_and_executes() {
-        let mut rt = Runtime::new(
-            AppState::demo(),
-            app::view,
-            (1440.0, 900.0),
-            Env::new(true, 1.0),
-        );
+        let mut state = AppState::demo();
+        state.nav.bots_v2 = false;
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(!rt.state.command_palette.open);
 
