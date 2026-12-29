@@ -107,28 +107,6 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                 Some(_) => settings::close(s),
                 None => settings::open(s, SettingsSection::default()),
             }),
-        )
-        .child(
-            ui::icon_button(
-                &t,
-                "topbar-panel",
-                texts::TOGGLE_PANEL.get(t.lang),
-                &icons::PANEL,
-                18.0,
-                32.0,
-            )
-            .checked(if s.nav.bots_v2 {
-                s.panel.bots.right_sidebar_open
-            } else {
-                s.nav.panel_open
-            })
-            .on_press(|s: &mut AppState| {
-                if s.nav.bots_v2 {
-                    s.panel.bots.right_sidebar_open = !s.panel.bots.right_sidebar_open;
-                } else {
-                    s.nav.panel_open = !s.nav.panel_open;
-                }
-            }),
         );
     let controls_slot = el()
         .key("topbar-controls-slot")

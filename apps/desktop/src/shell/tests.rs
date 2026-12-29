@@ -204,7 +204,7 @@ fn the_reader_keeps_the_place_when_the_chief_changes_place() {
         is_message && e.rect[1] > crate::theme::TOPBAR_H
     });
     let first = first.unwrap();
-    rt.click("topbar-panel");
+    rt.update(|s, _| s.nav.panel_open = false);
     settle(&mut rt);
     assert!(is_beside(&rt));
     let moved = element(&rt, &first.key.unwrap()).rect[1] - first.rect[1];
@@ -946,13 +946,9 @@ fn a_recording_stops_at_the_limit_and_waits_for_the_owner() {
 }
 
 #[test]
-fn the_panel_toggle_and_settings_button_change_navigation() {
+fn topbar_omits_panel_toggle_and_settings_button_opens_settings() {
     let mut rt = demo(|_| {});
-    assert!(!rt.state.nav.panel_open);
-    rt.click("topbar-panel");
-    assert!(rt.state.nav.panel_open);
-    rt.click("topbar-panel");
-    assert!(!rt.state.nav.panel_open);
+    assert!(!shown(&rt, "topbar-panel"));
     rt.click("topbar-settings");
     assert!(rt.state.nav.settings.is_some());
 }
