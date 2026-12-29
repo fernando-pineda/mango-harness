@@ -57,6 +57,7 @@ fn agents_resolve_by_prototype_key() {
         let avatar = AgentAvatar {
             shape: id.into(),
             color: String::new(),
+            expression: None,
         };
         assert_eq!(agent_of(&avatar).id, id);
     }
@@ -198,4 +199,87 @@ fn sleeping_pose_renders_closed_resting_eyes_without_animation() {
         eye_height(&sleeping),
         eye_height(&awake)
     );
+}
+
+#[test]
+fn deployed_avatar_prefers_task_fold_avatar_expression_over_unrelated_name_collision() {
+    let mut settings = mh_protocol::settings::State::default();
+    settings.agents.push(mh_protocol::settings::AgentProfile {
+        id: "lyddia".into(),
+        name: "Audit RLS".into(),
+        avatar: mh_protocol::settings::Avatar {
+            expression: "happy".into(),
+            shape: "heart".into(),
+            color: "#f094d0".into(),
+        },
+        provider: "openai".into(),
+        model: String::new(),
+        effort: String::new(),
+        instructions: String::new(),
+        default_project: Some("lyddia".into()),
+    });
+    let agent = mh_protocol::agents::Agent {
+        id: "audit-rls-1".into(),
+        name: "Audit RLS".into(),
+        folder: "shield".into(),
+        provider: "anthropic".into(),
+        model: None,
+        effort: None,
+        task: "Audit RLS policies".into(),
+        status: mh_protocol::agents::Status::Running,
+        started_at: 1,
+        finished_at: None,
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: AgentAvatar {
+            shape: "shield".into(),
+            color: "#a3e0df".into(),
+            expression: Some("focused".into()),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        bot: None,
+    };
+    let resolved = super::deployed_avatar(&agent, &settings).expect("task fold avatar");
+    assert_eq!(resolved.shape, "shield");
+    assert_eq!(resolved.color, "#a3e0df");
+    assert_eq!(resolved.expression, "focused");
+
+    // Explicit --avatar override combined with --agent keeps the overridden Fold avatar.
+    let mut with_profile_override = agent.clone();
+    with_profile_override.profile_id = Some("lyddia".into());
+    with_profile_override.avatar = AgentAvatar {
+        shape: "star".into(),
+        color: "#f29191".into(),
+        expression: Some("excited".into()),
+    };
+    let overridden =
+        super::deployed_avatar(&with_profile_override, &settings).expect("overridden avatar");
+    assert_eq!(overridden.shape, "star");
+    assert_eq!(overridden.color, "#f29191");
+    assert_eq!(overridden.expression, "excited");
+
+    // Pre-PR persisted profile agents (no expression on AgentAvatar) still resolve from profile.
+    let mut legacy_profile_agent = agent;
+    legacy_profile_agent.profile_id = Some("lyddia".into());
+    legacy_profile_agent.avatar = AgentAvatar {
+        shape: "bean".into(),
+        color: "durazno".into(),
+        expression: None,
+    };
+    let legacy = super::deployed_avatar(&legacy_profile_agent, &settings).expect("legacy profile");
+    assert_eq!(legacy.shape, "heart");
+    assert_eq!(legacy.color, "#f094d0");
+    assert_eq!(legacy.expression, "happy");
 }

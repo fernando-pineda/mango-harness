@@ -187,6 +187,7 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
         avatar: agents::AgentAvatar {
             shape: s("shield"),
             color: s("teal"),
+            expression: (id == "milo").then(|| s("focused")),
         },
         inspector,
         profile_id: None,
@@ -326,6 +327,7 @@ fn agent_events() -> Vec<Event> {
             avatar: agents::AgentAvatar {
                 shape: s("flower"),
                 color: s("#b494f0"),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -921,6 +923,8 @@ fn commands() -> Vec<Command> {
                 model: None,
                 effort: None,
                 agent_profile: None,
+                name: None,
+                avatar: None,
                 parent: None,
             },
             agents::Command::SetEffort {

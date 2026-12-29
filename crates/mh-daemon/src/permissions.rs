@@ -103,6 +103,8 @@ mod tests {
                 model: None,
                 effort: None,
                 agent_profile: None,
+                name: None,
+                avatar: None,
                 parent: Some("nico".into()),
             }),
             to_agents(agents::Command::ApproveGate {

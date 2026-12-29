@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use mh_core::{Hub, Sender};
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, Command, Event, EvidenceRequest, GateRequest, Inspector, LineKind,
-    ShotFile, Status,
+    Agent, AgentAvatar, Command, Event, EvidenceRequest, FOLD_SHAPES, GateRequest, Inspector,
+    LineKind, ShotFile, Status,
 };
 use mh_protocol::{Event as AnyEvent, WorkspaceState};
 use mh_runtime::{Options, Told};
@@ -117,7 +117,7 @@ async fn an_agent_gets_the_gateway_and_its_own_browser_and_the_chief_only_the_ga
 fn known_shapes(state: &WorkspaceState) -> HashSet<String> {
     let shapes = state.agents.agents.iter().map(|a| a.avatar.shape.clone());
     shapes
-        .filter(|shape| AGENT_SHAPES.contains(&shape.as_str()))
+        .filter(|shape| AgentAvatar::is_known_shape(shape))
         .collect()
 }
 
@@ -158,6 +158,8 @@ async fn live_agents_never_share_a_name_and_the_chief_message_shows_the_route() 
                 model: None,
                 effort: None,
                 agent_profile: None,
+                name: None,
+                avatar: None,
                 parent: Some("chief".to_owned()),
             })
             .await
@@ -197,6 +199,8 @@ async fn a_bad_dispatch_is_refused_and_leaves_no_agent() {
                 model: None,
                 effort: None,
                 agent_profile: None,
+                name: None,
+                avatar: None,
                 parent: None,
             })
             .await;
@@ -2758,4 +2762,206 @@ async fn bot_supervisor_sends_group_message_wakes_mentioned_bots_and_gets_closin
         prompts_before,
         "supervisor message without mentioning other members must not wake bots or self-loop"
     );
+}
+
+#[tokio::test]
+async fn omitting_agent_profile_never_falls_back_to_unrelated_saved_profile_and_uses_task_identity()
+{
+    let world = World::with("resume,system", options(), |state| {
+        state.settings.agents = vec![
+            mh_protocol::settings::AgentProfile {
+                id: "lyddia".into(),
+                name: "Lyddia".into(),
+                avatar: mh_protocol::settings::Avatar {
+                    expression: "happy".into(),
+                    shape: "heart".into(),
+                    color: "#f094d0".into(),
+                },
+                provider: "anthropic".into(),
+                model: "claude-sonnet-4-5".into(),
+                effort: "high".into(),
+                instructions: "LYDDIA_ONLY_SECRET_INSTRUCTION".into(),
+                default_project: Some("lyddia".into()),
+            },
+            mh_protocol::settings::AgentProfile {
+                id: "shield-default".into(),
+                name: "Shield Profile".into(),
+                avatar: mh_protocol::settings::Avatar {
+                    expression: "calm".into(),
+                    shape: "pocket".into(),
+                    color: "#8fb3f5".into(),
+                },
+                provider: "anthropic".into(),
+                model: "claude-sonnet-4-5".into(),
+                effort: "high".into(),
+                instructions: "SHIELD_PROFILE_ONLY_INSTRUCTION".into(),
+                default_project: Some("shield".into()),
+            },
+        ];
+    })
+    .await;
+
+    // 1. Dispatch two concurrent tasks WITHOUT --agent: neither may grab Lyddia or Shield Profile.
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Task 1/11: Audit RLS policies for invoices\n!say Done.".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
+            name: None,
+            avatar: None,
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Task 2/11: Polish dark sidebar footer layout\n!say Done.".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
+            name: None,
+            avatar: None,
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+
+    let agents = world.state().agents.agents;
+    assert_eq!(agents.len(), 2);
+    for agent in &agents {
+        assert_eq!(agent.profile_id, None);
+        assert_ne!(agent.name, "Lyddia");
+        assert_ne!(agent.name, "Shield Profile");
+        assert!(
+            FOLD_SHAPES.contains(&agent.avatar.shape.as_str()),
+            "expected Fold shape, got {:?}",
+            agent.avatar
+        );
+        assert!(agent.avatar.expression.is_some(), "{:?}", agent.avatar);
+    }
+    assert_eq!(agents[0].name, "Audit RLS Policies");
+    assert_eq!(agents[1].name, "Polish Dark Sidebar");
+    assert_ne!(agents[0].avatar.shape, agents[1].avatar.shape);
+
+    for a in &agents {
+        world.agent(&a.id, Status::Done).await;
+    }
+    for req in world.requests("session/new") {
+        let system = req["systemPrompt"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            !system.contains("LYDDIA_ONLY_SECRET_INSTRUCTION"),
+            "{system}"
+        );
+        assert!(
+            !system.contains("SHIELD_PROFILE_ONLY_INSTRUCTION"),
+            "{system}"
+        );
+    }
+
+    // 2. Explicit --name and --avatar overrides are honored.
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Refactor webhook retries\n!say Done.".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
+            name: Some("Webhook Retries".into()),
+            avatar: Some(Box::new(AgentAvatar {
+                shape: "star".into(),
+                color: "#f29191".into(),
+                expression: Some("excited".into()),
+            })),
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+    let custom = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.name == "Webhook Retries")
+        .expect("custom-named agent deployed");
+    assert_eq!(custom.profile_id, None);
+    assert_eq!(custom.avatar.shape, "star");
+    assert_eq!(custom.avatar.color, "#f29191");
+    assert_eq!(custom.avatar.expression.as_deref(), Some("excited"));
+    world.agent(&custom.id, Status::Done).await;
+
+    // 3. Explicit --agent STILL uses the saved reusable agent profile as before.
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Check campaign brief\n!say Done.".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: Some("lyddia".into()),
+            name: None,
+            avatar: None,
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+    let explicit = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.profile_id.as_deref() == Some("lyddia"))
+        .expect("explicit profile agent deployed");
+    assert_eq!(explicit.name, "Lyddia");
+    assert_eq!(explicit.avatar.shape, "heart");
+    assert_eq!(explicit.avatar.color, "#f094d0");
+    assert_eq!(explicit.avatar.expression.as_deref(), Some("happy"));
+    world.agent(&explicit.id, Status::Done).await;
+    assert!(
+        world.requests("session/new").iter().any(|req| {
+            req["systemPrompt"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("LYDDIA_ONLY_SECRET_INSTRUCTION"))
+        }),
+        "explicit --agent must still inject saved profile instructions"
+    );
+
+    // 4. Explicit --agent combined with --avatar keeps profile instructions & honors avatar override.
+    world
+        .agents(Command::Dispatch {
+            project: "shield".into(),
+            task: "Audit Lyddia funnel\n!say Done.".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: Some("lyddia".into()),
+            name: Some("Lyddia Funnel".into()),
+            avatar: Some(Box::new(AgentAvatar {
+                shape: "diamond".into(),
+                color: "#91dcf2".into(),
+                expression: Some("focused".into()),
+            })),
+            parent: Some("chief".into()),
+        })
+        .await
+        .unwrap();
+    let combined = world
+        .state()
+        .agents
+        .agents
+        .into_iter()
+        .find(|a| a.name == "Lyddia Funnel")
+        .expect("profile + avatar override agent deployed");
+    assert_eq!(combined.profile_id.as_deref(), Some("lyddia"));
+    assert_eq!(combined.avatar.shape, "diamond");
+    assert_eq!(combined.avatar.color, "#91dcf2");
+    assert_eq!(combined.avatar.expression.as_deref(), Some("focused"));
+    world.agent(&combined.id, Status::Done).await;
 }

@@ -1216,6 +1216,9 @@ struct BotDetailView: View {
         if let bot = state.bots.first(where: { $0.id == id }) {
             VStack(spacing: 0) {
                 botHeader(bot)
+                if !activeDeployed.isEmpty {
+                    DeployedAgentsStrip(agents: activeDeployed)
+                }
 
                 if bot.isBotPaused && bot.messages.isEmpty {
                     VStack(spacing: 12) {
@@ -1985,6 +1988,49 @@ private struct BotOptionsSheet: View {
 
 // MARK: - Bot Group Detail View (Chat / Scheduled / Rules)
 
+private struct DeployedAgentsStrip: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let agents: [Agents.Agent]
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(agents.prefix(8)) { deployed in
+                    Button {
+                        app.agentPath = [.agent(deployed.id)]
+                    } label: {
+                        HStack(spacing: 6) {
+                            DeployedAvatar(
+                                agent: deployed,
+                                profiles: client.workspace.settings.agents,
+                                size: 18,
+                                isAnimated: deployed.isActive
+                            )
+                            Text(verbatim: deployed.name)
+                                .type(12, .medium)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.panel, in: .rect(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Theme.line, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.hidden)
+    }
+}
+
 struct BotGroupDetailView: View {
     enum Tab: Hashable { case chat, scheduled, rules }
 
@@ -2003,9 +2049,17 @@ struct BotGroupDetailView: View {
         let state = client.workspace.agents
         if let group = state.botGroups.first(where: { $0.id == id }) {
             let tasks = state.tasksForGroup(group.id)
+            let memberIDs = Set(state.groupMemberBots(group).map(\.id))
+            let activeDeployed = state.agents.filter {
+                $0.isActiveInPanel && !$0.isBot && $0.isActive
+                    && $0.parent.map { memberIDs.contains($0) } == true
+            }
 
             VStack(spacing: 0) {
                 groupHeader(group)
+                if !activeDeployed.isEmpty {
+                    DeployedAgentsStrip(agents: activeDeployed)
+                }
                 BoardTabList(
                     options: [Tab.chat, Tab.scheduled, Tab.rules],
                     selection: tab,

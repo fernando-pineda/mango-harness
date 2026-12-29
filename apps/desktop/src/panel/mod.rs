@@ -388,6 +388,112 @@ pub mod scenes {
         s.panel.collapsed_cards.insert("visual-notes-tito".into());
     }
 
+    pub fn task_identity_agents(s: &mut AppState) {
+        let lang = s.lang();
+        seed_seamless_agents(s);
+        s.demo_fullscreen = Some(true);
+        s.edit_offline(|state| {
+            let updates = [
+                (
+                    "nori",
+                    texts::DEMO_TASK_NAME_RLS.get(lang),
+                    "shield",
+                    "#a3e0df",
+                    "focused",
+                ),
+                (
+                    "milo",
+                    texts::DEMO_TASK_NAME_CHECKOUT.get(lang),
+                    "star",
+                    "#f29191",
+                    "thinking",
+                ),
+                (
+                    "tito",
+                    texts::DEMO_TASK_NAME_MOBILE.get(lang),
+                    "flower",
+                    "#f094d0",
+                    "happy",
+                ),
+                (
+                    "brisa",
+                    texts::DEMO_TASK_NAME_LATENCY.get(lang),
+                    "cloud",
+                    "#8fb3f5",
+                    "curious",
+                ),
+            ];
+            for (id, name, shape, color, expr) in updates {
+                if let Some(agent) = state.agents.agents.iter_mut().find(|a| a.id == id) {
+                    agent.profile_id = None;
+                    agent.name = name.into();
+                    agent.avatar = mh_protocol::agents::AgentAvatar {
+                        shape: shape.into(),
+                        color: color.into(),
+                        expression: Some(expr.into()),
+                    };
+                }
+            }
+        });
+        s.nav.drawer = Some(Drawer::Inspector("nori".into()));
+    }
+
+    pub fn task_identity_floating(s: &mut AppState) {
+        let lang = s.lang();
+        s.nav.bots_v2 = true;
+        s.panel.bots.right_sidebar_open = false;
+        s.panel.bots.bot_modal = None;
+        s.panel.bots.floating_agents_open = true;
+        s.edit_offline(|state| {
+            let bot_id = state
+                .agents
+                .bots()
+                .next()
+                .map(|b| b.id.clone())
+                .unwrap_or_else(|| "bot-sol".into());
+            let deployed = [
+                (
+                    "nori",
+                    texts::DEMO_TASK_NAME_RLS.get(lang),
+                    "shield",
+                    "#a3e0df",
+                    "focused",
+                    mh_protocol::agents::Status::Running,
+                ),
+                (
+                    "milo",
+                    texts::DEMO_TASK_NAME_CHECKOUT.get(lang),
+                    "star",
+                    "#f29191",
+                    "thinking",
+                    mh_protocol::agents::Status::Running,
+                ),
+                (
+                    "tito",
+                    texts::DEMO_TASK_NAME_MOBILE.get(lang),
+                    "flower",
+                    "#f094d0",
+                    "happy",
+                    mh_protocol::agents::Status::Planning,
+                ),
+            ];
+            for (id, name, shape, color, expr, status) in deployed {
+                if let Some(agent) = state.agents.agents.iter_mut().find(|a| a.id == id) {
+                    agent.profile_id = None;
+                    agent.parent = Some(bot_id.clone());
+                    agent.status = status;
+                    agent.archived = false;
+                    agent.name = name.into();
+                    agent.avatar = mh_protocol::agents::AgentAvatar {
+                        shape: shape.into(),
+                        color: color.into(),
+                        expression: Some(expr.into()),
+                    };
+                }
+            }
+        });
+    }
+
     fn seed_bots_home(s: &mut AppState) {
         seed_seamless_agents(s);
         s.demo_fullscreen = Some(true);

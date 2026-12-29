@@ -85,7 +85,9 @@ struct BoardUsingBrowserPill: View {
                     .font(.system(size: 11.5, weight: .medium))
                 Text(label)
                     .font(.geist(11.5, .medium))
+                    .lineLimit(1)
             }
+            .fixedSize()
             .foregroundStyle(Theme.browserInk)
             .padding(.horizontal, 8)
             .frame(height: 24)

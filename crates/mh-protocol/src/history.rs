@@ -509,6 +509,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "tito".into(),
                 color: "mint".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,

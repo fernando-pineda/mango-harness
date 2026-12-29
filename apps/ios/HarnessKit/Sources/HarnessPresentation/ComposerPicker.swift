@@ -148,10 +148,14 @@ public enum ComposerPicker {
             let key = agent.name.lowercased()
             if seen.insert(key).inserted {
                 let face: MentionCandidate.Face
-                if let profileId = agent.profileId,
+                if agent.avatar.expression != nil, let fold = agent.avatar.foldAvatar {
+                    face = .profile(fold)
+                } else if let profileId = agent.profileId,
                     let profile = workspace.settings.agents.first(where: { $0.id == profileId })
                 {
                     face = .profile(profile.avatar)
+                } else if let fold = agent.avatar.foldAvatar {
+                    face = .profile(fold)
                 } else {
                     face = .deployed(agent.avatar)
                 }

@@ -106,7 +106,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
             .hit()
             .raise()
             .modal_tx(false, actions::close_browser)
-            .child(bar(&t, agent, session, owner))
+            .child(bar(&t, &s.client.state().settings, agent, session, owner))
             .child(
                 col()
                     .key("browser-stage")
@@ -120,7 +120,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
     )
 }
 
-fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El {
+fn bar(
+    t: &Tokens,
+    settings: &mh_protocol::settings::State,
+    agent: &Agent,
+    session: Option<&Session>,
+    owner: bool,
+) -> El {
     let id = agent.id.clone();
     let traffic = [t.traffic_red, t.traffic_yellow, t.traffic_green].map(|c| ui::dot(c, 12.0));
     let nav = [
@@ -185,11 +191,17 @@ fn bar(t: &Tokens, agent: &Agent, session: Option<&Session>, owner: bool) -> El 
                 .pl(2.0)
                 .pr(3.0)
                 .center_y()
-                .child(avatar::agent(&agent.avatar, 24.0))
+                .child(if agent.is_bot() {
+                    avatar::chief(&agent.bot_avatar(), 24.0)
+                } else {
+                    avatar::deployed(agent, settings, 24.0)
+                })
                 .child(
                     text(agent.name.clone())
                         .font(sans(12.0, 600.0, 17.4, -0.006))
-                        .color(t.text),
+                        .color(t.text)
+                        .max_w(220.0)
+                        .truncate(),
                 )
                 .child(list::folder(t, &agent.folder, 9.5)),
         )

@@ -12,6 +12,8 @@ fn dispatch(provider: &str) -> Command {
         model: None,
         effort: None,
         agent_profile: None,
+        name: None,
+        avatar: None,
         parent: None,
     }
 }

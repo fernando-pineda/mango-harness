@@ -441,6 +441,7 @@ fn sample_bot(
         avatar: agents::AgentAvatar {
             shape: shape.into(),
             color: color.into(),
+            expression: None,
         },
         inspector: None,
         profile_id: None,

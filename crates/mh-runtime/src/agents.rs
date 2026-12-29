@@ -10,10 +10,10 @@ use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotListItem,
-    BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource,
-    PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun,
-    TaskTarget, VisualEvidence,
+    Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotListItem, BotMemory,
+    Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource, PullRequest,
+    RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun, TaskTarget,
+    VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
 use mh_protocol::settings::AgentProfile;
@@ -314,6 +314,45 @@ impl Runtime {
         (name, avatar)
     }
 
+    fn task_face(
+        &self,
+        task: &str,
+        name_override: Option<&str>,
+        avatar_override: Option<&AgentAvatar>,
+    ) -> (String, AgentAvatar) {
+        let known = self.known_agents();
+        let canonical = |shape: &str| {
+            AgentAvatar::canonical_fold_shape(shape)
+                .map(str::to_owned)
+                .unwrap_or_else(|| shape.to_ascii_lowercase())
+        };
+        let panel_shapes: HashSet<String> = known
+            .iter()
+            .filter(|a| !a.is_bot() && a.is_active_in_panel())
+            .map(|a| canonical(&a.avatar.shape))
+            .collect();
+        let active_shapes: HashSet<String> = known
+            .iter()
+            .filter(|a| {
+                !a.is_bot()
+                    && a.is_active_in_panel()
+                    && matches!(a.status, Status::Planning | Status::Running | Status::Gate)
+            })
+            .map(|a| canonical(&a.avatar.shape))
+            .collect();
+        let live_names: HashSet<String> = known.into_iter().map(|a| a.name).collect();
+        let base_name = name_override
+            .and_then(names::sanitize_explicit_name)
+            .unwrap_or_else(|| names::task_name(task));
+        let name = names::unique_name(&base_name, &live_names);
+        let base_avatar = names::task_avatar_for_dispatch(task, &panel_shapes, &active_shapes);
+        let avatar = match avatar_override {
+            Some(ov) => names::merge_avatar_override(base_avatar, ov),
+            None => base_avatar,
+        };
+        (name, avatar)
+    }
+
     pub(crate) fn replace_unknown_avatars(&self) {
         let known = self.known_agents();
         let mut shapes: HashSet<_> = known
@@ -324,7 +363,7 @@ impl Runtime {
             if agent.is_bot() {
                 continue;
             }
-            if !AGENT_SHAPES.contains(&agent.avatar.shape.as_str()) {
+            if !AgentAvatar::is_known_shape(&agent.avatar.shape) {
                 agent.avatar = names::avatar(&agent.name, &shapes, random());
                 shapes.insert(agent.avatar.shape.clone());
                 self.emit_agent(Event::AgentUpserted(Box::new(agent)));
@@ -369,32 +408,16 @@ impl Runtime {
         &self,
         profiles: &[AgentProfile],
         wanted: Option<&str>,
-        project_id: &str,
     ) -> Option<AgentProfile> {
-        if let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
-            return profiles
-                .iter()
-                .find(|p| p.id.eq_ignore_ascii_case(wanted))
-                .or_else(|| {
-                    profiles
-                        .iter()
-                        .find(|p| p.name.eq_ignore_ascii_case(wanted))
-                })
-                .cloned();
-        }
-        if profiles.is_empty() {
-            return None;
-        }
-        let busy: HashSet<String> = self
-            .known_agents()
-            .into_iter()
-            .filter(|a| matches!(a.status, Status::Planning | Status::Running | Status::Gate))
-            .filter_map(|a| a.profile_id)
-            .collect();
+        let wanted = wanted.map(str::trim).filter(|w| !w.is_empty())?;
         profiles
             .iter()
-            .find(|p| !busy.contains(&p.id) && p.default_project.as_deref() == Some(project_id))
-            .or_else(|| profiles.iter().find(|p| !busy.contains(&p.id)))
+            .find(|p| p.id.eq_ignore_ascii_case(wanted))
+            .or_else(|| {
+                profiles
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(wanted))
+            })
             .cloned()
     }
 
@@ -495,6 +518,8 @@ impl Runtime {
                 model,
                 effort,
                 agent_profile,
+                name,
+                avatar,
                 parent,
             } => {
                 let task = Note::new(&sender, task);
@@ -505,6 +530,8 @@ impl Runtime {
                     model,
                     effort,
                     agent_profile,
+                    name,
+                    avatar.map(|a| *a),
                     parent,
                 )
                 .await
@@ -1429,6 +1456,8 @@ impl Runtime {
         model: Option<String>,
         effort: Option<String>,
         agent_profile: Option<String>,
+        name_override: Option<String>,
+        avatar_override: Option<AgentAvatar>,
         parent: Option<AgentId>,
     ) -> Result<(), Refusal> {
         let settings = self.host.settings();
@@ -1436,7 +1465,7 @@ impl Runtime {
         if task.text.trim().is_empty() {
             return Err(Refusal::EmptyTask);
         }
-        let profile = self.resolve_profile(&settings.agents, agent_profile.as_deref(), &project.id);
+        let profile = self.resolve_profile(&settings.agents, agent_profile.as_deref());
         let provider = provider
             .filter(|id| !id.trim().is_empty())
             .or_else(|| {
@@ -1482,21 +1511,39 @@ impl Runtime {
                 .and_then(|agent| self.inherited_group(agent))
         });
         let profile_face = profile.as_ref().map(|p| {
-            (
-                p.name.clone(),
-                AgentAvatar {
-                    shape: if p.avatar.shape.is_empty() {
-                        "bean".into()
-                    } else {
-                        p.avatar.shape.clone()
-                    },
-                    color: if p.avatar.color.is_empty() {
-                        "durazno".into()
-                    } else {
-                        p.avatar.color.clone()
-                    },
+            let base_shape = AgentAvatar::canonical_fold_shape(&p.avatar.shape)
+                .map(str::to_owned)
+                .or_else(|| {
+                    let trimmed = p.avatar.shape.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                })
+                .unwrap_or_else(|| "slender".to_owned());
+            let base_avatar = AgentAvatar {
+                shape: base_shape.clone(),
+                color: if p.avatar.color.is_empty() {
+                    "durazno".into()
+                } else {
+                    p.avatar.color.clone()
                 },
-            )
+                expression: if AgentAvatar::canonical_fold_shape(&base_shape).is_some() {
+                    Some(if !p.avatar.expression.trim().is_empty() {
+                        p.avatar.expression.clone()
+                    } else {
+                        "neutral".to_owned()
+                    })
+                } else {
+                    None
+                },
+            };
+            let avatar = match &avatar_override {
+                Some(ov) => names::merge_avatar_override(base_avatar, ov),
+                None => base_avatar,
+            };
+            let name = name_override
+                .as_deref()
+                .and_then(names::sanitize_explicit_name)
+                .unwrap_or_else(|| p.name.clone());
+            (name, avatar)
         });
         let initial_sender = if by_chief {
             AgentMessageSender::Chief
@@ -1514,6 +1561,7 @@ impl Runtime {
         };
         let mut task = task;
         task.group = group.clone();
+        let task_text = task.text.clone();
         let id = self.deploy(
             Papers {
                 repo: under_home(&project.path),
@@ -1523,35 +1571,51 @@ impl Runtime {
                 pending: vec![task.clone()],
                 ..Papers::default()
             },
-            profile_face,
-            |name, avatar| Agent {
-                id: unique(&names::slug(&name, 24)),
-                name,
-                folder: project.id.clone(),
-                provider,
-                model: (!model.is_empty()).then_some(model),
-                effort: (!effort.is_empty()).then_some(effort),
-                task: title(&task.text),
-                status: Status::Planning,
-                started_at: now_ms(),
-                finished_at: None,
-                progress: None,
-                output: String::new(),
-                answer: String::new(),
-                approved: false,
-                parent,
-                avatar,
-                inspector: None,
-                profile_id,
-                group,
-                activity: None,
-                plan: Vec::new(),
-                archived: false,
-                recovered: false,
-                messages: vec![initial_msg],
-                total_messages: 0,
-                has_more_messages: false,
-                bot: None,
+            move |runtime| {
+                profile_face.unwrap_or_else(|| {
+                    runtime.task_face(
+                        &task_text,
+                        name_override.as_deref(),
+                        avatar_override.as_ref(),
+                    )
+                })
+            },
+            |name, avatar| {
+                let slug_prefix = names::slug(&name, 24);
+                let id_prefix = if slug_prefix.is_empty() {
+                    "agent"
+                } else {
+                    slug_prefix.as_str()
+                };
+                Agent {
+                    id: unique(id_prefix),
+                    name,
+                    folder: project.id.clone(),
+                    provider,
+                    model: (!model.is_empty()).then_some(model),
+                    effort: (!effort.is_empty()).then_some(effort),
+                    task: title(&task.text),
+                    status: Status::Planning,
+                    started_at: now_ms(),
+                    finished_at: None,
+                    progress: None,
+                    output: String::new(),
+                    answer: String::new(),
+                    approved: false,
+                    parent,
+                    avatar,
+                    inspector: None,
+                    profile_id,
+                    group,
+                    activity: None,
+                    plan: Vec::new(),
+                    archived: false,
+                    recovered: false,
+                    messages: vec![initial_msg],
+                    total_messages: 0,
+                    has_more_messages: false,
+                    bot: None,
+                }
             },
         )?;
         if by_chief {
@@ -1563,12 +1627,12 @@ impl Runtime {
     fn deploy(
         self: &Arc<Self>,
         papers: Papers,
-        fixed_face: Option<(String, AgentAvatar)>,
+        pick_face: impl FnOnce(&Self) -> (String, AgentAvatar),
         make: impl FnOnce(String, AgentAvatar) -> Agent,
     ) -> Result<AgentId, Refusal> {
         let mut live = lock(&self.agents.live);
         let naming = lock(&self.agents.naming);
-        let (name, avatar) = fixed_face.unwrap_or_else(|| self.new_face());
+        let (name, avatar) = pick_face(self);
         let mut desk = self.desk(make(name, avatar), papers);
         let id = desk.agent.id.clone();
         let conversation = Conversation::open(self.host.clone(), &id).map_err(failed)?;
@@ -3166,10 +3230,19 @@ impl Runtime {
         let child = children.entry(session.to_owned()).or_insert_with(|| {
             inserted = true;
             let _naming = lock(&self.agents.naming);
-            let (name, avatar) = self.new_face();
+            let (name, avatar) = match title.map(str::trim).filter(|t| !t.is_empty()) {
+                Some(task) => self.task_face(task, None, None),
+                None => self.new_face(),
+            };
             let group = self.inherited_group(&desk.agent);
+            let slug_prefix = names::slug(&name, 24);
+            let id_prefix = if slug_prefix.is_empty() {
+                "subagent"
+            } else {
+                slug_prefix.as_str()
+            };
             let child = Agent {
-                id: unique(&names::slug(&name, 24)),
+                id: unique(id_prefix),
                 name,
                 task: title.unwrap_or("Subagent").to_owned(),
                 status: initial_status,
@@ -3361,7 +3434,11 @@ impl Runtime {
             bot.provider = provider;
             bot.model = model.clone();
             bot.effort = effort.clone();
-            bot.avatar = AgentAvatar { shape, color };
+            bot.avatar = AgentAvatar {
+                shape,
+                color,
+                expression: None,
+            };
             bot.bot = Some(cfg.clone());
             if let Some(handle) = lock(&self.agents.live).get(&bot.id).cloned() {
                 self.update(&handle.desk, |desk| {
@@ -3431,7 +3508,11 @@ impl Runtime {
             answer: String::new(),
             approved: false,
             parent: None,
-            avatar: AgentAvatar { shape, color },
+            avatar: AgentAvatar {
+                shape,
+                color,
+                expression: None,
+            },
             inspector: None,
             profile_id: None,
             group: None,

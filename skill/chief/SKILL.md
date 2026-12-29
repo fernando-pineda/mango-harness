@@ -51,7 +51,7 @@ mh session list                            list live provider session sidecars (
 mh agent list                              list saved reusable agents (Settings > Agents)
 mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
 mh agent remove ID
-mh dispatch '#folder' - [--agent ID] [--provider ID] [--model M] [--effort E] <<'EOF'
+mh dispatch '#folder' - [--name "Short Name"] [--avatar shape[:color[:expression]]] [--agent ID] [--provider ID] [--model M] [--effort E] <<'EOF'
 task title
 ...
 EOF

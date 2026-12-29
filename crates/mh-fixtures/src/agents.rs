@@ -219,6 +219,7 @@ fn agent(id: &str, name: &str, color: &str, folder: &str, provider: &str, second
         avatar: AgentAvatar {
             shape: id.into(),
             color: color.into(),
+            expression: None,
         },
         inspector: None,
         profile_id: None,
@@ -634,6 +635,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             avatar: AgentAvatar {
                 shape: "flower".into(),
                 color: "#b494f0".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -742,6 +744,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             avatar: AgentAvatar {
                 shape: "petal".into(),
                 color: "#d4ed95".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -793,6 +796,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             avatar: AgentAvatar {
                 shape: "cloud".into(),
                 color: "#f8c48d".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -847,6 +851,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             avatar: AgentAvatar {
                 shape: "star".into(),
                 color: "#a3e0df".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -893,6 +898,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
             avatar: AgentAvatar {
                 shape: "heart".into(),
                 color: "#f094d0".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -972,6 +978,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                         avatar: AgentAvatar {
                             shape: "flower".into(),
                             color: "#b494f0".into(),
+                            expression: None,
                         },
                     },
                     text: if es {
@@ -1008,6 +1015,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                         avatar: AgentAvatar {
                             shape: "petal".into(),
                             color: "#d4ed95".into(),
+                            expression: None,
                         },
                     },
                     text: if es {
@@ -1030,6 +1038,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                         avatar: AgentAvatar {
                             shape: "cloud".into(),
                             color: "#f8c48d".into(),
+                            expression: None,
                         },
                     },
                     text: if es {

@@ -358,29 +358,9 @@ fn mention_suggestions(s: &AppState, query: &str) -> Vec<MentionCandidate> {
             continue;
         }
         seen_names.push(lower);
-        let face = if let Some(profile) = agent
-            .profile_id
-            .as_deref()
-            .and_then(|pid| state.settings.agents.iter().find(|p| p.id == pid))
-            .or_else(|| {
-                state
-                    .settings
-                    .agents
-                    .iter()
-                    .find(|p| p.name.eq_ignore_ascii_case(name))
-            }) {
-            MentionFace::Profile(profile.avatar.clone())
-        } else if avatar::FoldShape::ALL
-            .iter()
-            .any(|shape| shape.id() == agent.avatar.shape)
-        {
-            MentionFace::Profile(Avatar {
-                expression: "neutral".into(),
-                shape: agent.avatar.shape.clone(),
-                color: agent.avatar.color.clone(),
-            })
-        } else {
-            MentionFace::Deployed(agent.avatar.clone())
+        let face = match avatar::deployed_avatar(agent, &state.settings) {
+            Some(fold) => MentionFace::Profile(fold),
+            None => MentionFace::Deployed(agent.avatar.clone()),
         };
         all.push(MentionCandidate {
             key: agent.id.clone(),

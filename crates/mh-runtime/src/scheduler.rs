@@ -79,6 +79,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "flower".into(),
                 color: "#b494f0".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,

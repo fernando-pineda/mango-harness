@@ -67,7 +67,11 @@ private struct LiveBrowser: View {
             if hasControl {
                 KeyRow(send: stream.send) { control(false) }
             } else {
-                BrowserFoot(agent: agent, isAsking: isAsking) { control(true) }
+                BrowserFoot(
+                    agent: agent,
+                    profiles: client.workspace.settings.agents,
+                    isAsking: isAsking
+                ) { control(true) }
             }
         }
         .background(Theme.canvas)
@@ -250,17 +254,22 @@ private struct PageMap: View {
 
 private struct BrowserFoot: View {
     let agent: Agents.Agent?
+    let profiles: [Settings.AgentProfile]
     let isAsking: Bool
     let onTake: () -> Void
 
     var body: some View {
         HStack(spacing: 11) {
             if let agent {
-                AgentAvatar(shape: agent.avatar.shape, size: 38)
+                DeployedAvatar(
+                    agent: agent, profiles: profiles, size: 38, isAnimated: agent.isActive)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 7) {
                         Text(agent.name).type(16, .bold).foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         FolderChip(folder: agent.folder)
+                            .layoutPriority(1)
                     }
                     HStack(spacing: 5) {
                         Icon("key", 13)

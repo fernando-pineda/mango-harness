@@ -498,6 +498,8 @@ impl World {
             model: None,
             effort: None,
             agent_profile: None,
+            name: None,
+            avatar: None,
             parent: None,
         })
         .await

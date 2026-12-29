@@ -207,6 +207,8 @@ private struct Route: View {
                                 agent: agent, profiles: client.workspace.settings.agents, size: 19,
                                 isAnimated: agent.isActive)
                             Text(agent.name).type(13.5, .semibold).foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         .padding(.leading, 6)
                         .padding(.trailing, 10)

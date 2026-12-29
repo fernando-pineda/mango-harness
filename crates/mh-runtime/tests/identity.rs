@@ -154,6 +154,8 @@ async fn what_the_chief_asks_is_never_kept_as_the_owners_words() {
         model: None,
         effort: None,
         agent_profile: None,
+        name: None,
+        avatar: None,
         parent: Some("chief".to_owned()),
     };
     world.agents_as_the_chief(dispatch).await.unwrap();

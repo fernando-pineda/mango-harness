@@ -1581,6 +1581,7 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "tito".into(),
                 color: "#f2a18f".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,

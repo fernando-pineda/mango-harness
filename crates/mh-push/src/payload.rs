@@ -16,15 +16,25 @@ fn needs_you_title(name: &str, fallback: &str, lang: Lang) -> String {
 }
 
 fn agent_profile_avatar(agent: &Agent, profiles: &[AgentProfile]) -> Option<Avatar> {
-    let found = agent
+    if agent.avatar.expression.is_some()
+        && let Some(fold) = agent.avatar.fold_avatar()
+    {
+        return Some(fold);
+    }
+    if let Some(found) = agent
         .profile_id
         .as_deref()
         .and_then(|id| profiles.iter().find(|p| p.id == id))
-        .or_else(|| {
-            profiles
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(&agent.name))
-        })?;
+        && (!found.avatar.shape.trim().is_empty() || !found.avatar.color.trim().is_empty())
+    {
+        return Some(found.avatar.clone());
+    }
+    if let Some(fold) = agent.avatar.fold_avatar() {
+        return Some(fold);
+    }
+    let found = profiles
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&agent.name))?;
     if found.avatar.shape.trim().is_empty() && found.avatar.color.trim().is_empty() {
         return None;
     }
@@ -187,6 +197,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: shape.into(),
                 color: color.into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -388,5 +399,47 @@ mod tests {
         let long = plain(&"ñ".repeat(4_000));
         assert_eq!(long.chars().count(), LONGEST + 1);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn gate_push_carries_task_specific_fold_avatar_with_expression() {
+        let mut state = mh_fixtures::demo();
+        state.settings.agents.push(AgentProfile {
+            id: "lyddia".into(),
+            name: "Audit RLS".into(),
+            avatar: Avatar {
+                expression: "happy".into(),
+                shape: "heart".into(),
+                color: "#f094d0".into(),
+            },
+            provider: "anthropic".into(),
+            model: String::new(),
+            effort: String::new(),
+            instructions: String::new(),
+            default_project: Some("lyddia".into()),
+        });
+        let mut agent = state
+            .agents
+            .agents
+            .iter()
+            .find(|a| open_gate(a).is_some())
+            .unwrap()
+            .clone();
+        agent.profile_id = None;
+        agent.name = "Audit RLS".into();
+        agent.avatar = AgentAvatar {
+            shape: "shield".into(),
+            color: "#a3e0df".into(),
+            expression: Some("focused".into()),
+        };
+        let gate = payload(&Notice::Gate(Box::new(agent)), &state.settings, Lang::En);
+        assert_eq!(
+            gate["sender"]["avatar"],
+            json!({
+                "shape": "shield",
+                "color": "#a3e0df",
+                "expression": "focused",
+            })
+        );
     }
 }

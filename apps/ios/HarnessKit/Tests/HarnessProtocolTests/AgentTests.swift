@@ -234,4 +234,28 @@ struct AgentTests {
         #expect(sol.messages.map(\.id) == ["m1", "m2", "m3", "m4"])
         #expect(!sol.hasMoreMessages)
     }
+
+    @Test func taskSpecificAvatarExpressionDecodesAndResolvesFoldAvatar() throws {
+        let withExpression = try Wire.decoder().decode(
+            Agents.Avatar.self,
+            from: Data(#"{"shape":"shield","color":"#a3e0df","expression":"focused"}"#.utf8))
+        #expect(withExpression.expression == "focused")
+        let fold = try #require(withExpression.foldAvatar)
+        #expect(fold.shape == "shield")
+        #expect(fold.color == "#a3e0df")
+        #expect(fold.expression == "focused")
+
+        let legacyFold = try Wire.decoder().decode(
+            Agents.Avatar.self,
+            from: Data(#"{"shape":"flower","color":"#f094d0"}"#.utf8))
+        #expect(legacyFold.expression == nil)
+        let defaultFold = try #require(legacyFold.foldAvatar)
+        #expect(defaultFold.shape == "flower")
+        #expect(defaultFold.expression == "neutral")
+
+        let legacySprite = try Wire.decoder().decode(
+            Agents.Avatar.self,
+            from: Data(#"{"shape":"nori","color":"menta"}"#.utf8))
+        #expect(legacySprite.foldAvatar == nil)
+    }
 }
