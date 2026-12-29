@@ -73,4 +73,88 @@ struct ProviderLogoTests {
         #expect(provider.displayName(for: "builtin:zai-coding-plan\\GLM-5.3") == "GLM-5.3")
         #expect(provider.displayName(for: "builtin:zai-coding-plan\\") == "builtin:zai-coding-plan\\")
     }
+
+    @Test func compositeModelLabelsProduceDistinctLegibleNamesAndSubProviders() throws {
+        let json = """
+        {
+          "id": "opencode",
+          "label": "OpenCode",
+          "available": true,
+          "models": [
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+            "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0",
+            "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0",
+            "openrouter/anthropic/claude-sonnet-4.6",
+            "google/gemini-2.5-pro"
+          ],
+          "model_names": {
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0": "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)",
+            "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0": "Amazon Bedrock / Claude Fable 5 Opus (20250601) (High)",
+            "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0": "Amazon Bedrock / Claude Fable 5 Haiku (20250615)",
+            "openrouter/anthropic/claude-sonnet-4.6": "OpenRouter / Anthropic / Claude Sonnet 4.6",
+            "google/gemini-2.5-pro": "Gemini 2.5 Pro (03/25)"
+          }
+        }
+        """
+        let provider = try Wire.decoder().decode(Providers.Provider.self, from: Data(json.utf8))
+
+        let sonnet = provider.modelDisplay(
+            for: "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0")
+        #expect(sonnet.name == "Claude Fable 5 Sonnet (20250514)")
+        #expect(sonnet.subProvider == "Amazon Bedrock")
+        #expect(sonnet.full == "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)")
+        #expect(sonnet.inlineWithSubProvider == "Claude Fable 5 Sonnet (20250514) · Amazon Bedrock")
+
+        let opus = provider.modelDisplay(
+            for: "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0")
+        #expect(opus.name == "Claude Fable 5 Opus (20250601)")
+        #expect(opus.subProvider == "Amazon Bedrock")
+
+        let haiku = provider.modelDisplay(
+            for: "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0")
+        #expect(haiku.name == "Claude Fable 5 Haiku (20250615)")
+        #expect(haiku.subProvider == "Amazon Bedrock")
+
+        #expect(Set([sonnet.name, opus.name, haiku.name]).count == 3)
+
+        let nested = provider.modelDisplay(for: "openrouter/anthropic/claude-sonnet-4.6")
+        #expect(nested.name == "Claude Sonnet 4.6")
+        #expect(nested.subProvider == "OpenRouter / Anthropic")
+
+        let dated = provider.modelDisplay(for: "google/gemini-2.5-pro")
+        #expect(dated.name == "Gemini 2.5 Pro (03/25)")
+        #expect(dated.subProvider == nil)
+
+        let fallback = Providers.modelDisplay(for: "amazon-bedrock/claude-fable-5-sonnet")
+        #expect(fallback.name == "Claude Fable 5 Sonnet")
+        #expect(fallback.subProvider == "Amazon Bedrock")
+        #expect(fallback.full == "Amazon Bedrock / Claude Fable 5 Sonnet")
+
+        // Edge cases: effort-only label, empty trimmed override, trailing slash
+        let edgeJson = """
+        {
+          "id": "opencode",
+          "label": "OpenCode",
+          "available": true,
+          "model_names": {
+            "claude-fable-5-high": "   ",
+            "claude-fable-5": "Amazon Bedrock / Claude Fable 5",
+            "amazon-bedrock/effort-only": "(High)"
+          }
+        }
+        """
+        let edgeProvider = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(edgeJson.utf8))
+        let fromBase = edgeProvider.modelDisplay(for: "claude-fable-5-high")
+        #expect(fromBase.name == "Claude Fable 5")
+        #expect(fromBase.subProvider == "Amazon Bedrock")
+
+        let effortOnly = edgeProvider.modelDisplay(for: "amazon-bedrock/effort-only")
+        #expect(effortOnly.name == "Effort Only")
+        #expect(effortOnly.subProvider == "Amazon Bedrock")
+
+        let trailingSlash = Providers.modelDisplay(for: "amazon-bedrock/claude-fable-5/")
+        #expect(trailingSlash.name == "Claude Fable 5")
+        #expect(trailingSlash.subProvider == "Amazon Bedrock")
+    }
 }

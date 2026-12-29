@@ -820,6 +820,11 @@ pub enum ProviderRegistryVerb {
 pub enum ProviderVerb {
     /// List configured and detected providers
     List,
+    /// List reported models and display names for one or all providers
+    Models {
+        /// Optional provider id (e.g. opencode, anthropic)
+        id: Option<String>,
+    },
     /// Refresh provider availability, models, commands, and usage
     Refresh,
     /// Update provider settings (enabled, command, default model/effort)

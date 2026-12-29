@@ -225,6 +225,7 @@ pub const SCENES: &[Scene] = scenes! {
     "composer-commands" => shell::scenes::composer_commands,
     "composer-command-token" => shell::scenes::composer_command_token,
     "composer-provider" => shell::scenes::composer_provider,
+    "composer-provider-opencode" => shell::scenes::composer_provider_opencode,
     "empty-idle" => shell::scenes::empty_idle,
     "first-start" => shell::scenes::first_start,
     "chief-working" => shell::scenes::chief_working,

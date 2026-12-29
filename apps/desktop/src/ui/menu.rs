@@ -18,6 +18,7 @@ pub fn radio_dot(t: &Tokens, selected: bool) -> El {
                 .child(el().size(5.0, 5.0).radius(2.5).fill(b.text_white)),
             &b.shadow_checkbox_selected,
         )
+        .shrink()
     } else {
         shadowed(
             el().size(14.0, 14.0)
@@ -27,6 +28,7 @@ pub fn radio_dot(t: &Tokens, selected: bool) -> El {
                 .a11y_hidden(),
             &b.shadow_xs,
         )
+        .shrink()
     }
 }
 
@@ -45,7 +47,12 @@ pub fn menu_divider(t: &Tokens) -> El {
         .a11y_hidden()
 }
 
-pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, active: bool) -> El {
+fn menu_item_base(
+    t: &Tokens,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    active: bool,
+) -> El {
     let key = key.into();
     let pointed = key.clone();
     let lit = t.board.dropdown_item_hover_background;
@@ -66,7 +73,6 @@ pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, a
         .role("option")
         .label(label.into())
         .checked(active)
-        .h(32.0)
         .px(8.0)
         .gap(8.0)
         .center_y()
@@ -84,6 +90,19 @@ pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, a
         })
         .press_on_return()
         .child(face)
+}
+
+pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, active: bool) -> El {
+    menu_item_base(t, key, label, active).h(32.0)
+}
+
+pub fn menu_item_flexible(
+    t: &Tokens,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    active: bool,
+) -> El {
+    menu_item_base(t, key, label, active).min_h(32.0).py(6.0)
 }
 
 pub struct MenuItem {

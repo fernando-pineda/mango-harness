@@ -252,3 +252,152 @@ fn the_picker_closes_when_the_focus_or_a_press_goes_elsewhere() {
     back_tab(&mut rt);
     assert!(rt.state.shell.picker.is_none());
 }
+
+#[test]
+fn opencode_provider_picker_renders_distinct_legible_composite_models_and_searches_both_full_and_id()
+ {
+    let mut rt = demo(scenes::composer_provider_opencode);
+    settle(&mut rt);
+
+    let menu_el = element(&rt, "composer-provider-menu");
+    assert!(
+        menu_el.rect[2] >= 350.0,
+        "provider popover should be widened for legible model names, got {}",
+        menu_el.rect[2]
+    );
+
+    let every = rt.elements();
+    let visible_texts: Vec<&str> = every
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.as_deref())
+        .collect();
+    for expected in [
+        "Claude Fable 5 Sonnet (20250514)",
+        "Claude Fable 5 Sonnet Extended Thinking (1M Context)",
+        "Claude Fable 5 Opus (20250601)",
+        "Claude Fable 5 Haiku Fast (20250615)",
+        "Amazon Bedrock",
+    ] {
+        assert!(
+            visible_texts.contains(&expected),
+            "expected '{expected}' to be visible in picker, got {visible_texts:?}"
+        );
+    }
+    // Primary row text should not be prefixed with "Amazon Bedrock / "
+    assert!(
+        !visible_texts
+            .iter()
+            .any(|t| t.starts_with("Amazon Bedrock / ")),
+        "composite sub-provider prefix should be separated into caption: {visible_texts:?}"
+    );
+
+    // Search by sub-provider + model keyword
+    type_in(&mut rt, "composer-model-search", "bedrock opus");
+    settle(&mut rt);
+    assert!(shown(
+        &rt,
+        "composer-model-amazon-bedrock-us.anthropic.claude-fable-5-opus-20250601-v1:0"
+    ));
+    assert!(!shown(
+        &rt,
+        "composer-model-amazon-bedrock-us.anthropic.claude-fable-5-haiku-20250615-v1:0"
+    ));
+
+    // Clear and search by raw model id fragment
+    rt.click("composer-model-search-clear");
+    settle(&mut rt);
+    type_in(&mut rt, "composer-model-search", "20250615-v1:0");
+    settle(&mut rt);
+    assert!(shown(
+        &rt,
+        "composer-model-amazon-bedrock-us.anthropic.claude-fable-5-haiku-20250615-v1:0"
+    ));
+    assert!(!shown(
+        &rt,
+        "composer-model-amazon-bedrock-us.anthropic.claude-fable-5-opus-20250601-v1:0"
+    ));
+
+    // Selecting the model updates the provider default model
+    rt.click("composer-model-amazon-bedrock-us.anthropic.claude-fable-5-haiku-20250615-v1:0");
+    settle(&mut rt);
+    let selected = rt
+        .state
+        .client
+        .state()
+        .settings
+        .providers
+        .iter()
+        .find(|p| p.id == "opencode")
+        .map(|p| p.default_model.as_str());
+    assert_eq!(
+        selected,
+        Some("amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0")
+    );
+}
+
+#[test]
+fn opencode_provider_picker_disambiguates_duplicate_model_display_names() {
+    let mut rt = demo(|s| {
+        scenes::composer_provider_opencode(s);
+        s.edit_offline(|state| {
+            if let Some(p) = state
+                .providers
+                .providers
+                .iter_mut()
+                .find(|p| p.id == "opencode")
+            {
+                p.models = vec![
+                    "amazon-bedrock/us.anthropic.claude-fable-5-v1:0".into(),
+                    "amazon-bedrock/eu.anthropic.claude-fable-5-v1:0".into(),
+                    "us/claude-fable-5".into(),
+                    "eu/claude-fable-5".into(),
+                ];
+                p.model_names = [
+                    (
+                        "amazon-bedrock/us.anthropic.claude-fable-5-v1:0".into(),
+                        "Amazon Bedrock / Claude Fable 5".into(),
+                    ),
+                    (
+                        "amazon-bedrock/eu.anthropic.claude-fable-5-v1:0".into(),
+                        "Amazon Bedrock / Claude Fable 5".into(),
+                    ),
+                    (
+                        "us/claude-fable-5".into(),
+                        "Amazon Bedrock / Claude Fable 5 Regional".into(),
+                    ),
+                    (
+                        "eu/claude-fable-5".into(),
+                        "Amazon Bedrock / Claude Fable 5 Regional".into(),
+                    ),
+                ]
+                .into_iter()
+                .collect();
+            }
+        });
+    });
+    settle(&mut rt);
+    let visible_texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        visible_texts.contains(&"Amazon Bedrock · us.anthropic.claude-fable-5-v1:0".to_owned()),
+        "expected US disambiguator caption, got {visible_texts:?}"
+    );
+    assert!(
+        visible_texts.contains(&"Amazon Bedrock · eu.anthropic.claude-fable-5-v1:0".to_owned()),
+        "expected EU disambiguator caption, got {visible_texts:?}"
+    );
+    // When trailing segments also collide (`us/claude-fable-5` vs `eu/claude-fable-5`), use full ID
+    assert!(
+        visible_texts.contains(&"Amazon Bedrock · us/claude-fable-5".to_owned()),
+        "expected full-id US disambiguator caption, got {visible_texts:?}"
+    );
+    assert!(
+        visible_texts.contains(&"Amazon Bedrock · eu/claude-fable-5".to_owned()),
+        "expected full-id EU disambiguator caption, got {visible_texts:?}"
+    );
+}

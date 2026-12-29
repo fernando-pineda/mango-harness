@@ -55,6 +55,35 @@ fn provider(
     }
 }
 
+pub fn opencode_composite_models() -> Vec<(String, String)> {
+    [
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+            "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)",
+        ),
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-extended-thinking-v1:0",
+            "Amazon Bedrock / Claude Fable 5 Sonnet Extended Thinking (1M Context)",
+        ),
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0",
+            "Amazon Bedrock / Claude Fable 5 Opus (20250601)",
+        ),
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0",
+            "Amazon Bedrock / Claude Fable 5 Haiku Fast (20250615)",
+        ),
+        (
+            "fireworks-ai/deepseek-v4-flash",
+            "Fireworks AI / DeepSeek V4 Flash",
+        ),
+        ("opencode/big-pickle", "OpenCode / Big Pickle"),
+    ]
+    .into_iter()
+    .map(|(id, name)| (id.into(), name.into()))
+    .collect()
+}
+
 pub fn demo() -> State {
     State {
         providers: vec![

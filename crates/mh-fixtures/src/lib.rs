@@ -10,6 +10,8 @@ mod settings;
 use mh_i18n::Lang;
 use mh_protocol::WorkspaceState;
 
+pub use providers::opencode_composite_models;
+
 pub const NOW_MS: i64 = 1_798_368_360_000;
 
 pub fn demo() -> WorkspaceState {

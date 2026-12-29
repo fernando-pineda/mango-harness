@@ -1729,6 +1729,9 @@ fn project_plan(verb: ProjectVerb, state: &WorkspaceState) -> anyhow::Result<Pla
 fn provider_plan(verb: ProviderVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
     match verb {
         ProviderVerb::List => Ok(Plan::Print(format_providers(state))),
+        ProviderVerb::Models { id } => {
+            Ok(Plan::Print(format_provider_models(state, id.as_deref())))
+        }
         ProviderVerb::Refresh => Ok(Plan::Send {
             command: AnyCommand::Providers(providers::Command::RefreshUsage),
             done: "Provider refresh requested.".into(),
@@ -1909,6 +1912,41 @@ fn format_providers(state: &WorkspaceState) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn format_provider_models(state: &WorkspaceState, filter: Option<&str>) -> String {
+    let filter = filter.map(|raw| {
+        let lower = raw.trim().to_ascii_lowercase();
+        providers::canonical_id(&lower).to_owned()
+    });
+    let mut lines = Vec::new();
+    for p in &state.providers.providers {
+        let pid_lower = p.id.trim().to_ascii_lowercase();
+        let pid = providers::canonical_id(&pid_lower);
+        if let Some(wanted) = &filter
+            && pid != wanted
+        {
+            continue;
+        }
+        if p.models.is_empty() {
+            lines.push(format!("{pid}: (no models reported)"));
+            continue;
+        }
+        for model in &p.models {
+            match p.model_names.get(model).filter(|n| !n.trim().is_empty()) {
+                Some(name) => lines.push(format!("{pid}  {model}  {name}")),
+                None => lines.push(format!("{pid}  {model}")),
+            }
+        }
+    }
+    if lines.is_empty() {
+        match filter {
+            Some(wanted) => format!("Provider '{wanted}' not found."),
+            None => "No provider models reported.".into(),
+        }
+    } else {
+        lines.join("\n")
+    }
 }
 
 fn resolve_dispatch_task(
@@ -6453,6 +6491,67 @@ mod tests {
         assert!(text.contains("zcode"), "{text}");
         assert!(text.contains("available"), "{text}");
         assert!(text.contains("usage=35% (5 h)"), "{text}");
+
+        state.providers.providers.push(providers::Provider {
+            id: "opencode".into(),
+            label: "OpenCode".into(),
+            available: true,
+            models: vec![
+                "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0".into(),
+                "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0".into(),
+            ],
+            model_names: BTreeMap::from([
+                (
+                    "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0".into(),
+                    "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)".into(),
+                ),
+                (
+                    "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0".into(),
+                    "Amazon Bedrock / Claude Fable 5 Opus (20250601)".into(),
+                ),
+            ]),
+            efforts: Vec::new(),
+            commands: Vec::new(),
+            usage: None,
+        });
+        let models_out = run_connector(
+            &state,
+            Some("chief"),
+            &["provider", "models", "opencode"],
+            &[],
+            "",
+        )
+        .unwrap();
+        let Plan::Print(models_text) = models_out else {
+            panic!("expected print");
+        };
+        assert!(
+            models_text.contains("Amazon Bedrock / Claude Fable 5 Sonnet (20250514)"),
+            "{models_text}"
+        );
+        assert!(
+            models_text.contains("Amazon Bedrock / Claude Fable 5 Opus (20250601)"),
+            "{models_text}"
+        );
+        let all_models =
+            run_connector(&state, Some("chief"), &["provider", "models"], &[], "").unwrap();
+        let Plan::Print(all_models_text) = all_models else {
+            panic!("expected print");
+        };
+        assert!(all_models_text.contains("zcode"), "{all_models_text}");
+        assert!(all_models_text.contains("opencode"), "{all_models_text}");
+        let missing = run_connector(
+            &state,
+            Some("chief"),
+            &["provider", "models", "nonexistent"],
+            &[],
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            missing,
+            Plan::Print("Provider 'nonexistent' not found.".into())
+        );
 
         let updated = run_connector(
             &state,

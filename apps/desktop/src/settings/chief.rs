@@ -952,7 +952,7 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
     let learning_models: Vec<(String, String)> = models_of(s, &learning.provider)
         .into_iter()
         .map(|id| {
-            let display = ui::model_display_name(learning_info, &id);
+            let display = ui::model_display(learning_info, &id).inline_with_sub_provider();
             (id, display)
         })
         .collect();
@@ -965,6 +965,7 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
         learning_models,
         |s, id| update(s, |chief| chief.self_learning.model = id.into()),
     )
+    .menu_width(340.0)
     .disabled(off)
     .build(t);
     let flip = toggle(t, "learning-toggle", toggle_name, !off, |s| {

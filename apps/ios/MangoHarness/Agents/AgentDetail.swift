@@ -431,9 +431,10 @@ struct AgentChatBody: View {
         let providerInfo = client.workspace.providers.providers.first {
             Providers.canonicalId($0.id) == providerId
         }
-        let modelLabel =
-            agent.model.flatMap { $0.isEmpty ? nil : providerInfo?.displayName(for: $0) ?? $0 }
-            ?? ""
+        let modelDisplay =
+            agent.model.flatMap {
+                $0.isEmpty ? nil : Providers.modelDisplay(for: $0, provider: providerInfo)
+            }
         let effort =
             agent.effort.flatMap { $0.isEmpty ? nil : $0 }
             ?? client.workspace.settings.chief.effort
@@ -592,7 +593,9 @@ struct AgentChatBody: View {
                         if showProviderPicker {
                             ProviderTriggerButton(
                                 providerId: providerId,
-                                modelName: modelLabel,
+                                modelName: modelDisplay?.name ?? "",
+                                subProvider: modelDisplay?.subProvider,
+                                fullModelName: modelDisplay?.full,
                                 effort: effort,
                                 isOpen: isProviderPickerOpen
                             ) {

@@ -2784,6 +2784,46 @@ impl Models {
         } else {
             &self.listed
         };
+        let listed_label = |raw_id: &str, short_id: &str| -> String {
+            let raw_base = split_effort_suffix(raw_id).map_or(raw_id, |(base, _)| base);
+            let good_label = |item: &ModelEntry| -> Option<String> {
+                let cleaned = clean_model_label(&item.label);
+                let item_base = split_effort_suffix(&item.id).map_or(item.id.as_str(), |(b, _)| b);
+                let item_short = self.short_id(&item.id);
+                if !cleaned.is_empty()
+                    && cleaned != item.id
+                    && cleaned != item_base
+                    && cleaned != item_short
+                {
+                    Some(cleaned)
+                } else {
+                    None
+                }
+            };
+            self.listed
+                .iter()
+                .find_map(|item| (item.id == raw_id).then(|| good_label(item)).flatten())
+                .or_else(|| {
+                    self.listed.iter().find_map(|item| {
+                        let item_base =
+                            split_effort_suffix(&item.id).map_or(item.id.as_str(), |(b, _)| b);
+                        (item_base == raw_base).then(|| good_label(item)).flatten()
+                    })
+                })
+                .or_else(|| {
+                    self.prefix.and_then(|_| {
+                        self.listed.iter().find_map(|item| {
+                            let item_base =
+                                split_effort_suffix(&item.id).map_or(item.id.as_str(), |(b, _)| b);
+                            (self.short_id(&item.id) == short_id
+                                || self.short_id(item_base) == short_id)
+                                .then(|| good_label(item))
+                                .flatten()
+                        })
+                    })
+                })
+                .unwrap_or_default()
+        };
         let mut variant_counts: BTreeMap<String, usize> = BTreeMap::new();
         for entry in source {
             if let Some((base, _)) = split_effort_suffix(&entry.id) {
@@ -2801,19 +2841,28 @@ impl Models {
                 }
                 _ => (self.short_id(&entry.id), false),
             };
-            let label = clean_model_label(&entry.label);
+            let mut label = clean_model_label(&entry.label);
+            if label.is_empty() || label == entry.id || label == id {
+                let fallback = listed_label(&entry.id, &id);
+                if !fallback.is_empty() {
+                    label = fallback;
+                }
+            }
+            let effective_label = if collapsed && label == entry.id {
+                String::new()
+            } else {
+                label
+            };
             if let Some(existing) = out.iter_mut().find(|item| item.id == id) {
-                if existing.label.is_empty() && !label.is_empty() {
-                    existing.label = label;
+                let existing_is_raw = existing.label.is_empty() || existing.label == existing.id;
+                let next_is_better = !effective_label.is_empty() && effective_label != existing.id;
+                if existing_is_raw && next_is_better {
+                    existing.label = effective_label;
                 }
             } else {
                 out.push(ModelEntry {
                     id,
-                    label: if collapsed && label == entry.id {
-                        String::new()
-                    } else {
-                        label
-                    },
+                    label: effective_label,
                 });
             }
         }
@@ -3027,13 +3076,26 @@ fn collect_values(options: &Value, into: &mut Vec<String>) {
 fn collect_model_entries(options: &Value, into: &mut Vec<ModelEntry>) {
     for option in options.as_array().into_iter().flatten() {
         match option["value"].as_str() {
-            Some(value) => into.push(ModelEntry {
-                id: value.to_owned(),
-                label: option["name"]
+            Some(value) => {
+                let name = option["name"]
                     .as_str()
                     .map(clean_model_label)
-                    .unwrap_or_default(),
-            }),
+                    .filter(|s| !s.is_empty());
+                let title = option["title"]
+                    .as_str()
+                    .map(clean_model_label)
+                    .filter(|s| !s.is_empty());
+                let label = match (name, title) {
+                    (Some(n), Some(t)) if n == value && t != value => t,
+                    (Some(n), _) => n,
+                    (None, Some(t)) => t,
+                    (None, None) => String::new(),
+                };
+                into.push(ModelEntry {
+                    id: value.to_owned(),
+                    label,
+                });
+            }
             None => collect_model_entries(&option["options"], into),
         }
     }
@@ -3472,6 +3534,107 @@ mod tests {
             })
         );
         assert!(!Models::of(&session, "fireworks").only_foreign());
+    }
+
+    #[test]
+    fn model_display_names_prefer_acp_metadata_and_fallback_to_available_models() {
+        let session = json!({
+            "models": {
+                "currentModelId": "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+                "availableModels": [
+                    {
+                        "modelId": "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+                        "name": "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)"
+                    },
+                    {
+                        "modelId": "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0",
+                        "name": "Amazon Bedrock / Claude Fable 5 Opus (20250601) (High)"
+                    },
+                ],
+            },
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "currentValue": "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+                "options": [
+                    {
+                        "value": "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+                        "name": "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0"
+                    },
+                    {
+                        "value": "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0"
+                    },
+                    {
+                        "value": "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0",
+                        "title": "Amazon Bedrock / Claude Fable 5 Haiku (20250615)"
+                    },
+                ],
+            }],
+        });
+        let models = Models::of(&session, "opencode");
+        let names = models.display_names();
+        assert_eq!(
+            names
+                .get("amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0")
+                .map(String::as_str),
+            Some("Amazon Bedrock / Claude Fable 5 Sonnet (20250514)")
+        );
+        assert_eq!(
+            names
+                .get("amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0")
+                .map(String::as_str),
+            Some("Amazon Bedrock / Claude Fable 5 Opus (20250601)")
+        );
+        assert_eq!(
+            names
+                .get("amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0")
+                .map(String::as_str),
+            Some("Amazon Bedrock / Claude Fable 5 Haiku (20250615)")
+        );
+
+        // Blank `name` falls back to `title`, and exact `availableModels` ID beats earlier effort variant
+        let precedence = json!({
+            "models": {
+                "availableModels": [
+                    {
+                        "modelId": "amazon-bedrock/claude-fable-5-high",
+                        "name": "Amazon Bedrock / Claude Fable 5 (High)"
+                    },
+                    {
+                        "modelId": "amazon-bedrock/claude-fable-5",
+                        "name": "Amazon Bedrock / Claude Fable 5 (20250514)"
+                    },
+                ],
+            },
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "options": [
+                    {
+                        "value": "amazon-bedrock/claude-fable-5",
+                        "name": "   ",
+                    },
+                    {
+                        "value": "amazon-bedrock/claude-fable-5-mini",
+                        "name": "   ",
+                        "title": "Amazon Bedrock / Claude Fable 5 Mini",
+                    },
+                ],
+            }],
+        });
+        let prec_names = Models::of(&precedence, "opencode").display_names();
+        assert_eq!(
+            prec_names
+                .get("amazon-bedrock/claude-fable-5")
+                .map(String::as_str),
+            Some("Amazon Bedrock / Claude Fable 5 (20250514)")
+        );
+        assert_eq!(
+            prec_names
+                .get("amazon-bedrock/claude-fable-5-mini")
+                .map(String::as_str),
+            Some("Amazon Bedrock / Claude Fable 5 Mini")
+        );
     }
 
     #[test]

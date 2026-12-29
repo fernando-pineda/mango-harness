@@ -1590,7 +1590,17 @@ private struct BotOptionsSheet: View {
                 section = .rules
             }
             Hairline()
-            optionButton("Identity & model", meta: bot.model ?? Providers.displayLabel(for: bot.provider)) {
+            let botProviderInfo = client.workspace.providers.providers.first {
+                Providers.canonicalId($0.id) == Providers.canonicalId(bot.provider)
+            }
+            let identityMeta: String = {
+                let raw = bot.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !raw.isEmpty {
+                    return Providers.modelDisplay(for: raw, provider: botProviderInfo).name
+                }
+                return Providers.displayLabel(for: bot.provider)
+            }()
+            optionButton("Identity & model", meta: identityMeta) {
                 onEditIdentity()
             }
         }
@@ -2838,10 +2848,13 @@ struct BotEditorSheet: View {
 
     var body: some View {
         let projects = client.workspace.settings.projects.map(\.id)
+        let providerInfo = client.workspace.providers.providers.first {
+            Providers.canonicalId($0.id) == Providers.canonicalId(provider)
+        }
         let modelDisplay =
-            client.workspace.providers.providers
-            .first { Providers.canonicalId($0.id) == provider }
-            .map { $0.displayName(for: model) } ?? model
+            model.isEmpty
+            ? nil
+            : Providers.modelDisplay(for: model, provider: providerInfo)
 
         VStack(spacing: 0) {
             HStack {
@@ -2866,7 +2879,9 @@ struct BotEditorSheet: View {
                         FieldLabel(text: "Provider and model")
                         ProviderTriggerButton(
                             providerId: provider,
-                            modelName: modelDisplay,
+                            modelName: modelDisplay?.name ?? "",
+                            subProvider: modelDisplay?.subProvider,
+                            fullModelName: modelDisplay?.full,
                             effort: effort,
                             style: .field,
                             isOpen: isProviderOpen
