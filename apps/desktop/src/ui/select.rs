@@ -93,7 +93,7 @@ impl<S: 'static> Select<S> {
                 .min_w(0.0)
                 .center_y()
                 .gap(7.0)
-                .child(make_icon(&self.current, t))
+                .child(make_icon(&self.current, t).shrink())
                 .child(
                     text(shown.clone())
                         .font(body_medium())
@@ -130,6 +130,7 @@ impl<S: 'static> Select<S> {
                     .color(b.text_secondary)
                     .rotate(if self.open { PI } else { 0.0 })
                     .rotate_motion(SLIDE)
+                    .shrink()
                     .a11y_hidden(),
             );
         if self.disabled {
@@ -166,14 +167,18 @@ impl<S: 'static> Select<S> {
         let options = self.options.iter().map(|(id, label)| {
             let choose = Rc::clone(&self.choose);
             let chosen = id.clone();
-            let mut item = menu_item(t, option_key(id), label.clone(), *id == self.current);
+            let mut item = menu_item(t, option_key(id), label.clone(), *id == self.current)
+                .help(label.clone());
             if let Some(make_icon) = &leading {
-                item = item.child(make_icon(id, t));
+                item = item.child(make_icon(id, t).shrink());
             }
             item.child(
                 text(label.clone())
                     .font(body_medium())
                     .color(b.text_primary)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
                     .a11y_hidden(),
             )
             .on_press(move |s: &mut S, tx: &mut Tx| choose(s, &chosen, tx))
@@ -181,6 +186,7 @@ impl<S: 'static> Select<S> {
         let list = menu(t, menu_key, self.label.clone())
             .role("listbox")
             .min_w(self.menu_width)
+            .max_w(420.0)
             .child(fading_scroll(col().max_h(LIST_MAX_H).gap(4.0)).children(options));
         let toggle = self.toggle;
         let list = dismissable(list, &self.key, move |s: &mut S, tx| toggle(s, tx));

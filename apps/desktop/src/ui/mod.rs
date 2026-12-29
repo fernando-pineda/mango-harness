@@ -67,7 +67,7 @@ pub use field::{
 pub use file_link::{FileTarget, MediaKind};
 pub use kbd::kbd;
 pub use markdown::{markdown, plain};
-pub use menu::{MenuItem, menu_divider, menu_item, menu_label, radio_dot};
+pub use menu::{MenuItem, menu_divider, menu_item, menu_item_flexible, menu_label, radio_dot};
 pub use modal::{
     MODAL_RADIUS, modal, modal_backdrop, modal_header, modal_page, modal_rail, modal_title,
     rail_item, rail_row,
@@ -91,6 +91,6 @@ use toast::toast_sample;
 pub use toast::{ToastStatus, Toasts};
 pub use tree::{Elbow, Guides, tree_guides, tree_row};
 pub use usage::{
-    RingSize, canonical_provider_id, model_display_name, provider_icon, provider_label,
-    strip_effort_suffix, usage_ring, usage_window_bar,
+    ModelDisplay, RingSize, canonical_provider_id, model_display, model_display_name,
+    provider_icon, provider_label, strip_effort_suffix, usage_ring, usage_window_bar,
 };

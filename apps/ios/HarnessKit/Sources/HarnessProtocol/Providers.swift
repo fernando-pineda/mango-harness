@@ -27,6 +27,31 @@ public enum Providers {
         public var inputHint: String?
     }
 
+    public struct ModelDisplay: Equatable, Sendable {
+        public let name: String
+        public let subProvider: String?
+        public let full: String
+
+        public init(name: String, subProvider: String? = nil, full: String? = nil) {
+            self.name = name
+            self.subProvider = subProvider
+            if let full {
+                self.full = full
+            } else if let subProvider, !subProvider.isEmpty {
+                self.full = "\(subProvider) / \(name)"
+            } else {
+                self.full = name
+            }
+        }
+
+        public var inlineWithSubProvider: String {
+            if let subProvider, !subProvider.isEmpty {
+                return "\(name) · \(subProvider)"
+            }
+            return name
+        }
+    }
+
     public struct Provider: Model, Identifiable {
         public var id: String
         @Default public var label: String
@@ -37,31 +62,155 @@ public enum Providers {
         @Default public var commands: [ProviderCommand]
         public var usage: Usage?
 
-        public func displayName(for model: String) -> String {
-            if let named = modelNames[model], !named.isEmpty {
-                return named
-            }
-            let base = Self.stripEffortSuffix(model)
-            if let named = modelNames[base], !named.isEmpty {
-                return named
-            }
-            if let slash = base.lastIndex(of: "\\") {
-                let tail = base[base.index(after: slash)...]
-                if !tail.isEmpty {
-                    return String(tail)
-                }
-            }
-            return base
+        public func modelDisplay(for model: String) -> ModelDisplay {
+            Providers.modelDisplay(for: model, provider: self)
         }
 
-        private static func stripEffortSuffix(_ model: String) -> String {
-            for suffix in ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"] {
-                if model.lowercased().hasSuffix(suffix) {
-                    return String(model.dropLast(suffix.count))
+        public func displayName(for model: String) -> String {
+            modelDisplay(for: model).name
+        }
+    }
+
+    private static let effortSuffixes = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    private static func stripEffortSuffix(_ model: String) -> String {
+        for suffix in effortSuffixes {
+            let token = "-\(suffix)"
+            if let range = model.range(of: token, options: [.anchored, .backwards, .caseInsensitive]),
+                range.lowerBound > model.startIndex
+            {
+                return String(model[..<range.lowerBound])
+            }
+        }
+        return model
+    }
+
+    private static func cleanDisplayName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasSuffix(")"), let openParen = trimmed.lastIndex(of: "(") else {
+            return trimmed
+        }
+        let inner = trimmed[trimmed.index(after: openParen)..<trimmed.index(before: trimmed.endIndex)]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if effortSuffixes.contains(inner) {
+            return trimmed[..<openParen].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    private static func splitCompositeLabel(_ label: String) -> ModelDisplay {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = trimmed.range(of: " / ", options: .backwards) {
+            let sub = trimmed[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sub.isEmpty, !name.isEmpty {
+                return ModelDisplay(name: name, subProvider: sub, full: "\(sub) / \(name)")
+            }
+        }
+        return ModelDisplay(name: trimmed, subProvider: nil, full: trimmed)
+    }
+
+    private static func humanizeSegment(_ raw: String) -> String {
+        let base = stripEffortSuffix(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        let parts = base.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
+        guard !parts.isEmpty else { return "" }
+        var out: [String] = []
+        var i = 0
+        while i < parts.count {
+            let part = parts[i]
+            let lower = part.lowercased()
+            if i + 1 < parts.count,
+                part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
+                parts[i + 1].allSatisfy(\.isASCII), parts[i + 1].allSatisfy(\.isNumber),
+                part.count <= 2, parts[i + 1].count <= 2
+            {
+                out.append("\(part).\(parts[i + 1])")
+                i += 2
+                continue
+            }
+            if lower == "gpt", i + 1 < parts.count,
+                let nextFirst = parts[i + 1].first, nextFirst.isASCII, nextFirst.isNumber
+            {
+                out.append("GPT-\(parts[i + 1])")
+                i += 2
+                continue
+            }
+            let formatted: String
+            switch lower {
+            case "gpt": formatted = "GPT"
+            case "ai": formatted = "AI"
+            case "aws": formatted = "AWS"
+            case "deepseek": formatted = "DeepSeek"
+            case "opencode": formatted = "OpenCode"
+            case "openai": formatted = "OpenAI"
+            case "glm": formatted = "GLM"
+            case "qwen": formatted = "Qwen"
+            case "kimi": formatted = "Kimi"
+            case "minimax": formatted = "MiniMax"
+            default:
+                if lower.hasPrefix("v"), lower.count > 1,
+                    let second = lower.dropFirst().first, second.isASCII, second.isNumber
+                {
+                    formatted = "V\(part.dropFirst())"
+                } else if let first = part.first {
+                    formatted = first.uppercased() + part.dropFirst()
+                } else {
+                    formatted = ""
                 }
             }
-            return model
+            out.append(formatted)
+            i += 1
         }
+        return out.joined(separator: " ")
+    }
+
+    public static func modelDisplay(for model: String, provider: Provider? = nil) -> ModelDisplay {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ModelDisplay(name: "") }
+        let base = stripEffortSuffix(trimmed)
+        if let provider {
+            let named = [trimmed, base].compactMap { key -> String? in
+                guard let value = provider.modelNames[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !value.isEmpty
+                else { return nil }
+                return value
+            }.first
+            if let named {
+                let cleaned = cleanDisplayName(named)
+                if !cleaned.isEmpty {
+                    if cleaned.contains(" / ") {
+                        return splitCompositeLabel(cleaned)
+                    }
+                    let isRawSlashedId =
+                        (cleaned == trimmed || cleaned == base) && cleaned.contains("/")
+                    if !isRawSlashedId {
+                        return ModelDisplay(name: cleaned, subProvider: nil, full: cleaned)
+                    }
+                }
+            }
+        }
+        if let slash = base.lastIndex(of: "\\") {
+            let tail = String(base[base.index(after: slash)...])
+            if !tail.isEmpty {
+                return ModelDisplay(name: tail, subProvider: nil, full: tail)
+            }
+            return ModelDisplay(name: base, subProvider: nil, full: base)
+        }
+        if let slash = base.firstIndex(of: "/") {
+            let prefix = String(base[..<slash])
+            let rest = String(base[base.index(after: slash)...])
+            let modelPart = rest.split(separator: "/").last.map(String.init) ?? rest
+            let left = humanizeSegment(prefix)
+            let right = humanizeSegment(modelPart)
+            if !left.isEmpty, !right.isEmpty {
+                return ModelDisplay(name: right, subProvider: left, full: "\(left) / \(right)")
+            }
+            if !right.isEmpty {
+                return ModelDisplay(name: right, subProvider: nil, full: right)
+            }
+        }
+        return ModelDisplay(name: base, subProvider: nil, full: base)
     }
 
     public static func canonicalId(_ raw: String) -> String {

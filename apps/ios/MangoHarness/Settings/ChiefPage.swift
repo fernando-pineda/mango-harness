@@ -23,8 +23,8 @@ struct ChiefPage: View {
         let currentModel = draftModel ?? savedConfig?.defaultModel ?? ""
         let modelDisplay =
             currentModel.isEmpty
-            ? Providers.displayLabel(for: providerId)
-            : (providerInfo?.displayName(for: currentModel) ?? currentModel)
+            ? nil
+            : Providers.modelDisplay(for: currentModel, provider: providerInfo)
         let currentEffort = chief.wrappedValue.effort.isEmpty ? "high" : chief.wrappedValue.effort
 
         SettingsScaffold(title: Text("Main agent")) {
@@ -57,7 +57,9 @@ struct ChiefPage: View {
                     FieldLabel(text: "Provider and effort")
                     ProviderTriggerButton(
                         providerId: providerId,
-                        modelName: modelDisplay,
+                        modelName: modelDisplay?.name ?? Providers.displayLabel(for: providerId),
+                        subProvider: modelDisplay?.subProvider,
+                        fullModelName: modelDisplay?.full,
                         effort: currentEffort,
                         style: .field,
                         isOpen: isProviderPickerOpen
@@ -93,12 +95,18 @@ struct ChiefPage: View {
                         ) { id in
                             ProviderBadge(providerId: id, size: 14)
                         }
+                        let learningProvider = providers.first {
+                            Providers.canonicalId($0.id)
+                                == Providers.canonicalId(chief.wrappedValue.selfLearning.provider)
+                        }
                         ChoiceField(
                             label: "Model",
-                            options: providers.first {
-                                $0.id == chief.wrappedValue.selfLearning.provider
-                            }?.models ?? [],
-                            selection: chief.selfLearning.model)
+                            options: learningProvider?.models ?? [],
+                            selection: chief.selfLearning.model,
+                            displayName: {
+                                Providers.modelDisplay(for: $0, provider: learningProvider)
+                                    .inlineWithSubProvider
+                            })
                     }
                 }
             }

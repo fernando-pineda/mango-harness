@@ -117,7 +117,7 @@ struct WatchersPopover: View {
         }
         let modelPart: String
         if !watcher.model.trimmingCharacters(in: .whitespaces).isEmpty {
-            modelPart = info?.displayName(for: watcher.model) ?? watcher.model
+            modelPart = Providers.modelDisplay(for: watcher.model, provider: info).name
         } else if !watcher.provider.trimmingCharacters(in: .whitespaces).isEmpty {
             modelPart = Providers.displayLabel(for: watcher.provider)
         } else {

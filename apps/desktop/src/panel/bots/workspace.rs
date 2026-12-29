@@ -2920,12 +2920,22 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
     } else {
         texts::OVERRIDE_OFF.get(t.lang)
     };
-    let model_meta = bot
+    let bot_provider_info = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == ui::canonical_provider_id(&bot.provider));
+    let model_info = bot
         .model
         .as_deref()
+        .map(str::trim)
         .filter(|m| !m.is_empty())
-        .map(|m| ui::model_display_name(None, m))
+        .map(|m| ui::model_display(bot_provider_info, m));
+    let model_meta = model_info
+        .as_ref()
+        .map(|m| m.name.clone())
         .unwrap_or_else(|| ui::provider_label(&bot.provider));
+    let model_tooltip = model_info.map(|m| m.full);
 
     let option_row =
         |key: &str, glyph: &'static Icon, label: &str, meta: String, section: BotModalSection| {
@@ -2958,7 +2968,7 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
                     text(meta)
                         .font(sans(11.0, 400.0, 14.0, 0.0))
                         .color(t.text_3)
-                        .max_w(90.0)
+                        .max_w(140.0)
                         .truncate(),
                 )
                 .child(
@@ -3015,13 +3025,20 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
             override_meta.to_owned(),
             BotModalSection::Rules,
         ))
-        .child(option_row(
-            "bots-v2-opt-identity",
-            &icons::NAV_CHIEF,
-            texts::OPT_IDENTITY_SHORT.get(t.lang),
-            model_meta,
-            BotModalSection::Identity,
-        ));
+        .child({
+            let row = option_row(
+                "bots-v2-opt-identity",
+                &icons::NAV_CHIEF,
+                texts::OPT_IDENTITY_SHORT.get(t.lang),
+                model_meta,
+                BotModalSection::Identity,
+            );
+            if let Some(tip) = model_tooltip {
+                row.help(tip)
+            } else {
+                row
+            }
+        });
 
     col()
         .key("bots-v2-right-sidebar")

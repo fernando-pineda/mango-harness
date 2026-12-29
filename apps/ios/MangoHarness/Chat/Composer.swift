@@ -123,8 +123,10 @@ struct Composer: View {
             Providers.canonicalId($0.id) == providerId
         }
         let modelId = client.workspace.settings.providerConfig(for: providerId)?.defaultModel ?? ""
-        let modelLabel =
-            modelId.isEmpty ? "" : (providerInfo?.displayName(for: modelId) ?? modelId)
+        let modelDisplay =
+            modelId.isEmpty
+            ? nil
+            : Providers.modelDisplay(for: modelId, provider: providerInfo)
         return HStack(spacing: 4) {
             Menu {
                 Button {
@@ -148,7 +150,9 @@ struct Composer: View {
             .padding(.leading, -8)
             ProviderTriggerButton(
                 providerId: providerId,
-                modelName: modelLabel,
+                modelName: modelDisplay?.name ?? "",
+                subProvider: modelDisplay?.subProvider,
+                fullModelName: modelDisplay?.full,
                 effort: chief.effort,
                 isOpen: isProviderPickerOpen
             ) {

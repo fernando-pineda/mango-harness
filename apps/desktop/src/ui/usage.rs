@@ -170,37 +170,122 @@ fn humanize_segment(raw: &str) -> String {
     out.join(" ")
 }
 
-pub fn model_display_name(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelDisplay {
+    pub name: String,
+    pub sub_provider: Option<String>,
+    pub full: String,
+}
+
+impl ModelDisplay {
+    pub fn inline_with_sub_provider(&self) -> String {
+        match &self.sub_provider {
+            Some(sub) => format!("{} · {sub}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+fn split_composite_label(label: &str) -> ModelDisplay {
+    let trimmed = label.trim();
+    if let Some((left, right)) = trimmed.rsplit_once(" / ") {
+        let sub = left.trim();
+        let name = right.trim();
+        if !sub.is_empty() && !name.is_empty() {
+            return ModelDisplay {
+                name: name.to_owned(),
+                sub_provider: Some(sub.to_owned()),
+                full: format!("{sub} / {name}"),
+            };
+        }
+    }
+    ModelDisplay {
+        name: trimmed.to_owned(),
+        sub_provider: None,
+        full: trimmed.to_owned(),
+    }
+}
+
+pub fn model_display(
     provider: Option<&mh_protocol::providers::Provider>,
     model_id: &str,
-) -> String {
+) -> ModelDisplay {
     let trimmed = model_id.trim();
     if trimmed.is_empty() {
-        return String::new();
+        return ModelDisplay {
+            name: String::new(),
+            sub_provider: None,
+            full: String::new(),
+        };
     }
     let base = strip_effort_suffix(trimmed);
     if let Some(provider) = provider
         && let Some(name) = provider
             .model_names
             .get(trimmed)
-            .or_else(|| provider.model_names.get(base))
             .filter(|n| !n.trim().is_empty())
+            .or_else(|| {
+                provider
+                    .model_names
+                    .get(base)
+                    .filter(|n| !n.trim().is_empty())
+            })
     {
-        return clean_display_name(name);
+        let cleaned = clean_display_name(name);
+        if !cleaned.is_empty() {
+            if cleaned.contains(" / ") {
+                return split_composite_label(&cleaned);
+            }
+            let is_raw_slashed_id =
+                (cleaned == trimmed || cleaned == base) && cleaned.contains('/');
+            if !is_raw_slashed_id {
+                return ModelDisplay {
+                    name: cleaned.clone(),
+                    sub_provider: None,
+                    full: cleaned,
+                };
+            }
+        }
     }
-    let base = base.rsplit_once('\\').map_or(base, |(_, model)| model);
+    let base = base
+        .rsplit_once('\\')
+        .filter(|(_, model)| !model.trim().is_empty())
+        .map_or(base, |(_, model)| model);
     if let Some((prefix, rest)) = base.split_once('/') {
-        let model_part = rest.rsplit('/').next().unwrap_or(rest);
+        let model_part = rest
+            .rsplit('/')
+            .find(|segment| !segment.is_empty())
+            .unwrap_or(rest);
         let left = humanize_segment(prefix);
         let right = humanize_segment(model_part);
         if !left.is_empty() && !right.is_empty() {
-            return format!("{left} / {right}");
+            return ModelDisplay {
+                full: format!("{left} / {right}"),
+                name: right,
+                sub_provider: Some(left),
+            };
         }
         if !right.is_empty() {
-            return right;
+            return ModelDisplay {
+                name: right.clone(),
+                sub_provider: None,
+                full: right,
+            };
         }
     }
-    humanize_segment(base)
+    let fallback = humanize_segment(base);
+    ModelDisplay {
+        name: fallback.clone(),
+        sub_provider: None,
+        full: fallback,
+    }
+}
+
+pub fn model_display_name(
+    provider: Option<&mh_protocol::providers::Provider>,
+    model_id: &str,
+) -> String {
+    model_display(provider, model_id).name
 }
 
 pub fn provider_icon(t: &Tokens, provider: &str, size: f32) -> El {
@@ -381,6 +466,113 @@ mod tests {
             model_display_name(None, "builtin:zai-coding-plan\\GLM-5.3"),
             "GLM 5.3"
         );
+    }
+
+    #[test]
+    fn composite_model_labels_split_sub_provider_and_keep_distinct_names() {
+        let provider = mh_protocol::providers::Provider {
+            id: "opencode".into(),
+            label: "OpenCode".into(),
+            available: true,
+            models: vec![
+                "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0".into(),
+                "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0".into(),
+                "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0".into(),
+                "openrouter/anthropic/claude-sonnet-4.6".into(),
+                "google/gemini-2.5-pro".into(),
+            ],
+            model_names: std::collections::BTreeMap::from([
+                (
+                    "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0".into(),
+                    "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)".into(),
+                ),
+                (
+                    "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0".into(),
+                    "Amazon Bedrock / Claude Fable 5 Opus (20250601) (High)".into(),
+                ),
+                (
+                    "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0".into(),
+                    "Amazon Bedrock / Claude Fable 5 Haiku (20250615)".into(),
+                ),
+                (
+                    "openrouter/anthropic/claude-sonnet-4.6".into(),
+                    "OpenRouter / Anthropic / Claude Sonnet 4.6".into(),
+                ),
+                (
+                    "google/gemini-2.5-pro".into(),
+                    "Gemini 2.5 Pro (03/25)".into(),
+                ),
+            ]),
+            efforts: Vec::new(),
+            commands: Vec::new(),
+            usage: None,
+        };
+
+        let sonnet = model_display(
+            Some(&provider),
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+        );
+        assert_eq!(sonnet.name, "Claude Fable 5 Sonnet (20250514)");
+        assert_eq!(sonnet.sub_provider.as_deref(), Some("Amazon Bedrock"));
+        assert_eq!(
+            sonnet.full,
+            "Amazon Bedrock / Claude Fable 5 Sonnet (20250514)"
+        );
+        assert_eq!(
+            sonnet.inline_with_sub_provider(),
+            "Claude Fable 5 Sonnet (20250514) · Amazon Bedrock"
+        );
+
+        let opus = model_display(
+            Some(&provider),
+            "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0",
+        );
+        assert_eq!(opus.name, "Claude Fable 5 Opus (20250601)");
+        assert_eq!(opus.sub_provider.as_deref(), Some("Amazon Bedrock"));
+        assert_ne!(sonnet.name, opus.name);
+
+        let nested = model_display(Some(&provider), "openrouter/anthropic/claude-sonnet-4.6");
+        assert_eq!(nested.name, "Claude Sonnet 4.6");
+        assert_eq!(
+            nested.sub_provider.as_deref(),
+            Some("OpenRouter / Anthropic")
+        );
+
+        let dated = model_display(Some(&provider), "google/gemini-2.5-pro");
+        assert_eq!(dated.name, "Gemini 2.5 Pro (03/25)");
+        assert_eq!(dated.sub_provider, None);
+
+        let fallback = model_display(None, "amazon-bedrock/claude-fable-5-sonnet");
+        assert_eq!(fallback.name, "Claude Fable 5 Sonnet");
+        assert_eq!(fallback.sub_provider.as_deref(), Some("Amazon Bedrock"));
+
+        // Edge cases: effort-only label, empty trimmed override, trailing slash/backslash
+        let mut edge = provider.clone();
+        edge.model_names
+            .insert("claude-fable-5-high".into(), "  ".into());
+        edge.model_names.insert(
+            "claude-fable-5".into(),
+            "Amazon Bedrock / Claude Fable 5".into(),
+        );
+        edge.model_names
+            .insert("amazon-bedrock/effort-only".into(), "(High)".into());
+        let from_base = model_display(Some(&edge), "claude-fable-5-high");
+        assert_eq!(from_base.name, "Claude Fable 5");
+        assert_eq!(from_base.sub_provider.as_deref(), Some("Amazon Bedrock"));
+
+        let effort_only = model_display(Some(&edge), "amazon-bedrock/effort-only");
+        assert_eq!(effort_only.name, "Effort Only");
+        assert_eq!(effort_only.sub_provider.as_deref(), Some("Amazon Bedrock"));
+
+        let trailing_slash = model_display(None, "amazon-bedrock/claude-fable-5/");
+        assert_eq!(trailing_slash.name, "Claude Fable 5");
+        assert_eq!(
+            trailing_slash.sub_provider.as_deref(),
+            Some("Amazon Bedrock")
+        );
+
+        let trailing_backslash = model_display(None, "builtin:zai-coding-plan\\");
+        assert!(!trailing_backslash.name.is_empty());
     }
 
     #[test]

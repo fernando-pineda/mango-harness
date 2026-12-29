@@ -529,7 +529,7 @@ fn group_edit_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
         let selected = ge.members.contains(&bot.id);
         let role = bot.bot.as_ref().map(|c| c.role.as_str()).unwrap_or("");
         let provider_id = ui::canonical_provider_id(&bot.provider);
-        let model = provider_picker::active_model_display(
+        let model_info = provider_picker::active_model_info(
             state,
             provider_id,
             bot.model.as_deref().unwrap_or(""),
@@ -575,11 +575,14 @@ fn group_edit_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                     .gap(5.0)
                     .center_y()
                     .shrink()
-                    .child(ui::provider_icon(t, provider_id, 11.0))
+                    .help(model_info.full)
+                    .child(ui::provider_icon(t, provider_id, 11.0).shrink())
                     .child(
-                        text(model)
+                        text(model_info.name)
                             .font(sans(11.0, 400.0, 14.0, 0.0))
-                            .color(t.text_3),
+                            .color(t.text_3)
+                            .max_w(160.0)
+                            .truncate(),
                     ),
             )
             .child(

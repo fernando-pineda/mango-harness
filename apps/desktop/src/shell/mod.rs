@@ -447,6 +447,43 @@ pub mod scenes {
         s.shell.provider_open = true;
     }
 
+    pub fn composer_provider_opencode(s: &mut AppState) {
+        composer_provider(s);
+        s.edit_offline(|state| {
+            state.settings.chief.provider = "opencode".into();
+            if let Some(cfg) = state
+                .settings
+                .providers
+                .iter_mut()
+                .find(|p| crate::ui::canonical_provider_id(&p.id) == "opencode")
+            {
+                cfg.default_model = "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0".into();
+            } else {
+                state
+                    .settings
+                    .providers
+                    .push(mh_protocol::settings::ProviderConfig {
+                        id: "opencode".into(),
+                        enabled: true,
+                        command: String::new(),
+                        default_model:
+                            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0".into(),
+                        default_effort: "high".into(),
+                    });
+            }
+            if let Some(p) = state
+                .providers
+                .providers
+                .iter_mut()
+                .find(|p| crate::ui::canonical_provider_id(&p.id) == "opencode")
+            {
+                let entries = mh_fixtures::opencode_composite_models();
+                p.models = entries.iter().map(|(id, _)| id.clone()).collect();
+                p.model_names = entries.into_iter().collect();
+            }
+        });
+    }
+
     pub fn chief_learning_bg(s: &mut AppState) {
         s.edit_offline(|state| {
             for agent in ["tito", "brisa"] {

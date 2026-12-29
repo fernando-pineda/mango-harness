@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::rc::Rc;
 
@@ -7,11 +8,16 @@ use rune::{
 };
 
 use super::{
-    body_medium, body_regular, canonical_provider_id, effort_label, effort_levels, effort_slider,
-    icons, menu, menu_divider, menu_item, menu_label, model_display_name, provider_icon,
-    provider_label, radio_dot,
+    ModelDisplay, body_medium, body_regular, canonical_provider_id, caption_1_regular,
+    effort_label, effort_levels, effort_slider, icons, menu, menu_divider, menu_item,
+    menu_item_flexible, menu_label, model_display, provider_icon, provider_label, radio_dot,
 };
 use crate::theme::Tokens;
+
+const POPOVER_WIDTH: f32 = 360.0;
+const EFFORT_TRACK_WIDTH: f32 = POPOVER_WIDTH - 26.0;
+const MODEL_LIST_MAX_H: f32 = 264.0;
+const COMPACT_TRIGGER_MAX_W: f32 = 360.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerStyle {
@@ -73,11 +79,11 @@ pub fn provider_display_name(state: &WorkspaceState, id: &str) -> String {
     provider_label(canonical)
 }
 
-pub fn active_model_display(
+pub fn active_model_info(
     state: &WorkspaceState,
     provider_id: &str,
     selected_model: &str,
-) -> String {
+) -> ModelDisplay {
     let canonical = canonical_provider_id(provider_id);
     let info = state
         .providers
@@ -86,7 +92,7 @@ pub fn active_model_display(
         .find(|p| canonical_provider_id(&p.id) == canonical);
     let trimmed = selected_model.trim();
     if !trimmed.is_empty() {
-        return model_display_name(info, trimmed);
+        return model_display(info, trimmed);
     }
     if let Some(model) = state
         .settings
@@ -96,16 +102,29 @@ pub fn active_model_display(
         .map(|p| p.default_model.trim())
         .filter(|m| !m.is_empty())
     {
-        return model_display_name(info, model);
+        return model_display(info, model);
     }
     if let Some(model) = info
         .and_then(|p| p.models.first())
         .map(|m| m.trim())
         .filter(|m| !m.is_empty())
     {
-        return model_display_name(info, model);
+        return model_display(info, model);
     }
-    provider_display_name(state, canonical)
+    let fallback = provider_display_name(state, canonical);
+    ModelDisplay {
+        name: fallback.clone(),
+        sub_provider: None,
+        full: fallback,
+    }
+}
+
+pub fn active_model_display(
+    state: &WorkspaceState,
+    provider_id: &str,
+    selected_model: &str,
+) -> String {
+    active_model_info(state, provider_id, selected_model).name
 }
 
 fn matches_query(display: &str, id: &str, query: &str) -> bool {
@@ -123,21 +142,24 @@ pub fn build<S: 'static>(spec: PickerSpec<'_, S>) -> El {
     let b = spec.t.board;
     let provider_id = canonical_provider_id(spec.provider_id);
     let provider_name = provider_display_name(spec.state, provider_id);
-    let model_name = active_model_display(spec.state, provider_id, spec.selected_model);
-    let label_text = if spec.selected_effort.trim().is_empty() {
-        model_name
+    let model_info = active_model_info(spec.state, provider_id, spec.selected_model);
+    let effort_text = (!spec.selected_effort.trim().is_empty())
+        .then(|| effort_label(spec.t.lang, spec.selected_effort));
+    let full_label = match &effort_text {
+        Some(effort) => format!("{} · {effort}", model_info.full),
+        None => model_info.full.clone(),
+    };
+    let tooltip = if model_info.full == provider_name {
+        format!("{provider_name} · {}", spec.labels.trigger_title)
     } else {
-        format!(
-            "{model_name} · {}",
-            effort_label(spec.t.lang, spec.selected_effort)
-        )
+        format!("{provider_name} · {}", model_info.full)
     };
     let on_toggle = Rc::clone(&spec.on_toggle);
     let base = row()
         .key(spec.trigger_key.to_owned())
         .role("button")
-        .label(format!("{}: {label_text}", spec.labels.trigger_title))
-        .help(format!("{provider_name} · {}", spec.labels.trigger_title))
+        .label(format!("{}: {full_label}", spec.labels.trigger_title))
+        .help(tooltip)
         .has_popup(HasPopup::Menu)
         .expanded(spec.open)
         .center_y()
@@ -147,72 +169,118 @@ pub fn build<S: 'static>(spec: PickerSpec<'_, S>) -> El {
         .on_press(move |s: &mut S| on_toggle(s));
 
     let mut trigger = match spec.style {
-        TriggerStyle::Compact => base
-            .h(32.0)
-            .max_w(280.0)
-            .pl(8.0)
-            .pr(4.0)
-            .gap(5.0)
-            .radius(12.0)
-            .fill(if spec.open {
-                b.background_primary_hover
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(b.background_primary_hover)
-            .child(provider_icon(spec.t, provider_id, 14.0))
-            .child(
-                text(label_text)
-                    .font(body_medium())
-                    .color(b.text_secondary)
-                    .truncate()
-                    .a11y_hidden(),
-            )
-            .child(
-                icon(&icons::CHEVRON_DOWN_SMALL, 16.0)
-                    .color(b.foreground_icon_secondary)
-                    .rotate(if spec.open { PI } else { 0.0 })
-                    .a11y_hidden(),
-            ),
-        TriggerStyle::Field => base
-            .w_full()
-            .h(32.0)
-            .pl(10.0)
-            .pr(8.0)
-            .gap(8.0)
-            .justify_between()
-            .radius(10.0)
-            .fill(b.background_tertiary_default)
-            .border(
-                1.0,
-                if spec.open {
-                    b.border_button_active
+        TriggerStyle::Compact => {
+            let mut button = base
+                .h(32.0)
+                .max_w(COMPACT_TRIGGER_MAX_W)
+                .pl(8.0)
+                .pr(4.0)
+                .gap(5.0)
+                .radius(12.0)
+                .fill(if spec.open {
+                    b.background_primary_hover
                 } else {
                     Color::TRANSPARENT
-                },
-            )
-            .hover_border(b.border_button_hover)
-            .child(
-                row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .center_y()
-                    .gap(7.0)
-                    .child(provider_icon(spec.t, provider_id, 14.0))
+                })
+                .hover_fill(b.background_primary_hover)
+                .child(provider_icon(spec.t, provider_id, 14.0).shrink())
+                .child(
+                    text(model_info.name)
+                        .font(body_medium())
+                        .color(b.text_secondary)
+                        .min_w(0.0)
+                        .truncate()
+                        .a11y_hidden(),
+                );
+            if let Some(effort) = effort_text {
+                button = button
                     .child(
-                        text(label_text)
-                            .font(body_regular())
-                            .color(b.text_primary)
-                            .truncate()
+                        text("·")
+                            .font(body_medium())
+                            .color(b.text_tertiary)
+                            .shrink()
                             .a11y_hidden(),
-                    ),
-            )
-            .child(
+                    )
+                    .child(
+                        text(effort)
+                            .font(body_medium())
+                            .color(b.text_secondary)
+                            .shrink()
+                            .a11y_hidden(),
+                    );
+            }
+            button.child(
                 icon(&icons::CHEVRON_DOWN_SMALL, 16.0)
                     .color(b.foreground_icon_secondary)
                     .rotate(if spec.open { PI } else { 0.0 })
+                    .shrink()
                     .a11y_hidden(),
-            ),
+            )
+        }
+        TriggerStyle::Field => {
+            let mut first_line = row().w_full().min_w(0.0).center_y().gap(4.0).child(
+                text(model_info.name)
+                    .font(body_regular())
+                    .color(b.text_primary)
+                    .min_w(0.0)
+                    .truncate()
+                    .a11y_hidden(),
+            );
+            if let Some(effort) = effort_text {
+                first_line = first_line.child(
+                    text(format!("· {effort}"))
+                        .font(body_regular())
+                        .color(b.text_secondary)
+                        .shrink()
+                        .a11y_hidden(),
+                );
+            }
+            let has_sub = model_info.sub_provider.is_some();
+            let mut text_stack = col().grow(1.0).min_w(0.0).gap(1.0).child(first_line);
+            if let Some(sub) = model_info.sub_provider {
+                text_stack = text_stack.child(
+                    text(sub)
+                        .font(caption_1_regular())
+                        .color(b.text_secondary)
+                        .truncate()
+                        .a11y_hidden(),
+                );
+            }
+            base.w_full()
+                .min_h(32.0)
+                .py(if has_sub { 5.0 } else { 0.0 })
+                .pl(10.0)
+                .pr(6.0)
+                .gap(4.0)
+                .justify_between()
+                .radius(10.0)
+                .fill(b.background_tertiary_default)
+                .border(
+                    1.0,
+                    if spec.open {
+                        b.border_button_active
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_border(b.border_button_hover)
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .center_y()
+                        .gap(6.0)
+                        .child(provider_icon(spec.t, provider_id, 14.0).shrink())
+                        .child(text_stack),
+                )
+                .child(
+                    icon(&icons::CHEVRON_DOWN_SMALL, 16.0)
+                        .color(b.foreground_icon_secondary)
+                        .rotate(if spec.open { PI } else { 0.0 })
+                        .shrink()
+                        .a11y_hidden(),
+                )
+        }
     };
 
     if spec.open {
@@ -243,7 +311,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
     }
 
     let mut panel = menu(t, spec.menu_key, spec.labels.trigger_title)
-        .w(280.0)
+        .w(POPOVER_WIDTH)
         .radius(14.0)
         .padding(4.0)
         .gap(4.0)
@@ -270,7 +338,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
                     .min_w(0.0)
                     .center_y()
                     .gap(8.0)
-                    .child(provider_icon(t, &id, 14.0))
+                    .child(provider_icon(t, &id, 14.0).shrink())
                     .child(
                         text(label)
                             .font(body_medium())
@@ -353,7 +421,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
 
         let mut model_list = col()
             .w_full()
-            .max_h(216.0)
+            .max_h(MODEL_LIST_MAX_H)
             .gap(2.0)
             .scroll(ScrollSpec::default());
         let mut shown_count = 0usize;
@@ -386,37 +454,99 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
             );
         }
 
-        for model in models {
-            let display = model_display_name(info, model);
-            if !query.is_empty() && !matches_query(&display, model, query) {
+        fn tail_of(raw: &str) -> &str {
+            raw.rsplit('/')
+                .find(|segment| !segment.is_empty())
+                .unwrap_or(raw)
+        }
+        let resolved: Vec<(&String, ModelDisplay)> = models
+            .iter()
+            .map(|model| (model, model_display(info, model)))
+            .collect();
+        let mut label_counts: HashMap<(String, Option<String>), usize> = HashMap::new();
+        let mut tail_counts: HashMap<(String, Option<String>, String), usize> = HashMap::new();
+        for (model, parts) in &resolved {
+            let name_key = parts.name.to_ascii_lowercase();
+            let sub_key = parts
+                .sub_provider
+                .as_ref()
+                .map(|sub| sub.to_ascii_lowercase());
+            *label_counts
+                .entry((name_key.clone(), sub_key.clone()))
+                .or_insert(0) += 1;
+            *tail_counts
+                .entry((name_key, sub_key, tail_of(model).to_ascii_lowercase()))
+                .or_insert(0) += 1;
+        }
+
+        for (model, parts) in resolved {
+            if !query.is_empty() && !matches_query(&parts.full, model, query) {
                 continue;
             }
             shown_count += 1;
             let selected = chosen_model == model || chosen_base == model;
             let chosen = model.clone();
             let on_model = Rc::clone(&spec.on_model);
+            let name_key = parts.name.to_ascii_lowercase();
+            let sub_key = parts
+                .sub_provider
+                .as_ref()
+                .map(|sub| sub.to_ascii_lowercase());
+            let collides = label_counts
+                .get(&(name_key.clone(), sub_key.clone()))
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let tail = tail_of(model);
+            let tail_collides = tail_counts
+                .get(&(name_key, sub_key, tail.to_ascii_lowercase()))
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let disambiguator = if tail_collides { model.as_str() } else { tail };
+            let caption = match (&parts.sub_provider, collides) {
+                (Some(sub), true) => Some(format!("{sub} · {disambiguator}")),
+                (Some(sub), false) => Some(sub.clone()),
+                (None, true) => Some(model.clone()),
+                (None, false) => None,
+            };
+            let full_a11y = if collides {
+                format!("{} ({disambiguator})", parts.full)
+            } else {
+                parts.full.clone()
+            };
+            let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                text(parts.name)
+                    .font(body_medium())
+                    .color(b.text_primary)
+                    .wrap()
+                    .max_lines(2)
+                    .a11y_hidden(),
+            );
+            if let Some(sub) = caption {
+                label_col = label_col.child(
+                    text(sub)
+                        .font(caption_1_regular())
+                        .color(b.text_secondary)
+                        .truncate()
+                        .a11y_hidden(),
+                );
+            }
             model_list = model_list.child(
-                menu_item(
+                menu_item_flexible(
                     t,
                     format!(
                         "{}-model-{}",
                         spec.item_prefix,
                         model.replace(['/', '\\'], "-")
                     ),
-                    display.clone(),
+                    full_a11y.clone(),
                     selected,
                 )
                 .role("menuitemradio")
+                .help(full_a11y)
                 .justify_between()
-                .child(
-                    text(display)
-                        .font(body_medium())
-                        .color(b.text_primary)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate()
-                        .a11y_hidden(),
-                )
+                .child(label_col)
                 .child(radio_dot(t, selected))
                 .on_press(move |s: &mut S| on_model(s, chosen.clone())),
             );
@@ -451,7 +581,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
             &format!("{}-effort", spec.item_prefix),
             &levels,
             current_effort,
-            254.0,
+            EFFORT_TRACK_WIDTH,
             move |s: &mut S, effort: String| on_effort(s, effort),
         )));
 

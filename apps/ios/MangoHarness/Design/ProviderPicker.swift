@@ -52,6 +52,8 @@ struct ProviderTriggerButton: View {
 
     let providerId: String
     let modelName: String
+    var subProvider: String? = nil
+    var fullModelName: String? = nil
     let effort: String
     var style: Style = .compact
     var isOpen: Bool = false
@@ -59,6 +61,10 @@ struct ProviderTriggerButton: View {
 
     var body: some View {
         let title = modelName.isEmpty ? Providers.displayLabel(for: providerId) : modelName
+        let caption = subProvider?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCaption = caption.map { !$0.isEmpty } ?? false
+        let accessibleFull =
+            fullModelName?.isEmpty == false ? (fullModelName ?? title) : title
         Button(action: action) {
             switch style {
             case .compact:
@@ -72,10 +78,12 @@ struct ProviderTriggerButton: View {
                         Text(verbatim: "·")
                             .boardFont(.bodyMedium)
                             .foregroundStyle(Board.textTertiary)
+                            .layoutPriority(1)
                         Text(effortLabel(effort))
                             .boardFont(.bodyMedium)
                             .foregroundStyle(Board.textSecondary)
                             .lineLimit(1)
+                            .layoutPriority(1)
                     }
                     Icon("chevron-down", 12)
                         .foregroundStyle(Board.foregroundIconSecondary)
@@ -93,17 +101,27 @@ struct ProviderTriggerButton: View {
             case .field:
                 HStack(spacing: 7) {
                     ProviderBadge(providerId: providerId, size: 14)
-                    HStack(spacing: 5) {
-                        Text(verbatim: title)
-                            .boardFont(.bodyRegular)
-                            .foregroundStyle(Board.textPrimary)
-                            .lineLimit(1)
-                        if !effort.isEmpty {
-                            Text(verbatim: "·")
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(verbatim: title)
                                 .boardFont(.bodyRegular)
-                                .foregroundStyle(Board.textTertiary)
-                            Text(effortLabel(effort))
-                                .boardFont(.bodyRegular)
+                                .foregroundStyle(Board.textPrimary)
+                                .lineLimit(1)
+                            if !effort.isEmpty {
+                                Text(verbatim: "·")
+                                    .boardFont(.bodyRegular)
+                                    .foregroundStyle(Board.textTertiary)
+                                    .layoutPriority(1)
+                                Text(effortLabel(effort))
+                                    .boardFont(.bodyRegular)
+                                    .foregroundStyle(Board.textSecondary)
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                            }
+                        }
+                        if let caption, !caption.isEmpty {
+                            Text(verbatim: caption)
+                                .boardFont(.caption1Regular)
                                 .foregroundStyle(Board.textSecondary)
                                 .lineLimit(1)
                         }
@@ -114,6 +132,7 @@ struct ProviderTriggerButton: View {
                         .rotationEffect(.degrees(isOpen ? 180 : 0))
                 }
                 .padding(.horizontal, 12)
+                .padding(.vertical, hasCaption ? 6 : 0)
                 .frame(minHeight: 42)
                 .modifier(BoardFieldBox(radius: 10, isFocused: isOpen))
                 .contentShape(.rect)
@@ -121,6 +140,11 @@ struct ProviderTriggerButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Provider and effort")
+        .accessibilityValue(
+            effort.isEmpty
+                ? Text(verbatim: accessibleFull)
+                : Text(verbatim: "\(accessibleFull) · ") + Text(effortLabel(effort))
+        )
     }
 }
 
@@ -173,13 +197,58 @@ struct ProviderPickerSheet: View {
         return list.isEmpty ? Self.defaultEfforts : list
     }
 
-    private var filteredModels: [String] {
+    private struct ModelRowItem: Identifiable {
+        let id: String
+        let display: Providers.ModelDisplay
+        let caption: String?
+        let accessibleLabel: String
+    }
+
+    private var filteredModels: [ModelRowItem] {
         let all = currentInfo?.models ?? []
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return all }
-        return all.filter { model in
-            let display = currentInfo?.displayName(for: model) ?? model
-            return model.lowercased().contains(needle) || display.lowercased().contains(needle)
+        let tailOf: (String) -> String = { raw in
+            raw.split(separator: "/").last.map(String.init) ?? raw
+        }
+        let resolved = all.map { model in
+            (model, Providers.modelDisplay(for: model, provider: currentInfo))
+        }
+        var counts: [String: Int] = [:]
+        var tailCounts: [String: Int] = [:]
+        for (model, parts) in resolved {
+            let key = "\(parts.name.lowercased())|\(parts.subProvider?.lowercased() ?? "")"
+            counts[key, default: 0] += 1
+            let tailKey = "\(key)|\(tailOf(model).lowercased())"
+            tailCounts[tailKey, default: 0] += 1
+        }
+        let tokens = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        return resolved.compactMap { model, parts in
+            if !tokens.isEmpty {
+                let haystack = "\(parts.full.lowercased()) \(model.lowercased())"
+                guard tokens.allSatisfy({ haystack.contains($0) }) else { return nil }
+            }
+            let key = "\(parts.name.lowercased())|\(parts.subProvider?.lowercased() ?? "")"
+            let collides = (counts[key] ?? 0) > 1
+            let tail = tailOf(model)
+            let tailCollides = (tailCounts["\(key)|\(tail.lowercased())"] ?? 0) > 1
+            let disambiguator = tailCollides ? model : tail
+            let caption: String? =
+                switch (parts.subProvider, collides) {
+                case (let sub?, true): "\(sub) · \(disambiguator)"
+                case (let sub?, false): sub
+                case (nil, true): model
+                case (nil, false): nil
+                }
+            let accessible = collides ? "\(parts.full) (\(disambiguator))" : parts.full
+            return ModelRowItem(
+                id: model,
+                display: parts,
+                caption: caption,
+                accessibleLabel: accessible
+            )
         }
     }
 
@@ -241,17 +310,16 @@ struct ProviderPickerSheet: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 8)
                             } else {
-                                VStack(spacing: 2) {
-                                    ForEach(filteredModels, id: \.self) { model in
-                                        let isOn = model == selectedModel
-                                        let display = info.displayName(for: model)
-                                        BoardMenuItem(
-                                            label: Text(verbatim: display),
-                                            detail: display != model ? Text(verbatim: model) : nil,
-                                            isSelected: isOn,
-                                            selectionStyle: .radio
+                                LazyVStack(spacing: 2) {
+                                    ForEach(filteredModels) { item in
+                                        let isOn = item.id == selectedModel
+                                        ModelPickerRow(
+                                            name: item.display.name,
+                                            caption: item.caption,
+                                            accessibleLabel: item.accessibleLabel,
+                                            isSelected: isOn
                                         ) {
-                                            onSelectModel(activeProvider, model)
+                                            onSelectModel(activeProvider, item.id)
                                             dismiss()
                                         }
                                     }
@@ -279,5 +347,57 @@ struct ProviderPickerSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
         .presentationBackground(Board.backgroundFull)
+    }
+}
+
+private struct ModelPickerRow: View {
+    let name: String
+    let caption: String?
+    let accessibleLabel: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: name)
+                        .boardFont(.bodyMedium)
+                        .foregroundStyle(Board.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let caption, !caption.isEmpty {
+                        Text(verbatim: caption)
+                            .boardFont(.caption1Regular)
+                            .foregroundStyle(Board.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                BoardRadioDot(selected: isSelected)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(minHeight: 38)
+            .contentShape(.rect)
+        }
+        .buttonStyle(ModelPickerRowButtonStyle(isSelected: isSelected))
+        .accessibilityLabel(Text(verbatim: accessibleLabel))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct ModelPickerRowButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let lit = isSelected || configuration.isPressed
+        configuration.label
+            .background(
+                lit ? Board.dropdownItemHoverBackground : .clear,
+                in: .rect(cornerRadius: 10)
+            )
+            .animation(Board.Anim.color, value: lit)
     }
 }
