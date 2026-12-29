@@ -14,7 +14,7 @@ use super::{OverviewFilter, texts};
 use crate::app::AppState;
 use crate::avatar;
 use crate::panel::texts as panel_texts;
-use crate::settings::chief::{self, AvatarTarget};
+use crate::settings::avatar_creator::{self, AvatarTarget};
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
@@ -117,7 +117,7 @@ fn bot_edit_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
             trimmed.to_owned()
         }
     };
-    let avatar_creator = chief::avatar_creator(
+    let avatar_creator = avatar_creator::avatar_creator(
         s,
         t,
         AvatarTarget::Bot,

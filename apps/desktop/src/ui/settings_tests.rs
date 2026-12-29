@@ -270,13 +270,13 @@ fn every_section_opens_at_its_top() {
         rt
     };
     let top = |rt: &Runtime<AppState>, key| element(rt, key).rect[1];
-    let first = top(&opened(SettingsSection::Chief), "chief-name");
+    let first = top(&opened(SettingsSection::General), "theme-dark");
     let mut rt = opened(SettingsSection::Connectors);
     let search = top(&rt, "connector-search");
     rt.wheel(800.0, 500.0, -60.0);
     run(&mut rt);
     assert!(top(&rt, "connector-search") < search);
-    rt.click("settings-nav-chief");
+    rt.click("settings-nav-general");
     run(&mut rt);
-    assert_eq!(top(&rt, "chief-name"), first);
+    assert_eq!(top(&rt, "theme-dark"), first);
 }

@@ -181,18 +181,18 @@ fn every_control_stays_inside_a_small_window() {
 
 #[test]
 fn tab_stays_in_settings_and_escape_closes_a_menu_first() {
-    let mut rt = at(SettingsSection::Chief);
+    let mut rt = at(SettingsSection::General);
     for _ in 0..80 {
         press(&mut rt, Key::Tab);
         let shown = rt.elements();
         let focused = shown.iter().find(|e| e.focused).unwrap();
         assert!(focused.path.contains("/settings/"), "{}", focused.path);
     }
-    click(&mut rt, "chief-provider");
-    assert!(rt.find("chief-provider-menu").is_some());
+    click(&mut rt, "default-provider");
+    assert!(rt.find("default-provider-menu").is_some());
     press(&mut rt, Key::Escape);
     assert_eq!(rt.state.settings.open_popover, None);
-    assert_eq!(rt.state.nav.settings, Some(SettingsSection::Chief));
+    assert_eq!(rt.state.nav.settings, Some(SettingsSection::General));
 }
 
 #[test]
@@ -430,24 +430,57 @@ fn revoking_a_phone_removes_only_that_phone() {
 }
 
 #[test]
-fn picker_changes_every_part_of_the_avatar() {
-    let mut rt = at(SettingsSection::Chief);
-    click(&mut rt, "chief-expression-wink");
-    click(&mut rt, "chief-shape-petal");
-    click(&mut rt, "chief-color-teal");
-    let avatar = settings(&rt).chief.avatar.clone();
+fn main_agent_nav_item_is_removed_in_both_languages() {
+    for lang in Lang::ALL {
+        let mut state = AppState::demo_in(lang);
+        open(&mut state, SettingsSection::General);
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-nav-chief").is_none());
+        assert!(!shows(&rt, "Main agent"));
+        assert!(!shows(&rt, "Agente principal"));
+        assert!(rt.find("default-provider").is_some());
+        assert!(rt.find("learning-toggle").is_some());
+        assert!(rt.find("learning-provider").is_some());
+        assert!(rt.find("learning-model").is_some());
+    }
+}
+
+#[test]
+fn picker_changes_every_part_of_the_bot_avatar() {
+    let mut state = AppState::demo();
+    state.nav.bots_v2 = true;
+    let bot_id = state
+        .client
+        .state()
+        .agents
+        .bots()
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    crate::panel::bots::workspace::open_bot_modal(
+        &mut state,
+        &bot_id,
+        crate::panel::bots::BotModalSection::Identity,
+    );
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    click(&mut rt, "bot-expression-wink");
+    click(&mut rt, "bot-shape-petal");
+    click(&mut rt, "bot-color-teal");
+    let avatar = rt.state.panel.bots.bot_editor.avatar.clone();
     assert_eq!(
         [&*avatar.expression, &*avatar.shape, &*avatar.color],
         ["wink", "petal", "#a3e0df"]
     );
-    assert_eq!(sent(&rt).len(), 3);
-    click(&mut rt, "chief-color-custom");
-    assert!(rt.find("chief-color-picker").is_some());
+    click(&mut rt, "bot-color-custom");
+    assert!(rt.find("bot-color-picker").is_some());
 }
 
 #[test]
 fn learning_model_follows_its_provider_and_the_switch_disables_both() {
-    let mut rt = at(SettingsSection::Chief);
+    let mut rt = at(SettingsSection::General);
     click(&mut rt, "learning-provider");
     click(&mut rt, "learning-provider-opencode");
     let learning = settings(&rt).chief.self_learning.clone();
@@ -490,38 +523,54 @@ fn learning_model_follows_its_provider_and_the_switch_disables_both() {
 }
 
 #[test]
+fn enabling_learning_fills_blank_provider_and_replaces_stale_model() {
+    let mut rt = at(SettingsSection::General);
+    receive(&mut rt, |state| {
+        state.settings.chief.self_learning.enabled = false;
+        state.settings.chief.self_learning.provider.clear();
+        state.settings.chief.self_learning.model = "stale-nonexistent-model".into();
+    });
+    click(&mut rt, "learning-toggle");
+    let learning = &settings(&rt).chief.self_learning;
+    assert!(learning.enabled);
+    assert!(!learning.provider.is_empty());
+    assert!(!learning.model.is_empty());
+    assert_ne!(learning.model, "stale-nonexistent-model");
+}
+
+#[test]
 fn typed_text_is_kept_until_saved_and_blank_names_are_ignored() {
-    let mut rt = at(SettingsSection::Chief);
-    click(&mut rt, "chief-name");
+    let mut rt = at(SettingsSection::Projects);
+    click(&mut rt, "project-name");
     press(&mut rt, Key::Text("X".into()));
     assert!(
-        rt.state.settings.drafts[&Field::ChiefName]
+        rt.state.settings.drafts[&Field::ProjectName]
             .edit
             .text
             .contains('X')
     );
     assert!(sent(&rt).is_empty());
-    click(&mut rt, "chief-save");
-    assert!(settings(&rt).chief.name.contains('X'));
+    click(&mut rt, "project-save");
+    assert!(settings(&rt).projects[0].name.contains('X'));
 
-    replace(&mut rt, Field::ChiefName, " ");
+    replace(&mut rt, Field::ProjectName, " ");
     click(&mut rt, "settings-nav-general");
-    assert!(settings(&rt).chief.name.contains('X'));
+    assert!(settings(&rt).projects[0].name.contains('X'));
     assert_eq!(sent(&rt).len(), 1);
 }
 
 #[test]
 fn leaving_from_the_topbar_saves_the_typed_name() {
     for button in ["topbar-settings", "topbar-journeys"] {
-        let mut rt = at(SettingsSection::Chief);
-        click(&mut rt, "chief-name");
+        let mut rt = at(SettingsSection::Projects);
+        click(&mut rt, "project-name");
         press(&mut rt, Key::Text("Nova".into()));
         click(&mut rt, button);
         assert_eq!(rt.state.nav.settings, None, "{button}");
-        let [Command::Settings(settings::Command::SetChief(chief))] = sent(&rt) else {
+        let [Command::Settings(settings::Command::UpsertProject(project))] = sent(&rt) else {
             panic!("{button}: {:?}", sent(&rt));
         };
-        assert!(chief.name.contains("Nova"), "{button}: {}", chief.name);
+        assert!(project.name.contains("Nova"), "{button}: {}", project.name);
     }
 }
 
@@ -751,18 +800,21 @@ fn removing_a_project_asks_first_and_says_what_stays() {
 }
 
 #[test]
-fn the_main_agent_sets_model_and_effort() {
-    let mut rt = at(SettingsSection::Chief);
-    click(&mut rt, "chief-provider");
-    click(&mut rt, "chief-model-claude-sonnet-4.6");
+fn default_provider_sets_provider_model_and_effort() {
+    let mut rt = at(SettingsSection::General);
+    click(&mut rt, "default-provider");
+    click(&mut rt, "default-model-claude-sonnet-4.6");
     assert_eq!(
         settings(&rt).providers[0].default_model,
         "claude-sonnet-4.6"
     );
 
-    click(&mut rt, "chief-effort-max");
+    click(&mut rt, "default-effort-max");
     assert_eq!(settings(&rt).chief.effort, "max");
     assert_eq!(settings(&rt).providers[0].default_effort, "max");
+
+    click(&mut rt, "default-provider-google");
+    assert_eq!(settings(&rt).chief.provider, "google");
 }
 
 #[test]
@@ -1194,20 +1246,20 @@ fn edits_to_a_project_removed_elsewhere_do_not_reach_another_one() {
 #[test]
 fn focusing_a_field_does_not_undo_a_change_from_another_device() {
     let mut state = AppState::demo();
-    edit_mut(Field::ChiefName)(&mut state);
+    edit_mut(Field::ProjectName)(&mut state);
     let mut changed = state.client.state().clone();
-    changed.settings.chief.name = "Jefa".into();
+    changed.settings.projects[0].name = "Renombrado".into();
     state.client = Client::offline(changed);
     commit(&mut state);
     assert!(state.client.sent().is_empty());
-    assert_eq!(edit(&state, Field::ChiefName).text, "Jefa");
+    assert_eq!(edit(&state, Field::ProjectName).text, "Renombrado");
 }
 
 #[test]
 fn a_blank_name_is_not_reported_as_saved() {
-    let mut rt = at(SettingsSection::Chief);
-    replace(&mut rt, Field::ChiefName, "  ");
-    click(&mut rt, "chief-save");
+    let mut rt = at(SettingsSection::Projects);
+    replace(&mut rt, Field::ProjectName, "  ");
+    click(&mut rt, "project-save");
     assert!(shows(&rt, "Enter a name"));
     assert!(sent(&rt).is_empty());
 }
@@ -1830,7 +1882,7 @@ fn adding_a_server_leaves_the_catalog_cards_alone() {
 
 #[test]
 fn learning_offers_only_providers_with_models() {
-    let mut rt = at(SettingsSection::Chief);
+    let mut rt = at(SettingsSection::General);
     receive(&mut rt, |state| {
         state.providers.providers.clear();
         state.settings.providers[2].default_model.clear();
@@ -1843,7 +1895,7 @@ fn learning_offers_only_providers_with_models() {
 #[test]
 fn a_list_without_options_keeps_tab_inside() {
     for by_keys in [true, false] {
-        let mut rt = at(SettingsSection::Chief);
+        let mut rt = at(SettingsSection::General);
         receive(&mut rt, |state| {
             state.providers.providers.clear();
             for provider in &mut state.settings.providers {

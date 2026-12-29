@@ -4,7 +4,7 @@ import HarnessSync
 import SwiftUI
 
 enum SettingsPage: Hashable {
-    case general, chief, projects, providers, connectors, browser, machines
+    case general, projects, providers, connectors, browser, machines
     case project(String?)
     case connector(String)
 }
@@ -19,7 +19,6 @@ struct SettingsSheet: View {
                 .navigationDestination(for: SettingsPage.self) { page in
                     switch page {
                     case .general: GeneralPage()
-                    case .chief: ChiefPage()
                     case .projects: ProjectsPage()
                     case .project(let id): ProjectPage(id: id)
                     case .providers: ProvidersPage()
@@ -192,26 +191,6 @@ struct SettingsHome: View {
             .frame(minHeight: 62)
             ScrollView {
                 VStack(spacing: 0) {
-                    Button {
-                        app.settingsPath.append(.chief)
-                    } label: {
-                        HStack(spacing: 14) {
-                            ChiefAvatar(avatar: settings.chief.avatar, size: 58)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(settings.chief.displayName).type(18, .bold)
-                                    .foregroundStyle(Theme.text)
-                                Text("Main agent · \(Providers.displayLabel(for: settings.chief.provider))")
-                                    .type(14)
-                                    .foregroundStyle(Theme.text3)
-                            }
-                            Spacer(minLength: 0)
-                            Icon("chevron-right", 13).foregroundStyle(Theme.muted.opacity(0.8))
-                        }
-                        .padding(.top, 14)
-                        .padding(.bottom, 18)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
                     row(.general, "general", "General", Text(settings.general.theme.label))
                     row(
                         .projects, "projects", "Projects",

@@ -10,8 +10,6 @@ use crate::app::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
-    ChiefName,
-    ChiefInstructions,
     ProjectName,
     ProjectPath,
     ProjectInstructions,
@@ -29,7 +27,7 @@ impl Field {
         let text = self.typed(text);
         let blank = text.trim().is_empty();
         match self {
-            Self::ChiefName | Self::ProjectName if blank => Some(texts::NEEDS_NAME),
+            Self::ProjectName if blank => Some(texts::NEEDS_NAME),
             Self::ProjectPath if !text.starts_with('/') && !text.starts_with("~/") => {
                 Some(texts::NEEDS_FULL_PATH)
             }
@@ -38,7 +36,6 @@ impl Field {
     }
 }
 
-pub const CHIEF: &[Field] = &[Field::ChiefName, Field::ChiefInstructions];
 pub const PROJECT: &[Field] = &[
     Field::ProjectName,
     Field::ProjectPath,
@@ -180,13 +177,6 @@ fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
     };
     let current = s.client.state().settings.clone();
 
-    let mut chief = current.chief.clone();
-    merge(Field::ChiefName, &mut chief.name);
-    merge(Field::ChiefInstructions, &mut chief.instructions);
-    if chief != current.chief {
-        send(s, settings::Command::SetChief(chief));
-    }
-
     if let Some(before) = project(s) {
         let mut after = before.clone();
         merge(Field::ProjectName, &mut after.name);
@@ -199,13 +189,9 @@ fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
 }
 
 pub fn restore(s: &mut AppState, rejected: &settings::Command) {
-    use settings::Command::{SetChief, UpsertProject};
+    use settings::Command::UpsertProject;
     s.settings.drafts.retain(|_, draft| draft.changed());
     let texts = match rejected.clone() {
-        SetChief(chief) => vec![
-            (Field::ChiefName, chief.name),
-            (Field::ChiefInstructions, chief.instructions),
-        ],
         UpsertProject(rejected)
             if projects::reopen_form(s, &rejected)
                 || project(s).is_some_and(|p| p.id == rejected.id) =>
@@ -237,8 +223,6 @@ fn stored(s: &AppState, field: Field) -> String {
     let settings = &s.client.state().settings;
     let project = || project(s).unwrap_or_default();
     match field {
-        Field::ChiefName => settings.chief.name.clone(),
-        Field::ChiefInstructions => settings.chief.instructions.clone(),
         Field::ProjectName => project().name,
         Field::ProjectPath => project().path,
         Field::ProjectInstructions if s.settings.adding_project => {

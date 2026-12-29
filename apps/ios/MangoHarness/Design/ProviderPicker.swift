@@ -57,6 +57,7 @@ struct ProviderTriggerButton: View {
     let effort: String
     var style: Style = .compact
     var isOpen: Bool = false
+    var accessibilityTitle: LocalizedStringKey = "Provider and effort"
     let action: () -> Void
 
     var body: some View {
@@ -139,7 +140,7 @@ struct ProviderTriggerButton: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Provider and effort")
+        .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(
             effort.isEmpty
                 ? Text(verbatim: accessibleFull)

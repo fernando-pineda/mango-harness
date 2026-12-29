@@ -26,7 +26,7 @@ const HARNESS_SCREENS: [(&str, &str); 21] = [
         "settings-connector-tools",
         "Settings · Herramientas de Slack en Mango",
     ),
-    ("settings-chief", "Settings · Agente principal (Chief)"),
+    ("settings-general", "Settings · General"),
     ("settings-projects", "Settings · Proyectos e instrucciones"),
     ("settings-general", "Settings · General"),
     ("journeys-list", "Journeys · lista de revisiones"),
@@ -56,7 +56,7 @@ pub fn demo() -> State {
                     screens: vec![
                         "settings-connectors".into(),
                         "settings-connector-tools".into(),
-                        "settings-chief".into(),
+                        "settings-general".into(),
                         "settings-projects".into(),
                         "settings-general".into(),
                     ],

@@ -102,7 +102,7 @@ fn tooltip(t: &Tokens) -> El {
 fn window(t: &Tokens) -> El {
     let items = vec![
         rail_item(t, "rail-selected", "General", &icons::NAV_GENERAL, true),
-        rail_item(t, "rail-rest", "Chief", &icons::NAV_CHIEF, false),
+        rail_item(t, "rail-rest", "Projects", &icons::NAV_PROJECTS, false),
     ];
     let close = close_button(t, "modal-close", SAMPLE, CloseSize::Sm);
     modal(t, "modal", "modal").size(640.0, 480.0).child(

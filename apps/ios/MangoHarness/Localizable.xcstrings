@@ -1395,12 +1395,12 @@
         }
       }
     },
-    "Appearance, updates, sync and auto-compaction.": {
+    "Appearance, defaults, learning, auto-compaction, updates and sync.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apariencia, actualización, sincronización y auto-compactación."
+            "value": "Apariencia, valores por defecto, aprendizaje, auto-compactación, actualizaciones y sincronización."
           }
         }
       }
@@ -4225,26 +4225,6 @@
         }
       }
     },
-    "Main agent": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agente principal"
-          }
-        }
-      }
-    },
-    "Main agent · %@": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agente principal · %@"
-          }
-        }
-      }
-    },
     "Make %@ Group Chief": {
       "localizations": {
         "es": {
@@ -7021,6 +7001,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Inicia la conversación grupal. El Group Chief responde y coordina al equipo."
+          }
+        }
+      }
+    },
+    "Starting provider, model and effort for new bots.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proveedor, modelo y esfuerzo inicial para nuevos bots."
           }
         }
       }

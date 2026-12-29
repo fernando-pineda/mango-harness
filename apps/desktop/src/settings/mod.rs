@@ -6,8 +6,8 @@ use crate::app::{AppState, SettingsSection};
 use crate::theme::Tokens;
 use crate::ui::{MODAL_RADIUS, icons, modal, modal_backdrop, modal_rail, rail_item};
 
+pub(crate) mod avatar_creator;
 mod brands;
-pub(crate) mod chief;
 mod credentials;
 mod drafts;
 mod general;
@@ -24,18 +24,12 @@ mod texts;
 
 pub use texts::NO_BROWSER;
 
-const NAV: [(SettingsSection, &str, Text, &Icon); 6] = [
+const NAV: [(SettingsSection, &str, Text, &Icon); 5] = [
     (
         SettingsSection::General,
         "general",
         texts::GENERAL,
         &icons::NAV_GENERAL,
-    ),
-    (
-        SettingsSection::Chief,
-        "chief",
-        texts::CHIEF,
-        &icons::NAV_CHIEF,
     ),
     (
         SettingsSection::Projects,
@@ -85,7 +79,7 @@ pub struct SettingsState {
     query: TextEdit,
     server_name: TextEdit,
     server_target: TextEdit,
-    pub(super) avatar_anim: chief::AvatarCreatorState,
+    pub(super) avatar_anim: avatar_creator::AvatarCreatorState,
     pub(super) machines: machines::MachinesState,
     pub(super) folder_browser: projects::FolderBrowser,
     pub(super) providers_tab: usize,
@@ -115,9 +109,7 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     servers::close_form(s);
     s.settings.awaiting.clear();
     s.nav.settings = Some(section);
-    if section == SettingsSection::Chief {
-        chief::sync_state(s);
-    } else if section == SettingsSection::Machines {
+    if section == SettingsSection::Machines {
         machines::refresh(s);
     }
 }
@@ -136,7 +128,7 @@ pub fn setup(s: &mut AppState, waker: Waker) {
 pub fn poll(s: &mut AppState, events: &[Event], clock: f64, tx: &mut Tx) -> bool {
     servers::follow(s, events);
     servers::forward_logins(s);
-    let mut changed = chief::tick(s, clock, tx);
+    let mut changed = avatar_creator::tick(s, clock, tx);
     changed |= s.settings.machines.poll();
     changed |= s.settings.folder_browser.poll();
     changed
@@ -208,7 +200,6 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
             parts::help(texts::OFFLINE.get(t.lang), t),
         ),
         SettingsSection::General => general::general(s, cx, t),
-        SettingsSection::Chief => chief::view(s, cx, t),
         SettingsSection::Projects => projects::view(s, cx, t),
         SettingsSection::Providers => general::providers(s, cx, t),
         SettingsSection::Connectors => servers::view(s, t),
@@ -224,10 +215,6 @@ pub mod scenes {
 
     pub fn settings_general(s: &mut AppState) {
         open(s, SettingsSection::General);
-    }
-
-    pub fn settings_chief(s: &mut AppState) {
-        open(s, SettingsSection::Chief);
     }
 
     pub fn settings_projects(s: &mut AppState) {
