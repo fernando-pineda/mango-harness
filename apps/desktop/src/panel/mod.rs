@@ -349,13 +349,6 @@ pub mod scenes {
         s.nav.panel_open = false;
     }
 
-    pub fn seamless_command_palette(s: &mut AppState) {
-        seed_seamless_agents(s);
-        s.demo_fullscreen = Some(true);
-        s.command_palette.open_fresh();
-        s.command_palette.focus_input = false;
-    }
-
     pub fn seamless_agent_chat(s: &mut AppState) {
         seed_seamless_agents(s);
         s.demo_fullscreen = Some(true);

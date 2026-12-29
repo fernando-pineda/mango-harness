@@ -44,7 +44,6 @@ final class AppModel {
     var isFilterOpen = false
     var connectorsTab: Int = 0
     var viewingFile: FileTarget?
-    var isPaletteOpen: Bool = false
     var pushToken: String?
     let chat = ChatModel()
 
@@ -109,7 +108,6 @@ final class AppModel {
         client = nil
         (pages, sheet, agentPath, settingsPath, browser) = ([], nil, [], [], nil)
         viewingFile = nil
-        isPaletteOpen = false
         do {
             try vault.clear()
             try LocalStore(directory: storage).clear()

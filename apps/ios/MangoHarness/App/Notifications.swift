@@ -54,7 +54,6 @@ extension AppModel {
         guard client != nil else { return }
         browser = nil
         viewingFile = nil
-        isPaletteOpen = false
         switch target {
         case .agent(let id): show(agent: id)
         case .bot(let id): show(bot: id)

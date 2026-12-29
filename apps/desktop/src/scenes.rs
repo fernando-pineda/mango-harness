@@ -145,7 +145,6 @@ pub const SCENES: &[Scene] = scenes! {
     "seamless-home-windowed" => panel::scenes::seamless_home_windowed,
     "seamless-home-fullscreen" => panel::scenes::seamless_home_fullscreen,
     "seamless-home-collapsed" => panel::scenes::seamless_home_collapsed,
-    "seamless-command-palette" => panel::scenes::seamless_command_palette,
     "seamless-agent-chat" => panel::scenes::seamless_agent_chat,
     "seamless-agent-chat-progress" => panel::scenes::seamless_agent_chat_progress,
     "seamless-sidebar-states" => panel::scenes::seamless_sidebar_states,
