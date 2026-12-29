@@ -196,7 +196,8 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             bot: Some(BotConfig {
                 role: "Operations".into(),
                 expression: expression.into(),
@@ -292,6 +293,8 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         };
         let grouped = payload(
             &Notice::GroupReply {

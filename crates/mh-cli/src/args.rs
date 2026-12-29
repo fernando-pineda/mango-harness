@@ -26,14 +26,6 @@ pub enum Verb {
         #[arg(long)]
         finished: bool,
     },
-    /// Inspect tool calls recorded for a deployed agent or bot
-    #[command(alias = "tool-calls")]
-    Tools {
-        agent: String,
-        /// Show at most the last N tool calls
-        #[arg(long)]
-        limit: Option<usize>,
-    },
     /// Inspect active and recent subagents for the Chief or an agent
     Subagents {
         /// Optional deployed agent or bot id/name
@@ -42,6 +34,33 @@ pub enum Verb {
         #[arg(long)]
         chief: bool,
     },
+    /// Read messages from the Chief chat (supports pagination for long histories)
+    Chat {
+        /// Maximum number of messages to fetch (default 50)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Fetch messages older than this message id
+        #[arg(long)]
+        before: Option<String>,
+        /// Fetch the entire chat history page by page
+        #[arg(long)]
+        all: bool,
+    },
+    /// Read messages from a deployed agent or bot chat (supports pagination)
+    Messages {
+        agent: String,
+        /// Maximum number of messages to fetch (default 50)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Fetch messages older than this message id
+        #[arg(long)]
+        before: Option<String>,
+        /// Fetch the entire chat history page by page
+        #[arg(long)]
+        all: bool,
+    },
+    /// Read the full PR or gate diff for a deployed agent on demand
+    Diff { agent: String },
     /// Deploy an agent in a folder
     Dispatch {
         /// The folder, for example '#kinal-web'
@@ -352,7 +371,18 @@ pub enum BotVerb {
         attachments: Vec<PathBuf>,
     },
     /// Read messages from a bot's persistent chat
-    Messages { bot: String },
+    Messages {
+        bot: String,
+        /// Maximum number of messages to fetch
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Fetch messages older than this message id
+        #[arg(long)]
+        before: Option<String>,
+        /// Fetch the entire chat history page by page
+        #[arg(long)]
+        all: bool,
+    },
     /// Manage a bot's persistent memory entries
     #[command(subcommand)]
     Memory(BotMemoryVerb),
@@ -539,7 +569,18 @@ pub enum GroupVerb {
         attachments: Vec<PathBuf>,
     },
     /// Read messages in a group chat
-    Messages { group: String },
+    Messages {
+        group: String,
+        /// Maximum number of messages to fetch
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Fetch messages older than this message id
+        #[arg(long)]
+        before: Option<String>,
+        /// Fetch the entire chat history page by page
+        #[arg(long)]
+        all: bool,
+    },
     /// Inspect live working status of a bot group and its Group Chief
     Status { group: String },
 }

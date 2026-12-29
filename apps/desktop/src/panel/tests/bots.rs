@@ -1063,7 +1063,8 @@ fn bot_group_and_supervisor_show_working_indicators_and_subagents_pill() {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
-                tool_calls: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
                 bot: None,
             });
         });

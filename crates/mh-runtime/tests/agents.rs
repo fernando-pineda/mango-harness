@@ -418,6 +418,8 @@ async fn non_bot_groups_are_refused_on_upsert_and_send() {
                 created_at: 1,
                 updated_at: 1,
                 messages: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
             });
         })
         .await;
@@ -2744,38 +2746,5 @@ async fn bot_supervisor_sends_group_message_wakes_mentioned_bots_and_gets_closin
         world.prompts().len(),
         prompts_before,
         "supervisor message without mentioning other members must not wake bots or self-loop"
-    );
-}
-
-#[tokio::test]
-async fn deployed_agent_records_live_tool_calls_with_completion_and_failure_without_acp_text() {
-    let world = World::new("resume").await;
-    let agent = world
-        .dispatch("!run echo ok\n!say Completed command.")
-        .await;
-    let done = world.agent(&agent.id, Status::Done).await;
-    assert!(
-        !done.tool_calls.is_empty(),
-        "expected recorded tool calls on deployed agent"
-    );
-    let call = done.tool_calls.last().unwrap();
-    assert_eq!(call.status, mh_protocol::agents::ToolCallStatus::Done);
-    assert!(
-        !call.title.contains("ACP") && !call.title.to_ascii_lowercase().contains("acp:"),
-        "tool title must never expose ACP: {:?}",
-        call.title
-    );
-
-    let failing = world
-        .dispatch("!run sh -c 'echo boom >&2; exit 1'\n!say Handled failure.")
-        .await;
-    let failed_done = world.agent(&failing.id, Status::Done).await;
-    assert!(
-        failed_done
-            .tool_calls
-            .iter()
-            .any(|tc| tc.status == mh_protocol::agents::ToolCallStatus::Failed),
-        "expected failed tool call status in {:?}",
-        failed_done.tool_calls
     );
 }

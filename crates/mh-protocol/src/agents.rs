@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{ActivityKind, Attachment, ChiefActivity};
+use crate::chat::{Attachment, ChiefActivity};
 use crate::settings::Project;
 use crate::{AgentId, GroupId, MessageId, ProjectId, UnixMs};
 
@@ -78,6 +78,8 @@ pub struct PullRequest {
     pub mergeable: Option<bool>,
     pub updated_at: UnixMs,
     pub files: Vec<FileDiff>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub diff_omitted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +131,8 @@ pub struct Gate {
     pub facts: Vec<GateFact>,
     pub files: Vec<FileDiff>,
     pub requested_at: UnixMs,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub diff_omitted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -677,9 +681,39 @@ pub struct Group {
     pub updated_at: UnixMs,
     #[serde(default)]
     pub messages: Vec<GroupMessage>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub total_messages: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_messages: bool,
 }
 
 impl Group {
+    pub fn effective_total_messages(&self) -> usize {
+        (self.total_messages as usize).max(self.messages.len())
+    }
+
+    pub fn prepend_history(&mut self, older: Vec<GroupMessage>, has_more: bool, total: u32) {
+        if !older.is_empty() {
+            let existing: std::collections::HashSet<&str> =
+                self.messages.iter().map(|m| m.id.as_str()).collect();
+            let mut prefix: Vec<GroupMessage> = older
+                .into_iter()
+                .filter(|m| !existing.contains(m.id.as_str()))
+                .collect();
+            if !prefix.is_empty() {
+                prefix.append(&mut self.messages);
+                self.messages = prefix;
+            }
+        }
+        let next_total = (total as usize).max(self.messages.len());
+        self.has_more_messages = has_more && next_total > self.messages.len();
+        self.total_messages = if self.has_more_messages {
+            next_total.min(u32::MAX as usize) as u32
+        } else {
+            0
+        };
+    }
+
     pub fn matches_member(&self, agent: &Agent) -> bool {
         self.matches_chief(agent)
             || self
@@ -729,39 +763,6 @@ pub struct PlanStep {
     pub status: PlanStepStatus,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolCallStatus {
-    #[default]
-    Running,
-    Done,
-    Failed,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ToolCall {
-    pub id: String,
-    pub kind: ActivityKind,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub targets: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    pub status: ToolCallStatus,
-    #[serde(default)]
-    pub started_at: UnixMs,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<UnixMs>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after_message: Option<MessageId>,
-}
-
-pub const MAX_AGENT_TOOL_CALLS: usize = 200;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: AgentId,
@@ -798,14 +799,59 @@ pub struct Agent {
     pub recovered: bool,
     #[serde(default)]
     pub messages: Vec<AgentMessage>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub total_messages: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_messages: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotConfig>,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn merge_older_window<T: Clone>(
+    existing: &[T],
+    incoming: &mut Vec<T>,
+    total_messages: &mut u32,
+    has_more_messages: &mut bool,
+    id_of: impl Fn(&T) -> &str,
+) {
+    if existing.is_empty() || incoming.is_empty() {
+        return;
+    }
+    let incoming_ids: std::collections::HashSet<&str> = incoming.iter().map(&id_of).collect();
+    let Some(first_overlap) = existing
+        .iter()
+        .position(|m| incoming_ids.contains(id_of(m)))
+    else {
+        return;
+    };
+    if first_overlap == 0 {
+        return;
+    }
+    let mut merged: Vec<T> = existing[..first_overlap]
+        .iter()
+        .filter(|m| !incoming_ids.contains(id_of(m)))
+        .cloned()
+        .collect();
+    if merged.is_empty() {
+        return;
+    }
+    merged.append(incoming);
+    *incoming = merged;
+    let total = (*total_messages as usize).max(incoming.len());
+    *has_more_messages = total > incoming.len();
+    *total_messages = if *has_more_messages {
+        total.min(u32::MAX as usize) as u32
+    } else {
+        0
+    };
 }
 
 fn is_true(value: &bool) -> bool {
@@ -817,6 +863,32 @@ fn default_true() -> bool {
 }
 
 impl Agent {
+    pub fn effective_total_messages(&self) -> usize {
+        (self.total_messages as usize).max(self.messages.len())
+    }
+
+    pub fn prepend_history(&mut self, older: Vec<AgentMessage>, has_more: bool, total: u32) {
+        if !older.is_empty() {
+            let existing: std::collections::HashSet<&str> =
+                self.messages.iter().map(|m| m.id.as_str()).collect();
+            let mut prefix: Vec<AgentMessage> = older
+                .into_iter()
+                .filter(|m| !existing.contains(m.id.as_str()))
+                .collect();
+            if !prefix.is_empty() {
+                prefix.append(&mut self.messages);
+                self.messages = prefix;
+            }
+        }
+        let next_total = (total as usize).max(self.messages.len());
+        self.has_more_messages = has_more && next_total > self.messages.len();
+        self.total_messages = if self.has_more_messages {
+            next_total.min(u32::MAX as usize) as u32
+        } else {
+            0
+        };
+    }
+
     pub fn gate_id(&self) -> Option<String> {
         match &self.inspector {
             Some(Inspector::Gate(gate)) => Some(gate.id.clone()),
@@ -1215,10 +1287,39 @@ impl State {
             .max_by_key(|agent| matches!(agent.status, Status::Planning | Status::Running))
     }
 
+    pub fn compact_stored_diffs(&mut self) {
+        for agent in &mut self.agents {
+            if let Some(inspector) = &mut agent.inspector {
+                match inspector {
+                    Inspector::Pr(pr) => crate::history::compact_pr_for_storage(pr),
+                    Inspector::Visual(visual) => {
+                        if let Some(pr) = &mut visual.pr {
+                            crate::history::compact_pr_for_storage(pr);
+                        }
+                    }
+                    Inspector::Gate(gate) => crate::history::compact_gate_for_storage(gate),
+                    Inspector::Task { .. } => {}
+                }
+            }
+        }
+    }
+
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::AgentUpserted(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
-                Some(x) => *x = (**a).clone(),
+                Some(x) => {
+                    let mut incoming = (**a).clone();
+                    if incoming.has_more_messages {
+                        merge_older_window(
+                            &x.messages,
+                            &mut incoming.messages,
+                            &mut incoming.total_messages,
+                            &mut incoming.has_more_messages,
+                            |m| m.id.as_str(),
+                        );
+                    }
+                    *x = incoming;
+                }
                 None => self.agents.push((**a).clone()),
             },
             Event::AgentProgress {
@@ -1233,16 +1334,6 @@ impl State {
                     a.output = output.clone();
                     if matches!(status, Status::Done | Status::Failed) {
                         a.activity = None;
-                        let final_tool = if *status == Status::Failed {
-                            ToolCallStatus::Failed
-                        } else {
-                            ToolCallStatus::Done
-                        };
-                        for tc in &mut a.tool_calls {
-                            if tc.status == ToolCallStatus::Running {
-                                tc.status = final_tool;
-                            }
-                        }
                     }
                 }
             }
@@ -1251,25 +1342,19 @@ impl State {
                     a.activity = activity.clone();
                 }
             }
-            Event::AgentToolCallUpserted { agent, tool_call } => {
-                if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent) {
-                    match a.tool_calls.iter_mut().find(|tc| tc.id == tool_call.id) {
-                        Some(existing) => *existing = (**tool_call).clone(),
-                        None => {
-                            a.tool_calls.push((**tool_call).clone());
-                            if a.tool_calls.len() > MAX_AGENT_TOOL_CALLS {
-                                let drop_n = a.tool_calls.len() - MAX_AGENT_TOOL_CALLS;
-                                a.tool_calls.drain(..drop_n);
-                            }
-                        }
-                    }
-                }
-            }
             Event::AgentMessageUpserted { agent, message } => {
                 if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent) {
                     match a.messages.iter_mut().find(|m| m.id == message.id) {
                         Some(existing) => *existing = (**message).clone(),
-                        None => a.messages.push((**message).clone()),
+                        None => {
+                            a.messages.push((**message).clone());
+                            if a.has_more_messages || a.total_messages > 0 {
+                                a.total_messages = a
+                                    .total_messages
+                                    .saturating_add(1)
+                                    .max(a.messages.len() as u32);
+                            }
+                        }
                     }
                 }
             }
@@ -1289,7 +1374,19 @@ impl State {
             }
             Event::GroupUpserted(group) => {
                 match self.groups.iter_mut().find(|g| g.id == group.id) {
-                    Some(existing) => *existing = (**group).clone(),
+                    Some(existing) => {
+                        let mut incoming = (**group).clone();
+                        if incoming.has_more_messages {
+                            merge_older_window(
+                                &existing.messages,
+                                &mut incoming.messages,
+                                &mut incoming.total_messages,
+                                &mut incoming.has_more_messages,
+                                |m| m.id.as_str(),
+                            );
+                        }
+                        *existing = incoming;
+                    }
                     None => self.groups.push((**group).clone()),
                 }
             }
@@ -1304,7 +1401,15 @@ impl State {
                     g.updated_at = g.updated_at.max(message.at);
                     match g.messages.iter_mut().find(|m| m.id == message.id) {
                         Some(existing) => *existing = (**message).clone(),
-                        None => g.messages.push((**message).clone()),
+                        None => {
+                            g.messages.push((**message).clone());
+                            if g.has_more_messages || g.total_messages > 0 {
+                                g.total_messages = g
+                                    .total_messages
+                                    .saturating_add(1)
+                                    .max(g.messages.len() as u32);
+                            }
+                        }
                     }
                 }
             }
@@ -1569,10 +1674,6 @@ pub enum Event {
         id: AgentId,
         activity: Option<ChiefActivity>,
     },
-    AgentToolCallUpserted {
-        agent: AgentId,
-        tool_call: Box<ToolCall>,
-    },
     AgentMessageUpserted {
         agent: AgentId,
         message: Box<AgentMessage>,
@@ -1641,7 +1742,8 @@ mod tests {
             archived: false,
             recovered: false,
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             bot: None,
         }))
     }
@@ -1745,6 +1847,7 @@ mod tests {
             }],
             files: Vec::new(),
             requested_at: 1,
+            diff_omitted: false,
         }));
         assert_eq!(nori.gate_id().as_deref(), Some("g-1"));
     }
@@ -1811,6 +1914,8 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         })));
         let Event::AgentUpserted(mut loose_builder) = agent("builder-loose", None) else {
             unreachable!()
@@ -2037,6 +2142,8 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         })));
         state.apply(&Event::GroupUpserted(Box::new(Group {
             id: "grp-product".into(),
@@ -2051,6 +2158,8 @@ mod tests {
             created_at: 2,
             updated_at: 2,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         })));
 
         // Grouped bots (Sol, Vera) are NOT loose; only Kira and Nova are loose.
@@ -2292,6 +2401,8 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         };
         state.apply(&Event::GroupUpserted(Box::new(group)));
 
@@ -2363,6 +2474,8 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         };
         state.apply(&Event::GroupUpserted(Box::new(chief_only)));
         let chief_only = state.groups.iter().find(|g| g.id == "chief-only").unwrap();
@@ -2376,40 +2489,60 @@ mod tests {
     }
 
     #[test]
-    fn tool_calls_upsert_cap_settle_and_load_from_older_snapshots() {
+    fn legacy_agent_json_with_tool_calls_loads_cleanly_and_drops_them() {
         let mut state = State::default();
         state.apply(&agent("milo", None));
-        let tc = ToolCall {
-            id: "tc-1".into(),
-            kind: ActivityKind::Reading,
-            title: "read_file".into(),
-            target: Some("drawer.rs".into()),
-            targets: vec!["drawer.rs".into()],
-            detail: None,
-            status: ToolCallStatus::Running,
-            started_at: 100,
-            finished_at: None,
-            after_message: Some("m1".into()),
-        };
-        state.apply(&Event::AgentToolCallUpserted {
-            agent: "milo".into(),
-            tool_call: Box::new(tc.clone()),
-        });
-        assert_eq!(state.agents[0].tool_calls, vec![tc]);
-
-        state.apply(&Event::AgentProgress {
-            id: "milo".into(),
-            status: Status::Done,
-            progress: Some(100),
-            output: "Done".into(),
-        });
-        assert_eq!(state.agents[0].tool_calls[0].status, ToolCallStatus::Done);
-
-        // Older 0.0.6 JSON without tool_calls deserializes cleanly.
         let mut val = serde_json::to_value(&state.agents[0]).unwrap();
-        val.as_object_mut().unwrap().remove("tool_calls");
+        val["tool_calls"] = serde_json::json!([
+            {
+                "id": "tc-1",
+                "kind": "reading",
+                "title": "read_file",
+                "target": "drawer.rs",
+                "targets": ["drawer.rs"],
+                "status": "running",
+                "started_at": 100
+            }
+        ]);
         let parsed: Agent = serde_json::from_value(val).unwrap();
-        assert!(parsed.tool_calls.is_empty());
+        assert_eq!(parsed.id, "milo");
+        let reencoded = serde_json::to_value(&parsed).unwrap();
+        assert!(reencoded.get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn bounded_agent_upsert_preserves_previously_loaded_older_messages() {
+        let mk = |i: usize| AgentMessage {
+            id: format!("m{i}"),
+            sender: AgentMessageSender::Agent,
+            text: format!("msg {i}"),
+            at: i as i64,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        };
+        let mut state = State::default();
+        let Event::AgentUpserted(mut initial) = agent("sol", None) else {
+            unreachable!()
+        };
+        initial.messages = (0..10).map(mk).collect();
+        initial.has_more_messages = false;
+        initial.total_messages = 0;
+        state.apply(&Event::AgentUpserted(initial));
+
+        let Event::AgentUpserted(mut bounded) = agent("sol", None) else {
+            unreachable!()
+        };
+        bounded.messages = (6..12).map(mk).collect();
+        bounded.has_more_messages = true;
+        bounded.total_messages = 12;
+        state.apply(&Event::AgentUpserted(bounded));
+
+        let sol = &state.agents[0];
+        let ids: Vec<&str> = sol.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, (0..12).map(|i| format!("m{i}")).collect::<Vec<_>>());
+        assert!(!sol.has_more_messages);
+        assert_eq!(sol.total_messages, 0);
     }
 
     #[test]
@@ -2441,6 +2574,8 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         };
         state.apply(&Event::GroupUpserted(Box::new(group)));
         let group = &state.groups[0];

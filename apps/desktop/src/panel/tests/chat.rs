@@ -311,7 +311,6 @@ fn few_messages_start_at_the_top_like_the_chief_chat() {
             paco.recovered = true;
             paco.task.clear();
             paco.answer.clear();
-            paco.tool_calls.clear();
             paco.messages = vec![message("only", AgentMessageSender::Agent, "Hola")];
         });
     });
@@ -632,62 +631,24 @@ fn agent_drawer_renders_inline_file_media_without_raw_file_urls() {
 }
 
 #[test]
-fn deployed_agent_chat_renders_live_tool_calls_inline_and_expands_details() {
-    use mh_protocol::agents::{ToolCall, ToolCallStatus};
-    use mh_protocol::chat::ActivityKind;
-
-    let mut ui = opened("milo");
-    // Milo fixture already has live tool calls anchored after milo-1 and milo-2
-    assert!(ui.shows("agent-tool-milo-tc-1"));
-    assert!(ui.shows("agent-tool-milo-tc-2"));
-    let text = drawn_text(&ui);
-    assert!(text.contains("build.gradle.kts"), "{text}");
-    assert!(!text.contains("ACP") && !text.contains("acp:"), "{text}");
-
-    // Live ToolCallUpserted appends a new running tool call inline
-    ui.receive(&Event::Agents(AgentEvent::AgentToolCallUpserted {
-        agent: "milo".into(),
-        tool_call: Box::new(ToolCall {
-            id: "milo-tc-live".into(),
-            kind: ActivityKind::Editing,
-            title: "edit_file".into(),
-            target: Some("SigningConfig.kt".into()),
-            targets: vec!["SigningConfig.kt".into(), "ProGuard.pro".into()],
-            detail: Some("Updated release signing alias".into()),
-            status: ToolCallStatus::Running,
-            started_at: 2000,
-            finished_at: None,
-            after_message: Some("milo-2".into()),
-        }),
+fn deployed_agent_chat_hides_tool_calls_and_shows_load_older_when_paginated() {
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.has_more_messages = true;
+            milo.total_messages = 140;
+        });
+    });
+    ui.click(&list::row_key("milo"));
+    assert!(ui.shows("load-older-agent-milo"));
+    assert!(!ui.0.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("agent-tool-"))
     }));
-    assert!(ui.shows("agent-tool-milo-tc-live"));
-
-    // Expanding the tool call shows detail text
-    ui.click("agent-tool-milo-tc-live");
-    assert!(drawn_text(&ui).contains("Updated release signing alias"));
-
-    // Adding >4 tool calls in one group collapses into a summary group that toggles open
-    for idx in 1..=6 {
-        ui.receive(&Event::Agents(AgentEvent::AgentToolCallUpserted {
-            agent: "milo".into(),
-            tool_call: Box::new(ToolCall {
-                id: format!("milo-burst-{idx}"),
-                kind: ActivityKind::Reading,
-                title: "read_file".into(),
-                target: Some(format!("File{idx}.kt")),
-                targets: Vec::new(),
-                detail: None,
-                status: ToolCallStatus::Done,
-                started_at: 3000 + idx,
-                finished_at: Some(3005 + idx),
-                after_message: Some("milo-2".into()),
-            }),
-        }));
-    }
-    let toggle_key = "agent-tool-group-tools-milo-tc-2";
-    assert!(ui.shows(toggle_key));
-    ui.click(toggle_key);
-    assert!(ui.shows("agent-tool-milo-burst-6"));
+    let text = drawn_text(&ui);
+    assert!(text.contains("Load older messages"), "{text}");
+    assert!(!text.contains("ACP") && !text.contains("acp:"), "{text}");
 }
 
 #[test]
@@ -754,7 +715,6 @@ fn opening_chat_with_many_long_multiline_messages_shows_latest_message_immediate
             let paco = agent(&mut state.agents, "paco");
             paco.status = Status::Done;
             paco.archived = false;
-            paco.tool_calls.clear();
             paco.messages = (0..22)
                 .map(|i| {
                     let sender = if i % 2 == 0 {

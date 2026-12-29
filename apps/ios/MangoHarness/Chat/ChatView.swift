@@ -123,6 +123,7 @@ private struct MessageList: View {
 
     @State private var isPinnedToBottom = true
     @State private var isUserScrolling = false
+    @State private var isLoadingOlder = false
     @State private var lastNearBottom = true
     @State private var lastContainerHeight: CGFloat = 0
     @State private var lastContentHeight: CGFloat = 0
@@ -141,6 +142,30 @@ private struct MessageList: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 20) {
+                        if client.workspace.chat.hasMoreMessages {
+                            LoadOlderMessagesButton(isLoading: isLoadingOlder) {
+                                guard !isLoadingOlder else { return }
+                                let anchorID = messages.first?.id
+                                isPinnedToBottom = false
+                                isLoadingOlder = true
+                                Task {
+                                    defer { isLoadingOlder = false }
+                                    do {
+                                        try await client.loadOlderChatMessages()
+                                        if let anchorID {
+                                            await Task.yield()
+                                            var tx = Transaction()
+                                            tx.disablesAnimations = true
+                                            withTransaction(tx) {
+                                                proxy.scrollTo(anchorID, anchor: .top)
+                                            }
+                                        }
+                                    } catch {
+                                        app.notify("Could not load older messages.")
+                                    }
+                                }
+                            }
+                        }
                         if let first = messages.first {
                             Ticking(every: 60) { now in
                                 Moment.marker(
@@ -213,7 +238,7 @@ private struct MessageList: View {
                     lastContainerHeight = snap.containerHeight
                     lastContentHeight = CGFloat(snap.contentHeight)
                     lastNearBottom = snap.isNearBottom
-                    if snap.isNearBottom || isUserScrolling {
+                    if !isLoadingOlder && (snap.isNearBottom || isUserScrolling) {
                         isPinnedToBottom = snap.isNearBottom
                     }
                     if shouldReanchor {
@@ -236,9 +261,8 @@ private struct MessageList: View {
                     }
                 }
                 .onChange(of: messages.count) { oldCount, newCount in
-                    guard newCount > oldCount else { return }
-                    if isPinnedToBottom || lastMessage?.role == .owner {
-                        isPinnedToBottom = true
+                    guard newCount > oldCount, !isLoadingOlder else { return }
+                    if isPinnedToBottom {
                         scrollToBottom(proxy: proxy, lastItemId: lastItemId)
                     }
                 }

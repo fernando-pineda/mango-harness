@@ -217,6 +217,63 @@ extension SyncClient {
         return try Wire.decoder().decode(MachinesInfo.self, from: data)
     }
 
+    private static func historyQuery(before: String?, limit: Int) -> String {
+        var parts: [String] = ["limit=\(limit)"]
+        if let before, !before.isEmpty {
+            parts.insert("before=\(percentEncodeQuery(before))", at: 0)
+        }
+        return "?\(parts.joined(separator: "&"))"
+    }
+
+    public func loadOlderChatMessages(limit: Int = 50) async throws {
+        guard link == .online else { throw CommandError.offline }
+        let before = workspace.chat.messages.first?.id
+        let path = "/v1/history/chat\(Self.historyQuery(before: before, limit: limit))"
+        let (data, response) = try await URLSession.shared.data(for: endpoint.request(path))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        let page = try Wire.decoder().decode(HistoryPage<Chat.Message>.self, from: data)
+        workspace.prependChatHistory(page)
+    }
+
+    public func loadOlderAgentMessages(agentID: String, limit: Int = 50) async throws {
+        guard link == .online else { throw CommandError.offline }
+        let before = workspace.agents.agents.first(where: { $0.id == agentID })?.messages.first?.id
+        let encodedID = Self.percentEncodeQuery(agentID)
+        let path = "/v1/history/agents/\(encodedID)\(Self.historyQuery(before: before, limit: limit))"
+        let (data, response) = try await URLSession.shared.data(for: endpoint.request(path))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        let page = try Wire.decoder().decode(HistoryPage<Agents.Message>.self, from: data)
+        workspace.prependAgentHistory(agentID: agentID, page: page)
+    }
+
+    public func loadOlderGroupMessages(groupID: String, limit: Int = 50) async throws {
+        guard link == .online else { throw CommandError.offline }
+        let before = workspace.agents.groups.first(where: { $0.id == groupID })?.messages.first?.id
+        let encodedID = Self.percentEncodeQuery(groupID)
+        let path = "/v1/history/groups/\(encodedID)\(Self.historyQuery(before: before, limit: limit))"
+        let (data, response) = try await URLSession.shared.data(for: endpoint.request(path))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        let page = try Wire.decoder().decode(HistoryPage<Agents.GroupMessage>.self, from: data)
+        workspace.prependGroupHistory(groupID: groupID, page: page)
+    }
+
+    public func fetchAgentDiff(agentID: String) async throws -> AgentDiffResponse {
+        guard link == .online else { throw CommandError.offline }
+        let encodedID = Self.percentEncodeQuery(agentID)
+        let (data, response) = try await URLSession.shared.data(
+            for: endpoint.request("/v1/agents/\(encodedID)/diff"))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try Wire.decoder().decode(AgentDiffResponse.self, from: data)
+    }
+
     private static func percentEncodeQuery(_ value: String) -> String {
         var out = ""
         out.reserveCapacity(value.utf8.count)

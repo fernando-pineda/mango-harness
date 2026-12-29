@@ -66,6 +66,10 @@ impl Link {
         }
     }
 
+    pub fn endpoint(&self) -> &mh_client::Endpoint {
+        &self.config.endpoint
+    }
+
     pub fn upload_file(
         &self,
         path: &std::path::Path,

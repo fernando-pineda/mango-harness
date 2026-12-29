@@ -195,6 +195,11 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     }
     let beside = head_fits_beside(cx);
     let today = time::day(now, s.local_time(now));
+    let version = (
+        total,
+        messages.first().map(|m| m.id.as_str()),
+        messages.last().map(|m| m.id.as_str()),
+    );
     let column = col()
         .key(MESSAGES)
         .role("list")
@@ -206,6 +211,7 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         .pt(28.0)
         .pb(8.0)
         .growth(GrowthSpec::default())
+        .virtual_rows_version(version)
         .virtual_rows_key_with(
             total,
             EST_MSG_H,
@@ -296,6 +302,12 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                 memo(format!("msg-{}", message.id), hash, build_row)
             },
         );
+    let load_older = s
+        .client
+        .state()
+        .chat
+        .has_more_messages
+        .then(|| super::history::load_older_button(s, &t, super::history::HistoryTarget::Chat));
     col()
         .key("chat-scroll")
         .grow(1.0)
@@ -304,6 +316,7 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
+        .children(load_older)
         .child(column)
 }
 

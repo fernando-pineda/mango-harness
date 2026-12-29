@@ -137,16 +137,17 @@ impl Thread {
     }
 
     pub(crate) fn compact(&mut self, prefix: &str) -> std::io::Result<()> {
+        self.compact_upto(self.lines.len(), prefix)
+    }
+
+    pub(crate) fn compact_upto(&mut self, upto: usize, prefix: &str) -> std::io::Result<()> {
+        let upto = upto.min(self.lines.len());
         let previous = self.record.compaction.as_ref();
-        let summary = context::summary(
-            prefix,
-            previous.map(|made| made.summary.as_str()),
-            self.uncompacted(),
-        );
-        self.record.compaction = Some(Compaction {
-            summary,
-            upto: self.lines.len(),
-        });
+        let from = previous.map_or(0, |made| made.upto).min(upto);
+        let slice = self.lines.get(from..upto).unwrap_or(&[]);
+        let summary = context::summary(prefix, previous.map(|made| made.summary.as_str()), slice);
+        self.record.compaction = Some(Compaction { summary, upto });
+        self.record.delivered = 0;
         self.record.session = None;
         self.record.opencode_last_seq = None;
         self.record.opencode_observed_since_ms = None;

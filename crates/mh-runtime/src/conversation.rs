@@ -74,6 +74,7 @@ pub(crate) enum Reattached {
     },
 }
 
+#[derive(Clone)]
 pub(crate) enum Input {
     Say {
         id: String,
@@ -527,7 +528,68 @@ impl Conversation {
         news: &Notify,
         on: &mut (dyn FnMut(Step<'_>) + Send),
     ) -> Result<Turn, ProviderError> {
-        let result = self.run(asked, notice, stop, steer, news, on).await;
+        let had_session = self.thread.record.session.is_some();
+        let retry_asked_full = asked.clone();
+        let had_attachments = matches!(
+            asked.as_ref().map(|(_, i)| i),
+            Some(Input::Say { attachments, .. }) if !attachments.is_empty()
+        );
+        let mut steer = steer;
+        let result = self
+            .run(asked, notice, stop, steer.as_deref_mut(), news, on)
+            .await;
+        if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
+            return result;
+        }
+        let result = match result {
+            Err(ref error)
+                if (had_session || had_attachments)
+                    && is_context_or_payload_limit_error(error)
+                    && !self.host.detach_signal().is_cancelled()
+                    && !stop.has_changed().unwrap_or(false) =>
+            {
+                let strip_attachments = !had_session || is_payload_attachment_limit_error(error);
+                let retry_asked = retry_asked_full.map(|(need, input)| {
+                    if !strip_attachments {
+                        return (need, input);
+                    }
+                    let stripped = match input {
+                        Input::Say {
+                            id, speaker, text, ..
+                        } => Input::Say {
+                            id,
+                            speaker,
+                            text,
+                            attachments: Vec::new(),
+                        },
+                        Input::Continue => Input::Continue,
+                    };
+                    (need, stripped)
+                });
+                tracing::warn!(
+                    key = self.key,
+                    %error,
+                    strip_attachments,
+                    "provider hit context or payload size limit; compacting session and retrying once"
+                );
+                self.live = None;
+                let keep_last = usize::from(matches!(
+                    retry_asked.as_ref().map(|(_, i)| i),
+                    Some(Input::Say { .. })
+                ));
+                let upto = self.thread.lines.len().saturating_sub(keep_last);
+                if let Err(compact_err) = self
+                    .thread
+                    .compact_upto(upto, "Conversation compacted after context limit")
+                {
+                    tracing::error!(%compact_err, key = self.key, "cannot store compaction");
+                    result
+                } else {
+                    self.run(retry_asked, notice, stop, steer, news, on).await
+                }
+            }
+            other => other,
+        };
         if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
             return result;
         }
@@ -1197,5 +1259,112 @@ impl Conversation {
                 }
             }
         }
+    }
+}
+
+fn is_context_or_payload_limit_error(error: &ProviderError) -> bool {
+    let text = match error {
+        ProviderError::Refused { message, .. } => message.as_str(),
+        _ => return false,
+    };
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("validationexception")
+        && [
+            "too long",
+            "too large",
+            "exceed",
+            "limit",
+            "length",
+            "token",
+            "payload",
+            "context",
+            "size",
+            "image",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return true;
+    }
+    [
+        "prompt is too long",
+        "input is too long",
+        "request too large",
+        "payload too large",
+        "request body too large",
+        "request size exceeds",
+        "exceeds the maximum",
+        "maximum context length",
+        "context length exceeded",
+        "context window",
+        "too many tokens",
+        "message too long",
+        "image exceeds",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_payload_attachment_limit_error(error: &ProviderError) -> bool {
+    let text = match error {
+        ProviderError::Refused { message, .. } => message.as_str(),
+        _ => return false,
+    };
+    let lower = text.to_ascii_lowercase();
+    [
+        "payload too large",
+        "request too large",
+        "request body too large",
+        "request size exceeds",
+        "image exceeds",
+        "413 ",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+        || (lower.contains("validationexception")
+            && ["image", "payload", "size"]
+                .iter()
+                .any(|needle| lower.contains(needle)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_and_payload_limit_errors_are_detected_for_auto_compaction() {
+        for msg in [
+            "Bedrock ValidationException: input is too long for requested model",
+            "prompt is too long: 210450 tokens > 200000 maximum",
+            "413 Payload Too Large: request body too large",
+            "This model's maximum context length is 128000 tokens",
+            "Space limit exceeded: Message too long",
+        ] {
+            let err = ProviderError::Refused {
+                code: -32603,
+                message: msg.into(),
+            };
+            assert!(is_context_or_payload_limit_error(&err), "{msg}");
+        }
+        for msg in [
+            "rate limit exceeded, retry later",
+            "Bedrock ValidationException: invalid model identifier",
+        ] {
+            let err = ProviderError::Refused {
+                code: -32603,
+                message: msg.into(),
+            };
+            assert!(!is_context_or_payload_limit_error(&err), "{msg}");
+        }
+        assert!(is_payload_attachment_limit_error(&ProviderError::Refused {
+            code: -32603,
+            message: "413 Payload Too Large: request body too large".into(),
+        }));
+        assert!(!is_payload_attachment_limit_error(
+            &ProviderError::Refused {
+                code: -32603,
+                message: "prompt is too long: 210450 tokens > 200000 maximum".into(),
+            }
+        ));
     }
 }

@@ -1,4 +1,4 @@
-public let protocolVersion = 1
+public let protocolVersion = 2
 
 public enum Command: Encodable, Sendable {
     case chat(Chat.Command)

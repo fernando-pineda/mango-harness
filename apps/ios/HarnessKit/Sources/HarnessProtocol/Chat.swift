@@ -88,6 +88,8 @@ public enum Chat {
         @Default public var chiefBusy: Bool
         public var chiefActivity: ChiefActivity?
         @Default public var chiefSubagents: [ChiefSubagent]
+        @Default public var totalMessages: Int
+        @Default public var hasMoreMessages: Bool
 
         public static let defaultValue = State()
     }
@@ -147,11 +149,38 @@ public enum Chat {
 }
 
 extension Chat.State {
+    public mutating func prependHistory(_ older: [Chat.Message], hasMore: Bool, total: Int) {
+        if !older.isEmpty {
+            let existing = Set(messages.map(\.id))
+            let prefix = older.filter { !existing.contains($0.id) }
+            if !prefix.isEmpty {
+                messages = prefix + messages
+            }
+        }
+        let nextTotal = max(total, messages.count)
+        hasMoreMessages = hasMore && nextTotal > messages.count
+        totalMessages = hasMoreMessages ? nextTotal : 0
+    }
+
     public mutating func apply(_ event: Chat.Event) {
         switch event {
-        case .messageUpserted(let message): messages.upsert(message)
+        case .messageUpserted(let message):
+            let before = messages.count
+            messages.upsert(message)
+            if messages.count > before && (hasMoreMessages || totalMessages > 0) {
+                totalMessages = max(totalMessages + 1, messages.count)
+            }
         case .textAppended(let id, let text): messages.update(id) { $0.text += text }
-        case .messageRemoved(let id): messages.remove(id)
+        case .messageRemoved(let id):
+            let before = messages.count
+            messages.remove(id)
+            if messages.count < before && totalMessages > 0 {
+                totalMessages = max(totalMessages - (before - messages.count), messages.count)
+                if totalMessages <= messages.count {
+                    hasMoreMessages = false
+                    totalMessages = 0
+                }
+            }
         case .chiefBusy(let busy):
             chiefBusy = busy
             if !busy {

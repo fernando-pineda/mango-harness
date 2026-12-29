@@ -168,6 +168,16 @@ pub const WIKI: Text = Text::new("Wiki", "Wiki");
 pub const MEMORIES_AND_WIKI: Text = Text::new("Memories and wiki", "Memorias y wiki");
 pub const NOTHING_LEARNED: Text = Text::new("Nothing learned yet.", "Sin aprendizajes todavía.");
 pub const REVIEWING: Text = Text::new("in review", "en revisión");
+pub const LOAD_OLDER_MESSAGES: Text =
+    Text::new("Load older messages", "Cargar mensajes anteriores");
+pub const LOADING_OLDER_MESSAGES: Text = Text::new(
+    "Loading older messages...",
+    "Cargando mensajes anteriores...",
+);
+pub const HISTORY_LOAD_FAILED: Text = Text::new(
+    "Could not load older messages.",
+    "No se pudieron cargar los mensajes anteriores.",
+);
 
 const TODAY: Text = Text::new("Today", "Hoy");
 const YESTERDAY: Text = Text::new("Yesterday", "Ayer");

@@ -51,8 +51,6 @@ pub struct PanelState {
     pub(crate) progress_popover: Option<ProgressPopover>,
     pub(crate) subagents_popover: Option<SubagentsPopover>,
     pub(crate) collapsed_cards: HashSet<String>,
-    pub(crate) expanded_tools: HashSet<String>,
-    pub(crate) expanded_tool_groups: HashSet<String>,
     pub(crate) demo_steps: HashMap<AgentId, Vec<crate::ui::ProgressStep>>,
     pub(crate) demo_task_cards: HashMap<AgentId, Vec<agent_cards::AgentCard>>,
     pub(crate) agent_composers: HashMap<AgentId, TextEdit>,
@@ -516,13 +514,17 @@ pub mod scenes {
         });
     }
 
-    pub fn agent_tool_calls_subagents(s: &mut AppState) {
+    pub fn agent_subagents(s: &mut AppState) {
         seed_seamless_agents(s);
         s.demo_fullscreen = Some(true);
         s.nav.drawer = Some(Drawer::Inspector("milo".into()));
         s.shell.working.agent_elapsed = 14.2;
-        s.panel.expanded_tools.insert("milo-tc-1".into());
-        s.panel.expanded_tools.insert("milo-tc-2".into());
+        s.edit_offline(|state| {
+            if let Some(milo) = state.agents.agents.iter_mut().find(|a| a.id == "milo") {
+                milo.has_more_messages = true;
+                milo.total_messages = 140;
+            }
+        });
         s.panel.subagents_popover = Some(super::SubagentsPopover::Drawer("milo".into()));
     }
 

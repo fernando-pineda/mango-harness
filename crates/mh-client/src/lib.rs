@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
-use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState};
+use mh_protocol::history::{AgentDiffResponse, HistoryPage};
+use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState, agents, chat};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
@@ -105,6 +106,64 @@ pub fn upload_attachment(
         bytes,
     )?;
     serde_json::from_slice(&body).context("unreadable attachment response")
+}
+
+fn history_query(before: Option<&str>, limit: Option<usize>) -> String {
+    let mut parts = Vec::new();
+    if let Some(before) = before.filter(|s| !s.is_empty()) {
+        parts.push(format!("before={}", percent_encode_query(before)));
+    }
+    if let Some(limit) = limit {
+        parts.push(format!("limit={limit}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
+fn get_json<T: serde::de::DeserializeOwned>(endpoint: &Endpoint, path: &str) -> anyhow::Result<T> {
+    let url = endpoint.url(path);
+    let mut bytes = Vec::new();
+    mh_update::http::get(&url, Some(&endpoint.token))?.read_to_end(&mut bytes)?;
+    serde_json::from_slice(&bytes).context("unreadable daemon response")
+}
+
+pub fn fetch_chat_history(
+    endpoint: &Endpoint,
+    before: Option<&str>,
+    limit: Option<usize>,
+) -> anyhow::Result<HistoryPage<chat::Message>> {
+    let path = format!("/v1/history/chat{}", history_query(before, limit));
+    get_json(endpoint, &path)
+}
+
+pub fn fetch_agent_history(
+    endpoint: &Endpoint,
+    agent_id: &str,
+    before: Option<&str>,
+    limit: Option<usize>,
+) -> anyhow::Result<HistoryPage<agents::AgentMessage>> {
+    let id = percent_encode_query(agent_id);
+    let path = format!("/v1/history/agents/{id}{}", history_query(before, limit));
+    get_json(endpoint, &path)
+}
+
+pub fn fetch_group_history(
+    endpoint: &Endpoint,
+    group_id: &str,
+    before: Option<&str>,
+    limit: Option<usize>,
+) -> anyhow::Result<HistoryPage<agents::GroupMessage>> {
+    let id = percent_encode_query(group_id);
+    let path = format!("/v1/history/groups/{id}{}", history_query(before, limit));
+    get_json(endpoint, &path)
+}
+
+pub fn fetch_agent_diff(endpoint: &Endpoint, agent_id: &str) -> anyhow::Result<AgentDiffResponse> {
+    let id = percent_encode_query(agent_id);
+    get_json(endpoint, &format!("/v1/agents/{id}/diff"))
 }
 
 const MAX_REMOTE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -460,6 +519,95 @@ impl Client {
         move |name, mime, bytes| {
             let endpoint = endpoint.context("no daemon to upload the file to")?;
             upload_attachment(&endpoint, &name, &mime, &bytes)
+        }
+    }
+
+    pub fn chat_history_reader(
+        &self,
+        before: Option<&str>,
+        limit: Option<usize>,
+    ) -> impl FnOnce() -> anyhow::Result<HistoryPage<chat::Message>> + Send + 'static + use<> {
+        let endpoint = self.endpoint().cloned();
+        let before = before.map(str::to_owned);
+        move || {
+            let endpoint = endpoint.context("no daemon to load chat history from")?;
+            fetch_chat_history(&endpoint, before.as_deref(), limit)
+        }
+    }
+
+    pub fn agent_history_reader(
+        &self,
+        agent_id: &str,
+        before: Option<&str>,
+        limit: Option<usize>,
+    ) -> impl FnOnce() -> anyhow::Result<HistoryPage<agents::AgentMessage>> + Send + 'static + use<>
+    {
+        let endpoint = self.endpoint().cloned();
+        let agent_id = agent_id.to_owned();
+        let before = before.map(str::to_owned);
+        move || {
+            let endpoint = endpoint.context("no daemon to load agent history from")?;
+            fetch_agent_history(&endpoint, &agent_id, before.as_deref(), limit)
+        }
+    }
+
+    pub fn group_history_reader(
+        &self,
+        group_id: &str,
+        before: Option<&str>,
+        limit: Option<usize>,
+    ) -> impl FnOnce() -> anyhow::Result<HistoryPage<agents::GroupMessage>> + Send + 'static + use<>
+    {
+        let endpoint = self.endpoint().cloned();
+        let group_id = group_id.to_owned();
+        let before = before.map(str::to_owned);
+        move || {
+            let endpoint = endpoint.context("no daemon to load group history from")?;
+            fetch_group_history(&endpoint, &group_id, before.as_deref(), limit)
+        }
+    }
+
+    pub fn prepend_chat_history(&mut self, page: HistoryPage<chat::Message>) {
+        self.daemon_state()
+            .chat
+            .prepend_history(page.messages, page.has_more, page.total);
+        self.rebuild();
+        self.revision += 1;
+    }
+
+    pub fn prepend_agent_history(
+        &mut self,
+        agent_id: &str,
+        page: HistoryPage<agents::AgentMessage>,
+    ) {
+        if let Some(agent) = self
+            .daemon_state()
+            .agents
+            .agents
+            .iter_mut()
+            .find(|a| a.id == agent_id)
+        {
+            agent.prepend_history(page.messages, page.has_more, page.total);
+            self.rebuild();
+            self.revision += 1;
+        }
+    }
+
+    pub fn prepend_group_history(
+        &mut self,
+        group_id: &str,
+        page: HistoryPage<agents::GroupMessage>,
+    ) {
+        if let Some(group) = self
+            .daemon_state()
+            .agents
+            .groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+        {
+            group.prepend_history(page.messages, page.has_more, page.total);
+            self.rebuild();
+            self.revision += 1;
         }
     }
 

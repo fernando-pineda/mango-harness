@@ -78,6 +78,7 @@ async fn serve(
     else {
         return peer.close("expected hello").await;
     };
+    let is_mobile = matches!(client, ClientKind::Mobile);
     let client_build = build;
     let same_build =
         client_build == app.build || matches!(client, ClientKind::Mobile | ClientKind::Cli);
@@ -92,7 +93,7 @@ async fn serve(
     peer.send(&ServerMsg::Welcome { protocol, build }).await?;
 
     let follower = app.store.follow(last_seq)?;
-    if client == ClientKind::Mobile {
+    if is_mobile {
         tracing::info!(?client, client_build, ?last_seq, "mobile client connected");
     } else {
         tracing::debug!(?client, ?last_seq, "client connected");
@@ -101,7 +102,6 @@ async fn serve(
         Caller::Device(id) => Some(id.clone()),
         Caller::Owner | Caller::Agent { .. } => None,
     };
-    let is_mobile = client == ClientKind::Mobile;
     let seat = (caller.sender() == Sender::Owner).then(|| {
         app.hub.join(Presence {
             client_id: client_id.clone(),
@@ -240,10 +240,13 @@ impl Session {
 
     async fn forward(&mut self, update: Update) -> anyhow::Result<()> {
         let mut message = match update {
-            Update::Snapshot { seq, state } => ServerMsg::Snapshot { seq, state },
+            Update::Snapshot { seq, state } => ServerMsg::Snapshot {
+                seq,
+                state: Box::new(state.bounded_for_wire()),
+            },
             Update::Event(event) => ServerMsg::Event {
                 seq: event.0,
-                event: event.1.clone(),
+                event: mh_protocol::history::bound_event_for_wire(event.1.clone()),
             },
         };
         if matches!(self.caller, Caller::Agent { .. }) {

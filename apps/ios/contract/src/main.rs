@@ -150,6 +150,7 @@ fn pull_request(mergeable: Option<bool>) -> agents::PullRequest {
         mergeable,
         updated_at: 1_798_360_900_000,
         files: vec![diff()],
+        diff_omitted: false,
     }
 }
 
@@ -210,7 +211,8 @@ fn agent(id: &str, status: agents::Status, inspector: Option<agents::Inspector>)
             Vec::new()
         },
         messages: Vec::new(),
-        tool_calls: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
         archived: status == agents::Status::Done,
         recovered: false,
         bot: None,
@@ -229,6 +231,7 @@ fn agent_events() -> Vec<Event> {
         }],
         files: vec![diff()],
         requested_at: 1_798_360_850_000,
+        diff_omitted: false,
     };
     let visual = |before, pr| agents::VisualEvidence {
         title: s("Checkout móvil"),
@@ -275,21 +278,6 @@ fn agent_events() -> Vec<Event> {
             progress: Some(81),
             output: s("81%"),
         }),
-        Event::Agents(agents::Event::AgentToolCallUpserted {
-            agent: s("milo"),
-            tool_call: Box::new(agents::ToolCall {
-                id: s("tc-1"),
-                kind: chat::ActivityKind::Editing,
-                title: s("edit_file"),
-                target: Some(s("drawer.rs")),
-                targets: vec![s("drawer.rs")],
-                detail: Some(s("Inline tool call timeline")),
-                status: agents::ToolCallStatus::Done,
-                started_at: 1_798_360_810_000,
-                finished_at: Some(1_798_360_815_000),
-                after_message: None,
-            }),
-        }),
         agent("nori", Status::Running, None),
         Event::Agents(agents::Event::GroupUpserted(Box::new(agents::Group {
             id: s("mango-harness"),
@@ -304,6 +292,8 @@ fn agent_events() -> Vec<Event> {
             created_at: 1_798_360_800_000,
             updated_at: 1_798_360_950_000,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         }))),
         Event::Agents(agents::Event::GroupMessageUpserted {
             group: s("mango-harness"),
@@ -345,7 +335,8 @@ fn agent_events() -> Vec<Event> {
             archived: false,
             recovered: false,
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             bot: Some(agents::BotConfig {
                 role: s("Growth analyst"),
                 soul: s("Direct and concise."),
@@ -439,6 +430,8 @@ fn agent_events() -> Vec<Event> {
                     status: agents::RunStatus::Done,
                 }),
             }],
+            total_messages: 0,
+            has_more_messages: false,
         }))),
         Event::Agents(agents::Event::ScheduledTaskUpserted(Box::new(
             agents::ScheduledTask {

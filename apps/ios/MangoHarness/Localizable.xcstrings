@@ -2605,6 +2605,16 @@
         }
       }
     },
+    "Could not load older messages.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron cargar los mensajes anteriores."
+          }
+        }
+      }
+    },
     "Could not open the saved session.": {
       "localizations": {
         "es": {
@@ -4435,12 +4445,32 @@
         }
       }
     },
+    "Load older messages": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargar mensajes anteriores"
+          }
+        }
+      }
+    },
     "Loading file": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Cargando archivo"
+          }
+        }
+      }
+    },
+    "Loading older messages…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando mensajes anteriores…"
           }
         }
       }

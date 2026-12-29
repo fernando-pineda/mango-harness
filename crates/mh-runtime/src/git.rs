@@ -13,6 +13,7 @@ const FETCH_LIMIT: Duration = Duration::from_secs(20);
 const COMMAND_LIMIT: Duration = Duration::from_secs(60);
 const MAX_LINES_PER_FILE: usize = 400;
 const MAX_TOTAL_LINES: usize = 4_000;
+const MAX_DIFF_BYTES: usize = 512 * 1024;
 const CHECKS_APPEAR_MS: i64 = 10 * 60 * 1000;
 const DIFF: [&str; 5] = [
     "-c",
@@ -174,11 +175,17 @@ pub(crate) async fn fork_point(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ParsedDiff {
+    pub files: Vec<FileDiff>,
+    pub truncated: bool,
+}
+
 pub(crate) async fn committed(
     worktree: &Path,
     base: &str,
     env: Env<'_>,
-) -> Result<Vec<FileDiff>, String> {
+) -> Result<ParsedDiff, String> {
     let mut args = DIFF.to_vec();
     args.extend([base, "HEAD", "--"]);
     git(&args, worktree, env)
@@ -191,7 +198,7 @@ pub(crate) async fn diff(
     base: &str,
     paths: &[String],
     env: Env<'_>,
-) -> Result<Vec<FileDiff>, String> {
+) -> Result<ParsedDiff, String> {
     let mut args = DIFF.to_vec();
     args.extend(["--cached", base, "--"]);
     args.extend(paths.iter().map(String::as_str));
@@ -222,9 +229,11 @@ fn unless_missing(done: std::io::Result<()>) -> Result<(), String> {
     }
 }
 
-pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {
+pub(crate) fn parse_diff(text: &str) -> ParsedDiff {
     let mut files: Vec<FileDiff> = Vec::new();
-    let mut total_lines = 0;
+    let mut total_lines = 0usize;
+    let mut total_bytes = 0usize;
+    let mut truncated = false;
     let (mut old, mut new) = (0, 0);
     let mut in_hunk = false;
     for line in text.lines() {
@@ -245,7 +254,15 @@ pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {
         if let Some(starts) = hunk(line) {
             (old, new) = starts;
             in_hunk = true;
-            push(file, &mut total_lines, LineKind::Hunk, None, None, line);
+            truncated |= !push(
+                file,
+                &mut total_lines,
+                &mut total_bytes,
+                LineKind::Hunk,
+                None,
+                None,
+                line,
+            );
             continue;
         }
         if !in_hunk {
@@ -266,20 +283,33 @@ pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {
         new += u32::from(new_no.is_some());
         file.additions += u32::from(kind == LineKind::Add);
         file.deletions += u32::from(kind == LineKind::Del);
-        push(file, &mut total_lines, kind, old_no, new_no, rest);
+        truncated |= !push(
+            file,
+            &mut total_lines,
+            &mut total_bytes,
+            kind,
+            old_no,
+            new_no,
+            rest,
+        );
     }
-    files
+    ParsedDiff { files, truncated }
 }
 
 fn push(
     file: &mut FileDiff,
     total_lines: &mut usize,
+    total_bytes: &mut usize,
     kind: LineKind,
     old: Option<u32>,
     new: Option<u32>,
     text: &str,
-) {
-    if file.lines.len() < MAX_LINES_PER_FILE && *total_lines < MAX_TOTAL_LINES {
+) -> bool {
+    let line_bytes = text.len() + 32;
+    if file.lines.len() < MAX_LINES_PER_FILE
+        && *total_lines < MAX_TOTAL_LINES
+        && total_bytes.saturating_add(line_bytes) <= MAX_DIFF_BYTES
+    {
         file.lines.push(DiffLine {
             kind,
             old_no: old,
@@ -287,6 +317,10 @@ fn push(
             text: text.to_owned(),
         });
         *total_lines += 1;
+        *total_bytes += line_bytes;
+        true
+    } else {
+        false
     }
 }
 
@@ -383,6 +417,7 @@ fn parse_pull_request(text: &str, now: UnixMs) -> Result<(PullRequest, bool), St
             },
             updated_at,
             files: Vec::new(),
+            diff_omitted: false,
         },
         pending,
     ))
@@ -418,7 +453,9 @@ Binary files a/logo.png and b/logo.png differ
 
     #[test]
     fn a_diff_keeps_files_counts_and_both_line_numbers() {
-        let files = parse_diff(PATCH);
+        let parsed = parse_diff(PATCH);
+        assert!(!parsed.truncated);
+        let files = parsed.files;
         let shown: Vec<_> = files
             .iter()
             .map(|f| (f.path.as_str(), f.additions, f.deletions))
@@ -459,7 +496,9 @@ Binary files a/logo.png and b/logo.png differ
                 raw.push_str(&format!("+new {idx}-{line}\n"));
             }
         }
-        let files = parse_diff(&raw);
+        let parsed = parse_diff(&raw);
+        assert!(parsed.truncated);
+        let files = parsed.files;
         assert_eq!(files.len(), 30);
         assert!(
             files
@@ -541,7 +580,8 @@ Binary files a/logo.png and b/logo.png differ
         std::fs::write(tree.join("draft.md"), "x\n").unwrap();
 
         let base = fork_point(&tree, made.upstream.as_deref(), &made.base, env).await;
-        let paths = |files: Vec<FileDiff>| files.into_iter().map(|f| f.path).collect::<Vec<_>>();
+        let paths =
+            |parsed: ParsedDiff| parsed.files.into_iter().map(|f| f.path).collect::<Vec<_>>();
         assert_eq!(
             paths(committed(&tree, &base, env).await.unwrap()),
             ["diseño.md"]

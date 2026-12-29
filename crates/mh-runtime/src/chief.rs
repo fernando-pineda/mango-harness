@@ -996,6 +996,8 @@ mod tests {
             chief_busy: false,
             chief_activity: None,
             chief_subagents: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         };
         let dir = std::path::Path::new("/tmp/mh-test");
         assert_eq!(
