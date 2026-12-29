@@ -55,6 +55,8 @@ pub const UNPIN: Text = Text::new("Unpin", "Desfijar");
 pub const SHOW_GROUP_BOTS: Text = Text::new("Show group bots", "Mostrar bots del grupo");
 pub const HIDE_GROUP_BOTS: Text = Text::new("Hide group bots", "Ocultar bots del grupo");
 pub const REMOVE_FROM_GROUP: Text = Text::new("Remove from group", "Sacar del grupo");
+pub const MOVE_TO_GROUP: Text = Text::new("Move to group", "Mover al grupo");
+pub const ADD_TO_GROUP: Text = Text::new("Add to group", "Agregar al grupo");
 pub const MOVE_BOT: Text = Text::new("Move bot", "Mover bot");
 pub const DROP_TO_REMOVE_FROM_GROUP: Text = Text::new(
     "Drop here to remove from group",
@@ -793,6 +795,10 @@ pub const WIKI_ADD: Text = Text::new("Add wiki page", "Agregar página wiki");
 pub const WIKI_SAVE: Text = Text::new("Save wiki page", "Guardar página wiki");
 pub const EDIT_ITEM: Text = Text::new("Edit", "Editar");
 pub const CONFIRM_DELETE_BOT: Text = Text::new("Confirm delete", "Confirmar eliminación");
+pub const DELETE_BOT_CONFIRM_SUB: Text = Text::new(
+    "This permanently removes the bot, its chat history, memories and scheduled tasks.",
+    "Esto elimina permanentemente el bot, su historial de chat, memorias y tareas programadas.",
+);
 pub const EDIT_GROUP_SHORT: Text = Text::new("Edit group", "Editar grupo");
 pub const GROUP_TASKS_SHORT: Text = Text::new("Tasks", "Tareas");
 pub const NO_WIKI: Text = Text::new(
@@ -862,5 +868,12 @@ pub fn watcher_source_label(source: mh_protocol::connectors::WatcherSource) -> &
         WatcherSource::Github => "GitHub",
         WatcherSource::Sentry => "Sentry",
         WatcherSource::Slack => "Slack",
+    }
+}
+
+pub fn delete_bot_title(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Delete {name}?"),
+        Es => format!("¿Eliminar a {name}?"),
     }
 }

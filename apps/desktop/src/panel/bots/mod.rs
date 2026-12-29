@@ -420,6 +420,7 @@ pub struct BotsState {
     pub editing_memory: Option<(String, TextEdit)>,
     pub editing_wiki_id: Option<String>,
     pub confirm_delete_bot: Option<AgentId>,
+    pub pending_delete_bot: Option<AgentId>,
     pub header_provider_open: bool,
     pub header_model_query: TextEdit,
     pub header_more_open: bool,

@@ -11,12 +11,12 @@ use mh_protocol::connectors::{
 use mh_protocol::learning::Category;
 use mh_protocol::{AgentId, UnixMs};
 use rune::{
-    Align, Color, Cursor, Cx, El, Icon, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, spacer,
-    text,
+    Align, Color, Cursor, Cx, El, Icon, PointerPress, ScrollSpec, Side, TextEdit, Tx, col, el,
+    icon, row, spacer, text,
 };
 
 use super::pane::task_row;
-use super::panel::{bot_avatar_with_dot, group_avatar_stack};
+use super::panel::{bot_avatar_with_dot, group_avatar_stack, request_leave_or_move};
 use super::{
     BotModalSection, JoinedSelection, LearningViewTab, open_new_bot_modal, open_new_group_modal,
     texts,
@@ -33,9 +33,10 @@ use crate::shell::working;
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, CloseSize, FieldSize, MODAL_RADIUS, MenuItem, Select,
-    body_medium, body_regular, close_button, icons, menu, modal, modal_backdrop, modal_rail,
-    rail_item, sans, search_field, segment, segmented_control, switch, text_area, text_field,
+    self, Button, ButtonKind, ButtonSize, CloseSize, ContextEntry, FieldSize, MODAL_RADIUS,
+    MenuItem, Select, body_medium, body_regular, close_button, context_menu, icons, menu, modal,
+    modal_backdrop, modal_rail, rail_item, sans, search_field, segment, segmented_control,
+    switch, text_area, text_field,
 };
 
 const SIDEBAR_W: f32 = 304.0;
@@ -323,6 +324,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
         for bot in &pinned_bots {
             let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
             let bid = bot.id.clone();
+            let ctx_bid = bot.id.clone();
             let role_short = bot
                 .bot
                 .as_ref()
@@ -379,6 +381,9 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
                     .on_press(move |s: &mut AppState| {
                         s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
                         s.panel.bots.bot_modal = None;
+                    })
+                    .on_secondary_press(move |s: &mut AppState, press, tx| {
+                        open_bot_context_menu(s, press, tx, &ctx_bid, None);
                     }),
             );
         }
@@ -431,6 +436,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
 
 fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El {
     let bid = bot.id.clone();
+    let ctx_bid = bot.id.clone();
     let preview = bot
         .messages
         .last()
@@ -501,6 +507,219 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
             s.panel.bots.bot_modal = None;
         })
+        .on_secondary_press(move |s: &mut AppState, press, tx| {
+            open_bot_context_menu(s, press, tx, &ctx_bid, None);
+        })
+}
+
+pub(crate) fn preview_bot_context_menu(
+    s: &mut AppState,
+    bot_id: &str,
+    x: f32,
+    y: f32,
+    open_submenu: Option<usize>,
+) {
+    let Some((entries, _)) = build_bot_context_menu(s, bot_id, None) else {
+        return;
+    };
+    s.context_menu = Some(crate::ui::ContextMenuState {
+        x,
+        y,
+        entries,
+        open_submenu,
+        on_pick: Rc::new(|_, _, _| {}),
+    });
+}
+
+fn build_bot_context_menu(
+    s: &AppState,
+    bot_id: &str,
+    source_group: Option<&str>,
+) -> Option<(Vec<ContextEntry>, crate::ui::context_menu::ContextHandler)> {
+    let agents = &s.client.state().agents;
+    let bot = agents.bots().find(|b| b.id == bot_id).cloned()?;
+    let lang = s.tokens().lang;
+    let pinned_now = bot.is_bot_pinned();
+    let paused_now = bot.is_bot_paused();
+
+    let current_groups: Vec<(String, String)> = agents
+        .bot_groups()
+        .filter(|g| agents.bot_belongs_to_group(g, &bot))
+        .map(|g| (g.id.clone(), g.name.clone()))
+        .collect();
+    let other_groups: Vec<(String, String)> = agents
+        .bot_groups()
+        .filter(|g| !agents.bot_belongs_to_group(g, &bot))
+        .map(|g| (g.id.clone(), g.name.clone()))
+        .collect();
+
+    let explicit_source = source_group.map(str::to_owned);
+    let move_source_group = explicit_source
+        .clone()
+        .or_else(|| (current_groups.len() == 1).then(|| current_groups[0].0.clone()));
+
+    let mut entries = vec![
+        ContextEntry::item(
+            "pin",
+            if pinned_now {
+                texts::UNPIN.get(lang)
+            } else {
+                texts::PIN.get(lang)
+            },
+        )
+        .icon(if pinned_now {
+            &icons::PIN_FILL
+        } else {
+            &icons::PIN
+        })
+        .symbol(if pinned_now { "pin.slash" } else { "pin" }),
+    ];
+
+    if !other_groups.is_empty() {
+        let group_label = if move_source_group.is_some() {
+            texts::MOVE_TO_GROUP.get(lang)
+        } else {
+            texts::ADD_TO_GROUP.get(lang)
+        };
+        let sub_entries: Vec<ContextEntry> = other_groups
+            .iter()
+            .map(|(gid, gname)| {
+                ContextEntry::item(format!("move-group:{gid}"), gname.clone())
+                    .icon(&icons::NAV_AGENTS)
+                    .symbol("person.2")
+            })
+            .collect();
+        entries.push(
+            ContextEntry::submenu("move-group", group_label, sub_entries).icon(&icons::NAV_AGENTS),
+        );
+    }
+
+    if let Some(src_gid) = &explicit_source {
+        entries.push(
+            ContextEntry::item(
+                format!("leave-group:{src_gid}"),
+                texts::REMOVE_FROM_GROUP.get(lang),
+            )
+            .icon(&icons::CLOSE)
+            .symbol("person.badge.minus"),
+        );
+    } else if current_groups.len() == 1 {
+        let (gid, _) = &current_groups[0];
+        entries.push(
+            ContextEntry::item(
+                format!("leave-group:{gid}"),
+                texts::REMOVE_FROM_GROUP.get(lang),
+            )
+            .icon(&icons::CLOSE)
+            .symbol("person.badge.minus"),
+        );
+    } else if current_groups.len() > 1 {
+        let sub_entries: Vec<ContextEntry> = current_groups
+            .iter()
+            .map(|(gid, gname)| {
+                ContextEntry::item(format!("leave-group:{gid}"), gname.clone())
+                    .icon(&icons::CLOSE)
+                    .symbol("person.badge.minus")
+            })
+            .collect();
+        entries.push(
+            ContextEntry::submenu(
+                "leave-group",
+                texts::REMOVE_FROM_GROUP.get(lang),
+                sub_entries,
+            )
+            .icon(&icons::CLOSE),
+        );
+    }
+
+    entries.push(
+        ContextEntry::item(
+            "pause",
+            if paused_now {
+                texts::RESUME_BOT.get(lang)
+            } else {
+                texts::PAUSE_BOT.get(lang)
+            },
+        )
+        .icon(if paused_now {
+            &icons::PLAY_FILL
+        } else {
+            &icons::PAUSE_FILL
+        })
+        .symbol(if paused_now { "play" } else { "pause" }),
+    );
+    entries.push(
+        ContextEntry::item("edit", texts::EDIT_BOT.get(lang))
+            .icon(&icons::EDIT)
+            .symbol("pencil"),
+    );
+    entries.push(ContextEntry::Separator);
+    entries.push(
+        ContextEntry::item("delete", texts::DELETE_BOT.get(lang))
+            .icon(&icons::DELETE)
+            .symbol("trash")
+            .destructive(),
+    );
+
+    let bot_id = bot.id;
+    let handler: crate::ui::context_menu::ContextHandler = Rc::new(move |s, picked, _tx| {
+        if picked == "pin" {
+            s.client.send(Workspace::Agents(AgentCommand::SetBotPinned {
+                id: bot_id.clone(),
+                pinned: !pinned_now,
+            }));
+        } else if let Some(dest_gid) = picked.strip_prefix("move-group:") {
+            if let Some(src_gid) = &move_source_group {
+                request_leave_or_move(
+                    s,
+                    bot_id.clone(),
+                    src_gid.clone(),
+                    Some(dest_gid.to_owned()),
+                    None,
+                );
+            } else {
+                s.panel.bots.collapsed_bot_groups.remove(dest_gid);
+                s.client
+                    .send(Workspace::Agents(AgentCommand::AssignBotToGroup {
+                        bot: bot_id.clone(),
+                        group: dest_gid.to_owned(),
+                        position: None,
+                    }));
+            }
+        } else if let Some(src_gid) = picked.strip_prefix("leave-group:") {
+            request_leave_or_move(s, bot_id.clone(), src_gid.to_owned(), None, None);
+        } else if picked == "pause" {
+            s.client.send(Workspace::Agents(AgentCommand::SetBotPaused {
+                id: bot_id.clone(),
+                paused: !paused_now,
+            }));
+        } else if picked == "edit" {
+            open_bot_modal(s, &bot_id, BotModalSection::Identity);
+        } else if picked == "delete" {
+            s.panel.bots.pending_delete_bot = Some(bot_id.clone());
+        }
+    });
+
+    Some((entries, handler))
+}
+
+pub(super) fn open_bot_context_menu(
+    s: &mut AppState,
+    press: PointerPress,
+    tx: &mut Tx,
+    bot_id: &str,
+    source_group: Option<&str>,
+) {
+    let Some((entries, handler)) = build_bot_context_menu(s, bot_id, source_group) else {
+        return;
+    };
+    context_menu::open(
+        s,
+        press,
+        entries,
+        move |s, picked, tx| handler(s, picked, tx),
+        tx,
+    );
 }
 
 fn sidebar_group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool) -> El {

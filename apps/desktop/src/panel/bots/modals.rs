@@ -33,6 +33,7 @@ pub fn overlays(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> El {
         .children(group_edit_modal(s, cx, t))
         .children(bot_edit_modal(s, cx, t))
         .children(leave_group_confirm_modal(s, cx, t))
+        .children(delete_bot_confirm_modal(s, cx, t))
 }
 
 fn field_col(t: &Tokens, label: &str, opt: Option<&str>, control: El) -> El {
@@ -2407,6 +2408,91 @@ fn leave_group_confirm_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Opt
             .child(
                 modal_backdrop("bot-leave-backdrop").on_press(|s: &mut AppState| {
                     s.panel.bots.pending_leave = None;
+                }),
+            )
+            .child(card),
+    )
+}
+
+/* ============================================================
+7. CONFIRM DELETE BOT MODAL (triggered from sidebar context menu)
+============================================================ */
+
+fn delete_bot_confirm_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
+    let bot_id = s.panel.bots.pending_delete_bot.clone()?;
+    let bot = s.client.state().agents.bots().find(|b| b.id == bot_id)?;
+    let title = texts::delete_bot_title(t.lang, &bot.name);
+    let (win_w, _win_h) = cx.window_size();
+    let del_id = bot.id.clone();
+
+    let footer = row()
+        .w_full()
+        .pt(8.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("bot-delete-cancel", texts::CANCEL.get(t.lang))
+                .kind(ButtonKind::Secondary)
+                .size(ButtonSize::Medium)
+                .build(t)
+                .on_press(|s: &mut AppState| {
+                    s.panel.bots.pending_delete_bot = None;
+                }),
+        )
+        .child(
+            Button::new("bot-delete-confirm", texts::DELETE_BOT.get(t.lang))
+                .kind(ButtonKind::Danger)
+                .size(ButtonSize::Medium)
+                .leading_icon(&icons::DELETE)
+                .build(t)
+                .on_press(move |s: &mut AppState| {
+                    s.panel.bots.pending_delete_bot = None;
+                    if matches!(
+                        &s.panel.bots.joined,
+                        Some(super::JoinedSelection::Bot(id)) if id == &del_id
+                    ) {
+                        super::workspace::close_bot_modal(s);
+                        s.panel.bots.close_joined();
+                    }
+                    s.client.send(Workspace::Agents(AgentCommand::RemoveBot {
+                        id: del_id.clone(),
+                    }));
+                }),
+        );
+
+    let card = modal(t, "bot-delete-confirm-modal", title.clone())
+        .w((win_w - 48.0).clamp(360.0, 440.0))
+        .modal_tx(true, |s: &mut AppState, _| {
+            s.panel.bots.pending_delete_bot = None;
+        })
+        .modal_scope(crate::app::BELOW_TOPBAR)
+        .on_escape(|s: &mut AppState, _| {
+            s.panel.bots.pending_delete_bot = None;
+        })
+        .child(
+            col()
+                .w_full()
+                .padding(22.0)
+                .gap(14.0)
+                .child(modal_head(
+                    t,
+                    &title,
+                    texts::DELETE_BOT_CONFIRM_SUB.get(t.lang),
+                    "bot-delete-close",
+                    |s| {
+                        s.panel.bots.pending_delete_bot = None;
+                    },
+                ))
+                .child(footer),
+        );
+
+    Some(
+        el().key("bot-delete-confirm-wrap")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .child(
+                modal_backdrop("bot-delete-backdrop").on_press(|s: &mut AppState| {
+                    s.panel.bots.pending_delete_bot = None;
                 }),
             )
             .child(card),
