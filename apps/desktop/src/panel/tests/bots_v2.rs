@@ -1,19 +1,23 @@
 use mh_i18n::Lang;
 use mh_protocol::Command;
-use mh_protocol::agents::Command as AgentCommand;
+use mh_protocol::agents::{Command as AgentCommand, Group, Status};
 use mh_protocol::connectors::{Command as ConnectorCommand, WatcherRouting};
 use mh_protocol::providers::Command as ProviderCommand;
 use mh_protocol::settings::Command as SettingsCommand;
 use rune::{Env, Runtime, TextEdit};
 
 use crate::app::{self, AppState, SettingsSection};
-use crate::panel::bots::BotModalSection;
+use crate::panel::bots::{BotModalSection, JoinedSelection, texts as bots_texts};
 use crate::settings;
 
 const WINDOW: (f32, f32) = (1440.0, 900.0);
 
 fn v2_runtime(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
-    let mut state = AppState::demo();
+    v2_runtime_in(Lang::En, prepare)
+}
+
+fn v2_runtime_in(lang: Lang, prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
+    let mut state = AppState::demo_in(lang);
     prepare(&mut state);
     let mut rt = Runtime::new(state, app::view, WINDOW, Env::new(true, 1.0));
     rt.frame(0.0);
@@ -961,5 +965,453 @@ fn bot_sidebar_context_menu_and_delete_modal_render_cleanly_in_en_and_es() {
         rt.click("bot-delete-cancel");
         rt.frame(1.0);
         assert!(!shows(&rt, "bot-delete-confirm-modal"), "{lang:?}");
+    }
+}
+
+#[test]
+fn sidebar_nests_group_bots_without_flat_duplicates_or_bot_count() {
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime_in(lang, |s| {
+            s.edit_offline(|w| {
+                // Make Sol (member of two groups) actively running to verify unique ring keys.
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    sol.status = Status::Running;
+                }
+                // Add an empty group to verify 0-member groups render cleanly without toggle or count.
+                w.agents.groups.push(Group {
+                    id: "bot-group-empty".into(),
+                    name: "Empty Ops".into(),
+                    members: Vec::new(),
+                    chief: None,
+                    rules: String::new(),
+                    project: None,
+                    is_bot_group: true,
+                    notifications: true,
+                    pinned: false,
+                    created_at: 0,
+                    updated_at: 0,
+                    messages: Vec::new(),
+                    total_messages: 0,
+                    has_more_messages: false,
+                });
+            });
+        });
+
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Grouped bots must NEVER appear as standalone top-level flat rows.
+        assert!(!shows(&rt, "bots-v2-row-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-row-bot-vera"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-row-bot-mateo"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-row-bot-luma"), "{lang:?}");
+
+        // Loose bot (not in any group) appears as a standalone flat row.
+        assert!(shows(&rt, "bots-v2-row-bot-kira"), "{lang:?}");
+
+        // Groups render with nested member rows expanded by default.
+        assert!(shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(
+            shows(&rt, "bots-v2-group-toggle-bot-group-growth"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-members-bot-group-growth"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-sol"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-vera"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-mateo"),
+            "{lang:?}"
+        );
+
+        assert!(shows(&rt, "bots-v2-group-bot-group-product"), "{lang:?}");
+        assert!(
+            shows(&rt, "bots-v2-group-toggle-bot-group-product"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-product-bot-luma"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-product-bot-sol"),
+            "{lang:?}"
+        );
+
+        // Both running-ring keys render for Sol across Growth and Product without collision.
+        assert!(
+            shows(&rt, "bots-v2-status-ring-bot-group-growth-bot-sol"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-status-ring-bot-group-product-bot-sol"),
+            "{lang:?}"
+        );
+
+        // Empty group has no toggle button and no nested container.
+        assert!(shows(&rt, "bots-v2-group-bot-group-empty"), "{lang:?}");
+        assert!(
+            !shows(&rt, "bots-v2-group-toggle-bot-group-empty"),
+            "{lang:?}"
+        );
+        assert!(
+            !shows(&rt, "bots-v2-group-members-bot-group-empty"),
+            "{lang:?}"
+        );
+
+        // Group rows must NOT display bot counts ("0 bots", "1 bot", "2 bots", "3 bots", ...).
+        let forbidden_counts: Vec<String> = (0..=5)
+            .map(|n| bots_texts::bots_count(lang, n).to_lowercase())
+            .collect();
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                let lower = s.trim().to_lowercase();
+                assert!(
+                    !forbidden_counts.contains(&lower),
+                    "unexpected bot count in {lang:?}: {s}"
+                );
+            }
+        }
+
+        // Collapse Growth group -> hides nested bots, shows members subtitle, flips toggle state.
+        let before_joined = rt.state.panel.bots.joined.clone();
+        rt.click("bots-v2-group-toggle-bot-group-growth");
+        rt.frame(1.0);
+        assert_eq!(rt.state.panel.bots.joined, before_joined);
+        assert!(
+            rt.state
+                .panel
+                .bots
+                .collapsed_bot_groups
+                .contains("bot-group-growth")
+        );
+        assert!(!shows(&rt, "bots-v2-group-members-bot-group-growth"));
+        assert!(!shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-sol"));
+        assert!(!shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-vera"));
+        // Collapsed group shows member names subtitle & includes them in its a11y label.
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Sol · Vera · Mateo")),
+            "collapsed group should show member names subtitle in {lang:?}"
+        );
+        let growth_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-group-bot-group-growth"))
+            .unwrap();
+        assert!(
+            growth_el
+                .label
+                .as_deref()
+                .is_some_and(|l| l.contains("Sol · Vera · Mateo")),
+            "collapsed group a11y label should include member names in {lang:?}"
+        );
+        let toggle_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-group-toggle-bot-group-growth"))
+            .unwrap();
+        assert_eq!(toggle_el.expanded, Some(false));
+        assert_eq!(
+            toggle_el.label.as_deref(),
+            Some(bots_texts::SHOW_GROUP_BOTS.get(lang))
+        );
+        // Product group stays expanded.
+        assert!(shows(&rt, "bots-v2-group-bot-bot-group-product-bot-luma"));
+
+        // Expand Growth group -> restores nested bots and toggle expanded state.
+        rt.click("bots-v2-group-toggle-bot-group-growth");
+        rt.frame(1.0);
+        assert!(
+            !rt.state
+                .panel
+                .bots
+                .collapsed_bot_groups
+                .contains("bot-group-growth")
+        );
+        assert!(shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-sol"));
+        assert!(shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-vera"));
+        let toggle_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-group-toggle-bot-group-growth"))
+            .unwrap();
+        assert_eq!(toggle_el.expanded, Some(true));
+        assert_eq!(
+            toggle_el.label.as_deref(),
+            Some(bots_texts::HIDE_GROUP_BOTS.get(lang))
+        );
+
+        // Clicking Sol inside Growth highlights ONLY Growth's Sol row (not pinned tile or Product's Sol).
+        rt.click("bots-v2-group-bot-bot-group-growth-bot-sol");
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.panel.bots.joined_source_group.as_deref(),
+            Some("bot-group-growth")
+        );
+        let selected_fill = rt.state.tokens().selected;
+        let fill_of = |rt: &Runtime<AppState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .and_then(|e| e.effective_fill)
+        };
+        assert_ne!(fill_of(&rt, "bots-v2-pin-bot-sol"), Some(selected_fill));
+        assert_eq!(
+            fill_of(&rt, "bots-v2-group-bot-bot-group-growth-bot-sol"),
+            Some(selected_fill)
+        );
+        assert_ne!(
+            fill_of(&rt, "bots-v2-group-bot-bot-group-product-bot-sol"),
+            Some(selected_fill)
+        );
+
+        // Clicking a nested bot selects that bot and tracks its source group.
+        rt.click("bots-v2-group-bot-bot-group-product-bot-luma");
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.panel.bots.joined,
+            Some(JoinedSelection::Bot("bot-luma".into()))
+        );
+        assert_eq!(
+            rt.state.panel.bots.joined_source_group.as_deref(),
+            Some("bot-group-product")
+        );
+        assert_eq!(
+            fill_of(&rt, "bots-v2-group-bot-bot-group-product-bot-luma"),
+            Some(selected_fill)
+        );
+
+        // Clicking a group row opens that group.
+        rt.click("bots-v2-group-bot-group-growth");
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.panel.bots.joined,
+            Some(JoinedSelection::BotGroup("bot-group-growth".into()))
+        );
+        assert!(rt.state.panel.bots.joined_source_group.is_none());
+    }
+}
+
+#[test]
+fn sidebar_search_filters_nested_groups_and_loose_bots_without_duplicates() {
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime_in(lang, |s| {
+            s.edit_offline(|w| {
+                // Pin loose bot Kira to verify pinned loose bots still match search when pinned grid hides.
+                if let Some(kira) = w.agents.agents.iter_mut().find(|a| a.id == "bot-kira")
+                    && let Some(cfg) = &mut kira.bot
+                {
+                    cfg.pinned = true;
+                }
+            });
+            // Collapse Growth beforehand to verify search reveals matching member bots without mutating state.
+            s.panel
+                .bots
+                .collapsed_bot_groups
+                .insert("bot-group-growth".into());
+        });
+
+        rt.click("bots-v2-search-btn");
+        rt.frame(1.0);
+
+        // Search for a grouped bot ("Vera") -> shows its group forced open (toggle hidden), no flat duplicate.
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("Vera"));
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(
+            !shows(&rt, "bots-v2-group-toggle-bot-group-growth"),
+            "forced search expansion must hide toggle to avoid mutating persisted collapse state ({lang:?})"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-vera"),
+            "{lang:?}"
+        );
+        assert!(
+            !shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-mateo"),
+            "{lang:?}"
+        );
+        assert!(!shows(&rt, "bots-v2-row-bot-vera"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-group-bot-group-product"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-row-bot-kira"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Search matching both group project and member folder ("sonata") when collapsed -> forced open, toggle hidden.
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("sonata"));
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(
+            !shows(&rt, "bots-v2-group-toggle-bot-group-growth"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-sol"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-vera"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-mateo"),
+            "{lang:?}"
+        );
+        assert!(!shows(&rt, "bots-v2-row-bot-sol"), "{lang:?}");
+
+        // Search by role ("Media buyer") -> matches Vera nested under Growth.
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("Media buyer"));
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-vera"),
+            "{lang:?}"
+        );
+        assert!(!shows(&rt, "bots-v2-row-bot-vera"), "{lang:?}");
+
+        // Search for a bot in two groups ("Sol") -> nested under both groups, no flat duplicate.
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("Sol"));
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-growth-bot-sol"),
+            "{lang:?}"
+        );
+        assert!(shows(&rt, "bots-v2-group-bot-group-product"), "{lang:?}");
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-product-bot-sol"),
+            "{lang:?}"
+        );
+        assert!(!shows(&rt, "bots-v2-row-bot-sol"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Search for a loose bot by folder ("lyddia") -> shows flat loose row even when pinned, hides groups.
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("lyddia"));
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-row-bot-kira"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-group-bot-group-product"), "{lang:?}");
+
+        // Search for a group by localized name that also matches a member's role ("Product" / "Producto") ->
+        // shows Product/Producto with members, no flat duplicates, and hides toggle because member also matches.
+        let product_query = if lang == Lang::Es {
+            "Producto"
+        } else {
+            "Product"
+        };
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new(product_query));
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-product"), "{lang:?}");
+        assert!(
+            !shows(&rt, "bots-v2-group-toggle-bot-group-product"),
+            "dual group+member match hides toggle ({lang:?})"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-product-bot-luma"),
+            "{lang:?}"
+        );
+        assert!(!shows(&rt, "bots-v2-row-bot-luma"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Search matching expanded group + member ("sonata" with Growth expanded) also hides toggle.
+        rt.update(|s, _| {
+            s.panel.bots.collapsed_bot_groups.remove("bot-group-growth");
+            s.panel.bots.sidebar_search = TextEdit::new("sonata");
+        });
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(
+            !shows(&rt, "bots-v2-group-toggle-bot-group-growth"),
+            "expanded dual group+member match must hide toggle ({lang:?})"
+        );
+
+        // Pure group-name match (no member matches "Revenue") shows a working toggle during search.
+        rt.update(|s, _| {
+            s.edit_offline(|w| {
+                w.agents.groups.push(Group {
+                    id: "bot-group-revenue".into(),
+                    name: "Revenue".into(),
+                    members: vec!["bot-vera".into()],
+                    chief: None,
+                    rules: String::new(),
+                    project: None,
+                    is_bot_group: true,
+                    notifications: true,
+                    pinned: false,
+                    created_at: 0,
+                    updated_at: 0,
+                    messages: Vec::new(),
+                    total_messages: 0,
+                    has_more_messages: false,
+                });
+            });
+            s.panel.bots.sidebar_search = TextEdit::new("Revenue");
+        });
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-bot-group-revenue"), "{lang:?}");
+        assert!(
+            shows(&rt, "bots-v2-group-toggle-bot-group-revenue"),
+            "pure group-name match should keep working toggle ({lang:?})"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-revenue-bot-vera"),
+            "{lang:?}"
+        );
+        rt.click("bots-v2-group-toggle-bot-group-revenue");
+        rt.frame(1.0);
+        assert!(
+            !shows(&rt, "bots-v2-group-bot-bot-group-revenue-bot-vera"),
+            "toggle during pure group-name search must collapse ({lang:?})"
+        );
+        rt.click("bots-v2-group-toggle-bot-group-revenue");
+        rt.frame(1.0);
+        assert!(
+            shows(&rt, "bots-v2-group-bot-bot-group-revenue-bot-vera"),
+            "toggle during pure group-name search must re-expand ({lang:?})"
+        );
+
+        // Restore Growth collapsed state before closing search.
+        rt.update(|s, _| {
+            s.panel
+                .bots
+                .collapsed_bot_groups
+                .insert("bot-group-growth".into());
+        });
+
+        // No-match query renders cleanly without groups or bots.
+        rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("no-such-bot-xyz"));
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bots-v2-group-bot-group-growth"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-group-bot-group-product"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-row-bot-kira"), "{lang:?}");
+
+        // Closing search restores pinned grid and preserves original collapsed_bot_groups state.
+        rt.click("bots-v2-search-btn");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-pinned-grid"), "{lang:?}");
+        assert!(
+            rt.state
+                .panel
+                .bots
+                .collapsed_bot_groups
+                .contains("bot-group-growth"),
+            "{lang:?}"
+        );
+        assert!(
+            !shows(&rt, "bots-v2-group-members-bot-group-growth"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-toggle-bot-group-growth"),
+            "{lang:?}"
+        );
     }
 }
