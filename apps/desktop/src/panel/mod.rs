@@ -176,7 +176,14 @@ pub fn behind_journeys(s: &AppState, surface: El) -> El {
 }
 
 pub fn poll(s: &mut AppState, _tx: &mut Tx) -> bool {
-    images::poll(s)
+    let mut changed = images::poll(s);
+    if s.panel.bots.floating_agents_open && !bots::workspace::has_floating_deployed_agents(s) {
+        s.panel.bots.floating_agents_open = false;
+        s.panel.bots.floating_agents_hovered = None;
+        s.panel.bots.floating_agents_focused = None;
+        changed = true;
+    }
+    changed
 }
 
 pub fn restore(s: &mut AppState, failure: &Failure) {

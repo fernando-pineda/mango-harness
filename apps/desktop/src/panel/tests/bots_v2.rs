@@ -2051,3 +2051,527 @@ fn bot_presence_dots_and_bounded_working_vs_sleeping_animations() {
     assert_eq!(bot_presence(agents_after, sol_after), BotPresence::Active);
     assert_eq!(bot_presence(agents_after, mateo_after), BotPresence::Active);
 }
+
+struct DeployedChild<'a> {
+    id: &'a str,
+    name: &'a str,
+    parent: &'a str,
+    task: &'a str,
+    status: mh_protocol::agents::Status,
+    shape: &'a str,
+    color: &'a str,
+    started_secs_ago: i64,
+    finished: bool,
+    output: &'a str,
+}
+
+fn make_deployed_child(spec: DeployedChild<'_>) -> mh_protocol::agents::Agent {
+    let now = mh_fixtures::NOW_MS;
+    mh_protocol::agents::Agent {
+        id: spec.id.into(),
+        name: spec.name.into(),
+        folder: "sonata".into(),
+        provider: "anthropic".into(),
+        model: None,
+        effort: None,
+        task: spec.task.into(),
+        status: spec.status,
+        started_at: now - spec.started_secs_ago * 1000,
+        finished_at: spec.finished.then_some(now),
+        progress: None,
+        output: spec.output.into(),
+        answer: String::new(),
+        approved: false,
+        parent: Some(spec.parent.into()),
+        avatar: mh_protocol::agents::AgentAvatar {
+            shape: spec.shape.into(),
+            color: spec.color.into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        bot: None,
+    }
+}
+
+fn collect_texts(rt: &Runtime<AppState>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+#[test]
+fn floating_agents_completed_pill_and_popover_match_reference_in_en_and_es() {
+    use mh_protocol::agents::Status;
+    for (lang, pill_word, row_status) in [
+        (Lang::En, "Completed", "Completed"),
+        (Lang::Es, "Completados", "Completado"),
+    ] {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                w.agents
+                    .agents
+                    .retain(|a| a.parent.as_deref() != Some("bot-sol"));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "done-1",
+                    name: "Koda",
+                    parent: "bot-sol",
+                    task: "Map snake game index.html",
+                    status: Status::Done,
+                    shape: "pocket",
+                    color: "#6dc2a3",
+                    started_secs_ago: 140,
+                    finished: true,
+                    output: "",
+                }));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "done-2",
+                    name: "Rina",
+                    parent: "bot-sol",
+                    task: "Cross-check README and package.json",
+                    status: Status::Done,
+                    shape: "pocket",
+                    color: "#4a90e2",
+                    started_secs_ago: 53,
+                    finished: true,
+                    output: "",
+                }));
+                // Dismissed agent must NOT appear
+                let mut dismissed = make_deployed_child(DeployedChild {
+                    id: "done-dismissed",
+                    name: "Old",
+                    parent: "bot-sol",
+                    task: "Already dismissed task",
+                    status: Status::Done,
+                    shape: "pocket",
+                    color: "#b494f0",
+                    started_secs_ago: 300,
+                    finished: true,
+                    output: "",
+                });
+                dismissed.archived = true;
+                w.agents.agents.push(dismissed);
+            });
+        });
+
+        assert!(shows(&rt, "bots-v2-floating-agents"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-floating-agents-popover"), "{lang:?}");
+        let texts = collect_texts(&rt);
+        assert!(texts.iter().any(|t| t == pill_word), "{lang:?}: {texts:?}");
+        assert!(texts.iter().any(|t| t == "2"), "{lang:?}: {texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("running") || t.contains("en curso"))
+        );
+
+        // Open popover
+        rt.click("bots-v2-floating-agents");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-floating-agents-popover"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-floating-agent-done-1"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-floating-agent-done-2"), "{lang:?}");
+        assert!(
+            !shows(&rt, "bots-v2-floating-agent-done-dismissed"),
+            "{lang:?}"
+        );
+        let open_texts = collect_texts(&rt);
+        assert!(open_texts.iter().any(|t| t == "Map snake game index.html"));
+        assert!(
+            open_texts
+                .iter()
+                .any(|t| t == "Cross-check README and package.json")
+        );
+        assert!(open_texts.iter().any(|t| t == row_status));
+        assert!(open_texts.iter().any(|t| t == "2m 20s"));
+        assert!(open_texts.iter().any(|t| t == "53s"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Close/dismiss button dispatches AgentCommand::Dismiss without opening chat
+        rt.click("bots-v2-floating-agent-close-done-2");
+        rt.frame(1.0);
+        assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+            cmd,
+            Command::Agents(AgentCommand::Dismiss { agent }) if agent == "done-2"
+        )));
+        assert_eq!(rt.state.nav.drawer, None);
+
+        // Clicking row opens that deployed agent's chat and closes the popover
+        rt.click("bots-v2-floating-agent-done-1");
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bots-v2-floating-agents-popover"));
+        assert_eq!(
+            rt.state.nav.drawer,
+            Some(crate::app::Drawer::Inspector("done-1".into()))
+        );
+    }
+}
+
+#[test]
+fn floating_agents_mixed_states_summarize_active_and_list_all_with_stop_and_close() {
+    use mh_protocol::agents::Status;
+    for (lang, pill_word, running_word, planning_word, failed_word, stopped_word, done_word) in [
+        (
+            Lang::En,
+            "Running",
+            "Running",
+            "Planning",
+            "Failed",
+            "Stopped",
+            "Completed",
+        ),
+        (
+            Lang::Es,
+            "Corriendo",
+            "Corriendo",
+            "Planeando",
+            "Falló",
+            "Detenido",
+            "Completado",
+        ),
+    ] {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                w.agents
+                    .agents
+                    .retain(|a| a.parent.as_deref() != Some("bot-sol"));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "run-1",
+                    name: "Koda",
+                    parent: "bot-sol",
+                    task: "Build multi-region checkout reconciliation pipeline with retries and idempotency checks",
+                    status: Status::Running,
+                    shape: "pocket",
+                    color: "#6dc2a3",
+                    started_secs_ago: 125,
+                    finished: false,
+                    output: "",
+                }));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "plan-1",
+                    name: "Beto",
+                    parent: "bot-sol",
+                    task: "Draft migration rollout steps",
+                    status: Status::Planning,
+                    shape: "slender",
+                    color: "#f8c48d",
+                    started_secs_ago: 18,
+                    finished: false,
+                    output: "",
+                }));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "done-1",
+                    name: "Rina",
+                    parent: "bot-sol",
+                    task: "Verify webhook signatures",
+                    status: Status::Done,
+                    shape: "flower",
+                    color: "#8fb3f5",
+                    started_secs_ago: 45,
+                    finished: true,
+                    output: "",
+                }));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "fail-1",
+                    name: "Sora",
+                    parent: "bot-sol",
+                    task: "Sync Stripe catalog prices",
+                    status: Status::Failed,
+                    shape: "petal",
+                    color: "#f29191",
+                    started_secs_ago: 90,
+                    finished: true,
+                    output: "HTTP 500",
+                }));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "stop-1",
+                    name: "Milo",
+                    parent: "bot-sol",
+                    task: "Backfill analytics events",
+                    status: Status::Failed,
+                    shape: "diamond",
+                    color: "#b494f0",
+                    started_secs_ago: 64,
+                    finished: true,
+                    output: "Stopped",
+                }));
+            });
+        });
+
+        // Pill summarizes active count (Running + Planning = 2)
+        assert!(shows(&rt, "bots-v2-floating-agents"), "{lang:?}");
+        let texts = collect_texts(&rt);
+        assert!(texts.iter().any(|t| t == pill_word), "{lang:?}");
+        assert!(texts.iter().any(|t| t == "2"), "{lang:?}");
+
+        // Popover lists ALL 5 un-dismissed agents
+        rt.click("bots-v2-floating-agents");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-floating-agents-popover"), "{lang:?}");
+        for id in ["run-1", "plan-1", "done-1", "fail-1", "stop-1"] {
+            assert!(shows(&rt, &format!("bots-v2-floating-agent-{id}")), "{id}");
+        }
+        assert!(shows(&rt, "bots-v2-floating-agent-stop-run-1"));
+        assert!(shows(&rt, "bots-v2-floating-agent-stop-plan-1"));
+        assert!(shows(&rt, "bots-v2-floating-agent-close-done-1"));
+        assert!(shows(&rt, "bots-v2-floating-agent-close-fail-1"));
+        assert!(shows(&rt, "bots-v2-floating-agent-close-stop-1"));
+
+        let open_texts = collect_texts(&rt);
+        for word in [
+            running_word,
+            planning_word,
+            failed_word,
+            stopped_word,
+            done_word,
+        ] {
+            assert!(
+                open_texts.iter().any(|t| t == word),
+                "{lang:?} missing {word} in {open_texts:?}"
+            );
+        }
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // No "Live" labels or "ACP" anywhere
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                assert_ne!(s.trim(), "Live", "unexpected Live badge in {lang:?}");
+                assert!(!s.to_lowercase().contains("acp"), "leaked protocol: {s}");
+            }
+        }
+
+        // Stop button dispatches AgentCommand::Stop
+        rt.click("bots-v2-floating-agent-stop-run-1");
+        rt.frame(1.0);
+        assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+            cmd,
+            Command::Agents(AgentCommand::Stop { agent }) if agent == "run-1"
+        )));
+    }
+}
+
+#[test]
+fn floating_agents_supports_many_agents_and_group_chat_header() {
+    use mh_protocol::agents::Status;
+    let mut rt = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            w.agents
+                .agents
+                .retain(|a| a.parent.as_deref() != Some("bot-sol"));
+            for i in 0..8 {
+                let id = format!("many-run-{i}");
+                let name = format!("Agent {i}");
+                let task = format!("Process shard {i} for warehouse metrics");
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: &id,
+                    name: &name,
+                    parent: "bot-sol",
+                    task: &task,
+                    status: Status::Running,
+                    shape: "pocket",
+                    color: "#6dc2a3",
+                    started_secs_ago: 20 + i as i64 * 11,
+                    finished: false,
+                    output: "",
+                }));
+            }
+            for i in 0..4 {
+                let id = format!("many-done-{i}");
+                let name = format!("Done {i}");
+                let task = format!("Audit report {i}");
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: &id,
+                    name: &name,
+                    parent: "bot-sol",
+                    task: &task,
+                    status: Status::Done,
+                    shape: "flower",
+                    color: "#8fb3f5",
+                    started_secs_ago: 45 + i as i64 * 15,
+                    finished: true,
+                    output: "",
+                }));
+            }
+        });
+    });
+
+    let texts = collect_texts(&rt);
+    assert!(texts.iter().any(|t| t == "Running"));
+    assert!(texts.iter().any(|t| t == "8"));
+    rt.click("bots-v2-floating-agents");
+    rt.frame(1.0);
+    assert!(shows(&rt, "bots-v2-floating-agent-many-run-0"));
+    assert!(shows(&rt, "bots-v2-floating-agent-many-run-7"));
+    assert!(shows(&rt, "bots-v2-floating-agent-many-done-3"));
+    assert!(rt.duplicate_keys().is_empty());
+
+    // Switch to a bot group that includes bot-sol as member -> pill also renders in group header
+    let group_id = rt
+        .state
+        .client
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.members.iter().any(|m| m == "bot-sol"))
+        .map(|g| g.id.clone());
+    assert!(
+        group_id.is_some(),
+        "demo fixture must include a bot group with bot-sol"
+    );
+    let gid = group_id.unwrap();
+    rt.update(|s, _| {
+        s.panel.bots.floating_agents_open = false;
+        s.panel.bots.joined = Some(crate::panel::bots::JoinedSelection::BotGroup(gid));
+    });
+    rt.frame(1.0);
+    assert!(shows(&rt, "bots-v2-floating-agents"));
+    rt.click("bots-v2-floating-agents");
+    rt.frame(1.0);
+    assert!(shows(&rt, "bots-v2-floating-agents-popover"));
+    assert!(rt.duplicate_keys().is_empty());
+}
+
+#[test]
+fn floating_agents_gate_stopped_failed_singular_spanish_and_drawer_isolation() {
+    use mh_protocol::agents::Status;
+
+    // 1. Gate summary (EN + ES)
+    for (lang, expected) in [(Lang::En, "Needs review"), (Lang::Es, "Por revisar")] {
+        let rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                w.agents
+                    .agents
+                    .retain(|a| a.parent.as_deref() != Some("bot-sol"));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "gate-1",
+                    name: "Nori",
+                    parent: "bot-sol",
+                    task: "Approve RLS policy SQL",
+                    status: Status::Gate,
+                    shape: "shield",
+                    color: "#78c4bc",
+                    started_secs_ago: 95,
+                    finished: false,
+                    output: "",
+                }));
+            });
+        });
+        let texts = collect_texts(&rt);
+        assert!(texts.iter().any(|t| t == expected), "{lang:?}: {texts:?}");
+        assert!(texts.iter().any(|t| t == "1"), "{lang:?}");
+    }
+
+    // 2. Spanish singular for 1 completed, 1 failed, and 1 stopped ("Detenido")
+    for (status, output, expected_es) in [
+        (Status::Done, "", "Completado"),
+        (Status::Failed, "HTTP 500", "Fallido"),
+        (Status::Failed, "Detenido", "Detenido"),
+    ] {
+        let rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = "es".into();
+                w.agents
+                    .agents
+                    .retain(|a| a.parent.as_deref() != Some("bot-sol"));
+                w.agents.agents.push(make_deployed_child(DeployedChild {
+                    id: "single-1",
+                    name: "Koda",
+                    parent: "bot-sol",
+                    task: "Single agent task",
+                    status,
+                    shape: "pocket",
+                    color: "#6dc2a3",
+                    started_secs_ago: 30,
+                    finished: true,
+                    output,
+                }));
+            });
+        });
+        let texts = collect_texts(&rt);
+        assert!(
+            texts.iter().any(|t| t == expected_es),
+            "{status:?}/{output}: {texts:?}"
+        );
+    }
+
+    // 3. Dismissing a finished agent does NOT close an unrelated inspector drawer,
+    //    and dismissing the last agent clears floating_agents_open.
+    let mut rt = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            w.agents
+                .agents
+                .retain(|a| a.parent.as_deref() != Some("bot-sol"));
+            w.agents.agents.push(make_deployed_child(DeployedChild {
+                id: "done-only",
+                name: "Rina",
+                parent: "bot-sol",
+                task: "Last remaining task",
+                status: Status::Done,
+                shape: "pocket",
+                color: "#4a90e2",
+                started_secs_ago: 53,
+                finished: true,
+                output: "",
+            }));
+        });
+    });
+    rt.click("bots-v2-floating-agents");
+    rt.frame(1.0);
+    assert!(rt.state.panel.bots.floating_agents_open);
+    rt.update(|s, _| {
+        s.nav.drawer = Some(crate::app::Drawer::Inspector("milo".into()));
+    });
+    rt.frame(1.0);
+    rt.click("bots-v2-floating-agent-close-done-only");
+    rt.frame(1.0);
+    // Unrelated drawer stays open, and stale popover state is cleared
+    assert_eq!(
+        rt.state.nav.drawer,
+        Some(crate::app::Drawer::Inspector("milo".into()))
+    );
+    assert!(!rt.state.panel.bots.floating_agents_open);
+
+    // 4. Escape dismisses an open popover
+    let mut rt_esc = v2_runtime(|_| ());
+    rt_esc.click("bots-v2-floating-agents");
+    rt_esc.frame(1.0);
+    assert!(shows(&rt_esc, "bots-v2-floating-agents-popover"));
+    rt_esc.key(rune::Key::Escape.into());
+    rt_esc.frame(1.0);
+    assert!(!shows(&rt_esc, "bots-v2-floating-agents-popover"));
+    assert!(!rt_esc.state.panel.bots.floating_agents_open);
+
+    // 5. Working animation flag reflects bots_v2 deployed agents and stays false when idle
+    let mut rt_anim = v2_runtime(|s| {
+        s.frozen_now = None;
+    });
+    assert!(crate::shell::working::has_visible_working_agent(
+        &rt_anim.state
+    ));
+    rt_anim.update(|s, _| {
+        s.edit_offline(|w| {
+            for a in &mut w.agents.agents {
+                if !a.is_bot() {
+                    a.status = Status::Done;
+                    a.finished_at = Some(mh_fixtures::NOW_MS);
+                }
+            }
+        });
+    });
+    rt_anim.frame(1.0);
+    assert!(!crate::shell::working::has_visible_working_agent(
+        &rt_anim.state
+    ));
+}

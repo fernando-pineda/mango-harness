@@ -409,6 +409,8 @@ pub struct BotsState {
     pub sidebar_search: TextEdit,
     pub right_sidebar_open: bool,
     pub floating_agents_open: bool,
+    pub floating_agents_hovered: Option<AgentId>,
+    pub floating_agents_focused: Option<AgentId>,
     pub bot_modal: Option<BotModalSection>,
     pub learning_tab: LearningViewTab,
     pub memory_category: Category,
@@ -444,6 +446,9 @@ impl BotsState {
         self.joined_source_group = None;
         self.header_provider_open = false;
         self.header_more_open = false;
+        self.floating_agents_open = false;
+        self.floating_agents_hovered = None;
+        self.floating_agents_focused = None;
         self.add_menu_open = false;
         self.editing_memory = None;
         self.editing_wiki_id = None;
@@ -461,6 +466,9 @@ impl BotsState {
         self.bot_tab = BotViewTab::Chat;
         self.header_provider_open = false;
         self.header_more_open = false;
+        self.floating_agents_open = false;
+        self.floating_agents_hovered = None;
+        self.floating_agents_focused = None;
         self.add_menu_open = false;
         self.editing_memory = None;
         self.editing_wiki_id = None;
