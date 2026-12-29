@@ -904,6 +904,7 @@ pub fn task_row(
 
     let hist_id = task.id.clone();
     let run_id = task.id.clone();
+    let edit_task = task.clone();
     let toggle_id = task.id.clone();
     let enabled = task.enabled;
 
@@ -996,6 +997,24 @@ pub fn task_row(
                                     id: run_id.clone(),
                                 }));
                             s.notify(texts::TASK_STARTED.get(s.lang()), tx);
+                        }),
+                )
+                .child(
+                    el().key(format!("task-edit-{}", task.id))
+                        .role("button")
+                        .label(texts::EDIT_TASK.get(t.lang))
+                        .size(25.0, 25.0)
+                        .radius(7.0)
+                        .center()
+                        .fill(t.hover)
+                        .hover_fill(t.selected)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                        .child(icon(&icons::EDIT, 12.0).color(t.text_2).a11y_hidden())
+                        .on_press(move |s: &mut AppState| {
+                            s.panel.bots.task_editor.open_edit(&edit_task);
                         }),
                 )
                 .child(

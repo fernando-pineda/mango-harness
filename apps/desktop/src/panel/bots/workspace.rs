@@ -99,6 +99,7 @@ pub fn open_bot_modal(s: &mut AppState, bot_id: &str, section: BotModalSection) 
     s.panel.bots.joined = Some(JoinedSelection::Bot(bot.id.clone()));
     s.panel.bots.bot_modal = Some(section);
     s.panel.bots.learning_popover = None;
+    s.panel.bots.group_tasks_modal = false;
     s.panel.bots.watcher_editor.close();
     if section == BotModalSection::Rules {
         let rules = bot
@@ -124,7 +125,27 @@ pub fn close_bot_modal(s: &mut AppState) {
     s.panel.bots.editing_wiki_id = None;
     s.panel.bots.confirm_delete_bot = None;
     s.panel.bots.learning_popover = None;
+    s.panel.bots.group_tasks_modal = false;
     chief::reset_creator_interaction(s);
+}
+
+pub fn open_group_tasks_modal(s: &mut AppState, group_id: &str) {
+    if !s
+        .client
+        .state()
+        .agents
+        .bot_groups()
+        .any(|g| g.id == group_id)
+    {
+        return;
+    }
+    s.panel.bots.joined = Some(JoinedSelection::BotGroup(group_id.to_owned()));
+    s.panel.bots.bot_modal = None;
+    s.panel.bots.group_tasks_modal = true;
+}
+
+pub fn close_group_tasks_modal(s: &mut AppState) {
+    s.panel.bots.group_tasks_modal = false;
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -149,7 +170,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let right_sidebar = if s.panel.bots.right_sidebar_open {
         match &target {
             Some(ActiveTarget::Bot(bot)) => Some(right_bot_sidebar(s, cx, &t, bot)),
-            _ => None,
+            Some(ActiveTarget::Group(group)) => Some(right_group_sidebar(s, &t, group)),
+            None => None,
         }
     } else {
         None
@@ -1725,6 +1747,7 @@ fn sidebar_nested_bot_row(
             s.panel.bots.joined_source_group = Some(gid.clone());
             s.panel.bots.bot_modal = None;
             s.panel.bots.learning_popover = None;
+            s.panel.bots.group_tasks_modal = false;
         })
 }
 
@@ -1872,6 +1895,36 @@ fn main_pane(
         .child(body)
 }
 
+fn sidebar_toggle_button(t: &Tokens, sidebar_open: bool, label: &str) -> El {
+    el().key("bots-v2-sidebar-toggle")
+        .role("button")
+        .label(label)
+        .checked(sidebar_open)
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .center()
+        .fill(if sidebar_open {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(
+            icon(&icons::PANEL, 17.0)
+                .color(if sidebar_open { t.text } else { t.text_3 })
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut AppState| {
+            s.panel.bots.right_sidebar_open = !s.panel.bots.right_sidebar_open;
+        })
+}
+
+fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+
 fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
     let bot_id = bot.id.clone();
     let sidebar_open = s.panel.bots.right_sidebar_open;
@@ -1901,32 +1954,8 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El 
             open_bot_modal(s, &bot_id, BotModalSection::Identity);
         });
 
-    let toggle_sidebar = el()
-        .key("bots-v2-sidebar-toggle")
-        .role("button")
-        .label(texts::OPEN_BOT_SIDEBAR.get(t.lang))
-        .checked(sidebar_open)
-        .size(32.0, 32.0)
-        .radius(8.0)
-        .center()
-        .fill(if sidebar_open {
-            t.selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(t.hover)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(
-            icon(&icons::PANEL, 17.0)
-                .color(if sidebar_open { t.text } else { t.text_3 })
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut AppState| {
-            s.panel.bots.right_sidebar_open = !s.panel.bots.right_sidebar_open;
-        });
+    let toggle_sidebar =
+        sidebar_toggle_button(t, sidebar_open, texts::OPEN_BOT_SIDEBAR.get(t.lang));
 
     let right_controls = row()
         .gap(8.0)
@@ -1953,10 +1982,9 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El 
 }
 
 fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) -> El {
+    let sidebar_open = s.panel.bots.right_sidebar_open;
     let floating_pill = floating_deployed_agents(s, t, &group.members, now);
     let gid_edit = group.id.clone();
-    let gid_edit_btn = group.id.clone();
-    let gid_tasks = group.id.clone();
     let center_pill = row()
         .key("bots-v2-group-head-pill")
         .role("button")
@@ -1991,42 +2019,14 @@ fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) ->
             }
         });
 
-    let tasks_btn = Button::new(
-        "bots-v2-group-tasks-btn",
-        texts::GROUP_TASKS_SHORT.get(t.lang),
-    )
-    .kind(ButtonKind::Ghost)
-    .size(ButtonSize::Xs)
-    .leading_icon(&icons::REPEAT)
-    .build(t)
-    .on_press(move |s: &mut AppState| {
-        s.panel.bots.task_editor.open_new(TaskTarget::Group {
-            group_id: gid_tasks.clone(),
-            assignees: Vec::new(),
-        });
-    });
+    let toggle_sidebar =
+        sidebar_toggle_button(t, sidebar_open, texts::OPEN_GROUP_SIDEBAR.get(t.lang));
 
-    let edit_btn = Button::new(
-        "bots-v2-group-edit-btn",
-        texts::EDIT_GROUP_SHORT.get(t.lang),
-    )
-    .kind(ButtonKind::Secondary)
-    .size(ButtonSize::Xs)
-    .leading_icon(&icons::EDIT)
-    .build(t)
-    .on_press(move |s: &mut AppState| {
-        if let Some(grp) = s
-            .client
-            .state()
-            .agents
-            .groups
-            .iter()
-            .find(|g| g.id == gid_edit_btn)
-            .cloned()
-        {
-            s.panel.bots.group_editor.open_edit(&grp);
-        }
-    });
+    let right_controls = row()
+        .gap(8.0)
+        .center_y()
+        .children(floating_pill)
+        .child(toggle_sidebar);
 
     row()
         .key("bots-v2-header")
@@ -2041,12 +2041,8 @@ fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) ->
             row()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(8.0)
-                .center_y()
                 .justify_end()
-                .children(floating_pill)
-                .child(tasks_btn)
-                .child(edit_btn),
+                .child(right_controls),
         )
 }
 
@@ -3043,15 +3039,442 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
         .child(options_section)
 }
 
+fn member_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
+    let paused = bot.is_bot_paused();
+    let animated =
+        !paused && s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(bot);
+    let dot_tone = if paused {
+        ui::DotTone::Gray
+    } else if bot.status == Status::Failed {
+        ui::DotTone::Red
+    } else if working::is_agent_working(bot) {
+        ui::DotTone::Yellow
+    } else {
+        ui::DotTone::Green
+    };
+    el().size(size, size)
+        .shrink()
+        .child(avatar::chief_live(
+            &bot.bot_avatar(),
+            size,
+            &s.avatar_live,
+            animated,
+        ))
+        .child(
+            el().size(9.0, 9.0)
+                .radius(4.5)
+                .fill(dot_tone.color(t))
+                .border(1.5, ring_bg)
+                .pin(None, None, Some(-1.0), Some(-1.0))
+                .a11y_hidden(),
+        )
+}
+
+fn right_group_sidebar(s: &AppState, t: &Tokens, group: &Group) -> El {
+    let state = s.client.state();
+    let tasks_count = state.agents.tasks_for_group(&group.id).count();
+    let mut members: Vec<&Agent> = state.agents.group_member_bots(group);
+    members.sort_by_key(|b| !group.matches_chief(b));
+
+    let gid_tasks = group.id.clone();
+    let gid_edit = group.id.clone();
+    let gid_members_edit = group.id.clone();
+    let project_meta = group
+        .project
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!("#{}", p.trim()))
+        .unwrap_or_default();
+
+    let option_row = |key: &str, glyph: &'static Icon, label: &str, meta: String| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w_full()
+            .h(38.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(8.0)
+            .hover_fill(t.hover)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+            .child(icon(glyph, 15.0).color(t.text_2).a11y_hidden())
+            .child(
+                text(label)
+                    .font(sans(13.0, 500.0, 17.0, -0.008))
+                    .color(t.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .children((!meta.is_empty()).then(|| {
+                text(meta)
+                    .font(sans(12.0, 400.0, 15.0, 0.0))
+                    .color(t.text_3)
+                    .max_w(90.0)
+                    .truncate()
+            }))
+            .child(
+                icon(&icons::CHEVRON_RIGHT, 14.0)
+                    .color(t.text_3)
+                    .a11y_hidden(),
+            )
+    };
+
+    let options_section = col()
+        .key("bots-v2-group-options")
+        .w_full()
+        .px(10.0)
+        .pt(14.0)
+        .pb(12.0)
+        .gap(2.0)
+        .child(
+            el().px(6.0).pb(6.0).child(
+                text(texts::GROUP_OPTIONS_HEAD.get(t.lang))
+                    .font(sans(10.5, 600.0, 14.0, 0.06))
+                    .color(t.text_3),
+            ),
+        )
+        .child(
+            option_row(
+                "bots-v2-group-opt-tasks",
+                &icons::REPEAT,
+                texts::OPT_TASKS.get(t.lang),
+                tasks_count.to_string(),
+            )
+            .on_press(move |s: &mut AppState| {
+                open_group_tasks_modal(s, &gid_tasks);
+            }),
+        )
+        .child(
+            option_row(
+                "bots-v2-group-opt-edit",
+                &icons::SETTINGS,
+                texts::GROUP_SETTINGS.get(t.lang),
+                project_meta,
+            )
+            .on_press(move |s: &mut AppState| {
+                if let Some(grp) = s
+                    .client
+                    .state()
+                    .agents
+                    .groups
+                    .iter()
+                    .find(|g| g.id == gid_edit)
+                    .cloned()
+                {
+                    s.panel.bots.group_editor.open_edit(&grp);
+                }
+            }),
+        );
+
+    let members_header = row()
+        .w_full()
+        .px(6.0)
+        .pb(6.0)
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(texts::GROUP_MEMBERS_HEAD.get(t.lang))
+                        .font(sans(10.5, 600.0, 14.0, 0.06))
+                        .color(t.text_3),
+                )
+                .child(
+                    text(members.len().to_string())
+                        .font(sans(11.0, 400.0, 14.0, 0.0))
+                        .color(t.text_3),
+                ),
+        )
+        .child(
+            el().key("bots-v2-group-members-edit")
+                .role("button")
+                .label(texts::EDIT_GROUP_SHORT.get(t.lang))
+                .size(24.0, 24.0)
+                .radius(6.0)
+                .center()
+                .hover_fill(t.hover)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                .child(icon(&icons::EDIT, 13.0).color(t.text_3).a11y_hidden())
+                .on_press(move |s: &mut AppState| {
+                    if let Some(grp) = s
+                        .client
+                        .state()
+                        .agents
+                        .groups
+                        .iter()
+                        .find(|g| g.id == gid_members_edit)
+                        .cloned()
+                    {
+                        s.panel.bots.group_editor.open_edit(&grp);
+                    }
+                }),
+        );
+
+    let mut members_section = col()
+        .key("bots-v2-group-members")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(10.0)
+        .py(12.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default())
+        .child(members_header);
+
+    if members.is_empty() {
+        members_section = members_section.child(
+            el().px(6.0).py(8.0).child(
+                text(texts::NO_GROUP_MEMBERS.get(t.lang))
+                    .font(sans(12.0, 400.0, 16.0, 0.0))
+                    .color(t.text_3),
+            ),
+        );
+    } else {
+        for bot in members {
+            let bid = bot.id.clone();
+            let is_supervisor = group.matches_chief(bot);
+            let sub = if bot.is_bot_paused() {
+                texts::PAUSED.get(t.lang).to_owned()
+            } else {
+                bot.bot
+                    .as_ref()
+                    .map(|c| c.role.trim())
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("#{}", bot.folder))
+            };
+            members_section = members_section.child(
+                row()
+                    .key(format!("bots-v2-group-member-{}", bot.id))
+                    .role("button")
+                    .label(bot.name.clone())
+                    .w_full()
+                    .px(10.0)
+                    .py(7.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(8.0)
+                    .hover_fill(t.hover)
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .press_on_return()
+                    .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                    .child(member_avatar_with_dot(s, t, bot, 28.0, t.rail))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .gap(6.0)
+                                    .center_y()
+                                    .child(
+                                        text(bot.name.clone())
+                                            .font(sans(13.0, 500.0, 17.0, -0.008))
+                                            .color(t.text)
+                                            .truncate(),
+                                    )
+                                    .children(is_supervisor.then(|| {
+                                        el().px(5.0)
+                                            .py(1.0)
+                                            .radius(4.0)
+                                            .fill(t.chip)
+                                            .shrink()
+                                            .child(
+                                                text(texts::SUPERVISOR.get(t.lang))
+                                                    .font(sans(10.0, 500.0, 13.0, 0.0))
+                                                    .color(t.blue),
+                                            )
+                                    })),
+                            )
+                            .child(
+                                text(sub)
+                                    .font(sans(11.5, 400.0, 15.0, 0.0))
+                                    .color(t.text_3)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        icon(&icons::CHEVRON_RIGHT, 13.0)
+                            .color(t.text_3)
+                            .a11y_hidden(),
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+                        s.panel.bots.bot_modal = None;
+                        s.panel.bots.group_tasks_modal = false;
+                    }),
+            );
+        }
+    }
+
+    col()
+        .key("bots-v2-right-sidebar")
+        .role("complementary")
+        .label(texts::OPEN_GROUP_SIDEBAR.get(t.lang))
+        .w(RIGHT_SIDEBAR_W)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .fill(t.rail)
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.board.separator_border)
+        .border_layout()
+        .child(options_section)
+        .child(el().w_full().h(1.0).fill(t.board.separator_border))
+        .child(members_section)
+}
+
 /* ============================================================
-SETTINGS-STYLE PER-BOT MODAL
+SETTINGS-STYLE PER-BOT & GROUP MODALS
 ============================================================ */
 
 pub fn modal_overlay(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
-    let section = s.panel.bots.bot_modal?;
-    let ActiveTarget::Bot(bot) = active_selection(s)? else {
-        return None;
+    if let Some(section) = s.panel.bots.bot_modal {
+        let ActiveTarget::Bot(bot) = active_selection(s)? else {
+            return None;
+        };
+        return Some(bot_modal_overlay(s, cx, t, bot, section));
+    }
+    if s.panel.bots.group_tasks_modal {
+        let ActiveTarget::Group(group) = active_selection(s)? else {
+            return None;
+        };
+        return Some(group_tasks_modal_overlay(s, cx, t, group));
+    }
+    None
+}
+
+fn group_tasks_modal_overlay(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, group: &Group) -> El {
+    let (win_w, win_h) = cx.window_size();
+    let now = s.now_ms(cx);
+    let tasks: Vec<_> = s.client.state().agents.tasks_for_group(&group.id).collect();
+    let gid_new = group.id.clone();
+
+    let add_btn = Button::new("group-modal-new-task", texts::NEW_TASK.get(t.lang))
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::PLUS)
+        .build(t)
+        .on_press(move |s: &mut AppState| {
+            s.panel.bots.task_editor.open_new(TaskTarget::Group {
+                group_id: gid_new.clone(),
+                assignees: Vec::new(),
+            });
+        });
+
+    let header = row()
+        .w_full()
+        .pb(16.0)
+        .gap(12.0)
+        .items_start()
+        .justify_between()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(group_avatar_stack(s, t, group, 18.0))
+                        .child(
+                            text(group.name.clone())
+                                .font(sans(12.0, 500.0, 16.0, 0.0))
+                                .color(t.text_3)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(texts::OPT_TASKS.get(t.lang))
+                        .font(sans(18.0, 600.0, 24.0, -0.02))
+                        .color(t.text),
+                )
+                .child(
+                    text(texts::GROUP_TASKS_SUB.get(t.lang))
+                        .font(sans(12.5, 400.0, 18.0, 0.0))
+                        .color(t.text_3)
+                        .wrap(),
+                ),
+        )
+        .child(
+            row().gap(8.0).center_y().child(add_btn).child(
+                close_button(
+                    t,
+                    "group-modal-close",
+                    texts::CLOSE.get(t.lang),
+                    CloseSize::Sm,
+                )
+                .on_press(|s: &mut AppState| close_group_tasks_modal(s)),
+            ),
+        );
+
+    let list = if tasks.is_empty() {
+        el().w_full().py(32.0).center().child(
+            text(texts::NO_TASKS_YET.get(t.lang))
+                .font(sans(12.5, 400.0, 18.0, 0.0))
+                .color(t.text_3),
+        )
+    } else {
+        col().w_full().children(
+            tasks
+                .into_iter()
+                .enumerate()
+                .map(|(i, tk)| task_row(s, t, tk, now, i > 0, true)),
+        )
     };
+
+    let body = col()
+        .key("group-modal-tasks-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .scroll(ScrollSpec::default())
+        .child(header)
+        .child(list);
+
+    let window = modal(t, "group-tasks-modal", group.name.clone())
+        .size((win_w * 0.84).min(860.0), (win_h * 0.80).min(640.0))
+        .modal_tx(true, |s: &mut AppState, _| close_group_tasks_modal(s))
+        .modal_scope(crate::app::BELOW_TOPBAR)
+        .on_escape(|s: &mut AppState, _| close_group_tasks_modal(s))
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .clip_rounded(MODAL_RADIUS)
+                .child(body),
+        );
+
+    el().key("group-tasks-modal-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .child(modal_backdrop("group-tasks-modal-scrim"))
+        .child(window)
+}
+
+fn bot_modal_overlay(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    t: &Tokens,
+    bot: &Agent,
+    section: BotModalSection,
+) -> El {
     let (win_w, win_h) = cx.window_size();
     let now = s.now_ms(cx);
 
@@ -3131,13 +3554,11 @@ pub fn modal_overlay(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<
                 .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body)),
         );
 
-    Some(
-        el().key("bot-options-modal-layer")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .child(modal_backdrop("bot-options-modal-scrim"))
-            .child(window),
-    )
+    el().key("bot-options-modal-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .child(modal_backdrop("bot-options-modal-scrim"))
+        .child(window)
 }
 
 fn page_header(t: &Tokens, title: &str, subtitle: &str, action: Option<El>) -> El {
