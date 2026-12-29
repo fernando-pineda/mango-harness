@@ -5,6 +5,7 @@ use mh_protocol::journeys::{JourneyStatus, Platform};
 use crate::panel::count;
 
 pub const JOURNEYS: Text = Text::new("Journeys", "Journeys");
+pub const BACK_TO_CHAT: Text = Text::new("Back to chat", "Volver al chat");
 pub const ABOUT: Text = Text::new(
     "Visual review of real captures, comments and decisions.",
     "Revisión visual de capturas reales, comentarios y decisiones.",

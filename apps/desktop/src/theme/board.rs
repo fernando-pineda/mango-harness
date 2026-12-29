@@ -78,6 +78,7 @@ pub mod palette {
         YELLOW_500 = Shade::Oklch(0.795, 0.184, 86.047);
         YELLOW_800 = Shade::Oklch(0.476, 0.114, 61.907);
         YELLOW_950 = Shade::Oklch(0.286, 0.066, 53.813);
+        ZINC_800 = Shade::Srgb(0x27272a);
     }
 }
 
@@ -104,6 +105,8 @@ macro_rules! board {
             pub button_danger: ButtonGradient,
             pub shadow_2xs: [Shadow; 1],
             pub shadow_xs: [Shadow; 1],
+            pub shadow_card: [Shadow; 1],
+            pub shadow_sidebar: [Shadow; 3],
             pub shadow_dropdown: [Shadow; 2],
             pub shadow_checkbox_selected: [Shadow; 2],
         }
@@ -136,6 +139,12 @@ macro_rules! board {
                     },
                     shadow_2xs: [drop(1.0, 0.0, black(0.05, 0.16))],
                     shadow_xs: [drop(1.0, 2.0, black(0.05, 0.18))],
+                    shadow_card: [drop(1.0, 1.0, black(0.05, 0.14))],
+                    shadow_sidebar: [
+                        drop(1.0, 0.0, black(0.0196, 0.10)),
+                        drop(1.0, 12.0, black(0.0588, 0.16)),
+                        drop(0.0, 1.0, black(0.3216, 0.42)),
+                    ],
                     shadow_dropdown: [
                         drop(1.0, 1.0, black(0.04, 0.14)),
                         drop(4.0, 4.0, black(0.02, 0.1)),
@@ -205,6 +214,7 @@ board! {
     border_button_default = NEUTRAL_200, NEUTRAL_700;
     border_button_hover = NEUTRAL_300, NEUTRAL_500;
     border_button_active = NEUTRAL_400, NEUTRAL_600;
+    border_button_white = Color::WHITE, ZINC_800;
     border_checkbox_default = NEUTRAL_300, NEUTRAL_700;
     border_checkbox_hover = NEUTRAL_400, NEUTRAL_500;
     separator_border = NEUTRAL_200, NEUTRAL_800;
@@ -356,6 +366,7 @@ mod tests {
             border_button_default = 0xebebebff, 0x404040ff;
             border_button_hover = 0xd4d4d4ff, 0x737373ff;
             border_button_active = 0xa1a1a1ff, 0x525252ff;
+            border_button_white = 0xffffffff, 0x27272aff;
             button_ghost_background = 0xdbeafeff, 0x1c398eff;
             button_ghost_hover = 0xbedbffff, 0x193cb8ff;
             button_ghost_foreground = 0x1447e6ff, 0x8ec5ffff;

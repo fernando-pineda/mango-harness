@@ -33,23 +33,46 @@ use crate::panel::time;
 use crate::settings;
 use crate::settings::avatar_creator::{self, AvatarTarget};
 use crate::shell::group_chat::{self, GroupChatOptions};
-use crate::shell::texts as shell_texts;
-use crate::shell::working;
+use crate::shell::{texts as shell_texts, topbar, working};
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, CloseSize, ContextEntry, FieldSize, MODAL_RADIUS,
     MenuItem, Select, body_regular, close_button, context_menu, icons, menu, modal, modal_backdrop,
-    modal_rail, rail_item, sans, search_field, segment, segmented_control, switch, text_area,
-    text_field,
+    modal_rail, rail_item, sans, search_field, segment, segmented_control, shadowed, switch,
+    text_area, text_field,
 };
 
-const SIDEBAR_W: f32 = 304.0;
+const SIDEBAR_W: f32 = 296.0;
 const RIGHT_SIDEBAR_W: f32 = 296.0;
+const WORKSPACE_INSET: f32 = 12.0;
+const CARD_GAP: f32 = 12.0;
+const CARD_RADIUS: f32 = 24.0;
 const CHAT_MAX_W: f32 = 860.0;
 const CHAT_PX: f32 = 36.0;
 const BROWSER_PREVIEW_W: f32 = 264.0;
 const BROWSER_PREVIEW_H: f32 = 156.0;
+
+fn sidebar_card(t: &Tokens, el: El) -> El {
+    let card = el
+        .radius(CARD_RADIUS)
+        .clip_rounded(CARD_RADIUS)
+        .fill(t.board.background_secondary_default)
+        .border(1.0, t.board.border_button_white);
+    shadowed(card, &t.board.shadow_sidebar)
+}
+
+fn workspace_card(s: &AppState, t: &Tokens, el: El) -> El {
+    let card = el
+        .radius(CARD_RADIUS)
+        .clip_rounded(CARD_RADIUS)
+        .fill(t.board.background_secondary_default);
+    if s.dark() {
+        card.border(1.0, Color::WHITE.alpha(0.05))
+    } else {
+        card
+    }
+}
 
 const OVERRIDDEN_FILES: [&str; 4] = [
     "~/.claude/CLAUDE.md",
@@ -152,6 +175,7 @@ pub fn close_group_tasks_modal(s: &mut AppState) {
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.tokens();
+    let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
     let target = active_selection(s);
     let now = if s.panel.bots.floating_agents_open {
         let parents: &[AgentId] = match &target {
@@ -179,7 +203,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         None
     };
 
+    let gaps = if right_sidebar.is_some() {
+        CARD_GAP * 2.0
+    } else {
+        CARD_GAP
+    };
     let main_w = (cx.window_width()
+        - WORKSPACE_INSET * 2.0
+        - gaps
         - SIDEBAR_W
         - if right_sidebar.is_some() {
             RIGHT_SIDEBAR_W
@@ -193,13 +224,18 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .fill(t.board.background_full)
+        .px(WORKSPACE_INSET)
+        .pb(WORKSPACE_INSET)
+        .pt(if fullscreen { WORKSPACE_INSET } else { 0.0 })
+        .gap(CARD_GAP)
         .child(left_sidebar(s, &t, target.as_ref(), now))
         .child(main_pane(s, &t, target.as_ref(), main_w, now))
         .children(right_sidebar)
 }
 
 /* ============================================================
-LEFT BOTS SIDEBAR (~304px)
+LEFT BOTS SIDEBAR (~296px floating BoardUI card)
 ============================================================ */
 
 fn bot_matches_query(bot: &Agent, query: &str) -> bool {
@@ -248,16 +284,20 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
         .radius(15.0)
         .center()
         .fill(if s.panel.bots.sidebar_search_open {
-            t.selected
+            t.board.background_tertiary_hover
         } else {
-            t.chip
+            t.board.background_tertiary_default
         })
-        .hover_fill(t.hover)
+        .hover_fill(t.board.background_tertiary_hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(icon(&icons::SEARCH, 15.0).color(t.text_2).a11y_hidden())
+        .child(
+            icon(&icons::SEARCH, 15.0)
+                .color(t.board.foreground_icon_secondary)
+                .a11y_hidden(),
+        )
         .on_press(|s: &mut AppState, tx: &mut Tx| {
             s.panel.bots.sidebar_search_open = !s.panel.bots.sidebar_search_open;
             if s.panel.bots.sidebar_search_open {
@@ -276,16 +316,20 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
         .radius(15.0)
         .center()
         .fill(if s.panel.bots.add_menu_open {
-            t.selected
+            t.board.background_tertiary_hover
         } else {
-            t.chip
+            t.board.background_tertiary_default
         })
-        .hover_fill(t.hover)
+        .hover_fill(t.board.background_tertiary_hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(icon(&icons::PLUS, 15.0).color(t.text_2).a11y_hidden())
+        .child(
+            icon(&icons::PLUS, 15.0)
+                .color(t.board.foreground_icon_secondary)
+                .a11y_hidden(),
+        )
         .on_press(|s: &mut AppState| {
             s.panel.bots.add_menu_open = !s.panel.bots.add_menu_open;
         });
@@ -326,17 +370,26 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
     };
 
     let top_row = row()
+        .key("bots-v2-sidebar-header")
         .w_full()
         .px(16.0)
-        .pt(12.0)
+        .pt(14.0)
         .pb(10.0)
         .center_y()
         .justify_between()
         .child(
-            text(texts::BOTS.get(t.lang))
-                .role("heading")
-                .font(sans(15.0, 600.0, 20.0, -0.015))
-                .color(t.text),
+            row()
+                .key("bots-v2-brand")
+                .center_y()
+                .gap(8.0)
+                .child(topbar::app_icon(s, 24.0))
+                .child(
+                    text(texts::BOTS.get(t.lang))
+                        .key("bots-v2-title")
+                        .role("heading")
+                        .font(sans(15.0, 600.0, 20.0, -0.015))
+                        .color(t.board.text_primary),
+                ),
         )
         .child(row().gap(6.0).center_y().child(search_btn).child(new_btn));
 
@@ -389,11 +442,11 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                     .items_center()
                     .radius(12.0)
                     .fill(if selected {
-                        t.selected
+                        t.board.background_secondary_hover
                     } else {
                         Color::TRANSPARENT
                     })
-                    .hover_fill(if selected { t.selected } else { t.hover })
+                    .hover_fill(t.board.background_secondary_hover)
                     .cursor(Cursor::Pointer)
                     .focusable(true)
                     .press_on_return()
@@ -512,21 +565,113 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
         }
     }
 
-    col()
-        .key("bots-v2-sidebar")
-        .role("navigation")
-        .label(texts::BOTS.get(t.lang))
-        .w(SIDEBAR_W)
-        .shrink()
-        .h_full()
-        .min_h(0.0)
-        .fill(t.rail)
-        .border_sides([0.0, 1.0, 0.0, 0.0], t.board.separator_border)
-        .border_layout()
-        .child(top_row)
-        .children(search_bar)
-        .children(pinned_grid)
-        .child(list_col)
+    let sidebar_nav_row = |key: &str,
+                           glyph: &'static Icon,
+                           label: &str,
+                           is_active: bool,
+                           action: fn(&mut AppState)| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w_full()
+            .h(36.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(10.0)
+            .fill(if is_active {
+                t.board.background_secondary_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(t.board.background_secondary_hover)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+            .child(
+                icon(glyph, 17.0)
+                    .color(if is_active {
+                        t.board.foreground_icon_primary
+                    } else {
+                        t.board.foreground_icon_secondary
+                    })
+                    .a11y_hidden(),
+            )
+            .child(
+                text(label)
+                    .font(sans(13.0, 500.0, 17.0, -0.008))
+                    .color(if is_active {
+                        t.board.text_primary
+                    } else {
+                        t.board.text_secondary
+                    })
+                    .truncate(),
+            )
+            .on_press(action)
+    };
+
+    let has_usage = topbar::has_usage(s);
+    let keep_awake_btn = topbar::keep_awake(s, t);
+    let utilities = (has_usage || keep_awake_btn.is_some()).then(|| {
+        let halos = has_usage
+            .then(|| topbar::usage_halos(s, t, now, "bots-v2-sidebar", Side::Right, Align::End));
+        let bar = row()
+            .key("bots-v2-sidebar-utilities")
+            .w_full()
+            .mt(4.0)
+            .px(8.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .radius(14.0)
+            .fill(t.board.background_inner_default)
+            .children(halos)
+            .child(spacer())
+            .children(keep_awake_btn);
+        shadowed(bar, &t.board.shadow_card)
+    });
+
+    let footer = col()
+        .key("bots-v2-sidebar-footer")
+        .w_full()
+        .px(10.0)
+        .pt(6.0)
+        .pb(10.0)
+        .gap(2.0)
+        .child(sidebar_nav_row(
+            topbar::JOURNEYS,
+            &icons::JOURNEYS,
+            shell_texts::JOURNEYS.get(t.lang),
+            s.nav.journeys.is_some(),
+            topbar::toggle_journeys,
+        ))
+        .child(sidebar_nav_row(
+            topbar::SETTINGS,
+            &icons::SETTINGS,
+            shell_texts::SETTINGS.get(t.lang),
+            s.nav.settings.is_some(),
+            topbar::toggle_settings,
+        ))
+        .children(utilities);
+
+    sidebar_card(
+        t,
+        col()
+            .key("bots-v2-sidebar")
+            .role("navigation")
+            .label(texts::BOTS.get(t.lang))
+            .w(SIDEBAR_W)
+            .shrink()
+            .h_full()
+            .min_h(0.0)
+            .child(top_row)
+            .children(search_bar)
+            .children(pinned_grid)
+            .child(list_col)
+            .child(footer),
+    )
 }
 
 const MAX_PREVIEW_CHARS: usize = 240;
@@ -1228,11 +1373,11 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, now: U
         .center_y()
         .radius(10.0)
         .fill(if selected {
-            t.selected
+            t.board.background_secondary_hover
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(if selected { t.selected } else { t.hover })
+        .hover_fill(t.board.background_secondary_hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
@@ -1586,11 +1731,11 @@ fn sidebar_group_row(
         .center_y()
         .radius(10.0)
         .fill(if selected {
-            t.selected
+            t.board.background_secondary_hover
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(if selected { t.selected } else { t.hover })
+        .hover_fill(t.board.background_secondary_hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
@@ -1775,34 +1920,38 @@ fn main_pane(
     };
 
     if !s.ready {
-        return col()
-            .key("bots-v2-starting")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .center()
-            .px(36.0)
-            .gap(10.0)
-            .children(s.startup_notice.as_deref().map(|notice| {
-                text(notice.to_owned())
-                    .key("bots-v2-startup-notice")
-                    .role("status")
-                    .font(sans(13.5, 400.0, 22.0, 0.0))
-                    .color(t.muted)
-                    .max_w(430.0)
-                    .wrap()
-                    .align(Align::Center)
-            }))
-            .children(link_notice.map(|notice| {
-                text(notice)
-                    .key("bots-v2-startup-link-notice")
-                    .role("status")
-                    .font(sans(12.0, 500.0, 16.0, 0.0))
-                    .color(t.text_2)
-                    .max_w(430.0)
-                    .wrap()
-                    .align(Align::Center)
-            }));
+        return workspace_card(
+            s,
+            t,
+            col()
+                .key("bots-v2-starting")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .center()
+                .px(36.0)
+                .gap(10.0)
+                .children(s.startup_notice.as_deref().map(|notice| {
+                    text(notice.to_owned())
+                        .key("bots-v2-startup-notice")
+                        .role("status")
+                        .font(sans(13.5, 400.0, 22.0, 0.0))
+                        .color(t.muted)
+                        .max_w(430.0)
+                        .wrap()
+                        .align(Align::Center)
+                }))
+                .children(link_notice.map(|notice| {
+                    text(notice)
+                        .key("bots-v2-startup-link-notice")
+                        .role("status")
+                        .font(sans(12.0, 500.0, 16.0, 0.0))
+                        .color(t.text_2)
+                        .max_w(430.0)
+                        .wrap()
+                        .align(Align::Center)
+                })),
+        );
     }
 
     let offline_banner = link_notice.map(|notice| {
@@ -1822,44 +1971,48 @@ fn main_pane(
     });
 
     let Some(target) = active else {
-        return col()
-            .key("bots-v2-empty")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .children(offline_banner)
-            .child(
-                col()
-                    .key("bots-v2-empty-body")
-                    .grow(1.0)
-                    .w_full()
-                    .center()
-                    .px(36.0)
-                    .gap(10.0)
-                    .child(
-                        text(texts::NO_BOTS.get(t.lang))
-                            .font(sans(22.0, 600.0, 28.0, -0.02))
-                            .color(t.text),
-                    )
-                    .child(
-                        text(texts::NO_BOTS_ABOUT.get(t.lang))
-                            .font(sans(13.5, 400.0, 21.0, 0.0))
-                            .color(t.muted)
-                            .max_w(420.0)
-                            .wrap()
-                            .align(Align::Center),
-                    )
-                    .child(
-                        el().mt(8.0).child(
-                            Button::new("bots-v2-empty-new", texts::NEW_BOT.get(t.lang))
-                                .kind(ButtonKind::Primary)
-                                .size(ButtonSize::Small)
-                                .leading_icon(&icons::PLUS)
-                                .build(t)
-                                .on_press(|s: &mut AppState| open_new_bot_modal(s)),
+        return workspace_card(
+            s,
+            t,
+            col()
+                .key("bots-v2-empty")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .children(offline_banner)
+                .child(
+                    col()
+                        .key("bots-v2-empty-body")
+                        .grow(1.0)
+                        .w_full()
+                        .center()
+                        .px(36.0)
+                        .gap(10.0)
+                        .child(
+                            text(texts::NO_BOTS.get(t.lang))
+                                .font(sans(22.0, 600.0, 28.0, -0.02))
+                                .color(t.text),
+                        )
+                        .child(
+                            text(texts::NO_BOTS_ABOUT.get(t.lang))
+                                .font(sans(13.5, 400.0, 21.0, 0.0))
+                                .color(t.muted)
+                                .max_w(420.0)
+                                .wrap()
+                                .align(Align::Center),
+                        )
+                        .child(
+                            el().mt(8.0).child(
+                                Button::new("bots-v2-empty-new", texts::NEW_BOT.get(t.lang))
+                                    .kind(ButtonKind::Primary)
+                                    .size(ButtonSize::Small)
+                                    .leading_icon(&icons::PLUS)
+                                    .build(t)
+                                    .on_press(|s: &mut AppState| open_new_bot_modal(s)),
+                            ),
                         ),
-                    ),
-            );
+                ),
+        );
     };
 
     let content_w = (main_w.min(CHAT_MAX_W) - 2.0 * CHAT_PX).max(280.0);
@@ -1886,15 +2039,19 @@ fn main_pane(
         ),
     };
 
-    col()
-        .key("bots-v2-main")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
-        .children(offline_banner)
-        .child(header)
-        .child(body)
+    workspace_card(
+        s,
+        t,
+        col()
+            .key("bots-v2-main")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .children(offline_banner)
+            .child(header)
+            .child(body),
+    )
 }
 
 fn sidebar_toggle_button(t: &Tokens, sidebar_open: bool, label: &str) -> El {
@@ -1925,36 +2082,44 @@ fn sidebar_toggle_button(t: &Tokens, sidebar_open: bool, label: &str) -> El {
         })
 }
 
-fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
-
 fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
     let bot_id = bot.id.clone();
     let sidebar_open = s.panel.bots.right_sidebar_open;
     let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id), now);
 
-    let center_pill = row()
-        .key("bots-v2-head-pill")
-        .role("button")
-        .label(bot.name.clone())
-        .h(32.0)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(16.0)
-        .hover_fill(t.hover)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(bot_avatar_with_dot(s, t, bot, 22.0, t.canvas))
-        .child(
-            text(bot.name.clone())
-                .font(sans(13.5, 600.0, 18.0, -0.01))
-                .color(t.text),
-        )
-        .on_press(move |s: &mut AppState| {
-            open_bot_modal(s, &bot_id, BotModalSection::Identity);
-        });
+    let center_pill = shadowed(
+        row()
+            .key("bots-v2-head-pill")
+            .role("button")
+            .label(bot.name.clone())
+            .h(34.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .radius(17.0)
+            .fill(t.board.background_inner_default)
+            .hover_fill(t.board.background_primary_hover)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+            .child(bot_avatar_with_dot(
+                s,
+                t,
+                bot,
+                22.0,
+                t.board.background_inner_default,
+            ))
+            .child(
+                text(bot.name.clone())
+                    .font(sans(13.5, 600.0, 18.0, -0.01))
+                    .color(t.board.text_primary),
+            )
+            .on_press(move |s: &mut AppState| {
+                open_bot_modal(s, &bot_id, BotModalSection::Identity);
+            }),
+        &t.board.shadow_card,
+    );
 
     let toggle_sidebar =
         sidebar_toggle_button(t, sidebar_open, texts::OPEN_BOT_SIDEBAR.get(t.lang));
@@ -1987,39 +2152,43 @@ fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) ->
     let sidebar_open = s.panel.bots.right_sidebar_open;
     let floating_pill = floating_deployed_agents(s, t, &group.members, now);
     let gid_edit = group.id.clone();
-    let center_pill = row()
-        .key("bots-v2-group-head-pill")
-        .role("button")
-        .label(group.name.clone())
-        .h(32.0)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(16.0)
-        .hover_fill(t.hover)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(group_avatar_stack(s, t, group, 18.0))
-        .child(
-            text(group.name.clone())
-                .font(sans(13.5, 600.0, 18.0, -0.01))
-                .color(t.text),
-        )
-        .on_press(move |s: &mut AppState| {
-            if let Some(grp) = s
-                .client
-                .state()
-                .agents
-                .groups
-                .iter()
-                .find(|g| g.id == gid_edit)
-                .cloned()
-            {
-                s.panel.bots.group_editor.open_edit(&grp);
-            }
-        });
+    let center_pill = shadowed(
+        row()
+            .key("bots-v2-group-head-pill")
+            .role("button")
+            .label(group.name.clone())
+            .h(34.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .radius(17.0)
+            .fill(t.board.background_inner_default)
+            .hover_fill(t.board.background_primary_hover)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+            .child(group_avatar_stack(s, t, group, 18.0))
+            .child(
+                text(group.name.clone())
+                    .font(sans(13.5, 600.0, 18.0, -0.01))
+                    .color(t.board.text_primary),
+            )
+            .on_press(move |s: &mut AppState| {
+                if let Some(grp) = s
+                    .client
+                    .state()
+                    .agents
+                    .groups
+                    .iter()
+                    .find(|g| g.id == gid_edit)
+                    .cloned()
+                {
+                    s.panel.bots.group_editor.open_edit(&grp);
+                }
+            }),
+        &t.board.shadow_card,
+    );
 
     let toggle_sidebar =
         sidebar_toggle_button(t, sidebar_open, texts::OPEN_GROUP_SIDEBAR.get(t.lang));
@@ -2812,10 +2981,9 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
         el().key("bots-v2-browser-viewport")
             .w(BROWSER_PREVIEW_W)
             .h(BROWSER_PREVIEW_H)
-            .radius(10.0)
-            .clip_rounded(10.0)
-            .border(1.0, t.line)
-            .fill(t.canvas)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .fill(t.board.background_full)
             .child(crate::panel::browser::preview(
                 s,
                 aid,
@@ -2831,8 +2999,8 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
             .px(16.0)
             .gap(6.0)
             .center()
-            .radius(10.0)
-            .border(1.0, t.board.separator_border)
+            .radius(12.0)
+            .fill(t.board.background_inner_default)
             .child(icon(&icons::GLOBE, 18.0).color(t.text_3).a11y_hidden())
             .child(
                 text(texts::BROWSER_IDLE.get(t.lang))
@@ -2951,8 +3119,8 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
                 .px(10.0)
                 .gap(10.0)
                 .center_y()
-                .radius(8.0)
-                .hover_fill(t.hover)
+                .radius(10.0)
+                .hover_fill(t.board.background_secondary_hover)
                 .cursor(Cursor::Pointer)
                 .focusable(true)
                 .press_on_return()
@@ -3042,20 +3210,26 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
             }
         });
 
-    col()
-        .key("bots-v2-right-sidebar")
-        .role("complementary")
-        .label(texts::OPEN_BOT_SIDEBAR.get(t.lang))
-        .w(RIGHT_SIDEBAR_W)
-        .shrink()
-        .h_full()
-        .min_h(0.0)
-        .fill(t.rail)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.board.separator_border)
-        .border_layout()
-        .child(browser_section)
-        .child(el().w_full().h(1.0).fill(t.board.separator_border))
-        .child(options_section)
+    workspace_card(
+        s,
+        t,
+        col()
+            .key("bots-v2-right-sidebar")
+            .role("complementary")
+            .label(texts::OPEN_BOT_SIDEBAR.get(t.lang))
+            .w(RIGHT_SIDEBAR_W)
+            .shrink()
+            .h_full()
+            .min_h(0.0)
+            .child(browser_section)
+            .child(
+                el().w_full()
+                    .px(16.0)
+                    .a11y_hidden()
+                    .child(el().w_full().h(1.0).fill(t.board.separator_border)),
+            )
+            .child(options_section),
+    )
 }
 
 fn member_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
@@ -3340,20 +3514,26 @@ fn right_group_sidebar(s: &AppState, t: &Tokens, group: &Group) -> El {
         }
     }
 
-    col()
-        .key("bots-v2-right-sidebar")
-        .role("complementary")
-        .label(texts::OPEN_GROUP_SIDEBAR.get(t.lang))
-        .w(RIGHT_SIDEBAR_W)
-        .shrink()
-        .h_full()
-        .min_h(0.0)
-        .fill(t.rail)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.board.separator_border)
-        .border_layout()
-        .child(options_section)
-        .child(el().w_full().h(1.0).fill(t.board.separator_border))
-        .child(members_section)
+    workspace_card(
+        s,
+        t,
+        col()
+            .key("bots-v2-right-sidebar")
+            .role("complementary")
+            .label(texts::OPEN_GROUP_SIDEBAR.get(t.lang))
+            .w(RIGHT_SIDEBAR_W)
+            .shrink()
+            .h_full()
+            .min_h(0.0)
+            .child(options_section)
+            .child(
+                el().w_full()
+                    .px(16.0)
+                    .a11y_hidden()
+                    .child(el().w_full().h(1.0).fill(t.board.separator_border)),
+            )
+            .child(members_section),
+    )
 }
 
 /* ============================================================

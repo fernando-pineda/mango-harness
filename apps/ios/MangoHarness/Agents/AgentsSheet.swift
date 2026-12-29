@@ -20,8 +20,8 @@ struct AgentsSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(22)
-        .presentationBackground(Theme.panel)
+        .presentationCornerRadius(24)
+        .presentationBackground(Board.backgroundFull)
         .fullScreenCover(
             isPresented: Binding(get: { app.browser != nil }, set: { if !$0 { app.browser = nil } })
         ) {
@@ -34,6 +34,10 @@ struct AgentList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
 
+    private var usageProviders: [Providers.Provider] {
+        client.workspace.providers.deduplicated.filter { $0.usage != nil }
+    }
+
     var body: some View {
         @Bindable var app = app
         let agents = client.workspace.agents
@@ -41,54 +45,143 @@ struct AgentList: View {
         let botsCount = agents.bots.count + agents.botGroups.count
         let deployedCount = agents.ungroupedTopLevel.count
         let isIdle = agents.ungroupedTopLevel.isEmpty
-        VStack(spacing: 0) {
-            BoardSegmentedControl(
-                label: "Panel view",
-                options: [AppModel.AgentsTab.bots, AppModel.AgentsTab.deployed],
-                selection: app.agentsTab,
-                fullWidth: true,
-                title: { tab in
-                    switch tab {
-                    case .bots: Text("Bots \(botsCount)")
-                    case .deployed: Text("Deployed agents \(deployedCount)")
-                    }
-                },
-                onSelect: { app.agentsTab = $0 }
-            )
-            .padding(.top, 18)
-            .padding(.horizontal, 16)
-
-            if app.agentsTab == .bots {
-                BotsPanelList()
-            } else {
-                HStack(spacing: 12) {
-                    Text("Agents").type(20, .bold).foregroundStyle(Theme.text)
+        VStack(spacing: 10) {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image("app-mark")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 24, height: 24)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityHidden(true)
+                    Text(app.agentsTab == .bots ? "Bots" : "Deployed agents")
+                        .type(17, .semibold)
+                        .foregroundStyle(Board.textPrimary)
                         .accessibilityAddTraits(.isHeader)
-                        .fixedSize()
-                    SearchField(prompt: "Search agents...", text: $app.agentFilter.query)
+                    Spacer()
                 }
-                .frame(minHeight: 40)
-                .padding(.top, 12)
+                .padding(.top, 14)
                 .padding(.horizontal, 16)
-                if isIdle {
-                    NoAgents()
-                } else if rows.isEmpty {
-                    NoMatches { app.agentFilter = AgentFilter() }
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(rows) { AgentRow(agent: $0) }
+
+                BoardSegmentedControl(
+                    label: "Panel view",
+                    options: [AppModel.AgentsTab.bots, AppModel.AgentsTab.deployed],
+                    selection: app.agentsTab,
+                    fullWidth: true,
+                    title: { tab in
+                        switch tab {
+                        case .bots: Text("Bots \(botsCount)").monospacedDigit()
+                        case .deployed: Text("Deployed agents \(deployedCount)").monospacedDigit()
                         }
-                        .padding(.top, 8)
-                        .padding(.bottom, 8)
+                    },
+                    onSelect: { app.agentsTab = $0 }
+                )
+                .padding(.top, 10)
+                .padding(.horizontal, 16)
+
+                if app.agentsTab == .bots {
+                    BotsPanelList()
+                } else {
+                    SearchField(prompt: "Search agents...", text: $app.agentFilter.query)
+                        .padding(.top, 12)
+                        .padding(.horizontal, 16)
+                    if isIdle {
+                        NoAgents()
+                    } else if rows.isEmpty {
+                        NoMatches { app.agentFilter = AgentFilter() }
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(rows) { AgentRow(agent: $0) }
+                            }
+                            .padding(.top, 8)
+                            .padding(.bottom, 8)
+                        }
+                        .scrollIndicators(.hidden)
+                        .scrollDismissesKeyboard(.immediately)
                     }
-                    .scrollIndicators(.hidden)
-                    .scrollDismissesKeyboard(.immediately)
+                }
+
+                sidebarFooter
+            }
+            .boardCardSurface(radius: 24, isSidebar: true)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+        }
+        .background(Board.backgroundFull)
+        .overlay {
+            if app.chat.isUsageOpen {
+                UsagePopover(alignment: .bottom, edgeInset: 78) {
+                    app.chat.isUsageOpen = false
                 }
             }
         }
-        .background(Theme.panel)
+        .animation(.easeOut(duration: 0.16), value: app.chat.isUsageOpen)
+        .onDisappear { app.chat.isUsageOpen = false }
         .toolbarVisibility(.hidden, for: .navigationBar)
+    }
+
+    private var sidebarFooter: some View {
+        VStack(spacing: 2) {
+            sidebarNavRow(icon: "journeys", title: "Journeys") {
+                app.chat.isUsageOpen = false
+                app.sheet = nil
+                app.pages = [.journeys]
+            }
+            sidebarNavRow(icon: "gear", title: "Settings") {
+                app.chat.isUsageOpen = false
+                app.settingsPath = []
+                app.sheet = .settings
+            }
+            if !usageProviders.isEmpty {
+                Button {
+                    app.chat.isUsageOpen.toggle()
+                } label: {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 4) {
+                            ForEach(usageProviders.prefix(4)) { provider in
+                                UsageRing(provider: provider, size: 24)
+                            }
+                        }
+                        Spacer(minLength: 6)
+                        Text("Usage")
+                            .type(13, .medium)
+                            .foregroundStyle(Board.textSecondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(Board.backgroundInnerDefault, in: .rect(cornerRadius: 14))
+                    .boardShadow(.card)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityLabel("Usage")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+    }
+
+    private func sidebarNavRow(
+        icon: String, title: LocalizedStringKey, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Icon(icon, 18)
+                    .foregroundStyle(Board.foregroundIconSecondary)
+                Text(title)
+                    .type(14, .medium)
+                    .foregroundStyle(Board.textSecondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 38)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }
 

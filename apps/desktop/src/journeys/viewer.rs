@@ -8,9 +8,9 @@ use rune::{
 
 use super::layout::{self, BoardLayout, NodeLayout};
 use super::{DraftComment, ToolMode, actions, open_comments, preview, recipient_name, shot, texts};
-use crate::app::AppState;
+use crate::app::{self, AppState};
 use crate::panel;
-use crate::theme::{TOPBAR_H, Tokens};
+use crate::theme::Tokens;
 use crate::ui::{
     Button, ButtonKind, ButtonSize, ContextEntry, caption_1_medium, context_menu, icons, kbd, mono,
     sans, segment, segmented_control, shadowed,
@@ -113,9 +113,10 @@ pub fn view(s: &AppState, journey: &Journey, cx: &mut Cx<AppState>) -> El {
     } else {
         0.0
     };
+    let top_h = app::top_inset(s, cx);
     let size = (
         (window.0 - comments_w).max(240.0),
-        (window.1 - TOPBAR_H - BAR_H).max(200.0),
+        (window.1 - top_h - BAR_H).max(200.0),
     );
     s.journeys.viewport.set(size);
 

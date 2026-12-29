@@ -53,6 +53,7 @@ enum Board {
     static let borderButtonDefault = color(\.borderButtonDefault)
     static let borderButtonHover = color(\.borderButtonHover)
     static let borderButtonActive = color(\.borderButtonActive)
+    static let borderButtonWhite = color(\.borderButtonWhite)
     static let borderCheckboxDefault = color(\.borderCheckboxDefault)
     static let borderCheckboxHover = color(\.borderCheckboxHover)
     static let separatorBorder = color(\.separatorBorder)
@@ -169,6 +170,8 @@ enum Board {
 enum BoardShadowLevel {
     case twoXs
     case xs
+    case card
+    case sidebar
     case dropdown
     case composer
 }
@@ -194,6 +197,30 @@ private struct BoardShadowModifier: ViewModifier {
             } else {
                 content
             }
+        case .card:
+            if let layer = tokens.shadowCard.first {
+                content.shadow(
+                    color: Board.rgba(layer.color), radius: layer.blur, x: layer.x, y: layer.y)
+            } else {
+                content
+            }
+        case .sidebar:
+            let l0 = tokens.shadowSidebar.first
+            let l1 = tokens.shadowSidebar.dropFirst().first
+            let l2 = tokens.shadowSidebar.dropFirst(2).first
+            content
+                .shadow(
+                    color: l0.map { Board.rgba($0.color) } ?? .clear,
+                    radius: l0?.blur ?? 0, x: l0?.x ?? 0, y: l0?.y ?? 0
+                )
+                .shadow(
+                    color: l1.map { Board.rgba($0.color) } ?? .clear,
+                    radius: (l1?.blur ?? 0) * 0.5, x: l1?.x ?? 0, y: l1?.y ?? 0
+                )
+                .shadow(
+                    color: l2.map { Board.rgba($0.color) } ?? .clear,
+                    radius: (l2?.blur ?? 0) * 0.5, x: l2?.x ?? 0, y: l2?.y ?? 0
+                )
         case .dropdown:
             let first = tokens.shadowDropdown.first
             let second = tokens.shadowDropdown.dropFirst().first
@@ -215,8 +242,43 @@ private struct BoardShadowModifier: ViewModifier {
     }
 }
 
+private struct BoardCardSurfaceModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let radius: CGFloat
+    let isSidebar: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if isSidebar {
+            content
+                .clipShape(shape)
+                .background {
+                    shape
+                        .fill(Board.backgroundSecondaryDefault)
+                        .boardShadow(.sidebar)
+                }
+                .overlay {
+                    shape.strokeBorder(Board.borderButtonWhite, lineWidth: 1)
+                }
+        } else {
+            content
+                .background(Board.backgroundSecondaryDefault, in: shape)
+                .clipShape(shape)
+                .overlay {
+                    if scheme == .dark {
+                        shape.strokeBorder(Color.white.opacity(0.05), lineWidth: 1)
+                    }
+                }
+        }
+    }
+}
+
 extension View {
     func boardShadow(_ level: BoardShadowLevel) -> some View {
         modifier(BoardShadowModifier(level: level))
+    }
+
+    func boardCardSurface(radius: CGFloat = 24, isSidebar: Bool = false) -> some View {
+        modifier(BoardCardSurfaceModifier(radius: radius, isSidebar: isSidebar))
     }
 }

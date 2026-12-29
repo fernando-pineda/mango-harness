@@ -454,6 +454,15 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+pub fn top_inset(s: &AppState, cx: &Cx<AppState>) -> f32 {
+    if s.nav.bots_v2 {
+        let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
+        if fullscreen { 0.0 } else { theme::CHROME_H }
+    } else {
+        theme::TOPBAR_H
+    }
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     s.system_dark.set(cx.system_dark());
     let t = s.tokens();
@@ -462,6 +471,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(page) = s.gallery.page {
         return ui::gallery::view(s, &t, page);
     }
+    let top_h = top_inset(s, cx);
     let body = if s.nav.bots_v2 {
         panel::behind_journeys(s, panel::bots::workspace::view(s, cx))
     } else {
@@ -471,14 +481,18 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     col()
         .w_full()
         .h_full()
-        .fill(t.canvas)
+        .fill(if s.nav.bots_v2 {
+            t.board.background_full
+        } else {
+            t.canvas
+        })
         .child(shell::topbar(s, cx).paint_order(1))
         .child(
             col()
                 .key(BELOW_TOPBAR)
                 .w_full()
                 .h_full()
-                .pt(theme::TOPBAR_H)
+                .pt(top_h)
                 .child(body)
                 .child(panel::overlays(s, cx))
                 .child(journeys::view(s, cx))
@@ -492,7 +506,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
         .children(ui::context_menu::overlay(s, cx, &t))
         .child(
-            el().pin(None, Some(theme::TOPBAR_H + 12.0), Some(24.0), None)
+            el().pin(None, Some(top_h + 12.0), Some(24.0), None)
                 .paint_order(1)
                 .modal_exempt(true)
                 .child(toasts),

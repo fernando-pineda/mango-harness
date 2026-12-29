@@ -1289,12 +1289,15 @@ struct BotDetailView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        Hairline()
+                        Hairline().padding(.horizontal, 14)
                     }
                     botChatTab(bot, nextTask: state.nextTaskForBot(bot.id))
                 }
             }
-            .background(Theme.canvas)
+            .boardCardSurface(radius: 24)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Board.backgroundFull)
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(isPresented: $isOptionsOpen) {
                 BotOptionsSheet(
@@ -1369,9 +1372,10 @@ struct BotDetailView: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Theme.hover.opacity(0.6), in: .capsule)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Board.backgroundInnerDefault, in: .capsule)
+                .boardShadow(.card)
             }
             .buttonStyle(.plain)
 
@@ -1486,7 +1490,7 @@ private struct BotOptionsSheet: View {
             Group {
                 if let bot {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 14) {
                             if section == .overview {
                                 overviewContent(bot)
                             } else if section == .tasks {
@@ -1499,11 +1503,11 @@ private struct BotOptionsSheet: View {
                                 rulesContent(bot)
                             }
                         }
-                        .padding(16)
+                        .padding(14)
                     }
                 }
             }
-            .background(Theme.canvas)
+            .background(Board.backgroundFull)
             .navigationTitle(sectionTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1565,10 +1569,14 @@ private struct BotOptionsSheet: View {
                 Text("Browser preview appears here when the bot navigates.")
                     .type(13)
                     .foregroundStyle(Theme.text3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Board.backgroundInnerDefault, in: .rect(cornerRadius: 12))
             }
         }
-
-        Hairline()
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .boardCardSurface(radius: 20)
 
         VStack(alignment: .leading, spacing: 4) {
             Text("BOT OPTIONS")
@@ -1604,8 +1612,9 @@ private struct BotOptionsSheet: View {
                 onEditIdentity()
             }
         }
-
-        Hairline()
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .boardCardSurface(radius: 20)
 
     }
 
@@ -2125,7 +2134,10 @@ struct BotGroupDetailView: View {
                 GroupChatBody(group: group, showEmptyWelcome: false, showStatusPills: false)
                     .id(group.id)
             }
-            .background(Theme.canvas)
+            .boardCardSurface(radius: 24)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Board.backgroundFull)
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(isPresented: $isOptionsOpen) {
                 BotGroupOptionsSheet(

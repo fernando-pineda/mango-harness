@@ -16,22 +16,28 @@ struct ChatView: View {
     var body: some View {
         let chat = app.chat
         let focused = client.workspace.chat.messages.first { $0.id == chat.focused }
-        VStack(spacing: 0) {
-            ChatHeader()
-            if client.hasState {
-                MessageList(frames: frames)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("Loading the conversation")
+        VStack(spacing: 8) {
+            VStack(spacing: 0) {
+                ChatHeader()
+                if client.hasState {
+                    MessageList(frames: frames)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Loading the conversation")
+                }
+                ChatDock(focus: $focus)
             }
-            ChatDock(focus: $focus)
+            .boardCardSurface(radius: 24)
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+            .padding(.bottom, focus == nil ? 0 : 6)
             if focus == nil { AgentsPeek() }
         }
-        .background(Theme.canvas)
+        .background(Board.backgroundFull)
         .blur(radius: focused == nil ? 0 : 7)
         .accessibilityHidden(focused != nil)
         .overlay {
-            if app.chat.isUsageOpen {
+            if app.chat.isUsageOpen && app.sheet == nil {
                 UsagePopover()
             } else if let focused {
                 MessageFocus(message: focused, frame: frames.values[focused.id] ?? .zero) {
@@ -54,51 +60,47 @@ final class MessageFrames {
 
 private struct ChatHeader: View {
     @Environment(AppModel.self) private var app
-    @Environment(SyncClient.self) private var client
-
-    private var usageProviders: [Providers.Provider] {
-        client.workspace.providers.deduplicated.filter { $0.usage != nil }
-    }
 
     var body: some View {
-        HStack(spacing: 0) {
+        ZStack {
             Text(verbatim: "Mango Harness")
-                .type(17, .bold)
-                .foregroundStyle(Theme.text)
+                .type(15, .semibold)
+                .foregroundStyle(Board.textSecondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.75)
                 .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 6)
-            if !usageProviders.isEmpty {
+
+            HStack(spacing: 8) {
                 Button {
-                    app.chat.isUsageOpen.toggle()
+                    app.agentsTab = .bots
+                    app.agentPath = []
+                    app.sheet = .agents
                 } label: {
-                    HStack(spacing: 4) {
-                        ForEach(usageProviders.prefix(4)) { provider in
-                            UsageRing(provider: provider, size: 24)
-                        }
+                    HStack(spacing: 8) {
+                        Image("app-mark")
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 22, height: 22)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .accessibilityHidden(true)
+                        Text("Bots")
+                            .type(15, .semibold)
+                            .foregroundStyle(Board.textPrimary)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 36)
-                    .background(
-                        app.chat.isUsageOpen ? Board.backgroundPrimaryHover : .clear,
-                        in: .capsule
-                    )
-                    .contentShape(.rect.inset(by: -4))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(Board.backgroundInnerDefault, in: .capsule)
+                    .boardShadow(.card)
+                    .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Usage")
-            }
-            IconButton(icon: "journeys", label: "Journeys", size: 21, width: 38) {
-                app.pages = [.journeys]
-            }
-            IconButton(icon: "gear", label: "Settings", size: 20, width: 38) {
-                app.settingsPath = []
-                app.sheet = .settings
+                .accessibilityLabel("Open Bots")
+
+                Spacer(minLength: 6)
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 6)
+        .padding(.horizontal, 14)
         .frame(minHeight: 50)
     }
 }
@@ -286,7 +288,11 @@ private struct MessageList: View {
             }
             .overlay(alignment: .top) {
                 LinearGradient(
-                    colors: [Theme.canvas, Theme.canvas.opacity(0)], startPoint: .top,
+                    colors: [
+                        Board.backgroundSecondaryDefault,
+                        Board.backgroundSecondaryDefault.opacity(0),
+                    ],
+                    startPoint: .top,
                     endPoint: .bottom
                 )
                 .frame(height: 26)

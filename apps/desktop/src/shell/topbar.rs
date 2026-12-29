@@ -8,36 +8,66 @@ use rune::{
 use super::texts;
 use crate::app::{AppState, JourneysView, SettingsSection};
 use crate::settings;
-use crate::theme::{TOPBAR_H, Tokens};
+use crate::theme::{CHROME_H, TOPBAR_H, Tokens};
 use crate::ui::{self, RingSize, icons};
 
-const HALOS: &str = "usage-halos";
+pub const HALOS: &str = "usage-halos";
 const POPOVER: &str = "usage-popover";
-const KEEP_AWAKE: &str = "topbar-keep-awake";
+pub const KEEP_AWAKE: &str = "topbar-keep-awake";
+pub const JOURNEYS: &str = "topbar-journeys";
+pub const SETTINGS: &str = "topbar-settings";
+pub const APP_ICON: &str = "topbar-app-icon";
 const FULLSCREEN_SLIDE: Curve = Curve::tween(0.28, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../../packaging/icon.png");
 
-fn app_icon(s: &AppState) -> El {
+pub fn app_icon(s: &AppState, size: f32) -> El {
     let mut cached = s.app_icon.borrow_mut();
     let img = cached.get_or_insert_with(|| {
         let image = s.images.load(APP_ICON_PNG);
         image.wait().ok();
         image
     });
-    el().key("topbar-app-icon")
+    let radius = (size * 0.24).round().max(5.0);
+    el().key(APP_ICON)
         .role("img")
         .label("Mango Harness")
-        .size(26.0, 26.0)
+        .size(size, size)
         .shrink()
-        .radius(6.0)
-        .clip_rounded(6.0)
+        .radius(radius)
+        .clip_rounded(radius)
         .pixels_fit(img.pixels(), SurfaceFit::Fill)
 }
 
-pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
-    let t = s.tokens();
-    let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
-    let mut halos = row().key(HALOS).center_y().gap(1.0).mr(5.0);
+pub fn has_usage(s: &AppState) -> bool {
+    usage(s).next().is_some()
+}
+
+pub fn toggle_journeys(s: &mut AppState) {
+    let covered = s.nav.settings.is_some();
+    settings::close(s);
+    s.nav.journeys = match s.nav.journeys.take() {
+        Some(view) if covered => Some(view),
+        Some(_) => None,
+        None => Some(JourneysView::List),
+    };
+}
+
+pub fn toggle_settings(s: &mut AppState) {
+    match s.nav.settings {
+        Some(_) => settings::close(s),
+        None => settings::open(s, SettingsSection::default()),
+    }
+}
+
+pub fn usage_halos(
+    s: &AppState,
+    t: &Tokens,
+    now: UnixMs,
+    anchor: &str,
+    side: Side,
+    align: Align,
+) -> El {
+    let mut halos = row().key(HALOS).center_y().gap(2.0);
     for (id, used, title) in usage(s).map(|(p, u)| (&p.id, u.used_pct, title(t.lang, p, u, now))) {
         let provider = id.clone();
         halos = halos.child(
@@ -53,7 +83,7 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                 .cursor(rune::Cursor::Pointer)
                 .focusable(true)
                 .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-                .child(ui::usage_ring(&t, id, used, RingSize::Md))
+                .child(ui::usage_ring(t, id, used, RingSize::Md))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.shell.usage = match s.shell.usage {
                         Some(_) => None,
@@ -66,8 +96,38 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         );
     }
     if let Some(opener) = &s.shell.usage {
-        halos = halos.portal(ui::POPOVERS, popover(s, &t, opener, now));
+        halos = halos.portal(
+            ui::POPOVERS,
+            popover(s, t, opener, now, anchor, side, align),
+        );
     }
+    halos
+}
+
+pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
+    let t = s.tokens();
+    let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
+    let controls_slot = el()
+        .key("topbar-controls-slot")
+        .animated_width(if fullscreen { 0.0 } else { 52.0 }, FULLSCREEN_SLIDE)
+        .clip_rounded(0.0)
+        .opacity(if fullscreen { 0.0 } else { 1.0 })
+        .child(window_controls(&t));
+
+    if s.nav.bots_v2 {
+        return row()
+            .key("topbar")
+            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(if fullscreen { 0.0 } else { CHROME_H })
+            .pl(18.0)
+            .pr(16.0)
+            .center_y()
+            .fill(t.board.background_full)
+            .window_drag()
+            .child(controls_slot);
+    }
+
+    let halos = usage_halos(s, &t, now, HALOS, Side::Bottom, Align::End).mr(5.0);
     let actions = row()
         .center_y()
         .gap(4.0)
@@ -76,44 +136,28 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         .child(
             ui::icon_button(
                 &t,
-                "topbar-journeys",
-                "Journeys",
+                JOURNEYS,
+                texts::JOURNEYS.get(t.lang),
                 &icons::JOURNEYS,
                 18.0,
                 32.0,
             )
             .fill(active(&t, s.nav.journeys.is_some()))
-            .on_press(|s: &mut AppState| {
-                let covered = s.nav.settings.is_some();
-                settings::close(s);
-                s.nav.journeys = match s.nav.journeys.take() {
-                    Some(view) if covered => Some(view),
-                    Some(_) => None,
-                    None => Some(JourneysView::List),
-                };
-            }),
+            .on_press(toggle_journeys),
         )
         .child(
             ui::icon_button(
                 &t,
-                "topbar-settings",
-                "Settings",
+                SETTINGS,
+                texts::SETTINGS.get(t.lang),
                 &icons::SETTINGS,
                 18.0,
                 32.0,
             )
             .fill(active(&t, s.nav.settings.is_some()))
-            .on_press(|s: &mut AppState| match s.nav.settings {
-                Some(_) => settings::close(s),
-                None => settings::open(s, SettingsSection::default()),
-            }),
+            .on_press(toggle_settings),
         );
-    let controls_slot = el()
-        .key("topbar-controls-slot")
-        .animated_width(if fullscreen { 0.0 } else { 52.0 }, FULLSCREEN_SLIDE)
-        .clip_rounded(0.0)
-        .opacity(if fullscreen { 0.0 } else { 1.0 })
-        .child(window_controls(&t));
+        );
     let brand_gap = el()
         .animated_width(if fullscreen { 0.0 } else { 18.0 }, FULLSCREEN_SLIDE)
         .a11y_hidden();
@@ -132,7 +176,7 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                 .center_y()
                 .child(controls_slot)
                 .child(brand_gap)
-                .child(app_icon(s)),
+                .child(app_icon(s, 26.0)),
         )
         .child(actions)
 }
@@ -179,7 +223,7 @@ fn active(t: &Tokens, on: bool) -> Color {
     if on { t.selected } else { Color::TRANSPARENT }
 }
 
-fn keep_awake(s: &AppState, t: &Tokens) -> Option<El> {
+pub fn keep_awake(s: &AppState, t: &Tokens) -> Option<El> {
     let b = t.board;
     let status = s.keep_awake.status();
     let pending = s.keep_awake.pending();
@@ -275,7 +319,15 @@ fn window_row(t: &Tokens, provider: &str, entry: &UsageWindow, now: UnixMs) -> E
     ui::usage_window_bar(t, provider, label, reset, entry.used_pct)
 }
 
-fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
+fn popover(
+    s: &AppState,
+    t: &Tokens,
+    opener: &str,
+    now: UnixMs,
+    anchor: &str,
+    side: Side,
+    align: Align,
+) -> El {
     let b = t.board;
     let line = || row().items_baseline().justify_between().gap(12.0);
     let head = line()
@@ -290,7 +342,7 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
                 .color(b.text_tertiary),
         );
     let mut surface = ui::popover(t, POPOVER, texts::PROVIDER_USAGE.get(t.lang))
-        .w(348.0)
+        .w(384.0)
         .gap(12.0)
         .child(head);
     for (idx, (provider, usage)) in usage(s).enumerate() {
@@ -331,7 +383,7 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
         }
         surface = surface.child(block);
     }
-    let surface = ui::attach(surface, HALOS, Side::Bottom, Align::End, ui::POPOVER_GAP);
+    let surface = ui::attach(surface, anchor, side, align, ui::POPOVER_GAP);
     ui::dismissable(surface, HALOS, |s: &mut AppState, _| s.shell.usage = None)
         .focus_return(format!("usage-{opener}"))
 }

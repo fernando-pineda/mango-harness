@@ -46,6 +46,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let every = &s.client.state().journeys.journeys;
     let journeys = matching(&s.journeys.query.text, every, t.lang);
     let muted = |content: &str, style| text(content.to_string()).font(style).color(t.muted);
+    let close_btn = s.nav.bots_v2.then(|| {
+        ui::Button::new("journeys-close", texts::BACK_TO_CHAT.get(t.lang))
+            .kind(ui::ButtonKind::Secondary)
+            .size(ui::ButtonSize::Small)
+            .leading_icon(&icons::BACK)
+            .build(&t)
+            .on_press(|s: &mut AppState| {
+                s.nav.journeys = None;
+            })
+    });
     let head = row()
         .gap(24.0)
         .items_start()
@@ -61,17 +71,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(muted(texts::ABOUT.get(t.lang), sans(12.0, 400.0, 18.0, 0.0)).mt(5.0)),
         )
         .child(
-            ui::search_field(
-                &t,
-                "journeys-search",
-                &s.journeys.query,
-                texts::SEARCH.get(t.lang),
-                ui::FieldSize::Medium,
-                |s: &mut AppState| &mut s.journeys.query,
-            )
-            .w(296.0)
-            .px(10.0)
-            .radius(9.0),
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    ui::search_field(
+                        &t,
+                        "journeys-search",
+                        &s.journeys.query,
+                        texts::SEARCH.get(t.lang),
+                        ui::FieldSize::Medium,
+                        |s: &mut AppState| &mut s.journeys.query,
+                    )
+                    .w(296.0)
+                    .px(10.0)
+                    .radius(9.0),
+                )
+                .children(close_btn),
         );
     let meta = row()
         .mt(20.0)

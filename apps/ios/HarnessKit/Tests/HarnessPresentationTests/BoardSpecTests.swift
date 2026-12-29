@@ -60,6 +60,10 @@ struct BoardSpecTests {
                 dark.borderButtonActive, 0x5252_52ff
             ),
             (
+                "borderButtonWhite", light.borderButtonWhite, 0xffff_ffff,
+                dark.borderButtonWhite, 0x2727_2aff
+            ),
+            (
                 "buttonGhostBackground", light.buttonGhostBackground, 0xdbea_feff,
                 dark.buttonGhostBackground, 0x1c39_8eff
             ),
@@ -117,6 +121,10 @@ struct BoardSpecTests {
 
         #expect(BoardFieldSize.medium.height == 36)
         #expect(BoardFieldSize.small.height == 32)
+        #expect(BoardTokens.light.shadowCard.count == 1)
+        #expect(BoardTokens.dark.shadowCard.count == 1)
+        #expect(BoardTokens.light.shadowSidebar.count == 3)
+        #expect(BoardTokens.dark.shadowSidebar.count == 3)
 
         #expect(BoardRingSize.md.diameter == 24)
         #expect(BoardRingSize.md.logoSize == 11)

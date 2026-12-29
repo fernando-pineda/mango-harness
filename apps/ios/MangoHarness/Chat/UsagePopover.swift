@@ -6,13 +6,23 @@ import SwiftUI
 struct UsagePopover: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    var alignment: Alignment = .top
+    var edgeInset: CGFloat = 50
+    var onClose: (() -> Void)? = nil
 
     var body: some View {
         let providers = client.workspace.providers.deduplicated
-        ZStack(alignment: .top) {
+        let isBottom = alignment == .bottom
+        ZStack(alignment: alignment) {
             Color.clear
                 .contentShape(.rect)
-                .onTapGesture { app.chat.isUsageOpen = false }
+                .onTapGesture {
+                    if let onClose {
+                        onClose()
+                    } else {
+                        app.chat.isUsageOpen = false
+                    }
+                }
                 .accessibilityLabel("Close provider usage")
                 .accessibilityAddTraits(.isButton)
             BoardPopoverSurface(radius: 20, padding: 14, spacing: 0) {
@@ -33,9 +43,9 @@ struct UsagePopover: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, 50)
+            .padding(isBottom ? .bottom : .top, edgeInset)
         }
-        .boardPopoverTransition(anchor: .top)
+        .boardPopoverTransition(anchor: isBottom ? .bottom : .top)
     }
 }
 
