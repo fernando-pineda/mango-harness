@@ -10,10 +10,10 @@ use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, BotListItem, BotMemory,
-    Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector, MemorySource, PullRequest,
-    RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile, Status, TaskRun, TaskTarget,
-    VisualEvidence,
+    AGENT_SHAPES, Agent, AgentAvatar, AgentCompletionNotice, AgentMessage, AgentMessageSender,
+    BotConfig, BotListItem, BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender,
+    Inspector, MemorySource, PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask, Shot,
+    ShotFile, Status, TaskRun, TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
 use mh_protocol::settings::AgentProfile;
@@ -37,6 +37,7 @@ use crate::{CHIEF, Runtime, git, lock, names, now_ms, random, routing, unique};
 
 const OUTPUT_CHARS: usize = 28;
 const NOTE_CHARS: usize = 600;
+const COMPLETION_SUMMARY_CHARS: usize = 360;
 const ANSWER_CHARS: usize = 20_000;
 const TITLE_CHARS: usize = 80;
 
@@ -162,6 +163,8 @@ struct Papers {
     said: String,
     note: String,
     children: HashMap<String, AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_notified_turn: Option<String>,
 }
 
 impl Papers {
@@ -211,6 +214,126 @@ struct Desk {
     papers: Papers,
     file: PathBuf,
     dismissed: bool,
+}
+
+struct ParentCompletion {
+    parent_id: AgentId,
+    notice: AgentCompletionNotice,
+    prompt: String,
+}
+
+fn turn_key(papers: &Papers, started_at: i64) -> String {
+    papers
+        .settled
+        .last()
+        .cloned()
+        .unwrap_or_else(|| format!("start:{started_at}"))
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs == 0 {
+        return "<1s".to_owned();
+    }
+    let hours = secs / 3600;
+    let mins = (secs % 3600) / 60;
+    let rem_secs = secs % 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else if mins > 0 {
+        format!("{mins}m {rem_secs:02}s")
+    } else {
+        format!("{rem_secs}s")
+    }
+}
+
+fn extract_pr(desk: &Desk) -> Option<&PullRequest> {
+    desk.papers.pr.as_ref().or(match &desk.agent.inspector {
+        Some(Inspector::Pr(pr)) => Some(pr),
+        Some(Inspector::Visual(visual)) => visual.pr.as_ref(),
+        _ => None,
+    })
+}
+
+fn build_parent_completion(
+    desk: &Desk,
+    parent_id: AgentId,
+    posted_text: &str,
+    run_error: Option<&str>,
+) -> ParentCompletion {
+    let agent = &desk.agent;
+    let is_done = agent.status == Status::Done;
+    let now = agent.finished_at.unwrap_or_else(now_ms);
+    let duration_ms =
+        (agent.started_at > 0 && now >= agent.started_at).then(|| (now - agent.started_at) as u64);
+    let pr = extract_pr(desk);
+    let pr_number = pr.map(|p| p.number);
+    let pr_url = pr.map(|p| p.url.clone()).filter(|u| !u.is_empty());
+    let raw_summary = if is_done {
+        if !posted_text.trim().is_empty() {
+            posted_text
+        } else if !agent.answer.trim().is_empty() {
+            &agent.answer
+        } else {
+            &desk.papers.note
+        }
+    } else if let Some(err) = run_error.filter(|e| !e.trim().is_empty()) {
+        err
+    } else if !desk.papers.said.trim().is_empty() {
+        &desk.papers.said
+    } else {
+        &desk.papers.note
+    };
+    let summary = truncate(&collapse(raw_summary), COMPLETION_SUMMARY_CHARS);
+    let status = if is_done {
+        RunStatus::Done
+    } else {
+        RunStatus::Failed
+    };
+    let status_str = if is_done { "done" } else { "failed" };
+    let task_title = title(&agent.task);
+    let mut lines = vec![
+        "[Deployed agent finished]".to_owned(),
+        format!("Agent: {} ({})", agent.name, agent.id),
+        format!("Folder: #{}", agent.folder),
+        format!("Task: {task_title}"),
+        format!("Status: {status_str}"),
+    ];
+    if let Some(ms) = duration_ms {
+        lines.push(format!("Duration: {}", format_duration_ms(ms)));
+    }
+    if let Some(num) = pr_number {
+        if let Some(url) = &pr_url {
+            lines.push(format!("PR: #{num} ({url})"));
+        } else {
+            lines.push(format!("PR: #{num}"));
+        }
+    }
+    if !summary.is_empty() {
+        let label = if is_done { "Summary" } else { "Error" };
+        lines.push(format!("{label}: {summary}"));
+    }
+    lines.push(String::new());
+    lines.push(
+        "Review the result, verify any follow-up actions, and report concisely to the owner if needed."
+            .to_owned(),
+    );
+    ParentCompletion {
+        parent_id,
+        notice: AgentCompletionNotice {
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            folder: agent.folder.clone(),
+            task: task_title,
+            status,
+            duration_ms,
+            pr_number,
+            pr_url,
+            summary,
+            at: now,
+        },
+        prompt: lines.join("\n"),
+    }
 }
 
 fn working(agent: &Agent) -> bool {
@@ -522,6 +645,12 @@ impl Runtime {
                 avatar,
                 parent,
             } => {
+                let effective_parent = parent.or_else(|| match &sender {
+                    Sender::Agent(id) if id == CHIEF || self.find_bot(id).is_ok() => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                });
                 let task = Note::new(&sender, task);
                 self.dispatch(
                     &project,
@@ -532,7 +661,7 @@ impl Runtime {
                     agent_profile,
                     name,
                     avatar.map(|a| *a),
-                    parent,
+                    effective_parent,
                 )
                 .await
             }
@@ -619,6 +748,8 @@ impl Runtime {
                     return Err(Refusal::Ended);
                 }
                 desk.papers.settle(|_| true);
+                desk.papers.parent_notified_turn =
+                    Some(turn_key(&desk.papers, desk.agent.started_at));
                 let note = texts::STOPPED.get(self.host.ctx.hub.lang());
                 self.settle(&mut desk, Status::Failed, note);
                 Ok(())
@@ -1545,7 +1676,7 @@ impl Runtime {
                 .unwrap_or_else(|| p.name.clone());
             (name, avatar)
         });
-        let initial_sender = if by_chief {
+        let initial_sender = if by_chief || parent_agent.is_some() {
             AgentMessageSender::Chief
         } else {
             AgentMessageSender::Owner
@@ -1558,6 +1689,7 @@ impl Runtime {
             attachments: task.attachments.clone(),
             error: None,
             scheduled_run: None,
+            agent_completion: None,
         };
         let mut task = task;
         task.group = group.clone();
@@ -1853,6 +1985,7 @@ impl Runtime {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            agent_completion: None,
         };
         let target_id = desk.agent.id.clone();
         let target_name = desk.agent.name.clone();
@@ -1909,6 +2042,7 @@ impl Runtime {
             attachments,
             error: None,
             scheduled_run: None,
+            agent_completion: None,
         });
         let agent_id = desk.agent.id.clone();
         if let Some(m) = &msg {
@@ -1951,6 +2085,7 @@ impl Runtime {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            agent_completion: None,
         };
         let agent_id = desk.agent.id.clone();
         desk.agent.messages.push(msg.clone());
@@ -2045,6 +2180,104 @@ impl Runtime {
     fn hear_answer(&self, desk: &mut Desk, text: &str) {
         desk.papers.note = truncate(text.trim(), NOTE_CHARS);
         desk.agent.answer = whole(text.trim(), self.host.ctx.hub.lang());
+    }
+
+    fn prepare_parent_completion(
+        &self,
+        desk: &mut Desk,
+        posted_text: &str,
+        run_error: Option<&str>,
+    ) -> Option<ParentCompletion> {
+        let key = turn_key(&desk.papers, desk.agent.started_at);
+        self.prepare_parent_completion_with_key(desk, posted_text, run_error, key)
+    }
+
+    fn prepare_parent_completion_with_key(
+        &self,
+        desk: &mut Desk,
+        posted_text: &str,
+        run_error: Option<&str>,
+        key: String,
+    ) -> Option<ParentCompletion> {
+        if desk.dismissed || desk.agent.is_bot() {
+            return None;
+        }
+        if !matches!(desk.agent.status, Status::Done | Status::Failed) {
+            return None;
+        }
+        let parent_id = desk.agent.parent.clone()?;
+        if parent_id == desk.agent.id {
+            return None;
+        }
+        if desk.papers.parent_notified_turn.as_deref() == Some(key.as_str()) {
+            return None;
+        }
+        let parent_bot = self.find_bot(&parent_id).ok()?;
+        if parent_bot.is_bot_paused() {
+            desk.papers.parent_notified_turn = Some(key);
+            let _ = self.store(desk);
+            return None;
+        }
+        desk.papers.parent_notified_turn = Some(key);
+        let _ = self.store(desk);
+        Some(build_parent_completion(
+            desk,
+            parent_bot.id,
+            posted_text,
+            run_error,
+        ))
+    }
+
+    fn notify_parent_bot(self: &Arc<Self>, completion: ParentCompletion) {
+        let Ok(parent_bot) = self.find_bot(&completion.parent_id) else {
+            return;
+        };
+        if parent_bot.is_bot_paused() || parent_bot.id == completion.notice.agent_id {
+            return;
+        }
+        let Ok(handle) = self.handle(&parent_bot.id) else {
+            return;
+        };
+        let mut desk = lock(&handle.desk);
+        if desk.dismissed || !desk.agent.is_bot() || desk.agent.is_bot_paused() {
+            return;
+        }
+        // Queue without steering so an in-flight scheduled task or group turn on the parent bot
+        // finishes intact, while an idle parent bot wakes immediately via `hand_over`.
+        let sender = Sender::Agent(completion.notice.agent_id.clone());
+        let note = Note {
+            steer: false,
+            ..Note::new(&sender, completion.prompt)
+        };
+        let notice_msg = AgentMessage {
+            id: unique("ac"),
+            sender: AgentMessageSender::Chief,
+            text: String::new(),
+            at: completion.notice.at,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: Some(completion.notice.clone()),
+        };
+        let bot_id = desk.agent.id.clone();
+        desk.agent.messages.push(notice_msg.clone());
+        match self.hand_over(&handle, &mut desk, note, false) {
+            Ok(()) => {
+                self.emit_agent(Event::AgentMessageUpserted {
+                    agent: bot_id,
+                    message: Box::new(notice_msg),
+                });
+            }
+            Err(err) => {
+                desk.agent.messages.pop();
+                tracing::warn!(
+                    ?err,
+                    bot = %bot_id,
+                    agent = %completion.notice.agent_id,
+                    "could not wake parent bot on deployed agent finish"
+                );
+            }
+        }
     }
 
     fn dismiss(self: &Arc<Self>, live: &mut HashMap<AgentId, Handle>, agent: &Agent) {
@@ -2163,8 +2396,9 @@ impl Runtime {
 
     pub(crate) async fn resume_agents(self: Arc<Self>) {
         let known = self.known_agents();
-        let (top_level, child_agents): (Vec<_>, Vec<_>) =
-            known.iter().cloned().partition(|a| a.parent.is_none());
+        let (top_level, child_agents): (Vec<_>, Vec<_>) = known.iter().cloned().partition(|a| {
+            a.parent.is_none() || papers_file(&self.host.ctx.data_dir, &a.id).is_file()
+        });
         let mut reattached_parents = HashSet::new();
 
         for agent in top_level {
@@ -2311,9 +2545,17 @@ impl Worker {
             Reattached::Idle => {
                 if resumed {
                     self.look_for_pr().await;
-                    let mut desk = lock(&self.desk);
-                    if working(&desk.agent) {
-                        self.runtime.settle(&mut desk, Status::Done, "");
+                    let completion = {
+                        let mut desk = lock(&self.desk);
+                        if working(&desk.agent) {
+                            self.runtime.settle(&mut desk, Status::Done, "");
+                            self.runtime.prepare_parent_completion(&mut desk, "", None)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(completion) = completion {
+                        self.runtime.notify_parent_bot(completion);
                     }
                 }
             }
@@ -2321,9 +2563,17 @@ impl Worker {
                 cut = resumed && !gated && self.conversation.interrupted();
                 if resumed && !cut {
                     self.look_for_pr().await;
-                    let mut desk = lock(&self.desk);
-                    if working(&desk.agent) {
-                        self.runtime.settle(&mut desk, Status::Done, "");
+                    let completion = {
+                        let mut desk = lock(&self.desk);
+                        if working(&desk.agent) {
+                            self.runtime.settle(&mut desk, Status::Done, "");
+                            self.runtime.prepare_parent_completion(&mut desk, "", None)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(completion) = completion {
+                        self.runtime.notify_parent_bot(completion);
                     }
                 }
             }
@@ -2661,7 +2911,7 @@ impl Worker {
         if done {
             self.look_for_pr().await;
         }
-        let (agent_id, agent_name, posted_text, posted_msg_id, run_error) = {
+        let (agent_id, agent_name, posted_text, posted_msg_id, run_error, parent_completion) = {
             let mut desk = lock(&self.desk);
             desk.papers.settle(|note| heard.contains(&note.id));
             let agent_id = desk.agent.id.clone();
@@ -2683,6 +2933,7 @@ impl Worker {
                 }
                 return;
             }
+            let allow_parent_wake = group_batch.is_none() && task_run.is_none();
             match result {
                 Ok(_) if open || interrupted_for_steer => {
                     if !desk.papers.pending.is_empty() {
@@ -2722,6 +2973,7 @@ impl Worker {
                                 attachments: Vec::new(),
                                 error: None,
                                 scheduled_run: None,
+                                agent_completion: None,
                             };
                             posted_msg_id = Some(msg.id.clone());
                             desk.agent.messages.push(msg.clone());
@@ -2755,12 +3007,20 @@ impl Worker {
                         }
                     }
                     self.runtime.settle(&mut desk, Status::Done, &turn.text);
+                    let posted = if suppressed { String::new() } else { trimmed };
+                    let parent_completion = allow_parent_wake
+                        .then(|| {
+                            self.runtime
+                                .prepare_parent_completion(&mut desk, &posted, None)
+                        })
+                        .flatten();
                     (
                         agent_id,
                         agent_name,
-                        if suppressed { String::new() } else { trimmed },
+                        posted,
                         posted_msg_id,
                         None,
+                        parent_completion,
                     )
                 }
                 Err(error) => {
@@ -2773,6 +3033,7 @@ impl Worker {
                         attachments: Vec::new(),
                         error: Some(note.clone()),
                         scheduled_run: None,
+                        agent_completion: None,
                     };
                     let mid = msg.id.clone();
                     desk.agent.messages.push(msg.clone());
@@ -2781,7 +3042,20 @@ impl Worker {
                         message: Box::new(msg),
                     });
                     self.runtime.settle(&mut desk, Status::Failed, &note);
-                    (agent_id, agent_name, String::new(), Some(mid), Some(note))
+                    let parent_completion = allow_parent_wake
+                        .then(|| {
+                            self.runtime
+                                .prepare_parent_completion(&mut desk, "", Some(&note))
+                        })
+                        .flatten();
+                    (
+                        agent_id,
+                        agent_name,
+                        String::new(),
+                        Some(mid),
+                        Some(note),
+                        parent_completion,
+                    )
                 }
             }
         };
@@ -2797,6 +3071,9 @@ impl Worker {
         if let Some(batch_id) = group_batch {
             self.runtime
                 .complete_group_batch_turn(&batch_id, &agent_id, &agent_name, &posted_text);
+        }
+        if let Some(completion) = parent_completion {
+            self.runtime.notify_parent_bot(completion);
         }
     }
 
@@ -2897,6 +3174,7 @@ impl Worker {
                         attachments: Vec::new(),
                         error: None,
                         scheduled_run: None,
+                        agent_completion: None,
                     };
                     lock(&desk).agent.messages.push(msg.clone());
                     runtime.emit_agent(Event::AgentMessageUpserted {
@@ -3030,7 +3308,7 @@ impl Worker {
                 for turn in sync.completed_turns {
                     let trimmed = turn.text.trim().to_owned();
                     let mut desk = lock(&self.desk);
-                    if desk.dismissed {
+                    if desk.dismissed || self.stop.has_changed().unwrap_or(false) {
                         return;
                     }
                     let agent_id = desk.agent.id.clone();
@@ -3039,18 +3317,20 @@ impl Worker {
                         id: agent_id.clone(),
                         activity: None,
                     });
-                    if turn.failed {
+                    let parent_completion = if turn.failed {
                         let note = texts::INTERRUPTED
                             .get(self.runtime.host.ctx.hub.lang())
                             .to_owned();
+                        let mid = unique("am");
                         let msg = AgentMessage {
-                            id: unique("am"),
+                            id: mid.clone(),
                             sender: AgentMessageSender::Agent,
                             text: String::new(),
                             at: now_ms(),
                             attachments: Vec::new(),
                             error: Some(note.clone()),
                             scheduled_run: None,
+                            agent_completion: None,
                         };
                         desk.agent.messages.push(msg.clone());
                         self.runtime.emit_agent(Event::AgentMessageUpserted {
@@ -3058,15 +3338,23 @@ impl Worker {
                             message: Box::new(msg),
                         });
                         self.runtime.settle(&mut desk, Status::Failed, &note);
+                        self.runtime.prepare_parent_completion_with_key(
+                            &mut desk,
+                            "",
+                            Some(&note),
+                            format!("rest:{mid}"),
+                        )
                     } else if !trimmed.is_empty() {
+                        let mid = unique("am");
                         let msg = AgentMessage {
-                            id: unique("am"),
+                            id: mid.clone(),
                             sender: AgentMessageSender::Agent,
                             text: trimmed.clone(),
                             at: now_ms(),
                             attachments: Vec::new(),
                             error: None,
                             scheduled_run: None,
+                            agent_completion: None,
                         };
                         desk.agent.messages.push(msg.clone());
                         self.runtime.emit_agent(Event::AgentMessageUpserted {
@@ -3074,6 +3362,18 @@ impl Worker {
                             message: Box::new(msg),
                         });
                         self.runtime.settle(&mut desk, Status::Done, &trimmed);
+                        self.runtime.prepare_parent_completion_with_key(
+                            &mut desk,
+                            &trimmed,
+                            None,
+                            format!("rest:{mid}"),
+                        )
+                    } else {
+                        None
+                    };
+                    drop(desk);
+                    if let Some(completion) = parent_completion {
+                        self.runtime.notify_parent_bot(completion);
                     }
                     *opencode_live = false;
                 }
@@ -3097,19 +3397,37 @@ impl Worker {
                         *opencode_live = true;
                     }
                 } else if std::mem::take(opencode_live) {
-                    let mut desk = lock(&self.desk);
-                    if !desk.dismissed {
-                        let agent_id = desk.agent.id.clone();
-                        desk.agent.activity = None;
-                        self.runtime.emit_agent(Event::AgentActivity {
-                            id: agent_id,
-                            activity: None,
-                        });
-                        if desk.agent.status == Status::Running && desk.papers.pending.is_empty() {
-                            desk.agent.status = Status::Done;
-                            desk.agent.finished_at = Some(now_ms());
-                            self.runtime.show(&mut desk);
+                    let parent_completion = {
+                        let mut desk = lock(&self.desk);
+                        if !desk.dismissed && !self.stop.has_changed().unwrap_or(false) {
+                            let agent_id = desk.agent.id.clone();
+                            desk.agent.activity = None;
+                            self.runtime.emit_agent(Event::AgentActivity {
+                                id: agent_id,
+                                activity: None,
+                            });
+                            if desk.agent.status == Status::Running
+                                && desk.papers.pending.is_empty()
+                            {
+                                let finished_at = now_ms();
+                                desk.agent.status = Status::Done;
+                                desk.agent.finished_at = Some(finished_at);
+                                self.runtime.show(&mut desk);
+                                self.runtime.prepare_parent_completion_with_key(
+                                    &mut desk,
+                                    "",
+                                    None,
+                                    format!("rest-idle:{finished_at}"),
+                                )
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
                         }
+                    };
+                    if let Some(completion) = parent_completion {
+                        self.runtime.notify_parent_bot(completion);
                     }
                 }
             }
@@ -4030,6 +4348,7 @@ impl Runtime {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: Some(notice),
+                    agent_completion: None,
                 };
                 {
                     let mut desk = lock(&handle.desk);
@@ -4547,5 +4866,61 @@ mod tests {
         for name in ["..", "../a.png", ".hidden", "a/b", "a%2fb"] {
             assert!(!safe_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn format_duration_ms_formats_compact_ranges() {
+        assert_eq!(format_duration_ms(0), "<1s");
+        assert_eq!(format_duration_ms(999), "<1s");
+        assert_eq!(format_duration_ms(1_000), "1s");
+        assert_eq!(format_duration_ms(42_500), "42s");
+        assert_eq!(format_duration_ms(125_000), "2m 05s");
+        assert_eq!(format_duration_ms(3_900_000), "1h 05m");
+    }
+
+    #[test]
+    fn build_parent_completion_includes_pr_duration_and_truncated_summary() {
+        let mut ag = agent(Status::Done, None);
+        ag.started_at = 1_000;
+        ag.finished_at = Some(43_000);
+        ag.task = "Check RLS policies".to_owned();
+        let mut pr_item = pr();
+        pr_item.url = "https://github.com/org/shield/pull/482".to_owned();
+        let papers = Papers {
+            pr: Some(pr_item),
+            ..Papers::default()
+        };
+        let desk = Desk {
+            agent: ag,
+            papers,
+            file: PathBuf::from("/tmp/agent.json"),
+            dismissed: false,
+        };
+        let long_text = format!("Summary: {}", "x".repeat(500));
+        let built = build_parent_completion(&desk, "bot-ops".into(), &long_text, None);
+        assert_eq!(built.parent_id, "bot-ops");
+        assert_eq!(built.notice.agent_id, "nori-1");
+        assert_eq!(built.notice.agent_name, "Nori");
+        assert_eq!(built.notice.folder, "shield");
+        assert_eq!(built.notice.status, RunStatus::Done);
+        assert_eq!(built.notice.duration_ms, Some(42_000));
+        assert_eq!(built.notice.pr_number, Some(482));
+        assert_eq!(
+            built.notice.pr_url.as_deref(),
+            Some("https://github.com/org/shield/pull/482")
+        );
+        assert!(built.notice.summary.chars().count() <= COMPLETION_SUMMARY_CHARS + 3);
+        assert!(built.prompt.contains("[Deployed agent finished]"));
+        assert!(built.prompt.contains("Agent: Nori (nori-1)"));
+        assert!(built.prompt.contains("Folder: #shield"));
+        assert!(built.prompt.contains("Task: Check RLS policies"));
+        assert!(built.prompt.contains("Status: done"));
+        assert!(built.prompt.contains("Duration: 42s"));
+        assert!(
+            built
+                .prompt
+                .contains("PR: #482 (https://github.com/org/shield/pull/482)")
+        );
+        assert!(built.prompt.contains("Summary:"));
     }
 }

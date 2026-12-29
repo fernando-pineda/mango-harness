@@ -346,6 +346,25 @@ pub struct ScheduledRunNotice {
     pub status: RunStatus,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentCompletionNotice {
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    pub folder: ProjectId,
+    pub task: String,
+    pub status: RunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    pub at: UnixMs,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SchedulePreset {
@@ -729,6 +748,8 @@ pub struct AgentMessage {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_run: Option<ScheduledRunNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_completion: Option<AgentCompletionNotice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2624,6 +2645,7 @@ mod tests {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            agent_completion: None,
         };
         let mut state = State::default();
         let Event::AgentUpserted(mut initial) = agent("sol", None) else {
@@ -2730,5 +2752,42 @@ mod tests {
                 parent: None,
             }
         );
+    }
+
+    #[test]
+    fn agent_completion_notice_is_optional_and_round_trips() {
+        let old = serde_json::json!({
+            "id": "am-old",
+            "sender": "chief",
+            "text": "hello",
+            "at": 100
+        });
+        let decoded: AgentMessage = serde_json::from_value(old).unwrap();
+        assert_eq!(decoded.agent_completion, None);
+
+        let with_notice = AgentMessage {
+            id: "ac-1".into(),
+            sender: AgentMessageSender::Chief,
+            text: String::new(),
+            at: 200,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: Some(AgentCompletionNotice {
+                agent_id: "nori-1".into(),
+                agent_name: "Nori".into(),
+                folder: "shield".into(),
+                task: "Fix auth".into(),
+                status: RunStatus::Done,
+                duration_ms: Some(12_000),
+                pr_number: Some(42),
+                pr_url: Some("https://github.com/org/repo/pull/42".into()),
+                summary: "Auth fixed.".into(),
+                at: 200,
+            }),
+        };
+        let encoded = serde_json::to_value(&with_notice).unwrap();
+        let round: AgentMessage = serde_json::from_value(encoded).unwrap();
+        assert_eq!(round, with_notice);
     }
 }

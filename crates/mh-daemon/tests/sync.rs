@@ -502,6 +502,7 @@ async fn large_chats_and_pr_diffs_send_bounded_snapshots_and_paginate_over_http(
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    agent_completion: None,
                 })
                 .collect(),
             total_messages: 0,

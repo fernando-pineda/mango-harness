@@ -257,7 +257,7 @@ fn plan_with_io(
             )
         }
         Verb::Agent(verb) => agent_profile(verb, state)?,
-        Verb::Bot(verb) => bot_plan(verb, state, me)?,
+        Verb::Bot(verb) => bot_plan(verb, state, me, now)?,
         Verb::Task(verb) => task_plan(verb, state)?,
         Verb::Group(verb) => group_plan(verb, state)?,
         Verb::Project(verb) => project_plan(verb, state)?,
@@ -923,7 +923,12 @@ fn format_cli_schedule(schedule: &TaskSchedule) -> String {
     }
 }
 
-fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::Result<Plan> {
+fn bot_plan(
+    verb: BotVerb,
+    state: &WorkspaceState,
+    me: Option<&str>,
+    now: i64,
+) -> anyhow::Result<Plan> {
     match verb {
         BotVerb::List => {
             let has_any =
@@ -1269,6 +1274,31 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                     done,
                 })
             }
+        }
+        BotVerb::Agents { bot, all } => {
+            let found = find_bot_cli(state, &bot)?;
+            let mut children: Vec<&Agent> = state
+                .agents
+                .subagents(&found.id)
+                .filter(|a| !a.is_bot() && (all || a.is_active_in_panel()))
+                .collect();
+            if children.is_empty() {
+                return Ok(Plan::Print(format!(
+                    "Bot {} has no {}deployed agents.",
+                    found.name,
+                    if all { "" } else { "active " }
+                )));
+            }
+            children.sort_by(|a, b| {
+                b.started_at
+                    .cmp(&a.started_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let lines: Vec<String> = children
+                .into_iter()
+                .map(|child| format!("{}  {}", child.id, row(child, now)))
+                .collect();
+            Ok(Plan::Print(lines.join("\n")))
         }
         BotVerb::Messages {
             bot,
@@ -3581,6 +3611,57 @@ pub fn format_agent_history(
     for m in &page.messages {
         if let Some(rn) = &m.scheduled_run {
             lines.push(format!("[scheduled: {} ({:?})]", rn.task_name, rn.status));
+        } else if let Some(ac) = &m.agent_completion {
+            let status = match ac.status {
+                mh_protocol::agents::RunStatus::Done => "done",
+                mh_protocol::agents::RunStatus::Failed => "failed",
+                mh_protocol::agents::RunStatus::Running => "running",
+            };
+            let mut meta = vec![ac.agent_id.clone()];
+            if !ac.folder.trim().is_empty() {
+                meta.push(format!("#{}", ac.folder.trim()));
+            }
+            meta.push(status.to_owned());
+            if let Some(ms) = ac.duration_ms {
+                let secs = ms / 1000;
+                let dur = if secs == 0 {
+                    "<1s".to_owned()
+                } else if secs >= 3600 {
+                    format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+                } else {
+                    elapsed(ms as i64)
+                };
+                meta.push(dur);
+            }
+            if let Some(pr) = ac.pr_number {
+                meta.push(format!("PR #{pr}"));
+            }
+            let task_line = ac
+                .task
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let summary_clean: String = ac.summary.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut tail = String::new();
+            if !task_line.is_empty() {
+                tail.push_str(" — ");
+                tail.push_str(task_line);
+            }
+            if !summary_clean.is_empty() {
+                if tail.is_empty() {
+                    tail.push_str(" — ");
+                } else {
+                    tail.push_str(" | ");
+                }
+                tail.push_str(&summary_clean);
+            }
+            lines.push(format!(
+                "[agent finished: {} ({}){}]",
+                ac.agent_name,
+                meta.join(", "),
+                tail
+            ));
         } else {
             let who = match m.sender {
                 mh_protocol::agents::AgentMessageSender::Owner => "owner",
@@ -7680,5 +7761,72 @@ mod tests {
             command,
             mh_protocol::Command::Providers(mh_protocol::providers::Command::SyncRegistry)
         ));
+    }
+
+    #[test]
+    fn bot_agents_and_completion_notices_are_inspectable_via_cli() {
+        let mut st = state();
+        let mut bot = st.agents.agents[0].clone();
+        bot.id = "bot-ops".to_owned();
+        bot.name = "Ops".to_owned();
+        bot.parent = None;
+        bot.bot = Some(mh_protocol::agents::BotConfig::default());
+        bot.messages = vec![mh_protocol::agents::AgentMessage {
+            id: "ac-1".to_owned(),
+            sender: mh_protocol::agents::AgentMessageSender::Chief,
+            text: String::new(),
+            at: 2_000,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: Some(mh_protocol::agents::AgentCompletionNotice {
+                agent_id: "nori-1".to_owned(),
+                agent_name: "Nori".to_owned(),
+                folder: "shield".to_owned(),
+                task: "Audit balances".to_owned(),
+                status: mh_protocol::agents::RunStatus::Done,
+                duration_ms: Some(42_000),
+                pr_number: Some(482),
+                pr_url: Some("https://github.com/org/shield/pull/482".to_owned()),
+                summary: "All balances verified.".to_owned(),
+                at: 2_000,
+            }),
+        }];
+        st.agents.agents[0].parent = Some("bot-ops".to_owned());
+        st.agents.agents.push(bot);
+
+        let Plan::Print(agents_out) =
+            run_in(&st, Some("chief"), &["bot", "agents", "Ops"]).unwrap()
+        else {
+            panic!("expected bot agents output");
+        };
+        assert!(agents_out.contains("nori-1"), "{agents_out}");
+        assert!(agents_out.contains("Nori"), "{agents_out}");
+
+        let Plan::Print(msgs_out) =
+            run_in(&st, Some("chief"), &["bot", "messages", "Ops"]).unwrap()
+        else {
+            panic!("expected bot messages output");
+        };
+        assert!(msgs_out.contains("[agent finished: Nori"), "{msgs_out}");
+        assert!(msgs_out.contains("PR #482"), "{msgs_out}");
+        assert!(msgs_out.contains("All balances verified."), "{msgs_out}");
+
+        // Archived deployed agents are hidden without --all and shown with --all.
+        st.agents.agents[0].archived = true;
+        let Plan::Print(empty_out) = run_in(&st, Some("chief"), &["bot", "agents", "Ops"]).unwrap()
+        else {
+            panic!("expected empty bot agents output");
+        };
+        assert!(
+            empty_out.contains("no active deployed agents"),
+            "{empty_out}"
+        );
+        let Plan::Print(all_out) =
+            run_in(&st, Some("chief"), &["bot", "agents", "Ops", "--all"]).unwrap()
+        else {
+            panic!("expected all bot agents output");
+        };
+        assert!(all_out.contains("nori-1"), "{all_out}");
     }
 }

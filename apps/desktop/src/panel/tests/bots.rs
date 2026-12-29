@@ -627,6 +627,7 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
                 }],
                 error: None,
                 scheduled_run: None,
+                agent_completion: None,
             });
             w.agents.agents.push(mh_protocol::agents::Agent {
                 id: "sub-bot-sol-v1".into(),
@@ -1134,4 +1135,119 @@ fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
     assert!(!ui.shows("group-subagents-popover-bot-sol"));
     assert!(!ui.shows("group-composer-progress-bot-sol"));
     assert!(!ui.shows("group-progress-popover-bot-sol"));
+}
+
+#[test]
+fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
+    use mh_protocol::agents::{AgentCompletionNotice, AgentMessage, AgentMessageSender, RunStatus};
+
+    for (lang, expected_label, expected_done, expected_failed) in [
+        ("en", "Agent finished", "Completed", "Failed"),
+        ("es", "Agente terminado", "Completado", "Fallido"),
+    ] {
+        let ui = Harness::new(|s| {
+            s.nav.bots_v2 = true;
+            s.panel.bots.tab = PanelTab::Bots;
+            s.panel.bots.open_bot("bot-sol".into());
+            s.edit_offline(|st| {
+                st.settings.general.language = lang.into();
+                let sol = st
+                    .agents
+                    .agents
+                    .iter_mut()
+                    .find(|a| a.id == "bot-sol")
+                    .expect("sol bot exists");
+                sol.messages.push(AgentMessage {
+                    id: "ac-done".into(),
+                    sender: AgentMessageSender::Chief,
+                    text: String::new(),
+                    at: 1000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                    agent_completion: Some(AgentCompletionNotice {
+                        agent_id: "nori-1".into(),
+                        agent_name: "Nori".into(),
+                        folder: "sonata".into(),
+                        task: "\n  Audit spend metrics\nSecond line".into(),
+                        status: RunStatus::Done,
+                        duration_ms: Some(42_000),
+                        pr_number: Some(482),
+                        pr_url: Some("https://github.com/org/sonata/pull/482".into()),
+                        summary: "Metrics verified.".into(),
+                        at: 1000,
+                    }),
+                });
+                sol.messages.push(AgentMessage {
+                    id: "ac-fail".into(),
+                    sender: AgentMessageSender::Chief,
+                    text: String::new(),
+                    at: 2000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                    agent_completion: Some(AgentCompletionNotice {
+                        agent_id: "milo-1".into(),
+                        agent_name: "Milo".into(),
+                        folder: "sonata".into(),
+                        task: "Run migration".into(),
+                        status: RunStatus::Failed,
+                        duration_ms: Some(8_000),
+                        pr_number: None,
+                        pr_url: None,
+                        summary: "Timeout".into(),
+                        at: 2000,
+                    }),
+                });
+                // Also verify loose sidebar bot row renders trailing completion preview.
+                if let Some(kira) = st.agents.agents.iter_mut().find(|a| a.id == "bot-kira") {
+                    kira.messages.push(AgentMessage {
+                        id: "ac-kira".into(),
+                        sender: AgentMessageSender::Chief,
+                        text: String::new(),
+                        at: 2100,
+                        attachments: Vec::new(),
+                        error: None,
+                        scheduled_run: None,
+                        agent_completion: Some(AgentCompletionNotice {
+                            agent_id: "milo-1".into(),
+                            agent_name: "Milo".into(),
+                            folder: "sonata".into(),
+                            task: "Run migration".into(),
+                            status: RunStatus::Failed,
+                            duration_ms: Some(8_000),
+                            pr_number: None,
+                            pr_url: None,
+                            summary: "Timeout".into(),
+                            at: 2100,
+                        }),
+                    });
+                }
+            });
+        });
+        let all_text: String =
+            ui.0.elements()
+                .iter()
+                .filter_map(|e| e.text.as_deref())
+                .collect::<Vec<_>>()
+                .join(" ");
+        assert!(all_text.contains(expected_label), "{lang}: {all_text}");
+        assert!(all_text.contains("Nori"), "{lang}: {all_text}");
+        assert!(all_text.contains("#sonata"), "{lang}: {all_text}");
+        assert!(
+            all_text.contains("Audit spend metrics"),
+            "{lang}: {all_text}"
+        );
+        assert!(!all_text.contains("Second line"), "{lang}: {all_text}");
+        assert!(all_text.contains("PR #482"), "{lang}: {all_text}");
+        assert!(all_text.contains("42s"), "{lang}: {all_text}");
+        assert!(all_text.contains(expected_done), "{lang}: {all_text}");
+        assert!(all_text.contains("Milo"), "{lang}: {all_text}");
+        assert!(all_text.contains(expected_failed), "{lang}: {all_text}");
+        assert!(
+            all_text.contains(&format!("Milo · {expected_failed}")),
+            "sidebar preview should show trailing agent completion ({lang}): {all_text}"
+        );
+        assert!(!all_text.contains("ACP"), "{lang}: {all_text}");
+    }
 }

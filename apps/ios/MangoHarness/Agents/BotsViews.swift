@@ -754,7 +754,7 @@ private struct BotNextTaskLine: View {
         let synced = client.workspace.settings.general.language
         let lang = synced.isEmpty ? app.language : synced
         let now = frozenNow.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date()
-        if let task = state.nextTaskForBot(botId) {
+        if let Some(task) = state.nextTaskForBot(botId) {
             HStack(spacing: 4) {
                 Image(systemName: "clock")
                     .font(.system(size: 10.5))
@@ -765,7 +765,34 @@ private struct BotNextTaskLine: View {
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)
             }
+        } else if let bot = state.bots.first(where: { $0.id == botId }),
+            let preview = Self.lastPreview(bot: bot, lang: lang)
+        {
+            Text(verbatim: preview)
+                .type(12)
+                .foregroundStyle(Theme.text3)
+                .lineLimit(1)
         }
+    }
+
+    private static func lastPreview(bot: Agents.Agent, lang: String) -> String? {
+        for message in bot.messages.reversed() {
+            let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+            if let notice = message.agentCompletion {
+                let statusText: String =
+                    switch notice.status {
+                    case .done: lang == "es" ? "Completado" : "Completed"
+                    case .failed: lang == "es" ? "Fallido" : "Failed"
+                    case .running: lang == "es" ? "En curso" : "Running"
+                    }
+                let name = notice.agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return name.isEmpty ? statusText : "\(name) · \(statusText)"
+            }
+        }
+        return nil
     }
 }
 
@@ -2316,6 +2343,163 @@ struct ScheduledRunNoticePill: View {
             .background(Theme.chip, in: .rect(cornerRadius: 9))
             Spacer()
         }
+    }
+}
+
+struct AgentCompletionNoticePill: View {
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    let notice: Agents.AgentCompletionNotice
+
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
+
+    private var taskLine: String {
+        notice.task
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? ""
+    }
+
+    private var folderClean: String {
+        notice.folder.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var statusText: String {
+        switch notice.status {
+        case .done: lang == "es" ? "Completado" : "Completed"
+        case .failed: lang == "es" ? "Fallido" : "Failed"
+        case .running: lang == "es" ? "En curso" : "Running"
+        }
+    }
+
+    private var statusColor: Color {
+        switch notice.status {
+        case .done: Theme.green
+        case .failed: Theme.red
+        case .running: Theme.amber
+        }
+    }
+
+    private var statusSymbol: String {
+        switch notice.status {
+        case .failed: "xmark"
+        case .running: "clock"
+        case .done: "checkmark"
+        }
+    }
+
+    private var accessibilitySummary: String {
+        var parts: [String] = [
+            lang == "es" ? "Agente terminado" : "Agent finished",
+            notice.agentName,
+        ]
+        if !folderClean.isEmpty {
+            parts.append("#\(folderClean)")
+        }
+        if !taskLine.isEmpty {
+            parts.append(taskLine)
+        }
+        if let pr = notice.prNumber {
+            parts.append("PR #\(pr)")
+        }
+        if let ms = notice.durationMs {
+            parts.append(Self.formatDuration(ms))
+        }
+        parts.append(statusText)
+        return parts.joined(separator: ", ")
+    }
+
+    private static func formatDuration(_ ms: Int) -> String {
+        let secs = max(0, ms) / 1000
+        if secs == 0 { return "<1s" }
+        let hours = secs / 3600
+        let mins = (secs % 3600) / 60
+        let remSecs = secs % 60
+        if hours > 0 {
+            return String(format: "%dh %02dm", hours, mins)
+        } else if mins > 0 {
+            return String(format: "%dm %02ds", mins, remSecs)
+        } else {
+            return "\(remSecs)s"
+        }
+    }
+
+    private var dot: some View {
+        Text(verbatim: "·")
+            .type(11.5)
+            .foregroundStyle(Theme.text3)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func pillContent(showFolder: Bool, showTask: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text("Agent finished")
+                .type(11.5, .medium)
+                .foregroundStyle(Theme.text2)
+                .fixedSize()
+            dot
+            Text(verbatim: notice.agentName)
+                .type(11.5, .semibold)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .layoutPriority(2)
+            if showFolder && !folderClean.isEmpty {
+                dot
+                Text(verbatim: "#\(folderClean)")
+                    .mono(11)
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
+            if showTask && !taskLine.isEmpty {
+                dot
+                Text(verbatim: taskLine)
+                    .type(11.5)
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+            }
+            if let pr = notice.prNumber {
+                dot
+                Text(verbatim: "PR #\(pr)")
+                    .mono(11)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize()
+            }
+            if let ms = notice.durationMs {
+                dot
+                Text(verbatim: Self.formatDuration(ms))
+                    .mono(11)
+                    .foregroundStyle(Theme.text2)
+                    .fixedSize()
+            }
+            dot
+            Image(systemName: statusSymbol)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(statusColor)
+                .fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Theme.chip, in: .rect(cornerRadius: 9))
+    }
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                pillContent(showFolder: true, showTask: true)
+                pillContent(showFolder: true, showTask: false)
+                pillContent(showFolder: false, showTask: false)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
     }
 }
 

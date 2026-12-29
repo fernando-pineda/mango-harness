@@ -3802,6 +3802,7 @@ async fn watcher_refuses_gated_agent_race_and_respects_update_active_agents_togg
         })))
         .await
         .unwrap();
+    world.idle().await;
     let chief_before_pause = world.state().chat.messages.len();
     watchers.ingest(
         "slack-ops",

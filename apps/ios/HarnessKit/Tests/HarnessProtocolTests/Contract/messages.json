@@ -1686,7 +1686,27 @@
                 "color": "#b494f0"
               },
               "inspector": null,
-              "messages": [],
+              "messages": [
+                {
+                  "id": "ac-1",
+                  "sender": "chief",
+                  "text": "",
+                  "at": 1798360890000,
+                  "attachments": [],
+                  "agent_completion": {
+                    "agent_id": "nori-1",
+                    "agent_name": "Nori",
+                    "folder": "sonata",
+                    "task": "Audit spend metrics",
+                    "status": "done",
+                    "duration_ms": 42000,
+                    "pr_number": 482,
+                    "pr_url": "https://github.com/org/sonata/pull/482",
+                    "summary": "Spend metrics audited and PR opened.",
+                    "at": 1798360890000
+                  }
+                }
+              ],
               "bot": {
                 "role": "Growth analyst",
                 "soul": "Direct and concise.",

@@ -381,6 +381,13 @@ pub enum BotVerb {
         #[arg(long = "attach")]
         attachments: Vec<PathBuf>,
     },
+    /// List deployed agents dispatched by a persistent bot
+    Agents {
+        bot: String,
+        /// Include archived deployed agents
+        #[arg(long)]
+        all: bool,
+    },
     /// Read messages from a bot's persistent chat
     Messages {
         bot: String,

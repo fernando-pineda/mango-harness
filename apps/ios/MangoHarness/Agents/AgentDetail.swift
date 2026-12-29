@@ -210,6 +210,8 @@ struct AgentChatBody: View {
                         Group {
                             if let notice = line.scheduledRun {
                                 ScheduledRunNoticePill(notice: notice, isGroup: false)
+                            } else if let notice = line.agentCompletion {
+                                AgentCompletionNoticePill(notice: notice)
                             } else {
                                 AgentMessageRow(
                                     line: line,
@@ -588,7 +590,7 @@ struct AgentChatBody: View {
                 lines.append(
                     AgentChatLine(
                         id: "task-0", sender: .chief, text: agent.task, attachments: [],
-                        error: nil, scheduledRun: nil))
+                        error: nil, scheduledRun: nil, agentCompletion: nil))
             }
         }
         for message in agent.messages {
@@ -596,7 +598,7 @@ struct AgentChatBody: View {
                 AgentChatLine(
                     id: message.id, sender: message.sender, text: message.text,
                     attachments: message.attachments, error: message.error,
-                    scheduledRun: message.scheduledRun))
+                    scheduledRun: message.scheduledRun, agentCompletion: message.agentCompletion))
         }
         if showTaskFallback {
             let hasAgentMessage = agent.messages.contains { $0.sender == .agent }
@@ -606,7 +608,7 @@ struct AgentChatBody: View {
                 lines.append(
                     AgentChatLine(
                         id: "task-1", sender: .agent, text: agent.answer, attachments: [],
-                        error: nil, scheduledRun: nil))
+                        error: nil, scheduledRun: nil, agentCompletion: nil))
             }
             if agent.messages.isEmpty, case .task(let note) = agent.inspector {
                 let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -618,7 +620,8 @@ struct AgentChatBody: View {
                             text: agent.status == .failed ? "" : trimmed,
                             attachments: [],
                             error: agent.status == .failed ? trimmed : nil,
-                            scheduledRun: nil))
+                            scheduledRun: nil,
+                            agentCompletion: nil))
                 }
             }
         }
@@ -790,6 +793,7 @@ private struct AgentChatLine: Identifiable {
     let attachments: [Chat.Attachment]
     let error: String?
     let scheduledRun: Agents.ScheduledRunNotice?
+    let agentCompletion: Agents.AgentCompletionNotice?
 
     var copyText: String {
         if !text.isEmpty { return text }
