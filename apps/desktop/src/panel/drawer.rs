@@ -47,6 +47,7 @@ pub(crate) struct ChatOptions {
     pub show_provider_picker: bool,
     pub show_cards: bool,
     pub show_task_fallback: bool,
+    pub show_status_pills: bool,
     pub padding_x: f32,
     pub top_notice: Option<El>,
 }
@@ -57,6 +58,7 @@ impl ChatOptions {
             show_provider_picker: true,
             show_cards: true,
             show_task_fallback: true,
+            show_status_pills: true,
             padding_x: BODY_PX,
             top_notice: None,
         }
@@ -67,6 +69,7 @@ impl ChatOptions {
             show_provider_picker: false,
             show_cards: false,
             show_task_fallback: false,
+            show_status_pills: false,
             padding_x: 22.0,
             top_notice,
         }
@@ -77,6 +80,7 @@ impl ChatOptions {
             show_provider_picker: true,
             show_cards: false,
             show_task_fallback: false,
+            show_status_pills: false,
             padding_x: 36.0,
             top_notice,
         }
@@ -113,15 +117,7 @@ pub(crate) fn embedded_chat(
             options.show_task_fallback,
             options.padding_x,
         ))
-        .child(composer(
-            s,
-            t,
-            agent,
-            now,
-            options.show_provider_picker,
-            options.top_notice,
-            options.padding_x,
-        ))
+        .child(composer(s, t, agent, now, options))
 }
 
 pub fn agent(s: &AppState) -> Option<&Agent> {
@@ -1125,10 +1121,18 @@ fn status_progress_row(
     agent: &Agent,
     is_working: bool,
     now: UnixMs,
+    show_status_pills: bool,
 ) -> Option<El> {
-    let demo = s.panel.demo_steps.get(&agent.id).map(Vec::as_slice);
-    let model = progress::build(t.lang, agent, &s.client.state().agents, demo);
-    let subagents = progress::build_subagents(t.lang, &agent.id, &s.client.state().agents, now);
+    let show_pills = show_status_pills && !agent.is_bot();
+    let model = show_pills
+        .then(|| {
+            let demo = s.panel.demo_steps.get(&agent.id).map(Vec::as_slice);
+            progress::build(t.lang, agent, &s.client.state().agents, demo)
+        })
+        .flatten();
+    let subagents = show_pills
+        .then(|| progress::build_subagents(t.lang, &agent.id, &s.client.state().agents, now))
+        .flatten();
     if !is_working && model.is_none() && subagents.is_none() {
         return None;
     }
@@ -1259,15 +1263,14 @@ fn status_progress_row(
     )
 }
 
-fn composer(
-    s: &AppState,
-    t: &Tokens,
-    agent: &Agent,
-    now: UnixMs,
-    show_provider_picker: bool,
-    top_notice: Option<El>,
-    padding_x: f32,
-) -> El {
+fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatOptions) -> El {
+    let ChatOptions {
+        show_provider_picker,
+        show_status_pills,
+        top_notice,
+        padding_x,
+        ..
+    } = options;
     let b = t.board;
     let is_working = matches!(agent.status, Status::Planning | Status::Running);
     let ph = texts::message_agent_placeholder(t.lang, &agent.name);
@@ -1434,6 +1437,13 @@ fn composer(
             attachments::on_paste_for(&target_col_paste, s, content, tx);
         })
         .children(top_notice)
-        .children(status_progress_row(s, t, agent, is_working, now))
+        .children(status_progress_row(
+            s,
+            t,
+            agent,
+            is_working,
+            now,
+            show_status_pills,
+        ))
         .child(card)
 }

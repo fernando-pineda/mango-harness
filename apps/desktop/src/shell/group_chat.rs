@@ -32,6 +32,7 @@ pub(crate) struct GroupChatOptions {
     pub bottom_pad: f32,
     pub top_pad: f32,
     pub show_empty_welcome: bool,
+    pub show_status_pills: bool,
 }
 
 impl GroupChatOptions {
@@ -42,6 +43,7 @@ impl GroupChatOptions {
             bottom_pad: 16.0,
             top_pad: 14.0,
             show_empty_welcome: false,
+            show_status_pills: false,
         }
     }
 }
@@ -731,18 +733,31 @@ fn group_member_agents<'a>(s: &'a AppState, group: &'a Group) -> Vec<&'a Agent> 
     }
 }
 
-fn group_status_progress_rows(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) -> El {
+fn group_status_progress_rows(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    now: UnixMs,
+    show_status_pills: bool,
+) -> El {
     let members = group_member_agents(s, group);
+    let show_pills = show_status_pills && !group.is_bot_group;
     let animated = s.frozen_now.is_none() && !s.disconnected();
     let (rev, step) = s.shell.working.agent_spinner_live();
     let mut bar = col().w_full();
     for member in members {
         let is_working = working::is_agent_working(member);
         let is_sup = group.matches_chief(member);
-        let demo = s.panel.demo_steps.get(&member.id).map(Vec::as_slice);
-        let model = progress::build(t.lang, member, &s.client.state().agents, demo);
-        let subagents =
-            progress::build_subagents(t.lang, &member.id, &s.client.state().agents, now);
+        let member_pills = show_pills && !member.is_bot();
+        let model = member_pills
+            .then(|| {
+                let demo = s.panel.demo_steps.get(&member.id).map(Vec::as_slice);
+                progress::build(t.lang, member, &s.client.state().agents, demo)
+            })
+            .flatten();
+        let subagents = member_pills
+            .then(|| progress::build_subagents(t.lang, &member.id, &s.client.state().agents, now))
+            .flatten();
         if !is_working && model.is_none() && subagents.is_none() {
             continue;
         }
@@ -1001,7 +1016,7 @@ pub(crate) fn embedded_chat(
             .child(column)
     };
 
-    let activity_bar = group_status_progress_rows(s, t, group, now);
+    let activity_bar = group_status_progress_rows(s, t, group, now, options.show_status_pills);
     let ph = if group.is_bot_group {
         bots::texts::message_group_placeholder(t.lang, &group.name)
     } else {
