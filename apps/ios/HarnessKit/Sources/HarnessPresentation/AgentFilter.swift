@@ -42,6 +42,45 @@ public struct AgentFilter: Equatable, Sendable {
     }
 }
 
+public enum BotDotState: Equatable, Sendable {
+    case active
+    case working
+    case inactive
+}
+
+extension Agents.State {
+    public func hasWorkingSubagent(for botId: String) -> Bool {
+        agents.contains { agent in
+            guard agent.id != botId, !agent.isBot, agent.isActiveInPanel, agent.isActive else {
+                return false
+            }
+            var parent = agent.parent
+            var depth = 0
+            while let pid = parent {
+                if pid == botId { return true }
+                depth += 1
+                if depth >= agents.count { break }
+                parent = agents.first(where: { $0.id == pid })?.parent
+            }
+            return false
+        }
+    }
+
+    public func isBotWorking(_ bot: Agents.Agent) -> Bool {
+        bot.isActive || hasWorkingSubagent(for: bot.id)
+    }
+
+    public func botDotState(for bot: Agents.Agent) -> BotDotState {
+        if isBotWorking(bot) {
+            return .working
+        }
+        if bot.isBotPaused {
+            return .inactive
+        }
+        return .active
+    }
+}
+
 extension Agents.Agent {
     public var isActive: Bool { status == .running || status == .planning }
 

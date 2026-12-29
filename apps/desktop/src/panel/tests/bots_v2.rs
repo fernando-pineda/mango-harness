@@ -1415,3 +1415,251 @@ fn sidebar_search_filters_nested_groups_and_loose_bots_without_duplicates() {
         );
     }
 }
+
+#[test]
+fn bot_dot_state_covers_active_paused_working_and_subagents() {
+    use crate::panel::bots::panel::{BotDotState, bot_dot_state};
+    use crate::shell::working;
+    use mh_protocol::agents::{Agent, AgentAvatar, BotConfig, State as AgentsState, Status};
+
+    let make_bot = |id: &str, status: Status, paused: bool| Agent {
+        id: id.into(),
+        name: id.into(),
+        folder: "sonata".into(),
+        provider: "google".into(),
+        model: None,
+        effort: None,
+        task: String::new(),
+        status,
+        started_at: 0,
+        finished_at: None,
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: AgentAvatar {
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        bot: Some(BotConfig {
+            paused,
+            ..BotConfig::default()
+        }),
+    };
+    let make_child = |id: &str, parent: &str, status: Status, archived: bool| Agent {
+        id: id.into(),
+        name: id.into(),
+        folder: "sonata".into(),
+        provider: "google".into(),
+        model: None,
+        effort: None,
+        task: "Subtask".into(),
+        status,
+        started_at: 0,
+        finished_at: None,
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: Some(parent.into()),
+        avatar: AgentAvatar {
+            shape: "tito".into(),
+            color: "#86c6e8".into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        bot: None,
+    };
+
+    let active_bot = make_bot("bot-active", Status::Done, false);
+    let paused_bot = make_bot("bot-paused", Status::Done, true);
+    let running_bot = make_bot("bot-running", Status::Running, false);
+    let planning_bot = make_bot("bot-planning", Status::Planning, false);
+    let parent_with_running_sub = make_bot("bot-sub-run", Status::Done, false);
+    let parent_with_planning_sub = make_bot("bot-sub-plan", Status::Done, false);
+    let parent_with_nested_sub = make_bot("bot-sub-nested", Status::Done, false);
+    let parent_with_done_subs = make_bot("bot-sub-done", Status::Done, false);
+    let paused_with_running_sub = make_bot("bot-paused-sub", Status::Done, true);
+    let parent_with_recovered_sub = make_bot("bot-sub-recovered", Status::Done, false);
+
+    let mut recovered_child =
+        make_child("sub-recovered", "bot-sub-recovered", Status::Running, true);
+    recovered_child.recovered = true;
+
+    let state = AgentsState {
+        agents: vec![
+            active_bot.clone(),
+            paused_bot.clone(),
+            running_bot.clone(),
+            planning_bot.clone(),
+            parent_with_running_sub.clone(),
+            parent_with_planning_sub.clone(),
+            parent_with_nested_sub.clone(),
+            parent_with_done_subs.clone(),
+            paused_with_running_sub.clone(),
+            parent_with_recovered_sub.clone(),
+            make_child("sub-1", "bot-sub-run", Status::Running, false),
+            make_child("sub-2", "bot-sub-plan", Status::Planning, false),
+            make_child("sub-mid", "bot-sub-nested", Status::Gate, false),
+            make_child("sub-leaf", "sub-mid", Status::Running, false),
+            make_child("sub-done", "bot-sub-done", Status::Done, false),
+            make_child("sub-failed", "bot-sub-done", Status::Failed, false),
+            make_child("sub-gate", "bot-sub-done", Status::Gate, false),
+            make_child("sub-archived", "bot-sub-done", Status::Running, true),
+            make_child("sub-paused-child", "bot-paused-sub", Status::Running, false),
+            recovered_child,
+            // Cyclic orphan agents must never hang traversal
+            make_child("cycle-a", "cycle-b", Status::Running, false),
+            make_child("cycle-b", "cycle-a", Status::Running, false),
+        ],
+        ..AgentsState::default()
+    };
+
+    let t = crate::theme::tokens(true);
+    assert_eq!(bot_dot_state(&state, &active_bot), BotDotState::Active);
+    assert_eq!(BotDotState::Active.color(&t), t.green);
+
+    assert_eq!(bot_dot_state(&state, &paused_bot), BotDotState::Inactive);
+    assert_eq!(BotDotState::Inactive.color(&t), t.text_3);
+
+    assert_eq!(bot_dot_state(&state, &running_bot), BotDotState::Working);
+    assert_eq!(bot_dot_state(&state, &planning_bot), BotDotState::Working);
+    assert_eq!(BotDotState::Working.color(&t), t.orange_spinner);
+
+    assert_eq!(
+        bot_dot_state(&state, &parent_with_running_sub),
+        BotDotState::Working
+    );
+    assert_eq!(
+        bot_dot_state(&state, &parent_with_planning_sub),
+        BotDotState::Working
+    );
+    assert_eq!(
+        bot_dot_state(&state, &parent_with_nested_sub),
+        BotDotState::Working
+    );
+    assert!(working::is_bot_working(&state, &parent_with_running_sub));
+    assert!(working::is_bot_working(&state, &parent_with_nested_sub));
+
+    assert_eq!(
+        bot_dot_state(&state, &parent_with_done_subs),
+        BotDotState::Active
+    );
+    assert!(!working::is_bot_working(&state, &parent_with_done_subs));
+    assert_eq!(
+        bot_dot_state(&state, &paused_with_running_sub),
+        BotDotState::Working
+    );
+    assert_eq!(
+        bot_dot_state(&state, &parent_with_recovered_sub),
+        BotDotState::Working
+    );
+}
+
+#[test]
+fn sidebar_bot_avatars_render_status_dots_without_spinner_ring_in_en_and_es() {
+    use crate::shell::working;
+    use mh_protocol::agents::Status;
+
+    for lang in Lang::ALL {
+        let rt = v2_runtime(|s| {
+            s.edit_offline(|w| w.settings.general.language = lang.code().into());
+        });
+        let t = rt.state.tokens();
+        let elements = rt.elements();
+
+        assert!(
+            !elements.iter().any(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("bot-status-ring-"))
+            }),
+            "orange spinner halo ring must be removed in {lang:?}"
+        );
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        let working_label = crate::panel::bots::texts::BOT_STATUS_WORKING.get(lang);
+        let active_label = crate::panel::bots::texts::BOT_STATUS_ACTIVE.get(lang);
+        let inactive_label = crate::panel::bots::texts::BOT_STATUS_INACTIVE.get(lang);
+
+        let working_dots: Vec<_> = elements
+            .iter()
+            .filter(|e| e.role == "status" && e.label.as_deref() == Some(working_label))
+            .collect();
+        let active_dots: Vec<_> = elements
+            .iter()
+            .filter(|e| e.role == "status" && e.label.as_deref() == Some(active_label))
+            .collect();
+        let inactive_dots: Vec<_> = elements
+            .iter()
+            .filter(|e| e.role == "status" && e.label.as_deref() == Some(inactive_label))
+            .collect();
+
+        // Demo bots: Sol (idle w/ running subagents -> working in pinned tile & header),
+        // Mateo (working), Vera & Luma (active), Kira (paused -> inactive).
+        assert_eq!(working_dots.len(), 3, "expected 3 working dots in {lang:?}");
+        assert_eq!(active_dots.len(), 2, "expected 2 active dots in {lang:?}");
+        assert_eq!(
+            inactive_dots.len(),
+            1,
+            "expected 1 inactive dot in {lang:?}"
+        );
+        assert!(working_dots.iter().all(|e| e.fill == t.orange_spinner));
+        assert!(active_dots.iter().all(|e| e.fill == t.green));
+        assert!(inactive_dots.iter().all(|e| e.fill == t.text_3));
+    }
+
+    // Idle bot with active deployed subagent advances avatar_live in v2 via app::poll,
+    // and stops ticking completely once all subagents finish or are archived.
+    let mut state = AppState::demo();
+    state.frozen_now = None;
+    state.visible = true;
+    state.ready = true;
+    state.edit_offline(|w| {
+        w.chat.chief_busy = false;
+        w.learning.active_tasks.clear();
+        for a in &mut w.agents.agents {
+            if a.id == "sol-koda" {
+                a.status = Status::Running;
+                a.archived = false;
+            } else {
+                a.status = Status::Done;
+            }
+        }
+    });
+    let mut rt = crate::app_with(state).headless_runtime(WINDOW, Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(working::has_visible_working_agent(&rt.state));
+    let clock_start = rt.state.avatar_live.clock();
+    rt.frame(0.1);
+    assert!(rt.state.avatar_live.clock() > clock_start);
+
+    rt.state.edit_offline(|w| {
+        if let Some(koda) = w.agents.agents.iter_mut().find(|a| a.id == "sol-koda") {
+            koda.archived = true;
+        }
+    });
+    assert!(!working::has_visible_working_agent(&rt.state));
+    let clock_after = rt.state.avatar_live.clock();
+    rt.frame(1.0);
+    assert_eq!(rt.state.avatar_live.clock(), clock_after);
+}

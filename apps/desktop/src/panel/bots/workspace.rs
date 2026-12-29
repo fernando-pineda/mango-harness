@@ -17,7 +17,8 @@ use rune::{
 
 use super::pane::task_row;
 use super::panel::{
-    bot_avatar_with_dot, bot_avatar_with_dot_key, group_avatar_stack, request_leave_or_move,
+    blend_over, bot_avatar_with_dot, bot_avatar_with_dot_key, group_avatar_stack,
+    request_leave_or_move,
 };
 use super::{
     BotModalSection, JoinedSelection, LearningViewTab, open_new_bot_modal, open_new_group_modal,
@@ -326,8 +327,11 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
                 .map(|c| c.role.split_whitespace().next().unwrap_or(""))
                 .filter(|r| !r.is_empty())
                 .unwrap_or(&bot.folder);
-            let animated =
-                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(bot);
+            let ring_bg = if selected {
+                blend_over(t.selected, t.rail)
+            } else {
+                t.rail
+            };
             grid = grid.child(
                 col()
                     .key(format!("bots-v2-pin-{}", bot.id))
@@ -351,12 +355,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
                     .focusable(true)
                     .press_on_return()
                     .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-                    .child(avatar::chief_live(
-                        &bot.bot_avatar(),
-                        54.0,
-                        &s.avatar_live,
-                        animated,
-                    ))
+                    .child(bot_avatar_with_dot(s, t, bot, 54.0, ring_bg))
                     .child(
                         text(bot.name.clone())
                             .font(sans(12.5, 500.0, 16.0, -0.008))
@@ -505,6 +504,12 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
         .unwrap_or(&bot.folder);
     let paused = bot.is_bot_paused();
 
+    let ring_bg = if selected {
+        blend_over(t.selected, t.rail)
+    } else {
+        t.rail
+    };
+
     row()
         .key(format!("bots-v2-row-{}", bot.id))
         .role("button")
@@ -530,7 +535,7 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
             el().w(44.0)
                 .shrink()
                 .center_y()
-                .child(bot_avatar_with_dot(s, t, bot, 34.0, t.rail)),
+                .child(bot_avatar_with_dot(s, t, bot, 34.0, ring_bg)),
         )
         .child(
             col()
@@ -1167,7 +1172,6 @@ fn main_pane(
 fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     let bot_id = bot.id.clone();
     let sidebar_open = s.panel.bots.right_sidebar_open;
-    let animated = s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(bot);
     let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id));
 
     let center_pill = row()
@@ -1184,12 +1188,7 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(avatar::chief_live(
-            &bot.bot_avatar(),
-            22.0,
-            &s.avatar_live,
-            animated,
-        ))
+        .child(bot_avatar_with_dot(s, t, bot, 22.0, t.canvas))
         .child(
             text(bot.name.clone())
                 .font(sans(13.5, 600.0, 18.0, -0.01))

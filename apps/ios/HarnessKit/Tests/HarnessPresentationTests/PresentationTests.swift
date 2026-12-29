@@ -256,4 +256,44 @@ struct SubagentsPresentationTests {
         #expect(model?.pillCount == 1)
         #expect(model?.items.map(\.id) == ["s-run", "s-done"])
     }
+
+    @Test func botDotStateReflectsActivePausedWorkingAndSubagents() throws {
+        let json = #"""
+            {"agents":{"agents":[
+              {"id":"bot-active","name":"Vera","status":"done","bot":{"role":"Media","paused":false}},
+              {"id":"bot-paused","name":"Kira","status":"done","bot":{"role":"Content","paused":true}},
+              {"id":"bot-running","name":"Mateo","status":"running","bot":{"role":"Copy","paused":false}},
+              {"id":"bot-planning","name":"Luma","status":"planning","bot":{"role":"PM","paused":false}},
+              {"id":"bot-sub-run","name":"Sol","status":"done","bot":{"role":"Growth","paused":false}},
+              {"id":"bot-sub-nested","name":"Nora","status":"done","bot":{"role":"Lead","paused":false}},
+              {"id":"bot-sub-done","name":"Teo","status":"done","bot":{"role":"Ops","paused":false}},
+              {"id":"bot-paused-sub","name":"Paz","status":"done","bot":{"role":"Ops","paused":true}},
+              {"id":"bot-sub-recovered","name":"Rec","status":"done","bot":{"role":"Ops","paused":false}},
+              {"id":"child-run","name":"Koda","parent":"bot-sub-run","status":"running"},
+              {"id":"child-mid","name":"Rina","parent":"bot-sub-nested","status":"gate"},
+              {"id":"child-leaf","name":"Duna","parent":"child-mid","status":"planning"},
+              {"id":"child-done","name":"Paco","parent":"bot-sub-done","status":"done"},
+              {"id":"child-failed","name":"Rolo","parent":"bot-sub-done","status":"failed"},
+              {"id":"child-archived","name":"Milo","parent":"bot-sub-done","status":"running","archived":true},
+              {"id":"child-paused-sub","name":"Tito","parent":"bot-paused-sub","status":"running"},
+              {"id":"child-recovered","name":"Brisa","parent":"bot-sub-recovered","status":"running","archived":true,"recovered":true},
+              {"id":"cycle-a","name":"A","parent":"cycle-b","status":"running"},
+              {"id":"cycle-b","name":"B","parent":"cycle-a","status":"running"}
+            ]}}
+            """#
+        let state = try Wire.decoder().decode(WorkspaceState.self, from: Data(json.utf8)).agents
+        let bot: (String) throws -> Agents.Agent = { id in
+            try #require(state.bots.first { $0.id == id })
+        }
+
+        #expect(state.botDotState(for: try bot("bot-active")) == .active)
+        #expect(state.botDotState(for: try bot("bot-paused")) == .inactive)
+        #expect(state.botDotState(for: try bot("bot-running")) == .working)
+        #expect(state.botDotState(for: try bot("bot-planning")) == .working)
+        #expect(state.botDotState(for: try bot("bot-sub-run")) == .working)
+        #expect(state.botDotState(for: try bot("bot-sub-nested")) == .working)
+        #expect(state.botDotState(for: try bot("bot-sub-done")) == .active)
+        #expect(state.botDotState(for: try bot("bot-paused-sub")) == .working)
+        #expect(state.botDotState(for: try bot("bot-sub-recovered")) == .working)
+    }
 }

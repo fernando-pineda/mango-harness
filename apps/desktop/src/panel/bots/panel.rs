@@ -454,6 +454,68 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
     }
 }
 
+pub(super) fn blend_over(fg: Color, bg: Color) -> Color {
+    let to_srgb = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let to_lin = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let a = fg.a.clamp(0.0, 1.0);
+    let mix = |f: f32, b: f32| to_lin(to_srgb(f) * a + to_srgb(b) * (1.0 - a));
+    Color {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+        a: 1.0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotDotState {
+    Active,
+    Working,
+    Inactive,
+}
+
+impl BotDotState {
+    pub fn color(self, t: &Tokens) -> Color {
+        match self {
+            Self::Active => t.green,
+            Self::Working => t.orange_spinner,
+            Self::Inactive => t.text_3,
+        }
+    }
+
+    pub fn label(self, lang: mh_i18n::Lang) -> &'static str {
+        match self {
+            Self::Active => texts::BOT_STATUS_ACTIVE.get(lang),
+            Self::Working => texts::BOT_STATUS_WORKING.get(lang),
+            Self::Inactive => texts::BOT_STATUS_INACTIVE.get(lang),
+        }
+    }
+}
+
+pub fn bot_dot_state(agents: &mh_protocol::agents::State, bot: &Agent) -> BotDotState {
+    if working::is_bot_working(agents, bot) {
+        BotDotState::Working
+    } else if bot.is_bot_paused() {
+        BotDotState::Inactive
+    } else {
+        BotDotState::Active
+    }
+}
+
 pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
     bot_avatar_with_dot_key(
         s,
@@ -461,7 +523,7 @@ pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, rin
         bot,
         size,
         ring_bg,
-        format!("bot-status-ring-{}", bot.id),
+        format!("bot-avatar-{}", bot.id),
     )
 }
 
@@ -470,42 +532,45 @@ pub fn bot_avatar_with_dot_key(
     t: &Tokens,
     bot: &Agent,
     size: f32,
-    _ring_bg: Color,
-    ring_key: String,
+    ring_bg: Color,
+    key: String,
 ) -> El {
     let av = bot.bot_avatar();
-    let is_working = working::is_agent_working(bot);
-    let animated = s.frozen_now.is_none() && !s.disconnected();
-    if is_working {
-        let stroke = if size >= 30.0 { 2.0 } else { 1.6 };
-        let face_size = (size * 0.72).round().max(16.0);
-        let (rev, step) = s.shell.working.agent_spinner_live();
-        return el()
-            .key(ring_key)
-            .size(size, size)
-            .shrink()
-            .center()
-            .child(
-                ui::spinner_ring_live(t.orange_spinner, size, stroke, rev, step, animated).pin(
-                    Some(0.0),
-                    Some(0.0),
-                    Some(0.0),
-                    Some(0.0),
-                ),
-            )
-            .child(avatar::chief_live(&av, face_size, &s.avatar_live, animated));
-    }
-    el().size(size, size)
+    let dot_state = bot_dot_state(&s.client.state().agents, bot);
+    let is_working = dot_state == BotDotState::Working;
+    let animated = s.frozen_now.is_none() && !s.disconnected() && is_working;
+    let (dot_size, border_w, pin_inset) = if size >= 48.0 {
+        (12.0, 2.0, 2.0)
+    } else if size >= 28.0 {
+        (10.0, 2.0, -1.0)
+    } else {
+        (8.0, 1.5, -1.0)
+    };
+    el().key(key)
+        .size(size, size)
         .shrink()
-        .child(avatar::chief_live(&av, size, &s.avatar_live, false))
+        .child(avatar::chief_live(&av, size, &s.avatar_live, animated))
+        .child(
+            el().role("status")
+                .label(dot_state.label(t.lang))
+                .size(dot_size, dot_size)
+                .radius(dot_size * 0.5)
+                .fill(dot_state.color(t))
+                .border(border_w, ring_bg)
+                .pin(None, None, Some(pin_inset), Some(pin_inset)),
+        )
 }
 
-pub fn group_avatar_stack(s: &AppState, t: &Tokens, group: &Group, item_size: f32) -> El {
-    let mut bots: Vec<&Agent> = s.client.state().agents.group_member_bots(group);
-    bots.sort_by_key(|b| (!working::is_agent_working(b), !group.matches_chief(b)));
+pub fn group_avatar_stack(s: &AppState, _t: &Tokens, group: &Group, item_size: f32) -> El {
+    let agents_state = &s.client.state().agents;
+    let mut bots: Vec<(&Agent, bool)> = agents_state
+        .group_member_bots(group)
+        .into_iter()
+        .map(|b| (b, working::is_bot_working(agents_state, b)))
+        .collect();
+    bots.sort_by_key(|(b, is_working)| (!*is_working, !group.matches_chief(b)));
     bots.truncate(3);
     let animated = s.frozen_now.is_none() && !s.disconnected();
-    let (rev, step) = s.shell.working.agent_spinner_live();
     let slot_h = item_size + 4.0;
     let step_x = (item_size * 0.48).round();
     let total_w = if bots.is_empty() {
@@ -520,26 +585,15 @@ pub fn group_avatar_stack(s: &AppState, t: &Tokens, group: &Group, item_size: f3
             item_size,
         )));
     } else {
-        for (idx, bot) in bots.into_iter().enumerate() {
+        for (idx, (bot, is_working)) in bots.into_iter().enumerate() {
             let av = bot.bot_avatar();
-            let is_working = working::is_agent_working(bot);
             let x = (idx as f32) * step_x;
-            let badge = if is_working {
-                let face = (item_size * 0.78).round().max(14.0);
-                el().size(slot_h, slot_h)
-                    .radius(slot_h * 0.5)
-                    .fill(t.sheet)
-                    .center()
-                    .child(
-                        ui::spinner_ring_live(t.orange_spinner, slot_h, 1.6, rev, step, animated)
-                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
-                    )
-                    .child(avatar::chief_live(&av, face, &s.avatar_live, animated))
-            } else {
-                el().size(slot_h, slot_h)
-                    .center()
-                    .child(avatar::chief(&av, item_size))
-            };
+            let badge = el().size(slot_h, slot_h).center().child(avatar::chief_live(
+                &av,
+                item_size,
+                &s.avatar_live,
+                animated && is_working,
+            ));
             container = container.child(el().absolute(x, 0.0).child(badge));
         }
     }
@@ -695,6 +749,8 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
         t.sheet
     } else if is_joined {
         t.rail
+    } else if selected {
+        blend_over(t.selected, t.sheet)
     } else {
         t.sheet
     };
@@ -1515,6 +1571,8 @@ fn nested_bot_row(
         t.sheet
     } else if is_joined {
         t.rail
+    } else if selected {
+        blend_over(t.selected, t.sheet)
     } else {
         t.sheet
     };

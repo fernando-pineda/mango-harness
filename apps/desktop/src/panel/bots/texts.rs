@@ -90,6 +90,9 @@ pub const NOTIFICATIONS: Text = Text::new("Notifications", "Notificaciones");
 pub const MORE_OPTIONS: Text = Text::new("More options", "Más opciones");
 pub const PAUSE_BOT: Text = Text::new("Pause bot", "Pausar bot");
 pub const RESUME_BOT: Text = Text::new("Resume bot", "Reanudar bot");
+pub const BOT_STATUS_ACTIVE: Text = Text::new("Bot active", "Bot activo");
+pub const BOT_STATUS_WORKING: Text = Text::new("Bot working", "Bot trabajando");
+pub const BOT_STATUS_INACTIVE: Text = Text::new("Bot inactive", "Bot inactivo");
 pub const DELETE_BOT: Text = Text::new("Delete bot", "Eliminar bot");
 pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
 

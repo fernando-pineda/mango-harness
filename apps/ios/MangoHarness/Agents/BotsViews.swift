@@ -149,10 +149,10 @@ struct BotsPanelList: View {
                                         app.agentPath = [.bot(bot.id)]
                                     } label: {
                                         VStack(spacing: 5) {
-                                            ChiefAvatar(
-                                                avatar: bot.botAvatar,
+                                            BotAvatarBadge(
+                                                bot: bot,
                                                 size: 52,
-                                                isAnimated: bot.isActive
+                                                ringColor: Theme.panel
                                             )
                                             Text(verbatim: bot.name)
                                                 .type(12.5, .medium)
@@ -792,7 +792,7 @@ private struct BotRow: View {
                     overlapRatio: 0.48)))
 
         HStack(spacing: 12) {
-            BotAvatarBadge(bot: bot, size: 34)
+            BotAvatarBadge(bot: bot, size: 34, ringColor: Theme.panel)
                 .frame(width: avatarColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: bot.name)
@@ -1019,7 +1019,7 @@ private struct NestedBotRow: View {
         let pinned = bot.isBotPinned
 
         HStack(spacing: 10) {
-            BotAvatarBadge(bot: bot, size: 26)
+            BotAvatarBadge(bot: bot, size: 26, ringColor: Theme.panel)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: bot.name)
@@ -1138,22 +1138,39 @@ private struct CompactBotWorkingLine: View {
 }
 
 private struct BotAvatarBadge: View {
+    @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
     let size: CGFloat
+    var ringColor: Color = Theme.panel
 
     var body: some View {
-        if bot.isActive {
-            let stroke: CGFloat = size >= 30 ? 2.0 : 1.6
-            let faceSize = max(16, (size * 0.72).rounded())
-            ZStack {
-                OrangeSpinnerGlyph(size: size, lineWidth: stroke)
-                ChiefAvatar(avatar: bot.botAvatar, size: faceSize, isAnimated: true)
+        let dotState = client.workspace.agents.botDotState(for: bot)
+        let isWorking = dotState == .working
+        let dotSize: CGFloat = size >= 48 ? 12 : (size >= 28 ? 10 : 8)
+        let borderWidth: CGFloat = size >= 28 ? 2 : 1.5
+        let dotOffset: CGFloat = size >= 48 ? -2 : 1
+        let dotColor: Color =
+            switch dotState {
+            case .active: Theme.green
+            case .working: Theme.orangeSpinner
+            case .inactive: Theme.text3
             }
-            .frame(width: size, height: size)
-        } else {
-            ChiefAvatar(avatar: bot.botAvatar, size: size)
-                .frame(width: size, height: size)
+        let statusLabel: LocalizedStringKey =
+            switch dotState {
+            case .active: "Bot active"
+            case .working: "Bot working"
+            case .inactive: "Bot inactive"
+            }
+        ZStack(alignment: .bottomTrailing) {
+            ChiefAvatar(avatar: bot.botAvatar, size: size, isAnimated: isWorking)
+            Circle()
+                .fill(dotColor)
+                .frame(width: dotSize, height: dotSize)
+                .overlay(Circle().strokeBorder(ringColor, lineWidth: borderWidth))
+                .offset(x: dotOffset, y: dotOffset)
+                .accessibilityLabel(statusLabel)
         }
+        .frame(width: size, height: size)
     }
 }
 
@@ -1321,7 +1338,7 @@ struct BotDetailView: View {
                 botEditor = BotEditorPresentation(bot: bot)
             } label: {
                 HStack(spacing: 8) {
-                    BotAvatarBadge(bot: bot, size: 24)
+                    BotAvatarBadge(bot: bot, size: 24, ringColor: Theme.canvas)
                     Text(verbatim: bot.name)
                         .type(15, .semibold)
                         .foregroundStyle(Theme.text)

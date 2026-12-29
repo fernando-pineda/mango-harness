@@ -70,6 +70,39 @@ pub fn is_agent_working(agent: &Agent) -> bool {
     matches!(agent.status, Status::Planning | Status::Running)
 }
 
+pub fn has_working_subagent(agents: &mh_protocol::agents::State, bot_id: &str) -> bool {
+    agents.agents.iter().any(|agent| {
+        if agent.id == bot_id
+            || agent.is_bot()
+            || !agent.is_active_in_panel()
+            || !is_agent_working(agent)
+        {
+            return false;
+        }
+        let mut parent = agent.parent.as_deref();
+        let mut depth = 0usize;
+        while let Some(pid) = parent {
+            if pid == bot_id {
+                return true;
+            }
+            depth += 1;
+            if depth >= agents.agents.len() {
+                break;
+            }
+            parent = agents
+                .agents
+                .iter()
+                .find(|a| a.id == pid)
+                .and_then(|a| a.parent.as_deref());
+        }
+        false
+    })
+}
+
+pub fn is_bot_working(agents: &mh_protocol::agents::State, bot: &Agent) -> bool {
+    is_agent_working(bot) || has_working_subagent(agents, &bot.id)
+}
+
 pub fn has_visible_working_agent(s: &AppState) -> bool {
     if s.frozen_now.is_some()
         || !s.visible
@@ -88,6 +121,14 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
     {
         return true;
     }
+    if s.nav.bots_v2
+        && state
+            .agents
+            .bots()
+            .any(|bot| is_bot_working(&state.agents, bot))
+    {
+        return true;
+    }
     if s.nav.panel_open {
         match s.panel.bots.tab {
             crate::panel::bots::PanelTab::Deployed => {
@@ -101,7 +142,11 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
                 }
             }
             crate::panel::bots::PanelTab::Bots => {
-                if state.agents.bots().any(is_agent_working) {
+                if state
+                    .agents
+                    .bots()
+                    .any(|bot| is_bot_working(&state.agents, bot))
+                {
                     return true;
                 }
                 if let Some(joined) = &s.panel.bots.joined {
