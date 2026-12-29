@@ -20,7 +20,6 @@ pub const KEEP_AWAKE: Text = Text::new("Keep awake", "Mantener despierto");
 const AWAKE: Text = Text::new("on", "activo");
 const NOT_AWAKE: Text = Text::new("off", "apagado");
 const NOT_AUTHORIZED: Text = Text::new("authorization cancelled", "autorización cancelada");
-pub const TOGGLE_PANEL: Text = Text::new("Show or hide the panel", "Mostrar u ocultar panel");
 pub const CLOSE_WINDOW: Text = Text::new("Close window", "Cerrar ventana");
 pub const MINIMIZE_WINDOW: Text = Text::new("Minimize window", "Minimizar ventana");
 pub const MAXIMIZE_WINDOW: Text = Text::new("Maximize window", "Maximizar ventana");

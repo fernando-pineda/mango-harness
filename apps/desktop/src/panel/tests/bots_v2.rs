@@ -39,6 +39,7 @@ fn bots_v2_is_default_layout_with_pinned_grid_minimal_header_and_native_chat() {
     assert!(shows(&rt, "bots-v2-header"));
     assert!(shows(&rt, "bots-v2-head-pill"));
     assert!(shows(&rt, "bots-v2-sidebar-toggle"));
+    assert!(!shows(&rt, "topbar-panel"));
     assert!(shows(&rt, "agent-chat-composer"));
     assert!(shows(&rt, "agent-composer-provider"));
     assert!(shows(&rt, "topbar-settings"));
@@ -74,7 +75,8 @@ fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
             s.edit_offline(|w| w.settings.general.language = lang.code().into());
         });
 
-        // Toggle collapsible right sidebar
+        // Topbar omits duplicate panel toggle; chat header button toggles right sidebar
+        assert!(!shows(&rt, "topbar-panel"));
         rt.click("bots-v2-sidebar-toggle");
         rt.frame(1.0);
         assert!(shows(&rt, "bots-v2-right-sidebar"));
@@ -134,10 +136,13 @@ fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
         assert!(shows(&rt, "bot-modal-id-pin"));
         assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
 
-        // Close modal
+        // Close modal and toggle right sidebar closed via the chat header button
         rt.click("bot-modal-close");
         rt.frame(1.0);
         assert_eq!(rt.state.panel.bots.bot_modal, None);
+        rt.click("bots-v2-sidebar-toggle");
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bots-v2-right-sidebar"));
     }
 }
 
