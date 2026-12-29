@@ -72,6 +72,7 @@ fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
         assert!(shows(&rt, "bots-v2-opt-learning"));
         assert!(shows(&rt, "bots-v2-opt-rules"));
         assert!(shows(&rt, "bots-v2-opt-identity"));
+        assert!(!shows(&rt, "bots-v2-sidebar-pause"));
         assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
 
         // Ensure zero "Live" labels or "ACP" text anywhere
@@ -197,6 +198,7 @@ fn bot_modal_actions_dispatch_v2_protocol_commands() {
 #[test]
 fn paused_empty_bot_and_empty_workspace_states_render_cleanly() {
     let mut rt = v2_runtime(|s| {
+        s.panel.bots.right_sidebar_open = true;
         s.edit_offline(|w| {
             for a in &mut w.agents.agents {
                 if !a.is_bot() {
@@ -212,6 +214,8 @@ fn paused_empty_bot_and_empty_workspace_states_render_cleanly() {
         });
     });
     assert!(shows(&rt, "bots-v2-paused-empty"));
+    assert!(shows(&rt, "bots-v2-right-sidebar"));
+    assert!(!shows(&rt, "bots-v2-sidebar-pause"));
     assert!(!shows(&rt, "bots-v2-floating-agents"));
     rt.click("bots-v2-resume-btn");
     rt.frame(1.0);
@@ -219,6 +223,34 @@ fn paused_empty_bot_and_empty_workspace_states_render_cleanly() {
         cmd,
         Command::Agents(AgentCommand::SetBotPaused { id, paused: false }) if id == "bot-sol"
     )));
+
+    // Paused bot with existing messages still shows the inline resume banner, not a sidebar pause footer.
+    let mut paused_with_history = v2_runtime(|s| {
+        s.panel.bots.right_sidebar_open = true;
+        s.edit_offline(|w| {
+            if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol")
+                && let Some(cfg) = &mut sol.bot
+            {
+                cfg.paused = true;
+            }
+        });
+    });
+    assert!(shows(&paused_with_history, "bots-v2-paused-banner"));
+    assert!(shows(&paused_with_history, "bots-v2-right-sidebar"));
+    assert!(!shows(&paused_with_history, "bots-v2-sidebar-pause"));
+    paused_with_history.click("bots-v2-paused-banner-resume");
+    paused_with_history.frame(1.0);
+    assert!(
+        paused_with_history
+            .state
+            .client
+            .sent()
+            .iter()
+            .any(|cmd| matches!(
+                cmd,
+                Command::Agents(AgentCommand::SetBotPaused { id, paused: false }) if id == "bot-sol"
+            ))
+    );
 
     let empty = v2_runtime(|s| {
         s.edit_offline(|w| {
