@@ -219,6 +219,11 @@ nonisolated private struct FoldPose {
     var gazeX: Double = 0
     var gazeY: Double = 0
     var animated: Bool = false
+    var sleeping: Bool = false
+
+    static func sleeping() -> Self {
+        FoldPose(phase: 0, blink: 0.22, gazeX: 0, gazeY: 0.16, animated: false, sleeping: true)
+    }
 
     static func at(_ time: Double) -> Self {
         let tau = Double.pi * 2
@@ -237,7 +242,8 @@ nonisolated private struct FoldPose {
             blink: blink,
             gazeX: min(max(gx, -0.65), 0.65),
             gazeY: min(max(gy, -0.45), 0.45),
-            animated: true)
+            animated: true,
+            sleeping: false)
     }
 }
 
@@ -506,7 +512,7 @@ nonisolated private enum FoldRenderer {
         let (hue, sat, light) = ChiefArt.hsl(fromHex: hexColor)
         let lightEyes = light < 35.0
         var rig = FaceRig.rig(for: eyes)
-        rig.blink = pose.animated ? pose.blink : 1.0
+        rig.blink = (pose.animated || pose.sleeping) ? pose.blink : 1.0
 
         let motion = pose.animated ? 0.28 : 0.0
         let flutter =
@@ -522,8 +528,8 @@ nonisolated private enum FoldRenderer {
             gazeX = pose.gazeX * 0.68 * travel + rig.lookX / 180.0
             gazeY = pose.gazeY * 0.62 * travel + rig.lookY / 180.0
         } else {
-            gazeX = rig.lookX / 180.0
-            gazeY = rig.lookY / 180.0
+            gazeX = pose.gazeX + rig.lookX / 180.0
+            gazeY = pose.gazeY + rig.lookY / 180.0
         }
 
         let curl = gazeX * 6.0 + flutter
@@ -806,7 +812,7 @@ nonisolated private enum FoldRenderer {
                 in: &context, rig: rig, lightEyes: lightEyes, cssSize: cssSize,
                 eyeSizeBase: 23.0, eyeGapBase: 42.0,
                 yaw: wrap(gazeX, gxGain), pitch: wrap(gazeY, gyGain),
-                xf: faceXf, scale: scale)
+                xf: faceXf, scale: scale, sleeping: pose.sleeping)
         }
     }
 
@@ -819,7 +825,8 @@ nonisolated private enum FoldRenderer {
         let xf = Mat2.translate(17.0, 19.0).mul(.scale(0.36, 0.36))
         drawFace(
             in: &context, rig: rig, lightEyes: light < 35.0, cssSize: 200.0,
-            eyeSizeBase: 24.0, eyeGapBase: 36.0, yaw: 0, pitch: 0, xf: xf, scale: scale)
+            eyeSizeBase: 24.0, eyeGapBase: 36.0, yaw: 0, pitch: 0, xf: xf, scale: scale,
+            sleeping: false)
     }
 
     private static func drawFace(
@@ -832,7 +839,8 @@ nonisolated private enum FoldRenderer {
         yaw: Double,
         pitch: Double,
         xf: Mat2,
-        scale: Double
+        scale: Double,
+        sleeping: Bool
     ) {
         let small = min(max((64.0 - cssSize) / 40.0, 0), 1)
         let eyeSize = min(eyeSizeBase * (1.0 + small * 0.22), 30.0)
@@ -877,10 +885,12 @@ nonisolated private enum FoldRenderer {
             var isFirst = true
             func push(_ v: (Double, Double, Double, Double)) {
                 let ratio = v.2 / max(w, 0.01)
-                let smileY = v.3 - h * 0.6 * (1.0 - ratio * ratio)
+                let arch = 1.0 - ratio * ratio
+                let smileY = v.3 - h * 0.6 * arch
+                let sleepDroop = sleeping ? eyeSize * 0.18 * arch : 0.0
                 let pt = eyePt(
                     v.0 * (1.0 - rig.smile) + v.2 * rig.smile,
-                    v.1 * (1.0 - rig.smile) + smileY * rig.smile)
+                    v.1 * (1.0 - rig.smile) + smileY * rig.smile + sleepDroop)
                 if isFirst {
                     eyePath.move(to: pt)
                     isFirst = false
@@ -988,12 +998,19 @@ struct ChiefAvatar: View {
     let avatar: Settings.Avatar
     let size: CGFloat
     var isAnimated: Bool = false
+    var isSleeping: Bool = false
+
+    nonisolated static func effectiveEyes(for rawExpression: String, working: Bool) -> FoldEyes {
+        guard working else { return .sleepy }
+        let parsed = FoldEyes.parse(rawExpression)
+        return parsed == .sleepy ? .neutral : parsed
+    }
 
     var body: some View {
         let shape = FoldShape.parse(avatar.shape)
-        let eyes = FoldEyes.parse(avatar.expression)
+        let eyes = isSleeping ? .sleepy : FoldEyes.parse(avatar.expression)
         let hex = ChiefArt.resolveHex(avatar.color)
-        if isAnimated && !reduceMotion {
+        if !isSleeping && isAnimated && !reduceMotion {
             TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { timeline in
                 let pose = FoldPose.at(timeline.date.timeIntervalSinceReferenceDate)
                 Canvas(
@@ -1003,9 +1020,10 @@ struct ChiefAvatar: View {
             .frame(width: size, height: size)
             .accessibilityHidden(true)
         } else {
+            let pose = isSleeping ? FoldPose.sleeping() : FoldPose()
             Canvas(
                 renderer: Self.makeRenderer(
-                    shape: shape, eyes: eyes, hexColor: hex, pose: FoldPose())
+                    shape: shape, eyes: eyes, hexColor: hex, pose: pose)
             )
             .frame(width: size, height: size)
             .accessibilityHidden(true)
@@ -1048,9 +1066,21 @@ struct BotAvatar: View {
     let avatar: Settings.Avatar
     let size: CGFloat
     var isAnimated: Bool = false
+    var isSleeping: Bool = false
 
     var body: some View {
-        ChiefAvatar(avatar: avatar, size: size, isAnimated: isAnimated)
+        let eyes = ChiefAvatar.effectiveEyes(for: avatar.expression, working: !isSleeping)
+        let resolvedAvatar = Settings.Avatar(
+            expression: eyes.rawValue,
+            shape: avatar.shape,
+            color: avatar.color
+        )
+        ChiefAvatar(
+            avatar: resolvedAvatar,
+            size: size,
+            isAnimated: !isSleeping && isAnimated,
+            isSleeping: isSleeping
+        )
     }
 }
 

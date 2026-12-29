@@ -22,6 +22,7 @@ private struct StackEntry: Identifiable {
 
 struct GroupStack: View {
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
     let group: Agents.Group
     let size: CGFloat
     var overlapRatio: CGFloat = 0.28
@@ -76,8 +77,13 @@ struct GroupStack: View {
                 let view: AnyView =
                     if agent.isBot {
                         AnyView(
-                            ChiefAvatar(
-                                avatar: agent.botAvatar, size: size, isAnimated: isWorking))
+                            BotAvatar(
+                                avatar: agent.botAvatar,
+                                size: size,
+                                isAnimated: isWorking && frozenNow == nil,
+                                isSleeping: !isWorking
+                            )
+                            .frame(width: size, height: size))
                     } else {
                         AnyView(
                             DeployedAvatar(

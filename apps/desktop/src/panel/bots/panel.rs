@@ -454,29 +454,13 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
     }
 }
 
-pub(super) fn blend_over(fg: Color, bg: Color) -> Color {
-    let to_srgb = |c: f32| {
-        let c = c.clamp(0.0, 1.0);
-        if c <= 0.003_130_8 {
-            12.92 * c
-        } else {
-            1.055 * c.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    let to_lin = |c: f32| {
-        let c = c.clamp(0.0, 1.0);
-        if c <= 0.040_45 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
+pub(super) fn opaque_over(fg: Color, bg: Color) -> Color {
     let a = fg.a.clamp(0.0, 1.0);
-    let mix = |f: f32, b: f32| to_lin(to_srgb(f) * a + to_srgb(b) * (1.0 - a));
+    let inv = 1.0 - a;
     Color {
-        r: mix(fg.r, bg.r),
-        g: mix(fg.g, bg.g),
-        b: mix(fg.b, bg.b),
+        r: fg.r * a + bg.r * inv,
+        g: fg.g * a + bg.g * inv,
+        b: fg.b * a + bg.b * inv,
         a: 1.0,
     }
 }
@@ -516,29 +500,45 @@ pub fn bot_dot_state(agents: &mh_protocol::agents::State, bot: &Agent) -> BotDot
     }
 }
 
-pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
-    bot_avatar_with_dot_key(
-        s,
-        t,
-        bot,
-        size,
-        ring_bg,
-        format!("bot-avatar-{}", bot.id),
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotPresence {
+    Working,
+    Active,
+    Paused,
 }
 
-pub fn bot_avatar_with_dot_key(
+pub fn bot_has_working_subagent(agents: &mh_protocol::agents::State, bot_id: &str) -> bool {
+    agents
+        .subagents(bot_id)
+        .any(|a| a.is_active_in_panel() && !a.is_bot() && working::is_agent_working(a))
+}
+
+pub fn bot_presence(agents: &mh_protocol::agents::State, bot: &Agent) -> BotPresence {
+    if working::is_agent_working(bot) || bot_has_working_subagent(agents, &bot.id) {
+        BotPresence::Working
+    } else if bot.is_bot_paused() {
+        BotPresence::Paused
+    } else {
+        BotPresence::Active
+    }
+}
+
+pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
+    bot_avatar_with_dot_scoped(s, t, bot, size, ring_bg, None)
+}
+
+pub fn bot_avatar_with_dot_scoped(
     s: &AppState,
     t: &Tokens,
     bot: &Agent,
     size: f32,
     ring_bg: Color,
-    key: String,
+    scope: Option<&str>,
 ) -> El {
     let av = bot.bot_avatar();
     let dot_state = bot_dot_state(&s.client.state().agents, bot);
     let is_working = dot_state == BotDotState::Working;
-    let animated = s.frozen_now.is_none() && !s.disconnected() && is_working;
+    let allow_animation = s.frozen_now.is_none() && !s.disconnected();
     let (dot_size, border_w, pin_inset) = if size >= 48.0 {
         (12.0, 2.0, 2.0)
     } else if size >= 28.0 {
@@ -546,12 +546,29 @@ pub fn bot_avatar_with_dot_key(
     } else {
         (8.0, 1.5, -1.0)
     };
-    el().key(key)
+    let (avatar_key, dot_key) = match scope {
+        Some(group_id) => (
+            format!("bot-avatar-{group_id}-{}", bot.id),
+            format!("bot-status-dot-{group_id}-{}", bot.id),
+        ),
+        None => (
+            format!("bot-avatar-{}", bot.id),
+            format!("bot-status-dot-{}", bot.id),
+        ),
+    };
+    el().key(avatar_key)
         .size(size, size)
         .shrink()
-        .child(avatar::chief_live(&av, size, &s.avatar_live, animated))
+        .child(avatar::bot_live(
+            &av,
+            size,
+            &s.avatar_live,
+            is_working,
+            allow_animation,
+        ))
         .child(
-            el().role("status")
+            el().key(dot_key)
+                .role("status")
                 .label(dot_state.label(t.lang))
                 .size(dot_size, dot_size)
                 .radius(dot_size * 0.5)
@@ -570,7 +587,7 @@ pub fn group_avatar_stack(s: &AppState, _t: &Tokens, group: &Group, item_size: f
         .collect();
     bots.sort_by_key(|(b, is_working)| (!*is_working, !group.matches_chief(b)));
     bots.truncate(3);
-    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let allow_animation = s.frozen_now.is_none() && !s.disconnected();
     let slot_h = item_size + 4.0;
     let step_x = (item_size * 0.48).round();
     let total_w = if bots.is_empty() {
@@ -588,11 +605,12 @@ pub fn group_avatar_stack(s: &AppState, _t: &Tokens, group: &Group, item_size: f
         for (idx, (bot, is_working)) in bots.into_iter().enumerate() {
             let av = bot.bot_avatar();
             let x = (idx as f32) * step_x;
-            let badge = el().size(slot_h, slot_h).center().child(avatar::chief_live(
+            let badge = el().size(slot_h, slot_h).center().child(avatar::bot_live(
                 &av,
                 item_size,
                 &s.avatar_live,
-                animated && is_working,
+                is_working,
+                allow_animation,
             ));
             container = container.child(el().absolute(x, 0.0).child(badge));
         }
@@ -747,6 +765,8 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
 
     let ring_bg = if selected && is_joined {
         t.sheet
+    } else if selected {
+        opaque_over(t.selected, t.sheet)
     } else if is_joined {
         t.rail
     } else if selected {
@@ -1569,6 +1589,8 @@ fn nested_bot_row(
 
     let ring_bg = if selected && is_joined {
         t.sheet
+    } else if selected {
+        opaque_over(t.selected, t.sheet)
     } else if is_joined {
         t.rail
     } else if selected {
@@ -1648,7 +1670,14 @@ fn nested_bot_row(
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, -2.0, t.board.border_focus_ring)
-        .child(bot_avatar_with_dot(s, t, bot, 24.0, ring_bg))
+        .child(bot_avatar_with_dot_scoped(
+            s,
+            t,
+            bot,
+            24.0,
+            ring_bg,
+            Some(&group.id),
+        ))
         .child(
             col()
                 .grow(1.0)

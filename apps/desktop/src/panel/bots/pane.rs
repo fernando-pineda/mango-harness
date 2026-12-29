@@ -9,7 +9,7 @@ use rune::{
     Align, Color, Cursor, Cx, El, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text,
 };
 
-use super::panel::{bot_avatar_with_dot, group_avatar_stack};
+use super::panel::group_avatar_stack;
 use super::{BotGroupViewTab, BotViewTab, JoinedSelection, open_edit_bot_modal, texts};
 use crate::app::{AppState, SettingsSection};
 use crate::avatar;
@@ -498,7 +498,13 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
                         .child(icon(&icons::BACK, 15.0).color(t.text_3).a11y_hidden())
                         .on_press(|s: &mut AppState| s.panel.bots.close_joined()),
                 )
-                .child(bot_avatar_with_dot(s, t, bot, 30.0, t.sheet))
+                .child(avatar::bot_live(
+                    &bot.bot_avatar(),
+                    30.0,
+                    &s.avatar_live,
+                    working::is_agent_working(bot),
+                    s.frozen_now.is_none() && !s.disconnected(),
+                ))
                 .child(
                     col()
                         .min_w(0.0)
