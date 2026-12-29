@@ -16,7 +16,6 @@ mod machines;
 mod mobile;
 mod parts;
 mod projects;
-mod rules;
 mod server_menu;
 mod servers;
 #[cfg(test)]
@@ -25,7 +24,7 @@ mod texts;
 
 pub use texts::NO_BROWSER;
 
-const NAV: [(SettingsSection, &str, Text, &Icon); 7] = [
+const NAV: [(SettingsSection, &str, Text, &Icon); 6] = [
     (
         SettingsSection::General,
         "general",
@@ -43,12 +42,6 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 7] = [
         "projects",
         texts::PROJECTS,
         &icons::NAV_PROJECTS,
-    ),
-    (
-        SettingsSection::Rules,
-        "rules",
-        texts::RULES,
-        &icons::NAV_RULES,
     ),
     (
         SettingsSection::Providers,
@@ -217,7 +210,6 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
         SettingsSection::General => general::general(s, cx, t),
         SettingsSection::Chief => chief::view(s, cx, t),
         SettingsSection::Projects => projects::view(s, cx, t),
-        SettingsSection::Rules => rules::view(s, t),
         SettingsSection::Providers => general::providers(s, cx, t),
         SettingsSection::Connectors => servers::view(s, t),
         SettingsSection::Machines => machines::view(s, cx, t),
@@ -240,10 +232,6 @@ pub mod scenes {
 
     pub fn settings_projects(s: &mut AppState) {
         open(s, SettingsSection::Projects);
-    }
-
-    pub fn settings_rules_skill(s: &mut AppState) {
-        open(s, SettingsSection::Rules);
     }
 
     pub fn settings_providers(s: &mut AppState) {

@@ -292,10 +292,6 @@ pub fn provider(error: &ProviderError, lang: Lang) -> String {
             "the session could not be saved; check the daemon's log",
             "no se pudo guardar la sesión; revisa el registro del daemon",
         ),
-        (ProviderError::NoSkill, _) => Text::new(
-            "the skill file could not be read",
-            "no se pudo leer el archivo de la skill",
-        ),
         (ProviderError::NoRepository, _) => Text::new(
             "the project folder is not a Git repository",
             "la carpeta del proyecto no es un repositorio Git",
@@ -368,7 +364,6 @@ mod tests {
             ProviderError::Rejected("slack_send_message".to_owned()),
             ProviderError::NoAnswer,
             ProviderError::NotSaved,
-            ProviderError::NoSkill,
             ProviderError::NoRepository,
             ProviderError::NoWorktree,
             ProviderError::NoMessage,

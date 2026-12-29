@@ -906,7 +906,7 @@ impl Runtime {
             effort,
             provider,
             cwd,
-            system: chief_system(&settings)?,
+            system: chief_system(&settings),
         })
     }
 

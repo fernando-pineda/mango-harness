@@ -1395,12 +1395,12 @@
         }
       }
     },
-    "Appearance, updates and sync.": {
+    "Appearance, updates, sync and auto-compaction.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apariencia, actualización y sincronización."
+            "value": "Apariencia, actualización, sincronización y auto-compactación."
           }
         }
       }
@@ -1541,6 +1541,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Auto-compactación"
+          }
+        }
+      }
+    },
+    "Auto-compaction threshold": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umbral de auto-compactación"
           }
         }
       }
@@ -2185,16 +2195,6 @@
         }
       }
     },
-    "Compacts at %lld%%": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compacta al %lld%%"
-          }
-        }
-      }
-    },
     "Compacts the context when it reaches the threshold.": {
       "localizations": {
         "es": {
@@ -2341,6 +2341,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Conectores"
+          }
+        }
+      }
+    },
+    "Context threshold": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umbral de contexto"
           }
         }
       }
@@ -4175,16 +4185,6 @@
         }
       }
     },
-    "Main skill": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skill principal"
-          }
-        }
-      }
-    },
     "Make %@ Group Chief": {
       "localizations": {
         "es": {
@@ -4221,16 +4221,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mango Harness no tiene permiso para usar la cámara."
-          }
-        }
-      }
-    },
-    "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores."
           }
         }
       }
@@ -4691,16 +4681,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin checks"
-          }
-        }
-      }
-    },
-    "No compaction": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin compactar"
           }
         }
       }
@@ -6145,16 +6125,6 @@
         }
       }
     },
-    "Rules and skill": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reglas y skill"
-          }
-        }
-      }
-    },
     "Rules saved": {
       "localizations": {
         "es": {
@@ -6805,16 +6775,6 @@
         }
       }
     },
-    "Skill path": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ruta de la skill"
-          }
-        }
-      }
-    },
     "Sky blue": {
       "localizations": {
         "es": {
@@ -7221,16 +7181,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "El gate cambió. Cancela y revísalo antes de responder."
-          }
-        }
-      }
-    },
-    "The only context the Chief gets under the hood; the daemon only relays and stores sessions.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Único contexto que recibe Chief por debajo; el daemon solo comunica y persiste sesiones."
           }
         }
       }
@@ -7871,16 +7821,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guiño"
-          }
-        }
-      }
-    },
-    "Work rules": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reglas de trabajo"
           }
         }
       }

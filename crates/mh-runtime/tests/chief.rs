@@ -14,6 +14,7 @@ async fn a_message_reaches_the_chief_and_its_reply_lands_in_the_chat() {
     let world = World::with("resume,system", options(), |state| {
         state.settings.chief.instructions = "Sé breve.".to_owned();
         state.settings.rules.text = "Slack: solo borradores.".to_owned();
+        state.settings.rules.skill_enabled = true;
         state.settings.providers[0].default_model = "fake-small".to_owned();
     })
     .await;
@@ -26,10 +27,7 @@ async fn a_message_reaches_the_chief_and_its_reply_lands_in_the_chat() {
 
     let opened = &world.requests("session/new")[0];
     assert_eq!(opened["mcpServers"][0]["url"], GATEWAY);
-    assert_eq!(
-        opened["systemPrompt"]["content"][0]["text"],
-        "Sé breve.\n\nSlack: solo borradores."
-    );
+    assert_eq!(opened["systemPrompt"]["content"][0]["text"], "Sé breve.");
     assert_eq!(
         world.requests("session/set_config_option")[0]["value"],
         "fake-small"
@@ -41,9 +39,10 @@ async fn a_message_reaches_the_chief_and_its_reply_lands_in_the_chat() {
 }
 
 #[tokio::test]
-async fn without_system_prompt_support_the_rules_open_the_first_prompt_only() {
+async fn without_system_prompt_support_the_instructions_open_the_first_prompt_only() {
     let world = World::with("resume", options(), |state| {
-        state.settings.rules.text = "Regla uno.".to_owned();
+        state.settings.chief.instructions = "Regla uno.".to_owned();
+        state.settings.rules.text = "Ignorada.".to_owned();
     })
     .await;
     world.ask("hola").await;

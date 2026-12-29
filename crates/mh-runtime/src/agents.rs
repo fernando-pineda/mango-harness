@@ -2726,7 +2726,6 @@ impl Worker {
             bot_system(
                 agent,
                 bot_cfg,
-                &settings.rules.text,
                 project,
                 &snapshot.learning,
                 group.map(|g| g.name.as_str()),

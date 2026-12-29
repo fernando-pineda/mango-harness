@@ -370,10 +370,11 @@ fn left_sidebar_list_fills_full_height_without_footer_in_en_and_es() {
 }
 
 #[test]
-fn settings_provider_registry_and_override_local_setup_emit_commands() {
+fn settings_provider_registry_and_general_compaction_emit_commands() {
     let mut rt = v2_runtime(|s| settings::open(s, SettingsSection::Providers));
     assert!(shows(&rt, "providers-tab-installed"));
     assert!(shows(&rt, "providers-tab-registry"));
+    assert!(!shows(&rt, "settings-nav-rules"));
     rt.click("providers-tab-registry");
     rt.frame(1.0);
     assert!(shows(&rt, "registry-sync"));
@@ -393,14 +394,15 @@ fn settings_provider_registry_and_override_local_setup_emit_commands() {
         Command::Settings(SettingsCommand::SetRules(r)) if !r.auto_update_providers
     )));
 
-    rt.click("settings-nav-rules");
+    rt.click("settings-nav-general");
     rt.frame(1.0);
-    assert!(shows(&rt, "rules-override-local-toggle"));
-    rt.click("rules-override-local-toggle");
+    assert!(shows(&rt, "compact-toggle"));
+    assert!(shows(&rt, "compact-85"));
+    rt.click("compact-85");
     rt.frame(1.0);
     assert!(rt.state.client.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Settings(SettingsCommand::SetRules(r)) if !r.override_local_setup
+        Command::Settings(SettingsCommand::SetRules(r)) if r.compact_threshold_pct == 85
     )));
 }
 

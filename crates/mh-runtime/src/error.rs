@@ -42,7 +42,6 @@ pub enum ProviderError {
     Rejected(String),
     NoAnswer,
     NotSaved,
-    NoSkill,
     NoRepository,
     NoWorktree,
     NoMessage,

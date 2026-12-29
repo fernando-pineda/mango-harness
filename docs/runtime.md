@@ -8,8 +8,8 @@ gets only these extras:
 
 | Session | System text | Tools |
 |---|---|---|
-| Chief | `chief.instructions`, `rules.text` and the Chief skill | The shared connectors gateway |
-| Deployed agent | Local-setup override guidance (when `rules.override_local_setup` is enabled), `rules.text`, profile instructions, project `instructions` + bounded project memories/wiki, and group rules | The gateway and its own browser |
+| Chief | `chief.instructions` | The shared connectors gateway |
+| Deployed agent | The project's `instructions` | The gateway and its own browser |
 | Transcription, reviews | None | None. The CLI starts without any tool server, must ask before every tool, and each request is rejected |
 
 The Chief's and the agents' CLI also reads the owner's own configuration, as it does in a terminal,
@@ -79,8 +79,6 @@ and reject every tool request:
 - A voice note goes to the first enabled provider that accepts audio. The transcript becomes the
   message. If none can, the command is refused before a message exists, so the client keeps the recording,
   and the reason says what to turn on. A voice note for an agent gets the same reason. WebM/Opus, MP4/AAC, WAV and Ogg/Opus were checked with `agy`.
-- `rules.skill_path` replaces the bundled `skill/chief/SKILL.md`. If no file is there, the bundled
-  one is used.
 
 ## Deployed agents
 
@@ -195,7 +193,8 @@ An idle provider process ends after 10 minutes and the next message reopens its 
 
 ## Auto-compaction
 
-With `rules.auto_compact` on, a conversation is compacted when:
+Configured in Settings > General (`rules.auto_compact` and `compact_threshold_pct`). With
+`rules.auto_compact` on, a conversation is compacted when:
 
 - a turn ends at or above `compact_threshold_pct` of the model's context (70 to 90, 80 by default),
 - the provider reports that it compacted on its own, or

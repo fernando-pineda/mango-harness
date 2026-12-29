@@ -352,7 +352,8 @@ async fn watcher_instructions_persist_preserve_on_none_and_clear_on_empty() {
 }
 
 #[tokio::test]
-async fn watcher_triage_receives_global_mcp_owner_rules_instructions_without_blocking_tools() {
+async fn watcher_triage_receives_global_mcp_and_instructions_without_global_rules_or_blocking_tools()
+ {
     let world = World::with("resume,system", options(), |state| {
         state.settings.rules.text = "Always write drafts in Spanish, lowercase.".to_owned();
         state.settings.projects[0].instructions = "Shield project conventions.".to_owned();
@@ -403,15 +404,16 @@ async fn watcher_triage_receives_global_mcp_owner_rules_instructions_without_blo
     assert_eq!(servers[0]["name"], "connectors");
     assert_eq!(servers[0]["url"], "http://127.0.0.1:8080/mcp");
 
-    // Verify system prompt included owner rules, target project instructions, and watcher instructions.
+    // Verify system prompt included target project and watcher instructions, but not legacy global rules.
     let opened = world.requests("session/new");
     let system = opened[0]["systemPrompt"]["content"][0]["text"]
         .as_str()
         .unwrap_or("");
     assert!(
-        system.contains("Always write drafts in Spanish, lowercase."),
+        !system.contains("Always write drafts in Spanish, lowercase."),
         "{system}"
     );
+    assert!(!system.contains("Owner rules:"), "{system}");
     assert!(system.contains("Shield project conventions."), "{system}");
     assert!(
         system.contains("Leave a Slack draft using global MCP if no fix is needed."),
@@ -478,7 +480,8 @@ async fn watcher_triage_delivers_instructions_for_first_prompt_providers() {
         .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(combined.contains("Drafts only, Spanish."), "{combined}");
+    assert!(!combined.contains("Drafts only, Spanish."), "{combined}");
+    assert!(!combined.contains("Owner rules:"), "{combined}");
     assert!(
         combined.contains("Create a draft if no fix is needed."),
         "{combined}"

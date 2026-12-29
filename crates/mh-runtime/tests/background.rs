@@ -612,16 +612,13 @@ async fn messages_that_wait_together_are_all_answered_before_the_work_ends() {
 }
 
 #[tokio::test]
-async fn a_broken_setting_fails_one_message_and_not_the_work() {
+async fn a_broken_scratch_path_fails_one_message_and_not_the_work() {
     let world = World::new("resume").await;
     world.send(A_COMMAND).await;
     said(&world, "chief", "The build started.").await;
-    let mut rules = world.state().settings.rules;
-    rules.skill_enabled = true;
-    rules.skill_path = world.repo().display().to_string();
-    world
-        .hub
-        .emit(AnyEvent::Settings(SettingsEvent::Rules(rules)));
+    let chief_dir = world.dir.path().join("data").join("chief");
+    std::fs::remove_dir_all(&chief_dir).unwrap();
+    std::fs::write(&chief_dir, "blocked").unwrap();
     world.send("hola").await;
     world
         .until("the reason", |state| {

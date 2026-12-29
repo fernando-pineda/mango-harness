@@ -104,7 +104,6 @@
                     case "chief", "chief-learning": [.chief]
                     case "projects": [.projects]
                     case "project-edit": [.projects, .project("kinal-web")]
-                    case "rules-skill": [.rules]
                     case "providers": [.providers]
                     case "browser": [.browser]
                     case "connectors": [.connectors]

@@ -1348,7 +1348,7 @@ fn watcher_system(
 ) -> String {
     let mut sections = vec![
         "You are an event watcher for Mango Harness.\n\
-         You have access to Mango's global MCP tools (`connectors`) to inspect context or take follow-up actions according to the owner's rules and watcher instructions (for example, saving a draft reply with `slack_send_message_draft` when nothing needs to be delegated as a task or fix).\n\
+         You have access to Mango's global MCP tools (`connectors`) to inspect context or take follow-up actions according to the project and watcher instructions (for example, saving a draft reply with `slack_send_message_draft` when nothing needs to be delegated as a task or fix).\n\
          Never print secrets.\n\
          If you already handled the event yourself (e.g. saved a draft) and neither an active agent nor the Chief needs to act, return `\"actionable\": false` with a concise summary of what you did."
             .to_owned(),
@@ -1362,10 +1362,6 @@ fn watcher_system(
              - If there is ANY ambiguity (multiple running agents could match, the batch mixes an update with a new request, or you are unsure), set `\"ambiguous\": true`, `\"target_agent_id\": null`, `\"confidence\": \"low\"`, and `\"route\": \"new_task\"` so it safely falls back to the Chief."
                 .to_owned(),
         );
-    }
-    let rules = settings.rules.text.trim();
-    if !rules.is_empty() {
-        sections.push(format!("Owner rules:\n{rules}"));
     }
     if let Some(target) = watcher.target_project.as_deref()
         && let Some(project) = settings.projects.iter().find(|p| p.id == target)
@@ -2855,9 +2851,12 @@ mod tests {
             last_event_at: None,
             last_evaluated_at: None,
         };
+        settings.rules.text = "Legacy workspace rule must not be injected.".into();
         let sys = watcher_system(&settings, &watcher, false);
         assert!(sys.contains("Evaluator agent profile (Triager):"));
         assert!(sys.contains("Drop bot noise immediately."));
         assert!(sys.contains("preserve concrete raw event details"));
+        assert!(!sys.contains("Owner rules:"));
+        assert!(!sys.contains("Legacy workspace rule must not be injected."));
     }
 }
