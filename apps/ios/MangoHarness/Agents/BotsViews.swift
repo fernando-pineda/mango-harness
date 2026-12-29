@@ -188,11 +188,11 @@ struct BotsPanelList: View {
                             .padding(.bottom, 6)
                             Hairline().padding(.horizontal, 16).padding(.bottom, 6)
                         }
-                        sectionRows(pinnedItems, pinned: true, state: state)
+                        sectionRows(pinnedItems, pinned: true, state: state, query: q)
                         if !pinnedItems.isEmpty && !unpinnedItems.isEmpty {
                             Hairline().padding(.horizontal, 16).padding(.vertical, 6)
                         }
-                        sectionRows(unpinnedItems, pinned: false, state: state)
+                        sectionRows(unpinnedItems, pinned: false, state: state, query: q)
 
                         if !state.botGroups.isEmpty {
                             leaveDropFooter
@@ -391,18 +391,29 @@ struct BotsPanelList: View {
 
     @ViewBuilder
     private func sectionRows(
-        _ items: [Agents.BotListItem], pinned: Bool, state: Agents.State
+        _ items: [Agents.BotListItem], pinned: Bool, state: Agents.State, query q: String
     ) -> some View {
         ForEach(Array(items.enumerated()), id: \.element) { index, item in
             switch item {
             case .group(let groupId):
                 if let group = state.botGroups.first(where: { $0.id == groupId }) {
-                    let expanded = !collapsedGroups.contains(group.id)
-                    let members = state.groupMemberBots(group)
+                    let allMembers = state.groupMemberBots(group)
+                    let isCollapsed = collapsedGroups.contains(group.id)
+                    let groupMatched = q.isEmpty || groupMatchesQuery(group, query: q)
+                    let matchingMembers =
+                        q.isEmpty
+                        ? allMembers
+                        : allMembers.filter { botMatchesQuery($0, query: q) }
+                    let forceSearchExpand =
+                        !q.isEmpty && (!groupMatched || (isCollapsed && !matchingMembers.isEmpty))
+                    let expanded = forceSearchExpand ? true : !isCollapsed
+                    let members = forceSearchExpand ? matchingMembers : allMembers
+                    let allowToggle = q.isEmpty || matchingMembers.isEmpty
                     BotGroupRow(
                         group: group,
                         members: members,
                         expanded: expanded,
+                        showToggle: !members.isEmpty && allowToggle,
                         canMoveUp: index > 0,
                         canMoveDown: index + 1 < items.count,
                         isDropHighlighted: dropHighlightGroupId == group.id,
@@ -500,6 +511,17 @@ struct BotsPanelList: View {
         }
     }
 
+    private func botMatchesQuery(_ bot: Agents.Agent, query q: String) -> Bool {
+        bot.name.localizedCaseInsensitiveContains(q)
+            || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
+            || bot.folder.localizedCaseInsensitiveContains(q)
+    }
+
+    private func groupMatchesQuery(_ group: Agents.Group, query q: String) -> Bool {
+        group.name.localizedCaseInsensitiveContains(q)
+            || (group.project?.localizedCaseInsensitiveContains(q) ?? false)
+    }
+
     private func filteredItems(
         _ items: [Agents.BotListItem], state: Agents.State, query q: String
     ) -> [Agents.BotListItem] {
@@ -510,15 +532,11 @@ struct BotsPanelList: View {
                 guard let group = state.botGroups.first(where: { $0.id == id }) else {
                     return false
                 }
-                if group.name.localizedCaseInsensitiveContains(q) { return true }
-                return state.groupMemberBots(group).contains { bot in
-                    bot.name.localizedCaseInsensitiveContains(q)
-                        || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
-                }
+                if groupMatchesQuery(group, query: q) { return true }
+                return state.groupMemberBots(group).contains { botMatchesQuery($0, query: q) }
             case .bot(let id):
                 guard let bot = state.bots.first(where: { $0.id == id }) else { return false }
-                return bot.name.localizedCaseInsensitiveContains(q)
-                    || (bot.bot?.role.localizedCaseInsensitiveContains(q) ?? false)
+                return botMatchesQuery(bot, query: q)
             }
         }
     }
@@ -866,6 +884,7 @@ private struct BotGroupRow: View {
     let group: Agents.Group
     let members: [Agents.Agent]
     let expanded: Bool
+    let showToggle: Bool
     let canMoveUp: Bool
     let canMoveDown: Bool
     let isDropHighlighted: Bool
@@ -893,29 +912,10 @@ private struct BotGroupRow: View {
             GroupStack(group: group, size: 22, overlapRatio: 0.48)
                 .frame(width: avatarColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(verbatim: group.name)
-                        .type(15.5, .semibold)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    if !members.isEmpty {
-                        Button(action: onToggleExpand) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                                Text(verbatim: "\(members.count)")
-                                    .type(11.5)
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(Theme.muted)
-                            .fixedSize()
-                            .contentShape(.rect.inset(by: -10))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(expanded ? "Hide group bots" : "Show group bots")
-                    }
-                }
+                Text(verbatim: group.name)
+                    .type(15.5, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
                 if let lead = workingBots.first {
                     CompactBotWorkingLine(
                         bot: lead,
@@ -929,17 +929,31 @@ private struct BotGroupRow: View {
                 }
             }
             Spacer(minLength: 4)
-            Button {
-                app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
-            } label: {
-                Image(systemName: pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 13))
-                    .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.55))
-                    .frame(width: 30, height: 30)
-                    .contentShape(.rect.inset(by: -7))
+            HStack(spacing: 4) {
+                if showToggle {
+                    Button(action: onToggleExpand) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 34, height: 34)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "Hide group bots" : "Show group bots")
+                }
+                Button {
+                    app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
+                } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 13))
+                        .foregroundStyle(pinned ? Theme.text2 : Theme.text3.opacity(0.55))
+                        .frame(width: 34, height: 34)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(pinned ? "Unpin" : "Pin")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(pinned ? "Unpin" : "Pin")
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 16)
@@ -2066,20 +2080,11 @@ struct BotGroupDetailView: View {
                     }
                 }
                 let workingBots = client.workspace.agents.groupWorkingBots(group)
-                let memberCount = client.workspace.agents.groupMemberBots(group).count
                 if let lead = workingBots.first {
                     CompactBotWorkingLine(
                         bot: lead,
                         isSupervisor: group.matchesChief(lead),
                         extraCount: max(0, workingBots.count - 1))
-                } else {
-                    Text(
-                        memberCount == 1
-                            ? LocalizedStringKey("1 bot")
-                            : LocalizedStringKey("\(memberCount) bots")
-                    )
-                    .type(12)
-                    .foregroundStyle(Theme.text3)
                 }
             }
             Spacer(minLength: 4)

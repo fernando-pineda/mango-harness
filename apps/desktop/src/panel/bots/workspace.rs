@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, BotInput, Command as AgentCommand, Group, MemorySource, TaskTarget,
+    Agent, BotInput, BotListItem, Command as AgentCommand, Group, MemorySource, TaskTarget,
 };
 use mh_protocol::browser::Controller;
 use mh_protocol::connectors::{
@@ -16,7 +16,9 @@ use rune::{
 };
 
 use super::pane::task_row;
-use super::panel::{bot_avatar_with_dot, group_avatar_stack, request_leave_or_move};
+use super::panel::{
+    bot_avatar_with_dot, bot_avatar_with_dot_key, group_avatar_stack, request_leave_or_move,
+};
 use super::{
     BotModalSection, JoinedSelection, LearningViewTab, open_new_bot_modal, open_new_group_modal,
     texts,
@@ -156,50 +158,42 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 LEFT BOTS SIDEBAR (~304px)
 ============================================================ */
 
+fn bot_matches_query(bot: &Agent, query: &str) -> bool {
+    let role = bot
+        .bot
+        .as_ref()
+        .map(|c| c.role.as_str())
+        .unwrap_or_default();
+    bot.name.to_lowercase().contains(query)
+        || role.to_lowercase().contains(query)
+        || bot.folder.to_lowercase().contains(query)
+}
+
+fn group_matches_query(group: &Group, query: &str) -> bool {
+    group.name.to_lowercase().contains(query)
+        || group
+            .project
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase().contains(query))
+}
+
 fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> El {
     let agents = &s.client.state().agents;
     let query = s.panel.bots.sidebar_search.text.trim().to_lowercase();
     let searching = s.panel.bots.sidebar_search_open && !query.is_empty();
 
-    let all_bots: Vec<&Agent> = agents.bots().collect();
-    let all_groups: Vec<&Group> = agents.bot_groups().collect();
-
-    let pinned_bots: Vec<&Agent> = all_bots
-        .iter()
-        .copied()
+    let pinned_bots: Vec<&Agent> = agents
+        .bots()
         .filter(|b| b.is_bot_pinned())
         .take(3)
         .collect();
     let pinned_ids: Vec<&str> = pinned_bots.iter().map(|b| b.id.as_str()).collect();
 
-    let list_bots: Vec<&Agent> = if searching {
-        all_bots
-            .iter()
-            .copied()
-            .filter(|b| {
-                let role = b.bot.as_ref().map(|c| c.role.as_str()).unwrap_or_default();
-                b.name.to_lowercase().contains(&query)
-                    || role.to_lowercase().contains(&query)
-                    || b.folder.to_lowercase().contains(&query)
-            })
-            .collect()
-    } else {
-        all_bots
-            .iter()
-            .copied()
-            .filter(|b| !pinned_ids.contains(&b.id.as_str()))
-            .collect()
-    };
-
-    let list_groups: Vec<&Group> = if searching {
-        all_groups
-            .iter()
-            .copied()
-            .filter(|g| g.name.to_lowercase().contains(&query))
-            .collect()
-    } else {
-        all_groups
-    };
+    let ordered_items: Vec<BotListItem> = agents
+        .ordered_bot_items(true)
+        .into_iter()
+        .chain(agents.ordered_bot_items(false))
+        .collect();
 
     let search_btn = el()
         .key("bots-v2-search-btn")
@@ -322,7 +316,8 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
             .gap(6.0)
             .items_start();
         for bot in &pinned_bots {
-            let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
+            let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id)
+                && s.panel.bots.joined_source_group.is_none();
             let bid = bot.id.clone();
             let ctx_bid = bot.id.clone();
             let role_short = bot
@@ -380,6 +375,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
                     )
                     .on_press(move |s: &mut AppState| {
                         s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+                        s.panel.bots.joined_source_group = None;
                         s.panel.bots.bot_modal = None;
                     })
                     .on_secondary_press(move |s: &mut AppState, press, tx| {
@@ -391,7 +387,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
             el().w_full()
                 .px(16.0)
                 .a11y_hidden()
-                .child(el().w_full().h(1.0).fill(t.board.separator_border)),
+                .child(el().w_full().h(1.0).fill(t.guide)),
         )
     });
 
@@ -407,14 +403,72 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
         .gap(2.0)
         .scroll(ScrollSpec::default());
 
-    for bot in &list_bots {
-        let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
-        list_col = list_col.child(sidebar_bot_row(s, t, bot, selected));
-    }
+    for item in &ordered_items {
+        match item {
+            BotListItem::Bot { id } => {
+                let Some(bot) = agents.bots().find(|b| b.id == *id) else {
+                    continue;
+                };
+                if !searching && pinned_ids.contains(&bot.id.as_str()) {
+                    continue;
+                }
+                if searching && !bot_matches_query(bot, &query) {
+                    continue;
+                }
+                let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
+                list_col = list_col.child(sidebar_bot_row(s, t, bot, selected));
+            }
+            BotListItem::Group { id } => {
+                let Some(group) = agents.bot_groups().find(|g| g.id == *id) else {
+                    continue;
+                };
+                let all_members = agents.group_member_bots(group);
+                let is_collapsed = s.panel.bots.collapsed_bot_groups.contains(&group.id);
+                let (expanded, visible_members, allow_toggle): (bool, Vec<&Agent>, bool) =
+                    if searching {
+                        let group_matched = group_matches_query(group, &query);
+                        let matching_members: Vec<&Agent> = all_members
+                            .iter()
+                            .copied()
+                            .filter(|b| bot_matches_query(b, &query))
+                            .collect();
+                        if !group_matched && matching_members.is_empty() {
+                            continue;
+                        }
+                        let has_member_matches = !matching_members.is_empty();
+                        if !group_matched || (is_collapsed && has_member_matches) {
+                            (true, matching_members, false)
+                        } else {
+                            (!is_collapsed, all_members, !has_member_matches)
+                        }
+                    } else {
+                        (!is_collapsed, all_members, true)
+                    };
 
-    for group in &list_groups {
-        let selected = matches!(active, Some(ActiveTarget::Group(cur)) if cur.id == group.id);
-        list_col = list_col.child(sidebar_group_row(s, t, group, selected));
+                let selected =
+                    matches!(active, Some(ActiveTarget::Group(cur)) if cur.id == group.id);
+                list_col = list_col.child(sidebar_group_row(
+                    s,
+                    t,
+                    group,
+                    &visible_members,
+                    selected,
+                    expanded,
+                    !visible_members.is_empty() && allow_toggle,
+                ));
+                if expanded && !visible_members.is_empty() {
+                    list_col = list_col.child(sidebar_nested_group_bots(
+                        s,
+                        t,
+                        group,
+                        &visible_members,
+                        active,
+                        &pinned_ids,
+                        searching,
+                    ));
+                }
+            }
+        }
     }
 
     col()
@@ -472,7 +526,12 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(bot_avatar_with_dot(s, t, bot, 34.0, t.rail))
+        .child(
+            el().w(44.0)
+                .shrink()
+                .center_y()
+                .child(bot_avatar_with_dot(s, t, bot, 34.0, t.rail)),
+        )
         .child(
             col()
                 .grow(1.0)
@@ -505,6 +564,7 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
         )
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+            s.panel.bots.joined_source_group = None;
             s.panel.bots.bot_modal = None;
         })
         .on_secondary_press(move |s: &mut AppState, press, tx| {
@@ -722,13 +782,70 @@ pub(super) fn open_bot_context_menu(
     );
 }
 
-fn sidebar_group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool) -> El {
+fn sidebar_group_toggle(t: &Tokens, group: &Group, open: bool) -> El {
     let gid = group.id.clone();
-    let members = s.client.state().agents.group_member_bots(group).len();
+    let label = if open {
+        texts::HIDE_GROUP_BOTS.get(t.lang)
+    } else {
+        texts::SHOW_GROUP_BOTS.get(t.lang)
+    };
+    el().key(format!("bots-v2-group-toggle-{}", group.id))
+        .role("button")
+        .label(label)
+        .help(label)
+        .expanded(open)
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .center()
+        .shrink()
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .on_press(move |s: &mut AppState| {
+            if !s.panel.bots.collapsed_bot_groups.remove(&gid) {
+                s.panel.bots.collapsed_bot_groups.insert(gid.clone());
+            }
+        })
+        .child(
+            icon(&icons::CHEVRON_RIGHT, 14.0)
+                .color(t.board.text_secondary)
+                .icon_rotation(if open {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
+                })
+                .a11y_hidden(),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sidebar_group_row(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    members: &[&Agent],
+    selected: bool,
+    expanded: bool,
+    show_toggle: bool,
+) -> El {
+    let gid = group.id.clone();
+    let members_line = (!expanded && !members.is_empty()).then(|| {
+        members
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    let accessible_label = match &members_line {
+        Some(line) => format!("{}, {line}", group.name),
+        None => group.name.clone(),
+    };
     row()
         .key(format!("bots-v2-group-{}", group.id))
         .role("button")
-        .label(group.name.clone())
+        .label(accessible_label)
         .checked(selected)
         .w_full()
         .px(10.0)
@@ -746,7 +863,12 @@ fn sidebar_group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool) ->
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(group_avatar_stack(s, t, group, 20.0))
+        .child(
+            el().w(44.0)
+                .shrink()
+                .center_y()
+                .child(group_avatar_stack(s, t, group, 20.0)),
+        )
         .child(
             col()
                 .grow(1.0)
@@ -758,15 +880,142 @@ fn sidebar_group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool) ->
                         .color(t.text)
                         .truncate(),
                 )
-                .child(
-                    text(texts::bots_count(t.lang, members))
+                .children(members_line.map(|line| {
+                    text(line)
                         .font(sans(11.5, 400.0, 15.0, 0.0))
                         .color(t.text_3)
-                        .truncate(),
-                ),
+                        .truncate()
+                })),
         )
+        .children(show_toggle.then(|| sidebar_group_toggle(t, group, expanded)))
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::BotGroup(gid.clone()));
+            s.panel.bots.joined_source_group = None;
+            s.panel.bots.bot_modal = None;
+        })
+}
+
+fn sidebar_nested_group_bots(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    members: &[&Agent],
+    active: Option<&ActiveTarget<'_>>,
+    pinned_ids: &[&str],
+    searching: bool,
+) -> El {
+    let rows = members.iter().map(|bot| {
+        let is_active_bot = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
+        let in_visible_pinned_grid = !searching && pinned_ids.contains(&bot.id.as_str());
+        let selected = is_active_bot
+            && match s.panel.bots.joined_source_group.as_deref() {
+                Some(src) => src == group.id.as_str(),
+                None => !in_visible_pinned_grid,
+            };
+        sidebar_nested_bot_row(s, t, group, bot, selected)
+    });
+    el().key(format!("bots-v2-group-members-{}", group.id))
+        .role("list")
+        .label(group.name.clone())
+        .w_full()
+        .pb(4.0)
+        .child(
+            el().w(1.0)
+                .fill(t.guide)
+                .pin(Some(22.0), Some(2.0), None, Some(6.0))
+                .a11y_hidden(),
+        )
+        .child(col().w_full().pl(26.0).gap(2.0).children(rows))
+}
+
+fn sidebar_nested_bot_row(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    bot: &Agent,
+    selected: bool,
+) -> El {
+    let bid = bot.id.clone();
+    let gid = group.id.clone();
+    let is_supervisor = group.matches_chief(bot);
+    let paused = bot.is_bot_paused();
+    let preview = bot
+        .messages
+        .last()
+        .map(|m| m.text.trim())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            bot.bot
+                .as_ref()
+                .map(|c| c.role.as_str())
+                .filter(|r| !r.is_empty())
+        })
+        .unwrap_or(&bot.folder);
+
+    let mut name_row = row().w_full().min_w(0.0).gap(6.0).center_y().child(
+        text(bot.name.clone())
+            .font(sans(12.5, 500.0, 17.0, -0.008))
+            .color(t.text)
+            .truncate(),
+    );
+    if is_supervisor {
+        name_row = name_row.child(
+            text(texts::SUPERVISOR.get(t.lang))
+                .font(sans(10.5, 500.0, 14.0, 0.0))
+                .color(t.board.accent_500)
+                .shrink(),
+        );
+    }
+    if paused {
+        name_row = name_row.child(
+            text(texts::PAUSED.get(t.lang))
+                .font(sans(10.5, 400.0, 14.0, 0.0))
+                .color(t.text_3)
+                .shrink(),
+        );
+    }
+
+    row()
+        .key(format!("bots-v2-group-bot-{}-{}", group.id, bot.id))
+        .role("button")
+        .label(bot.name.clone())
+        .checked(selected)
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(9.0)
+        .center_y()
+        .radius(10.0)
+        .opacity(if paused { 0.65 } else { 1.0 })
+        .fill(if selected {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if selected { t.selected } else { t.hover })
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(bot_avatar_with_dot_key(
+            s,
+            t,
+            bot,
+            26.0,
+            t.rail,
+            format!("bots-v2-status-ring-{}-{}", group.id, bot.id),
+        ))
+        .child(
+            col().grow(1.0).min_w(0.0).gap(1.0).child(name_row).child(
+                text(preview.to_owned())
+                    .font(sans(11.5, 400.0, 15.0, 0.0))
+                    .color(t.text_3)
+                    .truncate(),
+            ),
+        )
+        .on_press(move |s: &mut AppState| {
+            s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+            s.panel.bots.joined_source_group = Some(gid.clone());
             s.panel.bots.bot_modal = None;
         })
 }

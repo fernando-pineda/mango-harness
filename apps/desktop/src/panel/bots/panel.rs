@@ -454,12 +454,24 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
     }
 }
 
-pub fn bot_avatar_with_dot(
+pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
+    bot_avatar_with_dot_key(
+        s,
+        t,
+        bot,
+        size,
+        ring_bg,
+        format!("bot-status-ring-{}", bot.id),
+    )
+}
+
+pub fn bot_avatar_with_dot_key(
     s: &AppState,
     t: &Tokens,
     bot: &Agent,
     size: f32,
     _ring_bg: Color,
+    ring_key: String,
 ) -> El {
     let av = bot.bot_avatar();
     let is_working = working::is_agent_working(bot);
@@ -469,7 +481,7 @@ pub fn bot_avatar_with_dot(
         let face_size = (size * 0.72).round().max(16.0);
         let (rev, step) = s.shell.working.agent_spinner_live();
         return el()
-            .key(format!("bot-status-ring-{}", bot.id))
+            .key(ring_key)
             .size(size, size)
             .shrink()
             .center()
