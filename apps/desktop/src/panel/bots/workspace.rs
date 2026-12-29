@@ -2221,51 +2221,8 @@ fn modal_watcher_configure(s: &AppState, t: &Tokens, bot: &Agent) -> El {
 
 fn modal_learning_page(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
     let cfg = bot.bot.as_ref();
-    let self_learning = cfg.is_none_or(|c| c.self_learning);
     let memories = cfg.map(|c| c.memories.as_slice()).unwrap_or(&[]);
     let wiki = cfg.map(|c| c.wiki.as_slice()).unwrap_or(&[]);
-    let bot_id_sl = bot.id.clone();
-
-    let sl_row = row()
-        .w_full()
-        .pb(14.0)
-        .gap(12.0)
-        .center_y()
-        .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.board.separator_border)
-        .border_layout()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(texts::SELF_LEARNING.get(t.lang))
-                        .font(sans(13.0, 500.0, 17.0, -0.008))
-                        .color(t.text),
-                )
-                .child(
-                    text(texts::SELF_LEARNING_SUB.get(t.lang))
-                        .font(sans(12.0, 400.0, 17.0, 0.0))
-                        .color(t.text_3)
-                        .wrap(),
-                ),
-        )
-        .child(
-            switch(
-                t,
-                "bot-modal-self-learning",
-                texts::SELF_LEARNING.get(t.lang),
-                self_learning,
-            )
-            .on_press(move |s: &mut AppState| {
-                s.client
-                    .send(Workspace::Agents(AgentCommand::SetBotSelfLearning {
-                        id: bot_id_sl.clone(),
-                        enabled: !self_learning,
-                    }));
-            }),
-        );
 
     let active_tab = s.panel.bots.learning_tab;
     let tabs = segmented_control(
@@ -2724,7 +2681,6 @@ fn modal_learning_page(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El
             &texts::bot_memory_sub(t.lang, &bot.name),
             None,
         ))
-        .child(sl_row)
         .child(row().child(tabs))
         .child(tab_body)
 }

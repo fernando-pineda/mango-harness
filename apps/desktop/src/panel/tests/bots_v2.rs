@@ -84,6 +84,16 @@ fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
         assert!(shows(&rt, "bots-v2-opt-tasks"));
         assert!(shows(&rt, "bots-v2-opt-watchers"));
         assert!(shows(&rt, "bots-v2-opt-learning"));
+        let expected_mem_wiki = match lang {
+            Lang::En => "Memories & wiki",
+            Lang::Es => "Memorias y wiki",
+        };
+        let opt_learning = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-opt-learning"))
+            .expect("bots-v2-opt-learning");
+        assert_eq!(opt_learning.label.as_deref(), Some(expected_mem_wiki));
         assert!(shows(&rt, "bots-v2-opt-rules"));
         assert!(shows(&rt, "bots-v2-opt-identity"));
         assert!(!shows(&rt, "bots-v2-sidebar-pause"));
@@ -113,10 +123,19 @@ fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
         assert!(shows(&rt, "bot-modal-watchers-page"));
         assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
 
-        // Switch to Learning (Memories + Wiki + Self-learning toggle)
+        // Switch to Memories & wiki (no per-bot self-learning toggle; Memories + Wiki tabs intact)
         rt.click("bot-modal-nav-learning");
         rt.frame(1.0);
         assert!(shows(&rt, "bot-modal-learning-page"));
+        assert!(!shows(&rt, "bot-modal-self-learning"));
+        let nav_learning = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bot-modal-nav-learning"))
+            .expect("bot-modal-nav-learning");
+        assert_eq!(nav_learning.label.as_deref(), Some(expected_mem_wiki));
+        assert!(shows(&rt, "bot-modal-tab-memories"));
+        assert!(shows(&rt, "bot-modal-tab-wiki"));
         rt.click("bot-modal-tab-wiki");
         rt.frame(1.0);
         assert!(shows(&rt, "bot-modal-wiki-title"));
@@ -172,14 +191,20 @@ fn bot_modal_actions_dispatch_v2_protocol_commands() {
                 && cfg.routing == WatcherRouting::NotifyBot
     )));
 
-    // Add bot wiki entry & toggle self-learning
+    // Add bot memory & wiki entry (per-bot self-learning toggle is global-only)
     rt.click("bot-modal-nav-learning");
     rt.frame(1.0);
-    rt.click("bot-modal-self-learning");
+    assert!(!shows(&rt, "bot-modal-self-learning"));
+    rt.update(|s, _| {
+        s.panel.bots.memory_input = TextEdit::new("Check trial conversions first.");
+    });
+    rt.frame(1.0);
+    rt.click("bot-modal-mem-add");
     rt.frame(1.0);
     assert!(rt.state.client.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Agents(AgentCommand::SetBotSelfLearning { id, enabled: false }) if id == "bot-sol"
+        Command::Agents(AgentCommand::UpsertBotMemory { bot, text, .. })
+            if bot == "bot-sol" && text == "Check trial conversions first."
     )));
     rt.click("bot-modal-tab-wiki");
     rt.frame(1.0);

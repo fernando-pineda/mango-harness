@@ -191,6 +191,7 @@ fn plan_with_io(
             }
         }
         Verb::Journey(verb) => journey(verb, state)?,
+        Verb::Learning { state: raw } => global_learning_plan(state, raw)?,
         Verb::Memories {
             first,
             folder,
@@ -713,6 +714,36 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
     }
 }
 
+fn global_learning_plan(state: &WorkspaceState, raw: Option<String>) -> anyhow::Result<Plan> {
+    let sl = &state.settings.chief.self_learning;
+    let Some(raw) = raw else {
+        let provider = if sl.provider.is_empty() {
+            "(default)"
+        } else {
+            &sl.provider
+        };
+        let model = if sl.model.is_empty() {
+            "(default)"
+        } else {
+            &sl.model
+        };
+        return Ok(Plan::Print(format!(
+            "self_learning={} (global), provider={provider}, model={model}",
+            sl.enabled
+        )));
+    };
+    let enabled = parse_toggle_state(&raw)?;
+    let mut chief = state.settings.chief.clone();
+    chief.self_learning.enabled = enabled;
+    Ok(Plan::Send {
+        command: AnyCommand::Settings(mh_protocol::settings::Command::SetChief(chief)),
+        done: format!(
+            "Global self-learning {}.",
+            if enabled { "enabled" } else { "disabled" }
+        ),
+    })
+}
+
 fn learning_plan(
     state: &WorkspaceState,
     store: Store,
@@ -996,6 +1027,11 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                 self_learning,
                 override_local_setup,
             } = *args;
+            if self_learning.is_some() {
+                bail!(
+                    "Self-learning is global-only and applies to all bots. Remove `--self-learning` and use `mh learning on|off` or Settings > Main agent instead."
+                );
+            }
             let folder = find_project(&state.settings.projects, &folder_raw)
                 .map(|p| p.id.clone())
                 .unwrap_or_else(|| folder_raw.trim().trim_start_matches('#').to_owned());
@@ -1394,27 +1430,18 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
         BotVerb::Learning { bot, state: raw } => {
             let found = find_bot_cli(state, &bot)?;
             let cfg = found.bot.as_ref();
-            let Some(raw) = raw else {
-                let on = cfg.is_none_or(|c| c.self_learning);
+            let Some(_raw) = raw else {
+                let on = state.settings.chief.self_learning.enabled;
                 let mems = cfg.map_or(0, |c| c.memories.len());
                 let wiki = cfg.map_or(0, |c| c.wiki.len());
                 return Ok(Plan::Print(format!(
-                    "{}: self_learning={on}, memories={mems}, wiki={wiki}",
+                    "{}: self_learning={on} (global), memories={mems}, wiki={wiki}",
                     found.name
                 )));
             };
-            let enabled = parse_toggle_state(&raw)?;
-            Ok(send(
-                Command::SetBotSelfLearning {
-                    id: found.id.clone(),
-                    enabled,
-                },
-                format!(
-                    "Per-bot self-learning for {} {}.",
-                    found.name,
-                    if enabled { "enabled" } else { "disabled" }
-                ),
-            ))
+            bail!(
+                "Self-learning is global-only and applies to all bots. Use `mh learning on|off` or Settings > Main agent instead."
+            );
         }
         BotVerb::Handoff {
             from_bot,
@@ -7336,23 +7363,88 @@ mod tests {
             }) if id == "bot-sol"
         ));
 
-        let Plan::Send { command, .. } = run_connector(
+        let Plan::Print(bot_learning_info) =
+            run_connector(&state, Some("chief"), &["bot", "learning", "Sol"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh bot learning Sol");
+        };
+        assert!(
+            bot_learning_info.contains("(global)"),
+            "{bot_learning_info}"
+        );
+        let err = run_connector(
             &state,
             Some("chief"),
             &["bot", "learning", "Sol", "off"],
             &[],
             "",
         )
-        .unwrap() else {
-            panic!("expected SetBotSelfLearning");
+        .unwrap_err();
+        assert!(err.to_string().contains("mh learning"), "{err}");
+
+        let save_err = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "bot",
+                "save",
+                "Sol",
+                "--project",
+                "sonata",
+                "--provider",
+                "anthropic",
+                "--self-learning",
+                "false",
+            ],
+            &[],
+            "",
+        )
+        .unwrap_err();
+        assert!(save_err.to_string().contains("mh learning"), "{save_err}");
+
+        let Plan::Print(global_info) =
+            run_connector(&state, Some("chief"), &["learning"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh learning");
+        };
+        assert!(global_info.contains("self_learning="), "{global_info}");
+
+        let mut blank_state = state.clone();
+        blank_state.settings.chief.self_learning.provider.clear();
+        blank_state.settings.chief.self_learning.model.clear();
+        let Plan::Print(default_info) =
+            run_connector(&blank_state, Some("chief"), &["learning"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh learning with defaults");
+        };
+        assert!(
+            default_info.contains("provider=(default), model=(default)"),
+            "{default_info}"
+        );
+
+        let Plan::Send { command, .. } =
+            run_connector(&state, Some("chief"), &["learning", "off"], &[], "").unwrap()
+        else {
+            panic!("expected SetChief for mh learning off");
         };
         assert!(matches!(
             command,
-            mh_protocol::Command::Agents(mh_protocol::agents::Command::SetBotSelfLearning {
-                id,
-                enabled: false
-            }) if id == "bot-sol"
+            mh_protocol::Command::Settings(mh_protocol::settings::Command::SetChief(chief))
+                if !chief.self_learning.enabled
         ));
+
+        let Plan::Send { command, .. } =
+            run_connector(&state, Some("chief"), &["learning", "on"], &[], "").unwrap()
+        else {
+            panic!("expected SetChief for mh learning on");
+        };
+        assert!(matches!(
+            command,
+            mh_protocol::Command::Settings(mh_protocol::settings::Command::SetChief(chief))
+                if chief.self_learning.enabled
+        ));
+
+        assert!(run_connector(&state, Some("chief"), &["learning", "maybe"], &[], "").is_err());
 
         let Plan::Send { command, .. } = run_connector(
             &state,

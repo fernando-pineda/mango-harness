@@ -317,3 +317,158 @@ async fn main_chat_idle_trigger_fires_after_exchange_settles() {
 
     service.stop().await;
 }
+
+#[tokio::test]
+async fn global_learning_toggle_governs_bot_child_reviews_exclusively() {
+    use std::sync::{Arc, Mutex};
+
+    use mh_curator::BotCommandSink;
+    use mh_protocol::agents::{self, Agent, AgentAvatar, BotConfig};
+
+    let bot = Agent {
+        id: "bot-sol".into(),
+        name: "Sol".into(),
+        folder: "shield".into(),
+        provider: "google".into(),
+        model: Some("gemini-3-flash".into()),
+        effort: None,
+        task: "Growth".into(),
+        status: Status::Done,
+        started_at: 0,
+        finished_at: None,
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: AgentAvatar {
+            shape: "tito".into(),
+            color: "#f2a18f".into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        bot: Some(BotConfig {
+            self_learning: true,
+            ..BotConfig::default()
+        }),
+    };
+
+    // 1. Global self-learning OFF blocks review even when legacy bot.self_learning is true.
+    let world = World::with("resume", options(), |state| {
+        learning(state);
+        state.settings.chief.self_learning.enabled = false;
+        state.agents.agents.push(bot.clone());
+    })
+    .await;
+    std::fs::write(world.dir.path().join("fake/review"), REVIEW).unwrap();
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink_captured = captured.clone();
+    let sink: BotCommandSink = Arc::new(move |cmd| {
+        sink_captured.lock().unwrap().push(cmd);
+        Box::pin(async { Ok(()) })
+    });
+    let service = Service::with_bot_sink(world.ctx(), options(), sink);
+    service.start().await.unwrap();
+
+    let mut events = world.hub.subscribe();
+    world
+        .agents(agents::Command::Dispatch {
+            project: "#shield".to_owned(),
+            task: "child while global off".to_owned(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
+            parent: Some("bot-sol".to_owned()),
+        })
+        .await
+        .unwrap();
+    let first_child = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.parent.as_deref() == Some("bot-sol"))
+        .unwrap()
+        .clone();
+    world.agent(&first_child.id, Status::Done).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "global OFF must block bot child review even if legacy bot.self_learning=true"
+    );
+
+    // 2. Flip global self-learning ON and set legacy bot.self_learning = false:
+    //    child tasks MUST still be reviewed and persisted to the bot.
+    let mut updated_bot = bot;
+    updated_bot.bot.as_mut().unwrap().self_learning = false;
+    world
+        .hub
+        .emit(AnyEvent::Agents(agents::Event::AgentUpserted(Box::new(
+            updated_bot,
+        ))));
+    let mut chief = world.state().settings.chief;
+    chief.self_learning.enabled = true;
+    world
+        .hub
+        .emit(AnyEvent::Settings(SettingsEvent::Chief(chief)));
+
+    world
+        .agents(agents::Command::Dispatch {
+            project: "#shield".to_owned(),
+            task: "child while global on".to_owned(),
+            provider: None,
+            model: None,
+            effort: None,
+            agent_profile: None,
+            parent: Some("bot-sol".to_owned()),
+        })
+        .await
+        .unwrap();
+    let second_child = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.parent.as_deref() == Some("bot-sol") && a.id != first_child.id)
+        .unwrap()
+        .clone();
+    world.agent(&second_child.id, Status::Done).await;
+
+    world
+        .until("bot sink entries after global enabled", |_| {
+            let cmds = captured.lock().unwrap();
+            (cmds.len() == 2).then_some(())
+        })
+        .await;
+
+    let mut started = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let AnyEvent::Learning(Event::ReviewStarted { agent, .. }) = &event.1 {
+            started.push(agent.clone());
+        }
+    }
+    assert_eq!(started, [second_child.id]);
+    {
+        let cmds = captured.lock().unwrap();
+        assert!(matches!(
+            &cmds[0],
+            agents::Command::UpsertBotMemory { bot, .. } if bot == "bot-sol"
+        ));
+        assert!(matches!(
+            &cmds[1],
+            agents::Command::UpsertBotWiki { bot, .. } if bot == "bot-sol"
+        ));
+    }
+
+    service.stop().await;
+}

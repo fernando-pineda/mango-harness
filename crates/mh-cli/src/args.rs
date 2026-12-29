@@ -165,6 +165,11 @@ pub enum Verb {
     /// Publish screen captures for the owner to review
     #[command(subcommand)]
     Journey(JourneyVerb),
+    /// Inspect or toggle global self-learning (applies across all bots)
+    Learning {
+        /// on / off / true / false (omit to inspect)
+        state: Option<String>,
+    },
     /// Read or add memories of a folder
     #[command(alias = "memory")]
     Memories {
@@ -276,7 +281,7 @@ pub struct SaveBotArgs {
     /// Pin this bot to the top 3 mascot grid
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub pinned: Option<bool>,
-    /// Enable per-bot self-learning from its own deployed agents
+    /// Deprecated: self-learning is global-only; use `mh learning on|off`
     #[arg(long = "self-learning", value_name = "BOOL", action = clap::ArgAction::Set)]
     pub self_learning: Option<bool>,
     /// Override local CLI configuration via Mango Harness single source of truth
@@ -399,10 +404,10 @@ pub enum BotVerb {
         #[arg(long = "override-local", value_name = "BOOL", action = clap::ArgAction::Set)]
         override_local: Option<bool>,
     },
-    /// Inspect or toggle a bot's per-bot self-learning
+    /// Inspect a bot's memories/wiki counts and the global self-learning state
     Learning {
         bot: String,
-        /// on / off / true / false (omit to inspect)
+        /// Deprecated per-bot toggle (self-learning is global-only; use `mh learning`)
         state: Option<String>,
     },
     /// Direct unrestricted handoff from one bot to another

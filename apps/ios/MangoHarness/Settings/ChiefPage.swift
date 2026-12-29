@@ -75,7 +75,7 @@ struct ChiefPage: View {
                         ToggleRow(title: "Self-learning", isOn: chief.selfLearning.enabled)
                         Help(
                             text:
-                                "Reviews mistakes after each task and improves memories and wiki in the background."
+                                "Applies globally to all bots. Reviews finished tasks and updates memories and wiki in the background."
                         )
                     }
                     HStack(alignment: .top, spacing: 12) {

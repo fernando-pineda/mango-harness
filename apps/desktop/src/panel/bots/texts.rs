@@ -741,7 +741,7 @@ pub const EXPAND_BROWSER: Text = Text::new("Expand browser", "Expandir navegador
 pub const BOT_OPTIONS_HEAD: Text = Text::new("BOT OPTIONS", "OPCIONES DEL BOT");
 pub const OPT_TASKS: Text = Text::new("Scheduled tasks", "Tareas programadas");
 pub const OPT_WATCHERS: Text = Text::new("Watchers", "Watchers");
-pub const OPT_LEARNING: Text = Text::new("Learning", "Aprendizaje");
+pub const OPT_LEARNING: Text = Text::new("Memories & wiki", "Memorias y wiki");
 pub const OPT_RULES: Text = Text::new("Rules & source of truth", "Reglas y fuente de verdad");
 pub const OPT_RULES_SHORT: Text = Text::new("Rules", "Reglas");
 pub const OPT_IDENTITY: Text = Text::new("Identity & model", "Identidad y modelo");
@@ -779,11 +779,6 @@ pub const WATCHER_CONNECTOR: Text = Text::new("Connector", "Conector");
 pub const BACK_TO_LIST: Text = Text::new("Back", "Volver");
 pub const SAVE_WATCHER: Text = Text::new("Save watcher", "Guardar watcher");
 
-pub const SELF_LEARNING: Text = Text::new("Per-bot self-learning", "Autoaprendizaje del bot");
-pub const SELF_LEARNING_SUB: Text = Text::new(
-    "Automatically distill memories and wiki pages from the agents this bot deploys.",
-    "Destila memorias y páginas de wiki automáticamente desde los agentes que despliega este bot.",
-);
 pub const MEMORIES_TAB: Text = Text::new("Memories", "Memorias");
 pub const WIKI_TAB: Text = Text::new("Wiki", "Wiki");
 pub const WIKI_TITLE_PH: Text = Text::new("Wiki page title...", "Título de página wiki...");

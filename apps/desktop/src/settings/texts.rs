@@ -129,15 +129,15 @@ pub const INSTRUCTIONS_ABOUT: Text = Text::new(
 );
 pub const LEARNING: Text = Text::new("Self-learning", "Autoaprendizaje");
 pub const LEARNING_TOGGLE: Text = Text::new(
-    "Self-learning in the background",
-    "Autoaprendizaje en segundo plano",
+    "Self-learning for all bots",
+    "Autoaprendizaje para todos los bots",
 );
 pub const LEARNING_PROVIDER: Text =
     Text::new("Self-learning provider", "Proveedor de autoaprendizaje");
 pub const LEARNING_MODEL: Text = Text::new("Self-learning model", "Modelo de autoaprendizaje");
 pub const LEARNING_ABOUT: Text = Text::new(
-    "Reviews mistakes after each task and improves memories and wiki in the background.",
-    "Revisa errores al terminar cada tarea y enriquece memorias y wiki sin bloquear el chat.",
+    "Applies globally to all bots. Reviews finished tasks and updates memories and wiki in the background.",
+    "Se aplica globalmente a todos los bots. Revisa tareas terminadas y actualiza memorias y wiki en segundo plano.",
 );
 pub const PROVIDER: Text = Text::new("Provider", "Proveedor");
 pub const MODEL: Text = Text::new("Model", "Modelo");
