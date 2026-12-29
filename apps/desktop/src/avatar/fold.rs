@@ -398,6 +398,7 @@ pub struct AvatarPose {
     pub blink: f32,
     pub gaze: [f32; 2],
     pub animated: bool,
+    pub sleeping: bool,
 }
 
 impl Default for AvatarPose {
@@ -407,11 +408,22 @@ impl Default for AvatarPose {
             blink: 1.0,
             gaze: [0.0, 0.0],
             animated: false,
+            sleeping: false,
         }
     }
 }
 
 impl AvatarPose {
+    pub const fn sleeping() -> Self {
+        Self {
+            phase: 0.0,
+            blink: 0.22,
+            gaze: [0.0, 0.16],
+            animated: false,
+            sleeping: true,
+        }
+    }
+
     pub fn at(clock: f64) -> Self {
         let t = clock as f32;
         let phase = (t * TAU / 8.0).rem_euclid(TAU);
@@ -431,6 +443,7 @@ impl AvatarPose {
             blink,
             gaze: [gx.clamp(-0.65, 0.65), gy.clamp(-0.45, 0.45)],
             animated: true,
+            sleeping: false,
         }
     }
 }
@@ -839,6 +852,7 @@ struct FaceStyle {
     css_size: f32,
     eye_size: f32,
     eye_gap: f32,
+    sleeping: bool,
 }
 
 fn draw_face_into(
@@ -853,6 +867,7 @@ fn draw_face_into(
         css_size,
         eye_size: eye_size_base,
         eye_gap: eye_gap_base,
+        sleeping,
     } = style;
     let small = ((64.0 - css_size) / 40.0).clamp(0.0, 1.0);
     let eye_size = (eye_size_base * (1.0 + small * 0.22)).min(30.0);
@@ -910,10 +925,16 @@ fn draw_face_into(
         let mut pts = Vec::with_capacity(64);
         let mut push_plot = |v: [f32; 4]| {
             let [x, y, lid_x, lid_y] = v;
-            let smile_y = lid_y - h * 0.6 * (1.0 - (lid_x / w.max(0.01)).powi(2));
+            let arch = 1.0 - (lid_x / w.max(0.01)).powi(2);
+            let smile_y = lid_y - h * 0.6 * arch;
+            let sleep_droop = if sleeping {
+                eye_size * 0.18 * arch
+            } else {
+                0.0
+            };
             pts.push(eye_point(
                 x * (1.0 - rig.smile) + lid_x * rig.smile,
-                y * (1.0 - rig.smile) + smile_y * rig.smile,
+                y * (1.0 - rig.smile) + smile_y * rig.smile + sleep_droop,
             ));
         };
         for corner in 0..4 {
@@ -1006,7 +1027,11 @@ pub fn draw_fold_shape(
     let (hue, sat, light) = hex_to_hsl(hex_color);
     let light_eyes = light < 35.0;
     let mut rig = expression_rig(eyes, 0.85);
-    rig.blink = if pose.animated { pose.blink } else { 1.0 };
+    rig.blink = if pose.animated || pose.sleeping {
+        pose.blink
+    } else {
+        1.0
+    };
 
     let motion = if pose.animated { 0.28 } else { 0.0 };
     let flutter =
@@ -1022,7 +1047,10 @@ pub fn draw_fold_shape(
             pose.gaze[1] * 0.62 * travel + rig.look_y / 180.0,
         ]
     } else {
-        [rig.look_x / 180.0, rig.look_y / 180.0]
+        [
+            pose.gaze[0] + rig.look_x / 180.0,
+            pose.gaze[1] + rig.look_y / 180.0,
+        ]
     };
 
     let curl = gaze_raw[0] * 6.0 + flutter;
@@ -1236,6 +1264,7 @@ pub fn draw_fold_shape(
                 css_size,
                 eye_size: 23.0,
                 eye_gap: 42.0,
+                sleeping: pose.sleeping,
             },
             eye_gaze,
             face_xf,
@@ -1258,6 +1287,7 @@ pub fn draw_chip_face(eyes: Eyes, hex_color: &str) -> Shape {
             css_size: 200.0,
             eye_size: 24.0,
             eye_gap: 36.0,
+            sleeping: false,
         },
         [0.0, 0.0],
         xf,

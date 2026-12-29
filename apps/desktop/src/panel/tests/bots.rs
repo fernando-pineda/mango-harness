@@ -1112,6 +1112,9 @@ fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
             && e.label.as_deref() == Some("Bot working")
             && e.fill == ui.state().tokens().orange_spinner
     }));
+    assert!(ui.shows("bot-status-dot-bot-group-growth-bot-sol"));
+    assert!(!ui.shows("bot-status-ring-bot-sol"));
+    assert!(ui.0.duplicate_keys().is_empty());
     let all_text: String =
         ui.0.elements()
             .iter()

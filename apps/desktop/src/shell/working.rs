@@ -121,13 +121,33 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
     {
         return true;
     }
-    if s.nav.bots_v2
-        && state
-            .agents
-            .bots()
-            .any(|bot| is_bot_working(&state.agents, bot))
-    {
-        return true;
+    if s.nav.bots_v2 {
+        if state.agents.bots().any(is_agent_working) {
+            return true;
+        }
+        match crate::panel::bots::workspace::active_selection(s) {
+            Some(crate::panel::bots::workspace::ActiveTarget::Bot(bot))
+                if state
+                    .agents
+                    .subagents(&bot.id)
+                    .any(|a| a.is_active_in_panel() && !a.is_bot() && is_agent_working(a)) =>
+            {
+                return true;
+            }
+            Some(crate::panel::bots::workspace::ActiveTarget::Group(group))
+                if state.agents.agents.iter().any(|a| {
+                    a.is_active_in_panel()
+                        && !a.is_bot()
+                        && is_agent_working(a)
+                        && a.parent
+                            .as_ref()
+                            .is_some_and(|pid| group.members.contains(pid))
+                }) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
     }
     if s.nav.panel_open {
         match s.panel.bots.tab {

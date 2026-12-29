@@ -17,7 +17,7 @@ use rune::{
 
 use super::pane::task_row;
 use super::panel::{
-    blend_over, bot_avatar_with_dot, bot_avatar_with_dot_key, group_avatar_stack,
+    bot_avatar_with_dot, bot_avatar_with_dot_scoped, group_avatar_stack, opaque_over,
     request_leave_or_move,
 };
 use super::{
@@ -328,7 +328,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                 .filter(|r| !r.is_empty())
                 .unwrap_or(&bot.folder);
             let ring_bg = if selected {
-                blend_over(t.selected, t.rail)
+                opaque_over(t.selected, t.rail)
             } else {
                 t.rail
             };
@@ -1155,6 +1155,12 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, now: U
         t.rail
     };
 
+    let ring_bg = if selected {
+        opaque_over(t.selected, t.rail)
+    } else {
+        t.rail
+    };
+
     row()
         .key(format!("bots-v2-row-{}", bot.id))
         .role("button")
@@ -1669,13 +1675,13 @@ fn sidebar_nested_bot_row(
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
-        .child(bot_avatar_with_dot_key(
+        .child(bot_avatar_with_dot_scoped(
             s,
             t,
             bot,
             26.0,
             t.rail,
-            format!("bots-v2-status-ring-{}-{}", group.id, bot.id),
+            Some(&group.id),
         ))
         .child(
             col().grow(1.0).min_w(0.0).gap(1.0).child(name_row).child(
@@ -1839,6 +1845,8 @@ fn main_pane(
 fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     let bot_id = bot.id.clone();
     let sidebar_open = s.panel.bots.right_sidebar_open;
+    let is_working = working::is_agent_working(bot);
+    let allow_animation = s.frozen_now.is_none() && !s.disconnected();
     let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id));
 
     let center_pill = row()
@@ -2172,7 +2180,13 @@ fn bot_chat_or_paused(s: &AppState, t: &Tokens, bot: &Agent, content_w: f32, now
             .center()
             .px(36.0)
             .gap(10.0)
-            .child(avatar::chief(&bot.bot_avatar(), 64.0))
+            .child(avatar::bot_live(
+                &bot.bot_avatar(),
+                64.0,
+                &s.avatar_live,
+                false,
+                false,
+            ))
             .child(
                 text(bot.name.clone())
                     .font(sans(22.0, 600.0, 28.0, -0.02))

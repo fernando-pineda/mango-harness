@@ -66,6 +66,62 @@ pub fn chief_live(avatar: &Avatar, size: f32, live: &AvatarLive, animated: bool)
     .a11y_hidden()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotAvatarMode {
+    Working,
+    Sleeping,
+}
+
+pub const fn bot_avatar_mode(working: bool) -> BotAvatarMode {
+    if working {
+        BotAvatarMode::Working
+    } else {
+        BotAvatarMode::Sleeping
+    }
+}
+
+pub fn bot_avatar_eyes(configured_expression: &str, mode: BotAvatarMode) -> Eyes {
+    match mode {
+        BotAvatarMode::Working => match Eyes::from_id(configured_expression) {
+            Eyes::Sleepy => Eyes::Neutral,
+            eyes => eyes,
+        },
+        BotAvatarMode::Sleeping => Eyes::Sleepy,
+    }
+}
+
+pub fn bot_live(
+    avatar: &Avatar,
+    size: f32,
+    live: &AvatarLive,
+    working: bool,
+    allow_animation: bool,
+) -> El {
+    let mode = bot_avatar_mode(working);
+    let shape = FoldShape::from_id(&avatar.shape);
+    let eyes = bot_avatar_eyes(&avatar.expression, mode);
+    let hex = resolve_hex(&avatar.color);
+    match mode {
+        BotAvatarMode::Working if allow_animation => {
+            let clock = Rc::clone(&live.clock);
+            canvas_with_live(&live.rev, move |_, _, _| {
+                let pose = AvatarPose::at(clock.get());
+                fold::draw_fold_shape(shape, eyes, &hex, size, pose, true)
+            })
+            .size(size, size)
+            .a11y_hidden()
+        }
+        BotAvatarMode::Working => {
+            let art = fold::draw_fold_shape(shape, eyes, &hex, size, AvatarPose::default(), true);
+            canvas(art).size(size, size).a11y_hidden()
+        }
+        BotAvatarMode::Sleeping => {
+            let art = fold::draw_fold_shape(shape, eyes, &hex, size, AvatarPose::sleeping(), true);
+            canvas(art).size(size, size).a11y_hidden()
+        }
+    }
+}
+
 pub fn chief_posed(avatar: &Avatar, size: f32, pose: AvatarPose) -> El {
     let shape = FoldShape::from_id(&avatar.shape);
     let eyes = Eyes::from_id(&avatar.expression);

@@ -1152,8 +1152,11 @@ private struct CompactBotWorkingLine: View {
 
 private struct BotAvatarBadge: View {
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
+
     let bot: Agents.Agent
     let size: CGFloat
+    var showStatusDot: Bool = true
     var ringColor: Color = Theme.panel
 
     var body: some View {
@@ -1175,13 +1178,20 @@ private struct BotAvatarBadge: View {
             case .inactive: "Bot inactive"
             }
         ZStack(alignment: .bottomTrailing) {
-            ChiefAvatar(avatar: bot.botAvatar, size: size, isAnimated: isWorking)
-            Circle()
-                .fill(dotColor)
-                .frame(width: dotSize, height: dotSize)
-                .overlay(Circle().strokeBorder(ringColor, lineWidth: borderWidth))
-                .offset(x: dotOffset, y: dotOffset)
-                .accessibilityLabel(statusLabel)
+            BotAvatar(
+                avatar: bot.botAvatar,
+                size: size,
+                isAnimated: isWorking && frozenNow == nil,
+                isSleeping: !isWorking
+            )
+            if showStatusDot {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: dotSize, height: dotSize)
+                    .overlay(Circle().strokeBorder(ringColor, lineWidth: borderWidth))
+                    .offset(x: dotOffset, y: dotOffset)
+                    .accessibilityLabel(statusLabel)
+            }
         }
         .frame(width: size, height: size)
     }
@@ -1242,7 +1252,7 @@ struct BotDetailView: View {
 
                 if bot.isBotPaused && bot.messages.isEmpty {
                     VStack(spacing: 12) {
-                        ChiefAvatar(avatar: bot.botAvatar, size: 64)
+                        BotAvatar(avatar: bot.botAvatar, size: 64, isAnimated: false, isSleeping: true)
                         Text(verbatim: bot.name)
                             .type(20, .semibold)
                             .foregroundStyle(Theme.text)
@@ -1351,7 +1361,7 @@ struct BotDetailView: View {
                 botEditor = BotEditorPresentation(bot: bot)
             } label: {
                 HStack(spacing: 8) {
-                    BotAvatarBadge(bot: bot, size: 24, ringColor: Theme.canvas)
+                    BotAvatarBadge(bot: bot, size: 24, showStatusDot: false, ringColor: Theme.canvas)
                     Text(verbatim: bot.name)
                         .type(15, .semibold)
                         .foregroundStyle(Theme.text)

@@ -1948,3 +1948,106 @@ fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() 
         assert!(!sol_preview.contains('\n'));
     }
 }
+
+#[test]
+fn bot_presence_dots_and_bounded_working_vs_sleeping_animations() {
+    use crate::panel::bots::panel::{BotPresence, bot_presence};
+
+    let mut state = AppState::demo();
+    state.frozen_now = None;
+    let mut rt = crate::app_with(state).headless_runtime(WINDOW, Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // Demo bots cover all three sidebar dot states without orange spinner halos.
+    let agents = &rt.state.client.state().agents;
+    let sol = agents.bots().find(|b| b.id == "bot-sol").unwrap();
+    let vera = agents.bots().find(|b| b.id == "bot-vera").unwrap();
+    let mateo = agents.bots().find(|b| b.id == "bot-mateo").unwrap();
+    let luma = agents.bots().find(|b| b.id == "bot-luma").unwrap();
+    let kira = agents.bots().find(|b| b.id == "bot-kira").unwrap();
+
+    // Sol is idle itself but has active subagents -> Working (amber/orange dot).
+    assert!(!crate::shell::working::is_agent_working(sol));
+    assert_eq!(bot_presence(agents, sol), BotPresence::Working);
+    // Mateo is working directly -> Working (amber/orange dot + animated avatar).
+    assert!(crate::shell::working::is_agent_working(mateo));
+    assert_eq!(bot_presence(agents, mateo), BotPresence::Working);
+    // Vera & Luma are idle and not paused -> Active (green dot + sleeping avatar).
+    assert_eq!(bot_presence(agents, vera), BotPresence::Active);
+    assert_eq!(bot_presence(agents, luma), BotPresence::Active);
+    // Kira is paused -> Paused (gray dot + sleeping avatar).
+    assert_eq!(bot_presence(agents, kira), BotPresence::Paused);
+
+    for id in ["bot-sol", "bot-vera", "bot-mateo", "bot-luma", "bot-kira"] {
+        assert!(
+            shows(&rt, &format!("bot-status-dot-{id}")),
+            "missing dot for {id}"
+        );
+        assert!(
+            !shows(&rt, &format!("bot-status-ring-{id}")),
+            "unexpected orange spinner ring for {id}"
+        );
+    }
+    assert!(rt.duplicate_keys().is_empty());
+
+    // While a bot (bot-mateo) is working in Bots v2, avatar_live ticks smoothly.
+    let clock_before = rt.state.avatar_live.clock();
+    rt.frame(0.1);
+    assert!(rt.state.avatar_live.clock() > clock_before);
+
+    // When all bots are idle (and Chief/learning are idle), a selected bot with
+    // active child deployed agents (bot-sol) still animates its floating pill,
+    // while switching to a bot without working subagents (bot-vera) schedules zero ticks.
+    rt.update(|s, _| {
+        s.edit_offline(|w| {
+            w.chat.chief_busy = false;
+            w.learning.active_tasks.clear();
+            for a in &mut w.agents.agents {
+                if a.is_bot() {
+                    a.status = mh_protocol::agents::Status::Done;
+                }
+            }
+        });
+    });
+    rt.frame(0.1);
+    let sol_subagent_clock = rt.state.avatar_live.clock();
+    rt.frame(0.1);
+    assert!(rt.state.avatar_live.clock() > sol_subagent_clock);
+
+    rt.click("bots-v2-pin-bot-vera");
+    rt.frame(0.1);
+    let vera_idle_clock = rt.state.avatar_live.clock();
+    rt.frame(1.0);
+    assert_eq!(
+        rt.state.avatar_live.clock(),
+        vera_idle_clock,
+        "switching to an idle bot with no active subagents must schedule zero avatar ticks"
+    );
+
+    // Once all subagents finish too, even bot-sol becomes Active and schedules zero ticks.
+    rt.click("bots-v2-pin-bot-sol");
+    rt.update(|s, _| {
+        s.edit_offline(|w| {
+            for a in &mut w.agents.agents {
+                a.status = mh_protocol::agents::Status::Done;
+                if !a.is_bot() {
+                    a.archived = true;
+                }
+            }
+        });
+    });
+    rt.frame(0.1);
+    let idle_clock = rt.state.avatar_live.clock();
+    rt.frame(1.0);
+    assert_eq!(
+        rt.state.avatar_live.clock(),
+        idle_clock,
+        "idle sleeping bots must schedule zero avatar animation ticks"
+    );
+
+    let agents_after = &rt.state.client.state().agents;
+    let sol_after = agents_after.bots().find(|b| b.id == "bot-sol").unwrap();
+    let mateo_after = agents_after.bots().find(|b| b.id == "bot-mateo").unwrap();
+    assert_eq!(bot_presence(agents_after, sol_after), BotPresence::Active);
+    assert_eq!(bot_presence(agents_after, mateo_after), BotPresence::Active);
+}

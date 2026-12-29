@@ -3,8 +3,8 @@ use rune::Color;
 use rune::text::TextSystem;
 
 use super::{
-    AGENTS, DEFAULT_HEX, Eyes, FoldShape, SWATCHES, agent_of, hex_to_hsb, hsb_to_hex,
-    is_preset_hex, resolve_hex,
+    AGENTS, AvatarPose, BotAvatarMode, DEFAULT_HEX, Eyes, FoldShape, SWATCHES, agent_of,
+    bot_avatar_eyes, bot_avatar_mode, hex_to_hsb, hsb_to_hex, is_preset_hex, resolve_hex,
 };
 
 #[test]
@@ -97,4 +97,105 @@ fn orbit_chip_brows_stay_scaled_and_separated() {
             }
         }
     }
+}
+
+#[test]
+fn bot_avatar_mode_and_expression_select_working_vs_sleeping() {
+    assert_eq!(bot_avatar_mode(true), BotAvatarMode::Working);
+    assert_eq!(bot_avatar_mode(false), BotAvatarMode::Sleeping);
+
+    assert_eq!(
+        bot_avatar_eyes("happy", BotAvatarMode::Working),
+        Eyes::Happy
+    );
+    assert_eq!(
+        bot_avatar_eyes("focused", BotAvatarMode::Working),
+        Eyes::Focused
+    );
+    assert_eq!(
+        bot_avatar_eyes("sleepy", BotAvatarMode::Working),
+        Eyes::Neutral
+    );
+
+    for eyes in Eyes::ALL {
+        assert_eq!(
+            bot_avatar_eyes(eyes.id(), BotAvatarMode::Sleeping),
+            Eyes::Sleepy
+        );
+    }
+}
+
+#[test]
+fn sleeping_pose_renders_closed_resting_eyes_without_animation() {
+    let default_pose = AvatarPose::default();
+    assert!(!default_pose.animated);
+    assert!(!default_pose.sleeping);
+    assert!((default_pose.blink - 1.0).abs() < 1e-6);
+
+    let sleep_pose = AvatarPose::sleeping();
+    assert!(!sleep_pose.animated);
+    assert!(sleep_pose.sleeping);
+    assert!(sleep_pose.blink < 0.5);
+
+    let working_pose = AvatarPose::at(1.25);
+    assert!(working_pose.animated);
+    assert!(!working_pose.sleeping);
+
+    fn fill_contours(shape: &rune::Shape) -> Vec<&Vec<[f32; 2]>> {
+        shape
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                rune::shape::Op::Fill { points, .. } => Some(points),
+                rune::shape::Op::FillCompound { contours, .. } => contours.first(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let body_only = super::fold::draw_fold_shape(
+        FoldShape::Slender,
+        Eyes::Neutral,
+        DEFAULT_HEX,
+        54.0,
+        default_pose,
+        false,
+    );
+    let body_fills = fill_contours(&body_only).len();
+    assert_eq!(body_fills, 2);
+
+    let eye_height = |shape: &rune::Shape| -> f32 {
+        let fills = fill_contours(shape);
+        assert!(fills.len() >= body_fills + 2, "expected two eye fills");
+        let left_eye = fills[body_fills];
+        let min_y = left_eye.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let max_y = left_eye
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        max_y - min_y
+    };
+
+    let awake = super::fold::draw_fold_shape(
+        FoldShape::Slender,
+        Eyes::Neutral,
+        DEFAULT_HEX,
+        54.0,
+        default_pose,
+        true,
+    );
+    let sleeping = super::fold::draw_fold_shape(
+        FoldShape::Slender,
+        Eyes::Sleepy,
+        DEFAULT_HEX,
+        54.0,
+        sleep_pose,
+        true,
+    );
+    assert!(
+        eye_height(&sleeping) < eye_height(&awake) * 0.5,
+        "sleeping lids ({}) should be clearly more closed than awake eyes ({})",
+        eye_height(&sleeping),
+        eye_height(&awake)
+    );
 }
