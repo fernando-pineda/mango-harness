@@ -18,7 +18,11 @@ use crate::app::{self, AppState, JourneysView, SettingsSection};
 const STEP: f32 = 1.0 / 60.0;
 
 fn at(section: SettingsSection) -> Runtime<AppState> {
-    let mut state = AppState::demo();
+    at_in(section, Lang::En)
+}
+
+fn at_in(section: SettingsSection, lang: Lang) -> Runtime<AppState> {
+    let mut state = AppState::demo_in(lang);
     open(&mut state, section);
     let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -455,6 +459,34 @@ fn learning_model_follows_its_provider_and_the_switch_disables_both() {
     let _ = rt.try_click("learning-model");
     rt.frame(STEP.into());
     assert!(rt.state.settings.open_popover.is_none());
+
+    for (lang, expected_toggle, expected_about) in [
+        (
+            Lang::En,
+            "Self-learning for all bots",
+            "Applies globally to all bots.",
+        ),
+        (
+            Lang::Es,
+            "Autoaprendizaje para todos los bots",
+            "Se aplica globalmente a todos los bots.",
+        ),
+    ] {
+        let rt = at_in(SettingsSection::Chief, lang);
+        let toggle = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("learning-toggle"))
+            .expect("learning-toggle");
+        assert_eq!(toggle.label.as_deref(), Some(expected_toggle));
+        assert!(
+            rt.elements()
+                .into_iter()
+                .filter_map(|e| e.text)
+                .any(|t| t.contains(expected_about)),
+            "missing global self-learning copy in {lang:?}"
+        );
+    }
 }
 
 #[test]

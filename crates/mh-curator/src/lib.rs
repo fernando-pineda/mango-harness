@@ -174,15 +174,16 @@ impl Curator {
     fn start(self: Arc<Self>) {
         let events = self.ctx.hub.subscribe();
         let state = self.ctx.hub.snapshot();
+        let enabled = state.settings.chief.self_learning.enabled;
         for id in state.learning.active_tasks {
             self.emit(Event::ReviewFinished { agent: id.clone() });
-            if let Some(agent) = state.agents.agents.iter().find(|agent| agent.id == id) {
+            if enabled && let Some(agent) = state.agents.agents.iter().find(|agent| agent.id == id)
+            {
                 self.reviewers.spawn(self.clone().review(agent.clone()));
             }
         }
         let settled = state.agents.agents.iter().filter(|agent| finished(agent));
         let settled = settled.map(|agent| agent.id.clone()).collect();
-        let enabled = state.settings.chief.self_learning.enabled;
         let chat_busy = state.chat.chief_busy;
         let cursor = self.load_cursor(&state.chat.messages);
         {
@@ -299,21 +300,8 @@ impl Curator {
             for agent in seen_agents {
                 if !finished(&agent) {
                     settled.remove(&agent.id);
-                } else if settled.insert(agent.id.clone()) {
-                    let bot_learns = agent.parent.as_deref().is_some_and(|pid| {
-                        self.ctx
-                            .hub
-                            .snapshot()
-                            .agents
-                            .agents
-                            .iter()
-                            .find(|a| a.id == pid && a.is_bot())
-                            .and_then(|b| b.bot.as_ref())
-                            .is_some_and(|cfg| cfg.self_learning)
-                    });
-                    if enabled || bot_learns {
-                        self.reviewers.spawn(self.clone().review(agent));
-                    }
+                } else if settled.insert(agent.id.clone()) && enabled {
+                    self.reviewers.spawn(self.clone().review(agent));
                 }
             }
 
@@ -544,6 +532,10 @@ impl Curator {
             return;
         };
         let snapshot = self.ctx.hub.snapshot();
+        let learning = &snapshot.settings.chief.self_learning;
+        if !learning.enabled {
+            return;
+        }
         let parent_bot = agent.parent.as_deref().and_then(|pid| {
             snapshot
                 .agents
@@ -553,24 +545,13 @@ impl Curator {
                 .cloned()
         });
         let (provider, model) = if let Some(bot) = &parent_bot {
-            let Some(cfg) = &bot.bot else {
-                return;
-            };
-            if !cfg.self_learning {
-                return;
-            }
-            let learning = &snapshot.settings.chief.self_learning;
             if !learning.provider.trim().is_empty() {
                 (learning.provider.clone(), learning.model.clone())
             } else {
                 (bot.provider.clone(), bot.model.clone().unwrap_or_default())
             }
         } else {
-            let learning = snapshot.settings.chief.self_learning;
-            if !learning.enabled {
-                return;
-            }
-            (learning.provider, learning.model)
+            (learning.provider.clone(), learning.model.clone())
         };
         let lines = match transcript(&self.ctx.data_dir, &agent.id) {
             Ok(lines) if !lines.is_empty() => lines,
@@ -1672,6 +1653,109 @@ mod tests {
                 && content == "Always filter refunded trials first."
                 && updated_by.as_deref() == Some("Koda")
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn global_disabled_blocks_bot_review_even_when_legacy_bot_flag_is_true() {
+        let dir = temp_dir("bot-global-off");
+        let mut state = enabled_state();
+        state.settings.chief.self_learning.enabled = false;
+        let bot = Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "sonata".into(),
+            provider: "anthropic".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            task: "Growth".into(),
+            status: Status::Done,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "tito".into(),
+                color: "#f2a18f".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
+            bot: Some(mh_protocol::agents::BotConfig {
+                self_learning: true,
+                ..mh_protocol::agents::BotConfig::default()
+            }),
+        };
+        let child = Agent {
+            id: "koda".into(),
+            name: "Koda".into(),
+            parent: Some("bot-sol".into()),
+            bot: None,
+            ..bot.clone()
+        };
+        state.agents.agents.push(bot);
+        state.agents.agents.push(child.clone());
+        let transcript_dir = dir.join("sessions");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("koda.jsonl"),
+            "{\"role\":\"assistant\",\"text\":\"Fixed query.\"}\n",
+        )
+        .unwrap();
+
+        let hub = TestHub::new(state);
+        let mut events = hub.subscribe();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_sink = captured.clone();
+        let sink: BotCommandSink = Arc::new(move |cmd| {
+            captured_sink.lock().unwrap().push(cmd);
+            Box::pin(async { Ok(()) })
+        });
+        let service = Service::with_bot_sink(
+            Ctx {
+                hub,
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            sink,
+        );
+        service.curator.clone().review(child).await;
+        assert!(captured.lock().unwrap().is_empty());
+        assert!(events.try_recv().is_err());
+
+        // Restart recovery clears stale active_tasks without spawning a review while global is OFF.
+        let mut restart_state = enabled_state();
+        restart_state.settings.chief.self_learning.enabled = false;
+        restart_state.learning.active_tasks.push("koda".into());
+        let restart_hub = TestHub::new(restart_state);
+        let mut restart_events = restart_hub.subscribe();
+        let restart_service = Service::with_options(
+            Ctx {
+                hub: restart_hub,
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+        );
+        restart_service.start().await.unwrap();
+        let first_ev = restart_events.try_recv().unwrap();
+        assert!(matches!(
+            &first_ev.1,
+            AnyEvent::Learning(Event::ReviewFinished { agent }) if agent == "koda"
+        ));
+        settle_tasks().await;
+        assert!(restart_events.try_recv().is_err());
+        restart_service.stop().await;
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

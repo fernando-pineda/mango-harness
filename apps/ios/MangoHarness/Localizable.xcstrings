@@ -1525,6 +1525,16 @@
         }
       }
     },
+    "Applies globally to all bots. Reviews finished tasks and updates memories and wiki in the background.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se aplica globalmente a todos los bots. Revisa tareas terminadas y actualiza memorias y wiki en segundo plano."
+          }
+        }
+      }
+    },
     "Approve": {
       "localizations": {
         "es": {
@@ -1661,16 +1671,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Actualizar proveedores automáticamente"
-          }
-        }
-      }
-    },
-    "Automatically distill memories and wiki pages from the agents this bot deploys.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Destila memorias y páginas de wiki automáticamente desde los agentes que despliega este bot."
           }
         }
       }
@@ -4635,6 +4635,16 @@
         }
       }
     },
+    "Memories & wiki": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memorias y wiki"
+          }
+        }
+      }
+    },
     "Memories (%lld)": {
       "localizations": {
         "es": {
@@ -5775,16 +5785,6 @@
         }
       }
     },
-    "Per-bot self-learning": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Autoaprendizaje del bot"
-          }
-        }
-      }
-    },
     "Periwinkle blue": {
       "localizations": {
         "es": {
@@ -6521,16 +6521,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reusar"
-          }
-        }
-      }
-    },
-    "Reviews mistakes after each task and improves memories and wiki in the background.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Revisa errores al terminar cada tarea y enriquece memorias y wiki sin bloquear el chat."
           }
         }
       }
@@ -8225,6 +8215,16 @@
         }
       }
     },
+    "Watcher": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watcher"
+          }
+        }
+      }
+    },
     "Watcher removed": {
       "localizations": {
         "es": {
@@ -8241,16 +8241,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Watcher guardado"
-          }
-        }
-      }
-    },
-    "Watcher": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Watcher"
           }
         }
       }

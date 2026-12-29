@@ -1441,7 +1441,7 @@ private struct BotOptionsSheet: View {
         case .overview: "Bot options"
         case .tasks: "Scheduled tasks"
         case .watchers: "Watchers"
-        case .learning: "Learning"
+        case .learning: "Memories & wiki"
         case .rules: "Rules & source of truth"
         }
     }
@@ -1497,7 +1497,7 @@ private struct BotOptionsSheet: View {
             Hairline()
             optionButton("Watchers", meta: "\(watchersCount)") { section = .watchers }
             Hairline()
-            optionButton("Learning", meta: "\(learningCount)") { section = .learning }
+            optionButton("Memories & wiki", meta: "\(learningCount)") { section = .learning }
             Hairline()
             optionButton(
                 "Rules & source of truth",
@@ -1734,25 +1734,11 @@ private struct BotOptionsSheet: View {
 
     @ViewBuilder
     private func learningContent(_ bot: Agents.Agent) -> some View {
-        let selfLearning = bot.bot?.selfLearning ?? true
         let memories = bot.bot?.memories ?? []
         let wiki = bot.bot?.wiki ?? []
 
-        ToggleRow(
-            title: "Per-bot self-learning",
-            isOn: Binding(
-                get: { selfLearning },
-                set: { next in
-                    app.perform(.agents(.setBotSelfLearning(id: bot.id, enabled: next)))
-                }
-            )
-        )
-        Text("Automatically distill memories and wiki pages from the agents this bot deploys.")
-            .type(12.5)
-            .foregroundStyle(Theme.text3)
-
         BoardSegmentedControl(
-            label: "Learning",
+            label: "Memories & wiki",
             options: [0, 1],
             selection: learningSubTab,
             title: { idx in

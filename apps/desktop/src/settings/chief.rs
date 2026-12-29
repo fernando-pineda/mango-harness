@@ -939,12 +939,7 @@ fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
             chief.self_learning.enabled = !chief.self_learning.enabled
         });
     });
-    let control = row()
-        .center_y()
-        .gap(8.0)
-        .child(help(toggle_name, t).shrink().a11y_hidden())
-        .child(flip);
-    group(field_label(t, texts::LEARNING.get(t.lang)), control)
+    group(field_label(t, texts::LEARNING.get(t.lang)), flip)
         .pt(16.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
         .border_layout()
