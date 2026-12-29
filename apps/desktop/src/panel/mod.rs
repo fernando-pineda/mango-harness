@@ -266,6 +266,7 @@ pub mod scenes {
                         attachments: Vec::new(),
                         error: None,
                         scheduled_run: None,
+                        agent_completion: None,
                     }];
                 } else if a.id == "tito" {
                     a.archived = false;

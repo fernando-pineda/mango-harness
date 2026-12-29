@@ -2965,3 +2965,594 @@ async fn omitting_agent_profile_never_falls_back_to_unrelated_saved_profile_and_
     assert_eq!(combined.avatar.expression.as_deref(), Some("focused"));
     world.agent(&combined.id, Status::Done).await;
 }
+
+fn make_bot_cmd(id: &str, name: &str) -> Command {
+    Command::UpsertBot(Box::new(mh_protocol::agents::BotInput {
+        id: Some(id.into()),
+        name: name.into(),
+        role: "Orchestrator".into(),
+        folder: "shield".into(),
+        provider: "google".into(),
+        model: None,
+        effort: None,
+        shape: "flower".into(),
+        color: "#b494f0".into(),
+        expression: "neutral".into(),
+        soul: String::new(),
+        instructions: String::new(),
+        notifications: true,
+        paused: Some(false),
+        ..Default::default()
+    }))
+}
+
+#[tokio::test]
+async fn bot_dispatches_agent_and_wakes_once_on_done_without_looping() {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    // Dispatch from bot identity without explicit parent (tests Sender::Agent -> parent fallback).
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Audit balances\n!say All balances verified cleanly.".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+    assert_eq!(
+        deployed.parent.as_deref(),
+        Some("bot-ops"),
+        "bot-dispatched agent must record orchestrating bot as parent"
+    );
+
+    world.agent(&deployed.id, Status::Done).await;
+
+    // Parent bot should receive the structured completion notice, wake up, and settle Done.
+    world
+        .until(
+            "parent bot receives completion notice and replies",
+            |state| {
+                let bot = state.agents.bots().find(|b| b.id == "bot-ops")?;
+                let has_notice = bot.messages.iter().any(|m| {
+                    m.agent_completion
+                        .as_ref()
+                        .is_some_and(|n| n.agent_id == deployed.id)
+                });
+                let has_reply = bot
+                    .messages
+                    .iter()
+                    .any(|m| m.sender == mh_protocol::agents::AgentMessageSender::Agent);
+                (has_notice && has_reply && bot.status == Status::Done).then_some(())
+            },
+        )
+        .await;
+
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-ops")
+        .unwrap()
+        .clone();
+    let notices: Vec<_> = bot
+        .messages
+        .iter()
+        .filter_map(|m| m.agent_completion.as_ref())
+        .collect();
+    assert_eq!(notices.len(), 1, "expected exactly one completion notice");
+    let notice = notices[0];
+    assert_eq!(notice.agent_id, deployed.id);
+    assert_eq!(notice.agent_name, deployed.name);
+    assert_eq!(notice.folder, "shield");
+    assert_eq!(notice.task, "Audit balances");
+    assert_eq!(notice.status, mh_protocol::agents::RunStatus::Done);
+    assert!(notice.duration_ms.is_some());
+    assert!(
+        notice.summary.contains("All balances verified cleanly."),
+        "summary: {}",
+        notice.summary
+    );
+
+    // Must not pollute bot chat with an Owner message.
+    assert!(
+        !bot.messages
+            .iter()
+            .any(|m| m.sender == mh_protocol::agents::AgentMessageSender::Owner),
+        "completion notice must not appear as an owner message"
+    );
+
+    // Parent bot prompt must contain structured completion details.
+    let wake_prompts: Vec<_> = world
+        .prompts()
+        .into_iter()
+        .filter(|p| p.contains("[Deployed agent finished]"))
+        .collect();
+    assert_eq!(wake_prompts.len(), 1, "parent bot must wake exactly once");
+    let prompt = &wake_prompts[0];
+    assert!(prompt.contains(&deployed.id), "{prompt}");
+    assert!(prompt.contains(&deployed.name), "{prompt}");
+    assert!(prompt.contains("#shield"), "{prompt}");
+    assert!(prompt.contains("Audit balances"), "{prompt}");
+    assert!(prompt.contains("Status: done"), "{prompt}");
+    assert!(prompt.contains("Duration:"), "{prompt}");
+    assert!(
+        prompt.contains("All balances verified cleanly."),
+        "{prompt}"
+    );
+
+    // Ensure no infinite wakeup loop after the parent bot finishes its own turn.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let wake_prompts_after: Vec<_> = world
+        .prompts()
+        .into_iter()
+        .filter(|p| p.contains("[Deployed agent finished]"))
+        .collect();
+    assert_eq!(
+        wake_prompts_after.len(),
+        1,
+        "parent bot finishing its review turn must not trigger a wakeup loop"
+    );
+}
+
+#[tokio::test]
+async fn bot_dispatches_agent_and_wakes_once_on_failure() {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Sync ledger\n!refuse billing quota exceeded".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("bot-ops".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+    world.agent(&deployed.id, Status::Failed).await;
+
+    world
+        .until("parent bot receives failure notice and wakes", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-ops")?;
+            let has_notice = bot.messages.iter().any(|m| {
+                m.agent_completion.as_ref().is_some_and(|n| {
+                    n.agent_id == deployed.id && n.status == mh_protocol::agents::RunStatus::Failed
+                })
+            });
+            let has_reply = bot
+                .messages
+                .iter()
+                .any(|m| m.sender == mh_protocol::agents::AgentMessageSender::Agent);
+            (has_notice && has_reply && bot.status == Status::Done).then_some(())
+        })
+        .await;
+
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-ops")
+        .unwrap()
+        .clone();
+    let notices: Vec<_> = bot
+        .messages
+        .iter()
+        .filter_map(|m| m.agent_completion.as_ref())
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].status, mh_protocol::agents::RunStatus::Failed);
+    assert!(!notices[0].summary.is_empty());
+
+    let wake_prompts: Vec<_> = world
+        .prompts()
+        .into_iter()
+        .filter(|p| p.contains("[Deployed agent finished]"))
+        .collect();
+    assert_eq!(wake_prompts.len(), 1);
+    assert!(
+        wake_prompts[0].contains("Status: failed"),
+        "{}",
+        wake_prompts[0]
+    );
+    assert!(wake_prompts[0].contains("Error:"), "{}", wake_prompts[0]);
+}
+
+#[tokio::test]
+async fn owner_stopping_agent_does_not_wake_parent_bot() {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Long job\n!wait".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("bot-ops".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+    world
+        .until("deployed agent running", |_| {
+            world.prompts().last()?.ends_with("!wait").then_some(())
+        })
+        .await;
+
+    world
+        .agents(Command::Stop {
+            agent: deployed.id.clone(),
+        })
+        .await
+        .unwrap();
+    world.agent(&deployed.id, Status::Failed).await;
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-ops")
+        .unwrap()
+        .clone();
+    assert!(
+        !bot.messages.iter().any(|m| m.agent_completion.is_some()),
+        "owner-stopped agent must not emit completion notice to parent bot"
+    );
+    assert!(
+        !world
+            .prompts()
+            .iter()
+            .any(|p| p.contains("[Deployed agent finished]")),
+        "owner-stopped agent must not wake parent bot"
+    );
+}
+
+#[tokio::test]
+async fn paused_parent_bot_does_not_wake_or_crash_on_agent_finish() {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    let flag = world.dir.path().join("release-paused-test");
+    let task = format!(
+        "Paused test\n!run while [ ! -f '{}' ]; do sleep 0.02; done\n!say Completed while paused.",
+        flag.display()
+    );
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task,
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("bot-ops".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+    world.agent(&deployed.id, Status::Running).await;
+
+    world
+        .agents(Command::SetBotPaused {
+            id: "bot-ops".into(),
+            paused: true,
+        })
+        .await
+        .unwrap();
+
+    std::fs::write(&flag, "").unwrap();
+    world.agent(&deployed.id, Status::Done).await;
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-ops")
+        .unwrap()
+        .clone();
+    assert!(bot.is_bot_paused());
+    assert!(
+        !bot.messages.iter().any(|m| m.agent_completion.is_some()),
+        "paused parent bot must not receive completion notice"
+    );
+    assert!(
+        !world
+            .prompts()
+            .iter()
+            .any(|p| p.contains("[Deployed agent finished]")),
+        "paused parent bot must not wake"
+    );
+}
+
+#[tokio::test]
+async fn restart_after_agent_finish_does_not_duplicate_parent_bot_wakeup() {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Idempotent job\n!say Done once.".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("bot-ops".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+    world.agent(&deployed.id, Status::Done).await;
+
+    world
+        .until("first wakeup completes", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-ops")?;
+            let has_notice = bot.messages.iter().any(|m| m.agent_completion.is_some());
+            let has_reply = bot
+                .messages
+                .iter()
+                .any(|m| m.sender == mh_protocol::agents::AgentMessageSender::Agent);
+            (has_notice && has_reply && bot.status == Status::Done).then_some(())
+        })
+        .await;
+
+    // Simulate a daemon restart where the finished agent's state is still Done (or even stale Running).
+    let world = world
+        .restart(|state| {
+            if let Some(ag) = state.agents.agents.iter_mut().find(|a| a.id == deployed.id) {
+                ag.status = Status::Running;
+            }
+        })
+        .await;
+    world.agent(&deployed.id, Status::Done).await;
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-ops")
+        .unwrap()
+        .clone();
+    let notice_count = bot
+        .messages
+        .iter()
+        .filter(|m| m.agent_completion.is_some())
+        .count();
+    assert_eq!(
+        notice_count, 1,
+        "restart replay must not emit a duplicate completion notice"
+    );
+    let wake_prompts: Vec<_> = world
+        .prompts()
+        .into_iter()
+        .filter(|p| p.contains("[Deployed agent finished]"))
+        .collect();
+    assert_eq!(
+        wake_prompts.len(),
+        1,
+        "restart replay must not wake parent bot a second time"
+    );
+}
+
+#[tokio::test]
+async fn non_bot_parent_agent_is_not_auto_woken_on_child_finish() {
+    let world = World::new("resume").await;
+    let parent = world.dispatch("!say Parent finished.").await;
+    world.agent(&parent.id, Status::Done).await;
+
+    world
+        .agents_from(
+            Sender::Agent(parent.id.clone()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Nested child\n!say Child finished.".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some(parent.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let child = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.parent.as_deref() == Some(parent.id.as_str()))
+        .cloned()
+        .expect("child agent created");
+    world.agent(&child.id, Status::Done).await;
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let parent_after = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == parent.id)
+        .unwrap()
+        .clone();
+    assert!(
+        !parent_after
+            .messages
+            .iter()
+            .any(|m| m.agent_completion.is_some()),
+        "non-bot deployed agent must not receive bot completion wakeup notice"
+    );
+}
+
+#[tokio::test]
+async fn agent_completion_queues_without_interrupting_active_bot_scheduled_task() {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    let bot_flag = world.dir.path().join("release-bot-task");
+    let agent_flag = world.dir.path().join("release-child-agent");
+    world
+        .agents(Command::UpsertScheduledTask(Box::new(
+            mh_protocol::agents::ScheduledTaskInput {
+                id: Some("task-ops-check".into()),
+                name: "Scheduled check".into(),
+                prompt: format!(
+                    "!run while [ ! -f '{}' ]; do sleep 0.02; done\n!say Scheduled check succeeded.",
+                    bot_flag.display()
+                ),
+                target: mh_protocol::agents::TaskTarget::Bot {
+                    bot_id: "bot-ops".into(),
+                },
+                agent_profile: None,
+                schedule: mh_protocol::agents::TaskSchedule::default(),
+                enabled: true,
+                notify: true,
+            },
+        )))
+        .await
+        .unwrap();
+
+    world
+        .agents(Command::RunScheduledTaskNow {
+            id: "task-ops-check".into(),
+        })
+        .await
+        .unwrap();
+    world.agent("bot-ops", Status::Running).await;
+
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: format!(
+                    "Background audit\n!run while [ ! -f '{}' ]; do sleep 0.02; done\n!say Audit done.",
+                    agent_flag.display()
+                ),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("bot-ops".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+    world.agent(&deployed.id, Status::Running).await;
+
+    // Finish child agent while parent bot's scheduled task is still mid-turn.
+    std::fs::write(&agent_flag, "").unwrap();
+    world.agent(&deployed.id, Status::Done).await;
+    world
+        .until("completion notice queued on parent bot", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-ops")?;
+            bot.messages
+                .iter()
+                .any(|m| m.agent_completion.is_some())
+                .then_some(())
+        })
+        .await;
+
+    // Now let the scheduled task finish cleanly; it must complete as Done (not Interrupted),
+    // and then the parent bot must process the queued completion prompt.
+    std::fs::write(&bot_flag, "").unwrap();
+    world
+        .until(
+            "scheduled task completes Done and parent bot processes queued completion prompt",
+            |state| {
+                let task = state
+                    .agents
+                    .scheduled_tasks
+                    .iter()
+                    .find(|t| t.id == "task-ops-check")?;
+                let run = task.runs.first()?;
+                let bot = state.agents.bots().find(|b| b.id == "bot-ops")?;
+                let handled = world
+                    .prompts()
+                    .iter()
+                    .any(|p| p.contains("[Deployed agent finished]"));
+                (run.status == mh_protocol::agents::RunStatus::Done
+                    && handled
+                    && bot.status == Status::Done)
+                    .then_some(())
+            },
+        )
+        .await;
+}

@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, BotMemory, Command as AgentCommand, Group, MemorySource, RunStatus, ScheduledRunNotice,
-    ScheduledTask, TaskTarget,
+    Agent, AgentCompletionNotice, BotMemory, Command as AgentCommand, Group, MemorySource,
+    RunStatus, ScheduledRunNotice, ScheduledTask, TaskTarget,
 };
 use rune::{
     Align, Color, Cursor, Cx, El, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text,
@@ -150,6 +150,126 @@ pub(crate) fn run_notice_pill(
                     ),
             ),
     )
+}
+
+pub(crate) fn agent_completion_notice_pill(
+    t: &Tokens,
+    notice: &AgentCompletionNotice,
+    content_w: f32,
+) -> El {
+    let (status_color, status_icon, status_text) = match notice.status {
+        RunStatus::Done => (t.green, &icons::CHECK, texts::AGENT_COMPLETED.get(t.lang)),
+        RunStatus::Failed => (t.red, &icons::CLOSE, texts::AGENT_FAILED.get(t.lang)),
+        RunStatus::Running => (t.amber, &icons::CLOCK, texts::RUNNING.get(t.lang)),
+    };
+    let task_line = notice
+        .task
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let show_folder = content_w >= 360.0 && !notice.folder.trim().is_empty();
+    let show_task = content_w >= 460.0 && !task_line.is_empty();
+    let name_max_w = (content_w * 0.24).clamp(64.0, 140.0);
+    let folder_max_w = (content_w * 0.20).clamp(60.0, 130.0);
+    let task_max_w = (content_w * 0.28).clamp(64.0, 200.0);
+
+    let mut a11y_parts = vec![
+        texts::AGENT_FINISHED.get(t.lang).to_owned(),
+        notice.agent_name.clone(),
+    ];
+    if !notice.folder.trim().is_empty() {
+        a11y_parts.push(format!("#{}", notice.folder.trim()));
+    }
+    if !task_line.is_empty() {
+        a11y_parts.push(task_line.to_owned());
+    }
+    if let Some(pr) = notice.pr_number {
+        a11y_parts.push(texts::pr_tag(pr));
+    }
+    if let Some(ms) = notice.duration_ms {
+        a11y_parts.push(texts::duration_short(ms));
+    }
+    a11y_parts.push(status_text.to_owned());
+
+    let mut inner = row()
+        .max_w(content_w)
+        .h(25.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(9.0)
+        .clip_rounded(9.0)
+        .fill(t.chip)
+        .child(
+            text(texts::AGENT_FINISHED.get(t.lang))
+                .font(sans(11.5, 500.0, 15.0, 0.0))
+                .color(t.text_2)
+                .a11y_hidden(),
+        )
+        .child(separator(t, 11.0, 0.7))
+        .child(
+            text(notice.agent_name.clone())
+                .font(sans(11.5, 500.0, 15.0, 0.0))
+                .color(t.text)
+                .max_w(name_max_w)
+                .truncate()
+                .a11y_hidden(),
+        );
+    if show_folder {
+        inner = inner.child(separator(t, 11.0, 0.7)).child(
+            text(format!("#{}", notice.folder.trim()))
+                .font(mono(11.0, 400.0, 15.0, -0.02))
+                .color(t.text_2)
+                .max_w(folder_max_w)
+                .truncate()
+                .a11y_hidden(),
+        );
+    }
+    if show_task {
+        inner = inner.child(separator(t, 11.0, 0.7)).child(
+            text(task_line.to_owned())
+                .font(sans(11.5, 400.0, 15.0, 0.0))
+                .color(t.text_2)
+                .max_w(task_max_w)
+                .truncate()
+                .a11y_hidden(),
+        );
+    }
+    if let Some(pr) = notice.pr_number {
+        inner = inner.child(separator(t, 11.0, 0.7)).child(
+            text(texts::pr_tag(pr))
+                .font(mono(11.0, 500.0, 15.0, -0.02))
+                .color(t.text)
+                .a11y_hidden(),
+        );
+    }
+    if let Some(ms) = notice.duration_ms {
+        inner = inner.child(separator(t, 11.0, 0.7)).child(
+            text(texts::duration_short(ms))
+                .font(mono(11.0, 400.0, 15.0, -0.02))
+                .color(t.text_2)
+                .a11y_hidden(),
+        );
+    }
+    inner = inner.child(separator(t, 11.0, 0.7)).child(
+        row()
+            .gap(3.0)
+            .center_y()
+            .child(icon(status_icon, 12.0).color(status_color).a11y_hidden())
+            .child(
+                text(status_text)
+                    .font(sans(11.5, 500.0, 15.0, 0.0))
+                    .color(status_color)
+                    .a11y_hidden(),
+            ),
+    );
+    el().role("listitem")
+        .label(a11y_parts.join(" · "))
+        .w_full()
+        .py(2.0)
+        .center()
+        .child(inner)
 }
 
 /* ============================================================

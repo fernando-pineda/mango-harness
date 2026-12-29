@@ -96,8 +96,32 @@ pub const BOT_STATUS_INACTIVE: Text = Text::new("Bot inactive", "Bot inactivo");
 pub const DELETE_BOT: Text = Text::new("Delete bot", "Eliminar bot");
 pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
 
+pub fn pr_tag(number: u32) -> String {
+    format!("PR #{number}")
+}
+
+pub fn duration_short(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs == 0 {
+        return "<1s".to_owned();
+    }
+    let hours = secs / 3600;
+    let mins = (secs % 3600) / 60;
+    let rem_secs = secs % 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else if mins > 0 {
+        format!("{mins}m {rem_secs:02}s")
+    } else {
+        format!("{rem_secs}s")
+    }
+}
+
 pub const SCHEDULED_TASK: Text = Text::new("Scheduled task", "Tarea programada");
 pub const GROUP_TASK: Text = Text::new("Group task", "Tarea del grupo");
+pub const AGENT_FINISHED: Text = Text::new("Agent finished", "Agente terminado");
+pub const AGENT_COMPLETED: Text = Text::new("Completed", "Completado");
+pub const AGENT_FAILED: Text = Text::new("Failed", "Fallido");
 pub const COMPLETED: Text = Text::new("Completed", "Completada");
 pub const FAILED: Text = Text::new("Failed", "Fallida");
 pub const RUNNING: Text = Text::new("Running", "En curso");

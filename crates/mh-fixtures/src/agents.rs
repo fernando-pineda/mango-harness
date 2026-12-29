@@ -64,6 +64,7 @@ pub fn demo(lang: Lang) -> State {
                         attachments: Vec::new(),
                         error: None,
                         scheduled_run: None,
+                        agent_completion: None,
                     },
                     AgentMessage {
                         id: "milo-2".into(),
@@ -73,6 +74,7 @@ pub fn demo(lang: Lang) -> State {
                         attachments: Vec::new(),
                         error: None,
                         scheduled_run: None,
+                        agent_completion: None,
                     },
                 ],
                 inspector: note(
@@ -664,6 +666,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                         at: NOW_MS - 5_400_000,
                         status: RunStatus::Done,
                     }),
+                    agent_completion: None,
                 },
                 AgentMessage {
                     id: "sol-m1".into(),
@@ -673,6 +676,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    agent_completion: None,
                 },
                 AgentMessage {
                     id: "sol-m2".into(),
@@ -682,6 +686,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    agent_completion: None,
                 },
                 AgentMessage {
                     id: "sol-m3".into(),
@@ -691,6 +696,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    agent_completion: None,
                 },
             ],
             total_messages: 0,

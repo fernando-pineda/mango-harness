@@ -204,6 +204,19 @@ public enum Agents {
         @Default public var status: RunStatus
     }
 
+    public struct AgentCompletionNotice: Model {
+        @Default public var agentId: String
+        @Default public var agentName: String
+        @Default public var folder: String
+        @Default public var task: String
+        @Default public var status: RunStatus
+        public var durationMs: Int?
+        public var prNumber: Int?
+        public var prUrl: String?
+        @Default public var summary: String
+        @Default public var at: Int
+    }
+
     public enum SchedulePreset: String, Model, DefaultValue {
         case daily, weekdays, weekly, monthly, custom
         public static let defaultValue = Self.daily
@@ -646,6 +659,7 @@ public enum Agents {
         @Default public var attachments: [Chat.Attachment]
         public var error: String?
         public var scheduledRun: ScheduledRunNotice?
+        public var agentCompletion: AgentCompletionNotice?
     }
 
     public enum GroupSender: Model {

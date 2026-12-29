@@ -203,7 +203,7 @@ fn latest_bot_scheduled_task<'a>(
             }
             continue;
         }
-        if msg.sender == AgentMessageSender::Owner {
+        if msg.sender == AgentMessageSender::Owner || msg.agent_completion.is_some() {
             return None;
         }
         if let Some(notice) = &msg.scheduled_run {
@@ -259,7 +259,10 @@ fn bot_should_notify(bot: &Agent, message: &AgentMessage, state: &WorkspaceState
     if !cfg.notifications {
         return false;
     }
-    if message.sender != AgentMessageSender::Agent || message.scheduled_run.is_some() {
+    if message.sender != AgentMessageSender::Agent
+        || message.scheduled_run.is_some()
+        || message.agent_completion.is_some()
+    {
         return false;
     }
     if !has_meaningful_body(&message.text, message.error.as_deref()) {
@@ -332,11 +335,11 @@ impl Watch {
         for agent in state.agents.bots() {
             self.known_bots.insert(agent.id.clone());
             let seen = self.seen_bots.entry(agent.id.clone()).or_default();
-            if let Some(last) = agent
-                .messages
-                .iter()
-                .rfind(|m| m.sender == AgentMessageSender::Agent && m.scheduled_run.is_none())
-            {
+            if let Some(last) = agent.messages.iter().rfind(|m| {
+                m.sender == AgentMessageSender::Agent
+                    && m.scheduled_run.is_none()
+                    && m.agent_completion.is_none()
+            }) {
                 seen.insert(last.id.clone());
             }
         }
@@ -440,6 +443,7 @@ impl Watch {
             for msg in &agent.messages[start..] {
                 if msg.sender != AgentMessageSender::Agent
                     || msg.scheduled_run.is_some()
+                    || msg.agent_completion.is_some()
                     || !seen.insert(msg.id.clone())
                 {
                     continue;
@@ -523,6 +527,7 @@ impl Watch {
                 if !self.known_bots.contains(agent)
                     || message.sender != AgentMessageSender::Agent
                     || message.scheduled_run.is_some()
+                    || message.agent_completion.is_some()
                 {
                     return None;
                 }
@@ -807,6 +812,7 @@ mod tests {
             attachments: Vec::new(),
             error: error.map(ToOwned::to_owned),
             scheduled_run: None,
+            agent_completion: None,
         }
     }
 
@@ -1581,5 +1587,108 @@ mod tests {
             Some(Notice::Reply(chief_msg))
         );
         assert_eq!(watch.event(&c_idle, false, NOW, || state.clone()), None);
+    }
+
+    #[test]
+    fn agent_completion_notice_does_not_push_but_bot_followup_reply_does() {
+        let mut state = WorkspaceState::default();
+        let mut ops = bot("bot-ops", "Ops", true);
+        ops.status = Status::Done;
+        // Include an older notify=false scheduled task notice to ensure completion replies
+        // are not suppressed by earlier silent scheduled runs.
+        state.agents.scheduled_tasks.push(ScheduledTask {
+            id: "task-quiet".into(),
+            name: "Quiet check".into(),
+            prompt: "check".into(),
+            target: TaskTarget::Bot {
+                bot_id: "bot-ops".into(),
+            },
+            agent_profile: None,
+            schedule: TaskSchedule {
+                preset: SchedulePreset::Daily,
+                ..Default::default()
+            },
+            enabled: true,
+            notify: false,
+            next_run_at: None,
+            last_run_at: None,
+            runs: Vec::new(),
+            created_at: NOW - 10,
+            updated_at: NOW - 10,
+        });
+        ops.messages.push(AgentMessage {
+            id: "rn-quiet".into(),
+            sender: AgentMessageSender::Chief,
+            text: String::new(),
+            at: NOW - 5,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: Some(ScheduledRunNotice {
+                task_id: "task-quiet".into(),
+                task_name: "Quiet check".into(),
+                run_id: "run-q".into(),
+                at: NOW - 5,
+                status: RunStatus::Done,
+            }),
+            agent_completion: None,
+        });
+        state.agents.agents.push(ops.clone());
+
+        let mut watch = Watch::new(&state, &BTreeSet::new(), NOW);
+
+        // Even if a completion notice had sender=Agent, it must not trigger a push.
+        let notice_event = Event::Agents(agents::Event::AgentMessageUpserted {
+            agent: "bot-ops".into(),
+            message: Box::new(AgentMessage {
+                id: "ac-1".into(),
+                sender: AgentMessageSender::Agent,
+                text: String::new(),
+                at: NOW + 1,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+                agent_completion: Some(agents::AgentCompletionNotice {
+                    agent_id: "nori-1".into(),
+                    agent_name: "Nori".into(),
+                    folder: "shield".into(),
+                    task: "Check billing".into(),
+                    status: RunStatus::Done,
+                    duration_ms: Some(15_000),
+                    pr_number: None,
+                    pr_url: None,
+                    summary: "All good.".into(),
+                    at: NOW + 1,
+                }),
+            }),
+        });
+        state.apply(&notice_event);
+        assert_eq!(
+            watch.event(&notice_event, false, NOW + 1, || state.clone()),
+            None
+        );
+
+        let reply_event = Event::Agents(agents::Event::AgentMessageUpserted {
+            agent: "bot-ops".into(),
+            message: Box::new(bot_msg(
+                "am-review-1",
+                "Nori finished checking billing; balance looks good.",
+                None,
+            )),
+        });
+        state.apply(&reply_event);
+        assert_eq!(
+            watch.event(&reply_event, false, NOW + 2, || state.clone()),
+            None
+        );
+
+        let mut done = ops.clone();
+        done.status = Status::Done;
+        let done_event = opened(&done);
+        state.apply(&done_event);
+        assert!(matches!(
+            watch.event(&done_event, false, NOW + 3, || state.clone()),
+            Some(Notice::BotReply { bot, message })
+                if bot.id == "bot-ops" && message.id == "am-review-1"
+        ));
     }
 }

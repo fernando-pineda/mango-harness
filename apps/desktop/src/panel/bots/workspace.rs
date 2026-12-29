@@ -1129,6 +1129,19 @@ pub(crate) fn bot_sidebar_preview(bot: &Agent, lang: mh_i18n::Lang) -> String {
         if !formatted.is_empty() {
             return formatted;
         }
+        if let Some(ac) = &msg.agent_completion {
+            let st = match ac.status {
+                mh_protocol::agents::RunStatus::Done => texts::AGENT_COMPLETED.get(lang),
+                mh_protocol::agents::RunStatus::Failed => texts::AGENT_FAILED.get(lang),
+                mh_protocol::agents::RunStatus::Running => texts::RUNNING.get(lang),
+            };
+            let name = ac.agent_name.trim();
+            return if name.is_empty() {
+                st.to_owned()
+            } else {
+                format!("{name} · {st}")
+            };
+        }
         if let Some(att) = msg.attachments.first() {
             let name = att.name.trim();
             return if name.is_empty() {

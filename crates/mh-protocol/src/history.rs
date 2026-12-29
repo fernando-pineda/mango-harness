@@ -474,6 +474,7 @@ mod tests {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            agent_completion: None,
         }
     }
 

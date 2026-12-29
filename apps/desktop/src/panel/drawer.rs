@@ -279,6 +279,7 @@ struct Line<'a> {
     attachments: &'a [Attachment],
     error: Option<&'a str>,
     scheduled_run: Option<&'a mh_protocol::agents::ScheduledRunNotice>,
+    agent_completion: Option<&'a mh_protocol::agents::AgentCompletionNotice>,
 }
 
 struct Chat<'a> {
@@ -296,6 +297,9 @@ impl Chat<'_> {
         if let Some(notice) = line.scheduled_run {
             let time_str = bots::texts::clock(s, notice.at);
             return bots::pane::run_notice_pill(t, notice, false, time_str);
+        }
+        if let Some(notice) = line.agent_completion {
+            return bots::pane::agent_completion_notice_pill(t, notice, self.content_w);
         }
         let lang = t.lang;
         let id = line.id;
@@ -730,6 +734,18 @@ fn row_hash(
         notice.at.hash(&mut h);
         std::mem::discriminant(&notice.status).hash(&mut h);
     }
+    if let Some(notice) = line.agent_completion {
+        notice.agent_id.hash(&mut h);
+        notice.agent_name.hash(&mut h);
+        notice.folder.hash(&mut h);
+        notice.task.hash(&mut h);
+        std::mem::discriminant(&notice.status).hash(&mut h);
+        notice.duration_ms.hash(&mut h);
+        notice.pr_number.hash(&mut h);
+        notice.pr_url.hash(&mut h);
+        notice.summary.hash(&mut h);
+        notice.at.hash(&mut h);
+    }
     line.attachments.len().hash(&mut h);
     for a in line.attachments {
         a.id.hash(&mut h);
@@ -936,6 +952,7 @@ fn conversation(
                         attachments: &[],
                         error: None,
                         scheduled_run: None,
+                        agent_completion: None,
                     },
                     TimelineEntry::Message(i) => {
                         let Some(message) = agent.messages.get(*i) else {
@@ -948,6 +965,7 @@ fn conversation(
                             attachments: &message.attachments,
                             error: message.error.as_deref(),
                             scheduled_run: message.scheduled_run.as_ref(),
+                            agent_completion: message.agent_completion.as_ref(),
                         }
                     }
                     TimelineEntry::Answer => Line {
@@ -957,6 +975,7 @@ fn conversation(
                         attachments: &[],
                         error: None,
                         scheduled_run: None,
+                        agent_completion: None,
                     },
                     TimelineEntry::Note => {
                         let Some(note_text) = note else {
@@ -969,6 +988,7 @@ fn conversation(
                             attachments: &[],
                             error: failed_note,
                             scheduled_run: None,
+                            agent_completion: None,
                         }
                     }
                 };
