@@ -13,7 +13,6 @@ pub enum Field {
     ChiefName,
     ChiefInstructions,
     RulesText,
-    SkillPath,
     ProjectName,
     ProjectPath,
     ProjectInstructions,
@@ -32,7 +31,6 @@ impl Field {
         let blank = text.trim().is_empty();
         match self {
             Self::ChiefName | Self::ProjectName if blank => Some(texts::NEEDS_NAME),
-            Self::SkillPath if blank => Some(texts::NEEDS_SKILL_PATH),
             Self::ProjectPath if !text.starts_with('/') && !text.starts_with("~/") => {
                 Some(texts::NEEDS_FULL_PATH)
             }
@@ -42,7 +40,7 @@ impl Field {
 }
 
 pub const CHIEF: &[Field] = &[Field::ChiefName, Field::ChiefInstructions];
-pub const RULES: &[Field] = &[Field::RulesText, Field::SkillPath];
+pub const RULES: &[Field] = &[Field::RulesText];
 pub const PROJECT: &[Field] = &[
     Field::ProjectName,
     Field::ProjectPath,
@@ -193,7 +191,6 @@ fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
 
     let mut rules = current.rules.clone();
     merge(Field::RulesText, &mut rules.text);
-    merge(Field::SkillPath, &mut rules.skill_path);
     if rules != current.rules {
         send(s, settings::Command::SetRules(rules));
     }
@@ -217,10 +214,7 @@ pub fn restore(s: &mut AppState, rejected: &settings::Command) {
             (Field::ChiefName, chief.name),
             (Field::ChiefInstructions, chief.instructions),
         ],
-        SetRules(rules) => vec![
-            (Field::RulesText, rules.text),
-            (Field::SkillPath, rules.skill_path),
-        ],
+        SetRules(rules) => vec![(Field::RulesText, rules.text)],
         UpsertProject(rejected)
             if projects::reopen_form(s, &rejected)
                 || project(s).is_some_and(|p| p.id == rejected.id) =>
@@ -255,7 +249,6 @@ fn stored(s: &AppState, field: Field) -> String {
         Field::ChiefName => settings.chief.name.clone(),
         Field::ChiefInstructions => settings.chief.instructions.clone(),
         Field::RulesText => settings.rules.text.clone(),
-        Field::SkillPath => settings.rules.skill_path.clone(),
         Field::ProjectName => project().name,
         Field::ProjectPath => project().path,
         Field::ProjectInstructions if s.settings.adding_project => {

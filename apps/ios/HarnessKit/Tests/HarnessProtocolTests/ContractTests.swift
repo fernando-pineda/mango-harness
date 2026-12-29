@@ -537,4 +537,29 @@ struct LeniencyTests {
         learning.apply(.reviewFinished(agent: "koda"))
         #expect(!learning.isBotLearning("bot-sol", agents: agents))
     }
+
+    @Test func rulesDecodeDefaultsAndPreserveLegacySkillFields() throws {
+        let minimal = try Wire.decoder().decode(
+            Settings.Rules.self,
+            from: Data(#"{"text":"Keep it brief","auto_compact":true,"compact_threshold_pct":80}"#.utf8))
+        #expect(minimal.text == "Keep it brief")
+        #expect(minimal.skillPath == "")
+        #expect(minimal.skillEnabled == false)
+        #expect(minimal.autoCompact == true)
+        #expect(minimal.compactThresholdPct == 80)
+        #expect(minimal.overrideLocalSetup == true)
+        #expect(minimal.autoUpdateProviders == true)
+
+        let legacy = try Wire.decoder().decode(
+            Settings.Rules.self,
+            from: Data(
+                #"{"text":"Keep it brief","skill_path":"~/skills/chief/SKILL.md","skill_enabled":true,"auto_compact":true,"compact_threshold_pct":85,"override_local_setup":false}"#
+                    .utf8))
+        #expect(legacy.skillPath == "~/skills/chief/SKILL.md")
+        #expect(legacy.skillEnabled == true)
+        #expect(legacy.overrideLocalSetup == false)
+        let encoded = try Wire.encoder().encode(legacy)
+        let roundtrip = try Wire.decoder().decode(Settings.Rules.self, from: encoded)
+        #expect(roundtrip == legacy)
+    }
 }

@@ -14,7 +14,7 @@ struct RulesPage: View {
         } set: {
             draft = $0
         }
-        SettingsScaffold(title: Text("Rules and skill")) {
+        SettingsScaffold(title: Text("Rules")) {
             Button("Save") {
                 Task {
                     let command = Command.settings(.setRules(rules.wrappedValue))
@@ -32,10 +32,6 @@ struct RulesPage: View {
                     )
                 }
                 AreaField(label: "Work rules", text: rules.text, isCode: true)
-                VStack(alignment: .leading, spacing: 10) {
-                    ToggleRow(title: "Main skill", isOn: rules.skillEnabled)
-                    SkillPath(path: rules.skillPath)
-                }
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         ToggleRow(title: "Auto-compaction", isOn: rules.autoCompact)
@@ -57,21 +53,6 @@ struct RulesPage: View {
             }
             .padding(.top, 14)
         }
-    }
-}
-
-private struct SkillPath: View {
-    @Binding var path: String
-
-    var body: some View {
-        TextField("Skill path", text: $path, prompt: Text(verbatim: ""))
-            .mono(14)
-            .foregroundStyle(Theme.text)
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-            .padding(.horizontal, 13)
-            .frame(minHeight: 46)
-            .modifier(FieldBox(radius: 12))
     }
 }
 

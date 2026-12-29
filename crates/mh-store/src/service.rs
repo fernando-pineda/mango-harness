@@ -76,15 +76,10 @@ impl Service {
                 let devices = self.ctx.hub.snapshot().settings.devices;
                 ensure(devices.iter().any(|d| &d.id == id), texts::NO_DEVICE)
             }
-            Command::SetRules(rules) => {
-                if rules.skill_enabled {
-                    required(&rules.skill_path, texts::NO_SKILL_PATH)?;
-                }
-                ensure(
-                    COMPACT_THRESHOLD.contains(&rules.compact_threshold_pct),
-                    texts::COMPACT_THRESHOLD,
-                )
-            }
+            Command::SetRules(rules) => ensure(
+                COMPACT_THRESHOLD.contains(&rules.compact_threshold_pct),
+                texts::COMPACT_THRESHOLD,
+            ),
             Command::SetProvider(provider) => required(&provider.id, texts::NO_PROVIDER),
             Command::SetBrowser(browser) => {
                 let url = &browser.home_url;
@@ -303,5 +298,22 @@ mod tests {
             ));
         }
         assert_eq!(store.snapshot().settings, base);
+    }
+
+    #[tokio::test]
+    async fn set_rules_accepts_legacy_skill_fields_even_when_path_is_blank() {
+        let (store, service) = service();
+        let mut rules = default_settings().rules;
+        rules.text = "Keep answers concise.".into();
+        rules.override_local_setup = false;
+        rules.auto_compact = false;
+        rules.compact_threshold_pct = 85;
+        rules.skill_enabled = true;
+        rules.skill_path = String::new();
+        service
+            .handle(Command::SetRules(rules.clone()))
+            .await
+            .unwrap();
+        assert_eq!(store.snapshot().settings.rules, rules);
     }
 }

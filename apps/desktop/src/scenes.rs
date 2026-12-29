@@ -104,9 +104,9 @@ fn settings_provider_registry(s: &mut AppState) {
     s.settings.providers_tab = 1;
 }
 
-fn settings_rules_skill_v2(s: &mut AppState) {
+fn settings_rules_v2(s: &mut AppState) {
     bots_v2_home(s);
-    settings::scenes::settings_rules_skill(s);
+    settings::scenes::settings_rules(s);
 }
 
 fn bots_v2_paused(s: &mut AppState) {
@@ -249,7 +249,7 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-general" => settings::scenes::settings_general,
     "settings-chief" => settings::scenes::settings_chief,
     "settings-projects" => settings::scenes::settings_projects,
-    "settings-rules-skill" => settings_rules_skill_v2,
+    "settings-rules" => settings_rules_v2,
     "settings-providers" => settings::scenes::settings_providers,
     "settings-connectors" => settings::scenes::settings_connectors,
     "settings-connector-tools" => settings::scenes::settings_connector_tools,

@@ -79,8 +79,9 @@ and reject every tool request:
 - A voice note goes to the first enabled provider that accepts audio. The transcript becomes the
   message. If none can, the command is refused before a message exists, so the client keeps the recording,
   and the reason says what to turn on. A voice note for an agent gets the same reason. WebM/Opus, MP4/AAC, WAV and Ogg/Opus were checked with `agy`.
-- `rules.skill_path` replaces the bundled `skill/chief/SKILL.md`. If no file is there, the bundled
-  one is used.
+- Legacy `rules.skill_path` (no longer exposed in Settings > Rules UI, preserved for backward
+  compatibility with `chief_system`) replaces the bundled `skill/chief/SKILL.md` when set. If no
+  file is there, the bundled one is used.
 
 ## Deployed agents
 

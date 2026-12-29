@@ -49,10 +49,6 @@ pub const AGENT_ID: Text = Text::new(
 );
 pub const NO_AGENT: Text = Text::new("that agent does not exist", "no existe ese agente");
 pub const NO_DEVICE: Text = Text::new("that device does not exist", "no existe ese dispositivo");
-pub const NO_SKILL_PATH: Text = Text::new(
-    "the path of the skill is missing",
-    "falta la ruta de la skill",
-);
 pub const COMPACT_THRESHOLD: Text = Text::new(
     "the auto-compaction threshold must be between 70 and 90%",
     "el umbral de auto-compactación debe estar entre 70 y 90%",

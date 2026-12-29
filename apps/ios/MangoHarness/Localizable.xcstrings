@@ -4175,16 +4175,6 @@
         }
       }
     },
-    "Main skill": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skill principal"
-          }
-        }
-      }
-    },
     "Make %@ Group Chief": {
       "localizations": {
         "es": {
@@ -6145,16 +6135,6 @@
         }
       }
     },
-    "Rules and skill": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reglas y skill"
-          }
-        }
-      }
-    },
     "Rules saved": {
       "localizations": {
         "es": {
@@ -6801,16 +6781,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escéptico"
-          }
-        }
-      }
-    },
-    "Skill path": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ruta de la skill"
           }
         }
       }

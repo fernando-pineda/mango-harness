@@ -10,8 +10,6 @@ pub const OFFLINE: Text = Text::new(
 );
 pub const SAVE: Text = Text::new("Save changes", "Guardar cambios");
 pub const SAVED: Text = Text::new("Changes saved", "Cambios guardados");
-pub const ON: Text = Text::new("On", "Activa");
-pub const OFF: Text = Text::new("Off", "Inactiva");
 pub const NAME: Text = Text::new("Name", "Nombre");
 pub const PLAIN_TEXT: Text = Text::new("Plain text", "Texto plano");
 pub const RETRY: Text = Text::new("Try again", "Reintentar");
@@ -19,7 +17,7 @@ pub const RETRY: Text = Text::new("Try again", "Reintentar");
 pub const GENERAL: Text = Text::new("General", "General");
 pub const CHIEF: Text = Text::new("Main agent", "Agente principal");
 pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
-pub const RULES: Text = Text::new("Rules and skill", "Reglas y skill");
+pub const RULES: Text = Text::new("Rules", "Reglas");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
 pub const CONNECTORS: Text = Text::new("Connectors", "Conectores");
 pub const MACHINES: Text = Text::new("Machines", "Máquinas");
@@ -249,17 +247,14 @@ pub fn folders(lang: Lang, count: usize) -> String {
 }
 
 pub const RULES_ABOUT: Text = Text::new(
-    "Work rules and the main skill that go with the Chief.",
-    "Reglas de trabajo y skill principal que acompañan al Chief.",
+    "Work rules, local setup override and auto-compaction for your workspace.",
+    "Reglas de trabajo, sobrescritura local y auto-compactación para tu workspace.",
 );
 pub const WORK_RULES: Text = Text::new("Work rules", "Reglas de trabajo");
 pub const WORK_RULES_ABOUT: Text = Text::new(
     "The Chief gets them as base context in every conversation.",
     "Se aplican como contexto base del Chief en todas las conversaciones.",
 );
-pub const SKILL: Text = Text::new("Main skill", "Skill principal");
-pub const SKILL_TOGGLE: Text = Text::new("Main skill", "Skill principal activa");
-pub const SKILL_PATH: Text = Text::new("Skill path", "Ruta de la skill");
 pub const COMPACTION: Text = Text::new("Auto-compaction", "Auto-compactación");
 pub const COMPACTION_ABOUT: Text = Text::new(
     "Compacts the context when it reaches the threshold. Same behavior as Mango ADE.",
@@ -272,17 +267,6 @@ pub const CONTEXT_ABOUT: Text = Text::new(
     "The only context the Chief gets under the hood; the daemon only relays and stores sessions.",
     "Único contexto que recibe Chief por debajo; el daemon solo comunica y persiste sesiones.",
 );
-
-pub fn skill_note(lang: Lang, state: &str) -> String {
-    match lang {
-        En => {
-            format!("{state} · context and skill path only; it does not change provider harnesses.")
-        }
-        Es => format!(
-            "{state} · solo contexto y ruta de la skill; no modifica harnesses de proveedores."
-        ),
-    }
-}
 
 pub const PROVIDERS_ABOUT: Text = Text::new(
     "The AI programs installed on the daemon machine that run the Chief and deployed agents.",
@@ -521,7 +505,6 @@ pub fn port_unusable(lang: Lang, port: u16) -> String {
 
 pub const DELETE: Text = Text::new("Delete", "Eliminar");
 pub const NEEDS_NAME: Text = Text::new("Enter a name", "Escribe un nombre");
-pub const NEEDS_SKILL_PATH: Text = Text::new("Enter the skill path", "Escribe la ruta de la skill");
 pub const NEEDS_FULL_PATH: Text = Text::new(
     "The path must start with / or ~/",
     "La ruta debe empezar con / o ~/",

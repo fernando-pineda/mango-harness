@@ -805,12 +805,56 @@ fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
 #[test]
 fn rules_switches_and_threshold_are_sent() {
     let mut rt = at(SettingsSection::Rules);
-    click(&mut rt, "skill-toggle");
+    let initial_skill_enabled = settings(&rt).rules.skill_enabled;
+    let initial_skill_path = settings(&rt).rules.skill_path.clone();
+    assert!(rt.find("skill-toggle").is_none());
+    assert!(rt.find("skill-path").is_none());
+    assert!(rt.find("rules-text").is_some());
+    assert!(rt.find("rules-override-local-toggle").is_some());
+    click(&mut rt, "rules-override-local-toggle");
     click(&mut rt, "compact-toggle");
     click(&mut rt, "compact-90");
     let rules = settings(&rt).rules.clone();
-    assert!(!rules.skill_enabled && !rules.auto_compact);
+    assert!(!rules.override_local_setup);
+    assert!(!rules.auto_compact);
     assert_eq!(rules.compact_threshold_pct, 90);
+    assert_eq!(rules.skill_enabled, initial_skill_enabled);
+    assert_eq!(rules.skill_path, initial_skill_path);
+}
+
+#[test]
+fn rules_section_hides_skill_and_localizes_title() {
+    for (lang, expected_title, forbidden) in [
+        (
+            Lang::En,
+            "Rules",
+            &["Rules and skill", "Main skill", "Skill path"][..],
+        ),
+        (
+            Lang::Es,
+            "Reglas",
+            &["Reglas y skill", "Skill principal", "Ruta de la skill"][..],
+        ),
+    ] {
+        let mut state = AppState::demo_in(lang);
+        let persisted_skill_enabled = state.client.state().settings.rules.skill_enabled;
+        let persisted_skill_path = state.client.state().settings.rules.skill_path.clone();
+        open(&mut state, SettingsSection::Rules);
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(shows(&rt, expected_title));
+        for text in forbidden {
+            assert!(!shows(&rt, text), "{lang:?} should not show {text:?}");
+        }
+        assert!(rt.find("skill-toggle").is_none());
+        assert!(rt.find("skill-path").is_none());
+        replace(&mut rt, Field::RulesText, "Updated workspace rules");
+        click(&mut rt, "rules-save");
+        let saved = settings(&rt).rules.clone();
+        assert_eq!(saved.text, "Updated workspace rules");
+        assert_eq!(saved.skill_enabled, persisted_skill_enabled);
+        assert_eq!(saved.skill_path, persisted_skill_path);
+    }
 }
 
 #[test]

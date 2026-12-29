@@ -1,12 +1,12 @@
 use mh_protocol::settings::{Command, Rules};
-use rune::{El, Tx, col, icon, row};
+use rune::{El, Tx, col, row};
 
 use super::drafts::{self, Field};
-use super::parts::{area, code, field, group, head, help, input, page, primary, toggle};
+use super::parts::{area, code, field, group, head, help, page, primary, toggle};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
-use crate::ui::{field_label, icons, segment, segmented_control};
+use crate::ui::{field_label, segment, segmented_control};
 
 const THRESHOLDS: [u8; 5] = [70, 75, 80, 85, 90];
 
@@ -33,7 +33,6 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
         .w(350.0)
         .gap(24.0)
         .child(override_local(t, rules))
-        .child(skill(s, t, rules))
         .child(compaction(t, rules))
         .child(context);
     let body = row()
@@ -73,44 +72,6 @@ fn work_rules(s: &AppState, t: &Tokens) -> El {
             344.0,
         ))
         .child(help(texts::WORK_RULES_ABOUT.get(t.lang), t))
-}
-
-fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
-    let control = toggle(
-        t,
-        "skill-toggle",
-        texts::SKILL_TOGGLE.get(t.lang),
-        rules.skill_enabled,
-        |s| update(s, |rules| rules.skill_enabled = !rules.skill_enabled),
-    );
-    let state = if rules.skill_enabled {
-        texts::ON.get(t.lang)
-    } else {
-        texts::OFF.get(t.lang)
-    };
-    let title = row()
-        .center_y()
-        .gap(6.0)
-        .child(
-            icon(&icons::FILE, 16.0)
-                .color(t.board.foreground_icon_secondary)
-                .a11y_hidden(),
-        )
-        .child(field_label(t, texts::SKILL.get(t.lang)));
-    group(title, control)
-        .child(field(
-            t,
-            texts::SKILL_PATH.get(t.lang),
-            input(
-                s,
-                t,
-                Field::SkillPath,
-                "skill-path",
-                texts::SKILL_PATH.get(t.lang),
-                true,
-            ),
-        ))
-        .child(help(texts::skill_note(t.lang, state), t))
 }
 
 fn override_local(t: &Tokens, rules: &Rules) -> El {

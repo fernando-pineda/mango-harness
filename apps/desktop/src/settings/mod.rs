@@ -242,7 +242,7 @@ pub mod scenes {
         open(s, SettingsSection::Projects);
     }
 
-    pub fn settings_rules_skill(s: &mut AppState) {
+    pub fn settings_rules(s: &mut AppState) {
         open(s, SettingsSection::Rules);
     }
 

@@ -352,4 +352,28 @@ mod tests {
         assert_eq!(state.providers[0].default_model, "new-model");
         assert_eq!(state.providers[0].default_effort, "medium");
     }
+
+    #[test]
+    fn rules_preserve_legacy_skill_fields_and_default_when_omitted() {
+        let minimal: Rules = serde_json::from_str(
+            r#"{"text":"Work cleanly","auto_compact":true,"compact_threshold_pct":80}"#,
+        )
+        .unwrap();
+        assert_eq!(minimal.text, "Work cleanly");
+        assert_eq!(minimal.skill_path, "");
+        assert!(!minimal.skill_enabled);
+        assert!(minimal.auto_compact);
+        assert_eq!(minimal.compact_threshold_pct, 80);
+        assert!(minimal.override_local_setup);
+        assert!(minimal.auto_update_providers);
+
+        let legacy_json = r#"{"text":"Work cleanly","skill_path":"~/skills/chief/SKILL.md","skill_enabled":true,"auto_compact":true,"compact_threshold_pct":85,"override_local_setup":false}"#;
+        let legacy: Rules = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.skill_path, "~/skills/chief/SKILL.md");
+        assert!(legacy.skill_enabled);
+        assert!(!legacy.override_local_setup);
+        let roundtrip: Rules =
+            serde_json::from_str(&serde_json::to_string(&legacy).unwrap()).unwrap();
+        assert_eq!(roundtrip, legacy);
+    }
 }

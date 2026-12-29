@@ -218,7 +218,7 @@ struct SettingsHome: View {
                         .projects, "projects", "Projects",
                         Text(verbatim: "\(settings.projects.count)"))
                     row(
-                        .rules, "rules", "Rules and skill",
+                        .rules, "rules", "Rules",
                         settings.rules.autoCompact
                             ? Text("Compacts at \(settings.rules.compactThresholdPct)%")
                             : Text("No compaction")
