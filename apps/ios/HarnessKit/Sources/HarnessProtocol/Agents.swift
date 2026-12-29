@@ -41,6 +41,7 @@ public enum Agents {
         public var mergeable: Bool?
         @Default public var updatedAt: Int
         @Default public var files: [FileDiff]
+        @Default public var diffOmitted: Bool
     }
 
     public struct Shot: Model {
@@ -75,6 +76,7 @@ public enum Agents {
         @Default public var facts: [GateFact]
         @Default public var files: [FileDiff]
         @Default public var requestedAt: Int
+        @Default public var diffOmitted: Bool
     }
 
     public enum Inspector: Model {
@@ -679,6 +681,8 @@ public enum Agents {
         @Default public var createdAt: Int
         @Default public var updatedAt: Int
         @Default public var messages: [GroupMessage]
+        @Default public var totalMessages: Int
+        @Default public var hasMoreMessages: Bool
     }
 
     public enum PlanStepStatus: String, Model, DefaultValue {
@@ -698,51 +702,6 @@ public enum Agents {
             self.status = status
         }
     }
-
-    public enum ToolCallStatus: String, Model, DefaultValue {
-        case running, done, failed
-
-        public static let defaultValue = ToolCallStatus.running
-    }
-
-    public struct ToolCall: Model, Identifiable {
-        public var id: String
-        @Default public var kind: Chat.ActivityKind
-        @Default public var title: String
-        public var target: String?
-        @Default public var targets: [String]
-        public var detail: String?
-        @Default public var status: ToolCallStatus
-        @Default public var startedAt: Int
-        public var finishedAt: Int?
-        public var afterMessage: String?
-
-        public init(
-            id: String,
-            kind: Chat.ActivityKind = .running,
-            title: String = "",
-            target: String? = nil,
-            targets: [String] = [],
-            detail: String? = nil,
-            status: ToolCallStatus = .running,
-            startedAt: Int = 0,
-            finishedAt: Int? = nil,
-            afterMessage: String? = nil
-        ) {
-            self.id = id
-            self.kind = kind
-            self.title = title
-            self.target = target
-            self.targets = targets
-            self.detail = detail
-            self.status = status
-            self.startedAt = startedAt
-            self.finishedAt = finishedAt
-            self.afterMessage = afterMessage
-        }
-    }
-
-    public static let maxAgentToolCalls = 200
 
     public struct Agent: Model, Identifiable {
         public var id: String
@@ -767,7 +726,8 @@ public enum Agents {
         public var activity: Chat.ChiefActivity?
         @Default public var plan: [PlanStep]
         @Default public var messages: [Message]
-        @Default public var toolCalls: [ToolCall]
+        @Default public var totalMessages: Int
+        @Default public var hasMoreMessages: Bool
         @Default public var archived: Bool
         @Default public var recovered: Bool
         public var bot: BotConfig?
@@ -1287,11 +1247,6 @@ public enum Agents {
         public var activity: Chat.ChiefActivity?
     }
 
-    public struct AgentToolCallUpdate: Decodable, Sendable {
-        public var agent: String
-        public var toolCall: ToolCall
-    }
-
     public struct AgentMessageUpdate: Decodable, Sendable {
         public var agent: String
         public var message: Message
@@ -1323,7 +1278,6 @@ public enum Agents {
         case agentUpserted(Agent)
         case agentProgress(Progress)
         case agentActivity(AgentActivityUpdate)
-        case agentToolCallUpserted(AgentToolCallUpdate)
         case agentMessageUpserted(AgentMessageUpdate)
         case agentTextAppended(AgentTextDelta)
         case agentRemoved(id: String)
@@ -1341,7 +1295,6 @@ public enum Agents {
             case "agent_upserted": self = .agentUpserted(try tagged.data())
             case "agent_progress": self = .agentProgress(try tagged.data())
             case "agent_activity": self = .agentActivity(try tagged.data())
-            case "agent_tool_call_upserted": self = .agentToolCallUpserted(try tagged.data())
             case "agent_message_upserted": self = .agentMessageUpserted(try tagged.data())
             case "agent_text_appended": self = .agentTextAppended(try tagged.data())
             case "agent_removed": self = .agentRemoved(id: try tagged.field("id"))
@@ -1374,10 +1327,76 @@ extension Agents.Group {
     }
 }
 
+private func mergeOlderWindow<M: Identifiable>(
+    existing: [M],
+    incoming: inout [M],
+    totalMessages: inout Int,
+    hasMoreMessages: inout Bool
+) where M.ID == String {
+    guard !existing.isEmpty, !incoming.isEmpty else { return }
+    let incomingIDs = Set(incoming.map(\.id))
+    guard let firstOverlap = existing.firstIndex(where: { incomingIDs.contains($0.id) }),
+        firstOverlap > 0
+    else { return }
+    let prefix = existing[..<firstOverlap].filter { !incomingIDs.contains($0.id) }
+    guard !prefix.isEmpty else { return }
+    incoming = prefix + incoming
+    let total = max(totalMessages, incoming.count)
+    hasMoreMessages = total > incoming.count
+    totalMessages = hasMoreMessages ? total : 0
+}
+
+extension Agents.Agent {
+    public mutating func prependHistory(_ older: [Agents.Message], hasMore: Bool, total: Int) {
+        if !older.isEmpty {
+            let existing = Set(messages.map(\.id))
+            let prefix = older.filter { !existing.contains($0.id) }
+            if !prefix.isEmpty {
+                messages = prefix + messages
+            }
+        }
+        let nextTotal = max(total, messages.count)
+        hasMoreMessages = hasMore && nextTotal > messages.count
+        totalMessages = hasMoreMessages ? nextTotal : 0
+    }
+}
+
+extension Agents.Group {
+    public mutating func prependHistory(_ older: [Agents.GroupMessage], hasMore: Bool, total: Int) {
+        if !older.isEmpty {
+            let existing = Set(messages.map(\.id))
+            let prefix = older.filter { !existing.contains($0.id) }
+            if !prefix.isEmpty {
+                messages = prefix + messages
+            }
+        }
+        let nextTotal = max(total, messages.count)
+        hasMoreMessages = hasMore && nextTotal > messages.count
+        totalMessages = hasMoreMessages ? nextTotal : 0
+    }
+}
+
 extension Agents.State {
     public mutating func apply(_ event: Agents.Event) {
         switch event {
-        case .agentUpserted(let agent): agents.upsert(agent)
+        case .agentUpserted(let agent):
+            if let existing = agents.first(where: { $0.id == agent.id }), agent.hasMoreMessages {
+                var merged = agent
+                var messages = merged.messages
+                var totalMessages = merged.totalMessages
+                var hasMoreMessages = merged.hasMoreMessages
+                mergeOlderWindow(
+                    existing: existing.messages,
+                    incoming: &messages,
+                    totalMessages: &totalMessages,
+                    hasMoreMessages: &hasMoreMessages)
+                merged.messages = messages
+                merged.totalMessages = totalMessages
+                merged.hasMoreMessages = hasMoreMessages
+                agents.upsert(merged)
+            } else {
+                agents.upsert(agent)
+            }
         case .agentProgress(let live):
             agents.update(live.id) {
                 $0.status = live.status
@@ -1385,23 +1404,18 @@ extension Agents.State {
                 $0.output = live.output
                 if live.status == .done || live.status == .failed {
                     $0.activity = nil
-                    let finalTool: Agents.ToolCallStatus = live.status == .failed ? .failed : .done
-                    for idx in $0.toolCalls.indices where $0.toolCalls[idx].status == .running {
-                        $0.toolCalls[idx].status = finalTool
-                    }
                 }
             }
         case .agentActivity(let update):
             agents.update(update.id) { $0.activity = update.activity }
-        case .agentToolCallUpserted(let update):
+        case .agentMessageUpserted(let update):
             agents.update(update.agent) {
-                $0.toolCalls.upsert(update.toolCall)
-                if $0.toolCalls.count > Agents.maxAgentToolCalls {
-                    $0.toolCalls.removeFirst($0.toolCalls.count - Agents.maxAgentToolCalls)
+                let before = $0.messages.count
+                $0.messages.upsert(update.message)
+                if $0.messages.count > before && ($0.hasMoreMessages || $0.totalMessages > 0) {
+                    $0.totalMessages = max($0.totalMessages + 1, $0.messages.count)
                 }
             }
-        case .agentMessageUpserted(let update):
-            agents.update(update.agent) { $0.messages.upsert(update.message) }
         case .agentTextAppended(let delta):
             agents.update(delta.agent) {
                 $0.messages.update(delta.id) { $0.text += delta.text }
@@ -1410,7 +1424,24 @@ extension Agents.State {
             agents.removeAll { $0.id == id || $0.parent == id }
             pinnedBotsOrder.removeAll { $0 == .bot(id: id) }
             unpinnedBotsOrder.removeAll { $0 == .bot(id: id) }
-        case .groupUpserted(let group): groups.upsert(group)
+        case .groupUpserted(let group):
+            if let existing = groups.first(where: { $0.id == group.id }), group.hasMoreMessages {
+                var merged = group
+                var messages = merged.messages
+                var totalMessages = merged.totalMessages
+                var hasMoreMessages = merged.hasMoreMessages
+                mergeOlderWindow(
+                    existing: existing.messages,
+                    incoming: &messages,
+                    totalMessages: &totalMessages,
+                    hasMoreMessages: &hasMoreMessages)
+                merged.messages = messages
+                merged.totalMessages = totalMessages
+                merged.hasMoreMessages = hasMoreMessages
+                groups.upsert(merged)
+            } else {
+                groups.upsert(group)
+            }
         case .groupRemoved(let id):
             groups.remove(id)
             pinnedBotsOrder.removeAll { $0 == .group(id: id) }
@@ -1418,7 +1449,11 @@ extension Agents.State {
         case .groupMessageUpserted(let update):
             groups.update(update.group) {
                 $0.updatedAt = max($0.updatedAt, update.message.at)
+                let before = $0.messages.count
                 $0.messages.upsert(update.message)
+                if $0.messages.count > before && ($0.hasMoreMessages || $0.totalMessages > 0) {
+                    $0.totalMessages = max($0.totalMessages + 1, $0.messages.count)
+                }
             }
         case .groupTextAppended(let delta):
             groups.update(delta.group) {

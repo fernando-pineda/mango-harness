@@ -1,7 +1,7 @@
 use mh_i18n::Text;
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status, ToolCall,
+    Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status,
 };
 use mh_protocol::chat::Attachment;
 use mh_protocol::{AgentId, UnixMs};
@@ -10,7 +10,6 @@ use rune::{
     spacer, text,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::ops::Range;
 use std::rc::Rc;
 
 use super::{ProgressPopover, SubagentsPopover, actions, agent_cards, bots, list, progress, texts};
@@ -110,7 +109,6 @@ pub(crate) fn embedded_chat(
             t,
             agent,
             content_w,
-            now,
             options.show_cards,
             options.show_task_fallback,
             options.padding_x,
@@ -766,7 +764,6 @@ fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
 enum TimelineEntry {
     Task,
     Message(usize),
-    ToolGroup { key: String, range: Range<usize> },
     Answer,
     Note,
 }
@@ -777,52 +774,13 @@ fn build_timeline(agent: &Agent, show_task_fallback: bool) -> (Vec<TimelineEntry
         usize::from(show_task)
             + agent.messages.len()
             + usize::from(show_answer)
-            + usize::from(note.is_some())
-            + 4,
+            + usize::from(note.is_some()),
     );
-    let msg_ids: std::collections::HashSet<&str> =
-        agent.messages.iter().map(|m| m.id.as_str()).collect();
-    let push_tools = |entries: &mut Vec<TimelineEntry>, anchor: Option<&str>| {
-        let mut idx = 0usize;
-        while idx < agent.tool_calls.len() {
-            let matches = match (anchor, agent.tool_calls[idx].after_message.as_deref()) {
-                (None, None) => true,
-                (None, Some(mid)) => !msg_ids.contains(mid),
-                (Some(a), Some(mid)) => a == mid,
-                (Some(_), None) => false,
-            };
-            if !matches {
-                idx += 1;
-                continue;
-            }
-            let start = idx;
-            while idx < agent.tool_calls.len() {
-                let same = match (anchor, agent.tool_calls[idx].after_message.as_deref()) {
-                    (None, None) => true,
-                    (None, Some(mid)) => !msg_ids.contains(mid),
-                    (Some(a), Some(mid)) => a == mid,
-                    (Some(_), None) => false,
-                };
-                if !same {
-                    break;
-                }
-                idx += 1;
-            }
-            let first_id = &agent.tool_calls[start].id;
-            entries.push(TimelineEntry::ToolGroup {
-                key: format!("tools-{first_id}"),
-                range: start..idx,
-            });
-        }
-    };
-
     if show_task {
         entries.push(TimelineEntry::Task);
     }
-    push_tools(&mut entries, None);
-    for (i, msg) in agent.messages.iter().enumerate() {
+    for i in 0..agent.messages.len() {
         entries.push(TimelineEntry::Message(i));
-        push_tools(&mut entries, Some(msg.id.as_str()));
     }
     if show_answer {
         entries.push(TimelineEntry::Answer);
@@ -833,41 +791,6 @@ fn build_timeline(agent: &Agent, show_task_fallback: bool) -> (Vec<TimelineEntry
     (entries, note)
 }
 
-fn tool_group_hash(
-    s: &AppState,
-    t: &Tokens,
-    agent_id: &str,
-    group_key: &str,
-    calls: &[ToolCall],
-    now: UnixMs,
-    content_w: f32,
-) -> u64 {
-    let mut h = DefaultHasher::new();
-    agent_id.hash(&mut h);
-    group_key.hash(&mut h);
-    s.panel
-        .expanded_tool_groups
-        .contains(group_key)
-        .hash(&mut h);
-    s.dark().hash(&mut h);
-    std::mem::discriminant(&t.lang).hash(&mut h);
-    s.frozen_now.is_some().hash(&mut h);
-    s.disconnected().hash(&mut h);
-    content_w.to_bits().hash(&mut h);
-    calls.len().hash(&mut h);
-    let has_running = calls
-        .iter()
-        .any(|tc| tc.status == mh_protocol::agents::ToolCallStatus::Running);
-    if has_running {
-        (now / 1000).hash(&mut h);
-    }
-    for tc in calls {
-        tc.hash(&mut h);
-        s.panel.expanded_tools.contains(&tc.id).hash(&mut h);
-    }
-    h.finish()
-}
-
 const EST_MSG_H: f32 = 96.0;
 
 #[allow(clippy::too_many_arguments)]
@@ -876,7 +799,6 @@ fn conversation(
     t: &Tokens,
     agent: &Agent,
     content_w: f32,
-    now: UnixMs,
     show_cards: bool,
     show_task_fallback: bool,
     padding_x: f32,
@@ -887,9 +809,7 @@ fn conversation(
     let version = (
         agent.id.as_str(),
         total,
-        agent.tool_calls.len(),
-        agent.tool_calls.first().map(|tc| tc.id.as_str()),
-        agent.tool_calls.last().map(|tc| tc.id.as_str()),
+        agent.messages.first().map(|m| m.id.as_str()),
         show_task,
         show_answer,
         note.is_some(),
@@ -901,11 +821,23 @@ fn conversation(
         Vec::new()
     };
     let cards_el = (!cards.is_empty()).then(|| {
-        let mut card_col = col().w_full().px(padding_x).gap(4.0).pb(8.0);
+        let mut card_col = col()
+            .w_full()
+            .px(padding_x)
+            .gap(4.0)
+            .pb(8.0)
+            .no_scroll_anchor();
         for card in &cards {
             card_col = card_col.child(agent_cards::view(s, t, card));
         }
         card_col
+    });
+    let load_older = agent.has_more_messages.then(|| {
+        crate::shell::history::load_older_button(
+            s,
+            t,
+            crate::shell::history::HistoryTarget::Agent(agent.id.clone()),
+        )
     });
     let aid_key: AgentId = agent.id.clone();
     let aid_build: AgentId = agent.id.clone();
@@ -939,9 +871,6 @@ fn conversation(
                             let id = agent.messages.get(*i).map_or("", |m| m.id.as_str());
                             format_agent_row_key(id, emit);
                         }
-                        Some(TimelineEntry::ToolGroup { key, .. }) => {
-                            format_agent_row_key(key, emit);
-                        }
                         Some(TimelineEntry::Answer) => format_agent_row_key("task-1", emit),
                         Some(TimelineEntry::Note) => format_agent_row_key("task-note", emit),
                         None => emit(""),
@@ -967,14 +896,6 @@ fn conversation(
                 let Some(entry) = entries.get(index) else {
                     return el();
                 };
-                if let TimelineEntry::ToolGroup { key, range } = entry {
-                    let calls = &agent.tool_calls[range.clone()];
-                    let hash = tool_group_hash(s, &t, &agent.id, key, calls, now, content_w);
-                    let memo_key = format!("agent-msg-{}-{key}", agent.id);
-                    return memo(memo_key, hash, || {
-                        agent_cards::tool_call_group_view(s, &t, key, calls, now)
-                    });
-                }
                 let (_, show_answer, _, _) = row_layout(agent, show_task_fallback);
                 let is_working = matches!(agent.status, Status::Planning | Status::Running);
                 let last_agent = if note.is_some() {
@@ -1032,7 +953,6 @@ fn conversation(
                             scheduled_run: None,
                         }
                     }
-                    TimelineEntry::ToolGroup { .. } => unreachable!(),
                 };
                 let writing = is_working && last_agent == Some(line.id);
                 let hash = row_hash(s, &t, agent, &line, index + 1 < total, writing, content_w);
@@ -1058,6 +978,7 @@ fn conversation(
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
         .children(cards_el)
+        .children(load_older)
         .child(list)
 }
 

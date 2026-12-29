@@ -29,6 +29,29 @@ use crate::journey::comments;
 #[derive(Debug, PartialEq)]
 pub enum Plan {
     Print(String),
+    FetchChatHistory {
+        before: Option<String>,
+        limit: Option<usize>,
+        all: bool,
+    },
+    FetchAgentHistory {
+        agent_id: String,
+        name: String,
+        before: Option<String>,
+        limit: Option<usize>,
+        all: bool,
+    },
+    FetchGroupHistory {
+        group_id: String,
+        name: String,
+        before: Option<String>,
+        limit: Option<usize>,
+        all: bool,
+    },
+    FetchAgentDiff {
+        agent_id: String,
+        name: String,
+    },
     Publish {
         id: String,
         file: PathBuf,
@@ -121,9 +144,51 @@ fn plan_with_io(
         }
         Verb::Projects => Plan::Print(projects(state)),
         Verb::Status { all, finished } => Plan::Print(status(state, now, all, finished)),
-        Verb::Tools { agent, limit } => Plan::Print(agent_tools(state, &agent, limit, now)?),
         Verb::Subagents { agent, chief } => {
             Plan::Print(subagents_list(state, agent.as_deref(), chief, now)?)
+        }
+        Verb::Chat { limit, before, all } => {
+            if limit.is_some() || before.is_some() || all || state.chat.has_more_messages {
+                Plan::FetchChatHistory { before, limit, all }
+            } else {
+                let page = mh_protocol::history::HistoryPage {
+                    messages: state.chat.messages.clone(),
+                    has_more: false,
+                    total: state.chat.effective_total_messages() as u32,
+                };
+                Plan::Print(format_chat_history(&page))
+            }
+        }
+        Verb::Messages {
+            agent,
+            limit,
+            before,
+            all,
+        } => {
+            let found = named(state, &agent)?;
+            if limit.is_some() || before.is_some() || all || found.has_more_messages {
+                Plan::FetchAgentHistory {
+                    agent_id: found.id.clone(),
+                    name: found.name.clone(),
+                    before,
+                    limit,
+                    all,
+                }
+            } else {
+                let page = mh_protocol::history::HistoryPage {
+                    messages: found.messages.clone(),
+                    has_more: false,
+                    total: found.effective_total_messages() as u32,
+                };
+                Plan::Print(format_agent_history(&found.name, &page))
+            }
+        }
+        Verb::Diff { agent } => {
+            let found = named(state, &agent)?;
+            Plan::FetchAgentDiff {
+                agent_id: found.id.clone(),
+                name: found.name.clone(),
+            }
         }
         Verb::Journey(verb) => journey(verb, state)?,
         Verb::Memories {
@@ -618,32 +683,32 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 })
             }
         }
-        GroupVerb::Messages { group } => {
+        GroupVerb::Messages {
+            group,
+            limit,
+            before,
+            all,
+        } => {
             let found = state
                 .agents
                 .bot_groups()
                 .find(|g| g.id == group || g.name.eq_ignore_ascii_case(&group))
                 .with_context(|| format!("there is no bot group {group}"))?;
-            if found.messages.is_empty() {
-                return Ok(Plan::Print(format!(
-                    "Group {} has no messages yet.",
-                    found.name
-                )));
+            if limit.is_some() || before.is_some() || all || found.has_more_messages {
+                return Ok(Plan::FetchGroupHistory {
+                    group_id: found.id.clone(),
+                    name: found.name.clone(),
+                    before,
+                    limit,
+                    all,
+                });
             }
-            let out = found
-                .messages
-                .iter()
-                .map(|m| {
-                    let who = match &m.sender {
-                        mh_protocol::agents::GroupSender::Owner => "Owner",
-                        mh_protocol::agents::GroupSender::Chief => "Chief",
-                        mh_protocol::agents::GroupSender::Agent { name, .. } => name.as_str(),
-                    };
-                    format_chat_line(who, &m.text, &m.attachments)
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Plan::Print(out))
+            let page = mh_protocol::history::HistoryPage {
+                messages: found.messages.clone(),
+                has_more: false,
+                total: found.effective_total_messages() as u32,
+            };
+            Ok(Plan::Print(format_group_history(&found.name, &page)))
         }
     }
 }
@@ -1151,29 +1216,28 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                 })
             }
         }
-        BotVerb::Messages { bot } => {
+        BotVerb::Messages {
+            bot,
+            limit,
+            before,
+            all,
+        } => {
             let found = find_bot_cli(state, &bot)?;
-            if found.messages.is_empty() {
-                return Ok(Plan::Print(format!("No messages with {} yet.", found.name)));
+            if limit.is_some() || before.is_some() || all || found.has_more_messages {
+                return Ok(Plan::FetchAgentHistory {
+                    agent_id: found.id.clone(),
+                    name: found.name.clone(),
+                    before,
+                    limit,
+                    all,
+                });
             }
-            let out = found
-                .messages
-                .iter()
-                .map(|m| {
-                    if let Some(rn) = &m.scheduled_run {
-                        format!("[scheduled: {} ({:?})]", rn.task_name, rn.status)
-                    } else {
-                        let who = match m.sender {
-                            mh_protocol::agents::AgentMessageSender::Owner => "owner",
-                            mh_protocol::agents::AgentMessageSender::Chief => "chief",
-                            mh_protocol::agents::AgentMessageSender::Agent => found.name.as_str(),
-                        };
-                        format_chat_line(who, &m.text, &m.attachments)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Plan::Print(out))
+            let page = mh_protocol::history::HistoryPage {
+                messages: found.messages.clone(),
+                has_more: false,
+                total: found.effective_total_messages() as u32,
+            };
+            Ok(Plan::Print(format_agent_history(&found.name, &page)))
         }
         BotVerb::Memory(mem_verb) => match mem_verb {
             BotMemoryVerb::List { bot } => {
@@ -3363,54 +3427,131 @@ fn format_activity_cli(activity: &mh_protocol::chat::ChiefActivity) -> String {
     }
 }
 
-fn agent_tools(
-    state: &WorkspaceState,
-    wanted: &str,
-    limit: Option<usize>,
-    now: i64,
-) -> anyhow::Result<String> {
-    let found = named(state, wanted)?;
-    if found.tool_calls.is_empty() {
-        return Ok(format!("{} has no recorded tool calls.", found.name));
-    }
-    let slice = match limit {
-        Some(n) if n < found.tool_calls.len() => &found.tool_calls[found.tool_calls.len() - n..],
-        _ => &found.tool_calls[..],
-    };
-    let mut lines = Vec::with_capacity(slice.len());
-    for tc in slice {
-        let status = match tc.status {
-            mh_protocol::agents::ToolCallStatus::Running => "running",
-            mh_protocol::agents::ToolCallStatus::Done => "done",
-            mh_protocol::agents::ToolCallStatus::Failed => "failed",
-        };
-        let dur = elapsed(tc.finished_at.unwrap_or(now) - tc.started_at);
-        let target = if tc.targets.len() > 1 {
-            format!("  {}", tc.targets.join(", "))
+pub fn format_chat_history(
+    page: &mh_protocol::history::HistoryPage<mh_protocol::chat::Message>,
+) -> String {
+    if page.messages.is_empty() {
+        return if page.total > 0 {
+            "No older messages before that cursor.".to_owned()
         } else {
-            tc.target
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("  {s}"))
-                .unwrap_or_default()
+            "No messages in Chief chat yet.".to_owned()
         };
-        let detail = tc
-            .detail
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("  | {s}"))
-            .unwrap_or_default();
-        let label = if tc.title.is_empty() {
-            format_activity_cli(&mh_protocol::chat::ChiefActivity {
-                kind: tc.kind,
-                target: None,
-            })
-        } else {
-            tc.title.clone()
-        };
-        lines.push(format!("{status}  {dur}  {label}{target}{detail}"));
     }
-    Ok(lines.join("\n"))
+    let mut lines = Vec::with_capacity(page.messages.len() + 1);
+    if page.has_more
+        && let Some(first) = page.messages.first()
+    {
+        let older = (page.total as usize).saturating_sub(page.messages.len());
+        lines.push(format!(
+            "({older} older messages; use --before {} or --all)",
+            first.id
+        ));
+    }
+    for m in &page.messages {
+        let who = match m.role {
+            mh_protocol::chat::Role::Owner => "owner",
+            mh_protocol::chat::Role::Chief => "chief",
+        };
+        lines.push(format_chat_line(who, &m.text, &m.attachments));
+    }
+    lines.join("\n")
+}
+
+pub fn format_agent_history(
+    name: &str,
+    page: &mh_protocol::history::HistoryPage<mh_protocol::agents::AgentMessage>,
+) -> String {
+    if page.messages.is_empty() {
+        return if page.total > 0 {
+            "No older messages before that cursor.".to_owned()
+        } else {
+            format!("No messages with {name} yet.")
+        };
+    }
+    let mut lines = Vec::with_capacity(page.messages.len() + 1);
+    if page.has_more
+        && let Some(first) = page.messages.first()
+    {
+        let older = (page.total as usize).saturating_sub(page.messages.len());
+        lines.push(format!(
+            "({older} older messages; use --before {} or --all)",
+            first.id
+        ));
+    }
+    for m in &page.messages {
+        if let Some(rn) = &m.scheduled_run {
+            lines.push(format!("[scheduled: {} ({:?})]", rn.task_name, rn.status));
+        } else {
+            let who = match m.sender {
+                mh_protocol::agents::AgentMessageSender::Owner => "owner",
+                mh_protocol::agents::AgentMessageSender::Chief => "chief",
+                mh_protocol::agents::AgentMessageSender::Agent => name,
+            };
+            lines.push(format_chat_line(who, &m.text, &m.attachments));
+        }
+    }
+    lines.join("\n")
+}
+
+pub fn format_group_history(
+    name: &str,
+    page: &mh_protocol::history::HistoryPage<mh_protocol::agents::GroupMessage>,
+) -> String {
+    if page.messages.is_empty() {
+        return if page.total > 0 {
+            "No older messages before that cursor.".to_owned()
+        } else {
+            format!("Group {name} has no messages yet.")
+        };
+    }
+    let mut lines = Vec::with_capacity(page.messages.len() + 1);
+    if page.has_more
+        && let Some(first) = page.messages.first()
+    {
+        let older = (page.total as usize).saturating_sub(page.messages.len());
+        lines.push(format!(
+            "({older} older messages; use --before {} or --all)",
+            first.id
+        ));
+    }
+    for m in &page.messages {
+        let who = match &m.sender {
+            mh_protocol::agents::GroupSender::Owner => "Owner",
+            mh_protocol::agents::GroupSender::Chief => "Chief",
+            mh_protocol::agents::GroupSender::Agent { name, .. } => name.as_str(),
+        };
+        lines.push(format_chat_line(who, &m.text, &m.attachments));
+    }
+    lines.join("\n")
+}
+
+pub fn format_agent_diff(name: &str, diff: &mh_protocol::history::AgentDiffResponse) -> String {
+    if diff.files.is_empty() {
+        return format!("{name} has no diff files ({}).", diff.kind);
+    }
+    let mut out = Vec::new();
+    out.push(format!(
+        "{name} {} diff ({} files{})",
+        diff.kind,
+        diff.files.len(),
+        if diff.truncated { ", truncated" } else { "" }
+    ));
+    for file in &diff.files {
+        out.push(format!(
+            "--- {} (+{} -{}) ---",
+            file.path, file.additions, file.deletions
+        ));
+        for line in &file.lines {
+            let prefix = match line.kind {
+                mh_protocol::agents::LineKind::Add => "+",
+                mh_protocol::agents::LineKind::Del => "-",
+                mh_protocol::agents::LineKind::Context => " ",
+                mh_protocol::agents::LineKind::Hunk => "",
+            };
+            out.push(format!("{prefix}{}", line.text));
+        }
+    }
+    out.join("\n")
 }
 
 fn subagents_list(
@@ -3901,13 +4042,15 @@ mod tests {
                 facts: Vec::new(),
                 files: Vec::new(),
                 requested_at: 0,
+                diff_omitted: false,
             })),
             profile_id: None,
             group: None,
             activity: None,
             plan: Vec::new(),
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             archived: false,
             recovered: false,
             bot: None,
@@ -4034,6 +4177,8 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         });
         group_state.agents.agents[0].group = Some("grp".to_owned());
         assert!(
@@ -4332,6 +4477,8 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         });
         state.agents.groups.push(mh_protocol::agents::Group {
             id: "legacy-deployed".to_owned(),
@@ -4346,6 +4493,8 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         });
         let preserved = agents_command(
             run_in(
@@ -4438,6 +4587,8 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         });
         let sent =
             agents_command(run_in(&state, Some("nori-1"), &["send", "Nori", "hola"]).unwrap());
@@ -4528,6 +4679,8 @@ mod tests {
                 error: None,
                 scheduled_run: None,
             }],
+            total_messages: 0,
+            has_more_messages: false,
         });
         assert!(matches!(
             run_in(&bot_state, Some("bot-nora"), &["group", "list"]).unwrap(),
@@ -5758,7 +5911,8 @@ mod tests {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
-                tool_calls: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
                 bot: None,
             },
             Agent {
@@ -5789,7 +5943,8 @@ mod tests {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
-                tool_calls: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
                 bot: None,
             },
         ];
@@ -6129,7 +6284,8 @@ mod tests {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
-                tool_calls: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
                 bot: Some(mh_protocol::agents::BotConfig {
                     role: "Analyst".into(),
                     ..Default::default()
@@ -6511,6 +6667,8 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
         });
         let Plan::Send {
             command: pin_grp, ..
@@ -6809,8 +6967,8 @@ mod tests {
     }
 
     #[test]
-    fn tools_subagents_and_group_status_cli_commands_report_live_state() {
-        use mh_protocol::agents::{BotConfig, Group, ToolCall, ToolCallStatus};
+    fn subagents_group_status_and_paginated_history_cli_commands_work() {
+        use mh_protocol::agents::{BotConfig, Group};
         use mh_protocol::chat::{ActivityKind, ChiefActivity, ChiefSubagent, SubagentRunStatus};
 
         let mut state = state();
@@ -6827,32 +6985,6 @@ mod tests {
             started_at: 1000,
             finished_at: None,
         }];
-        state.agents.agents[0].tool_calls = vec![
-            ToolCall {
-                id: "tc-1".into(),
-                kind: ActivityKind::Reading,
-                title: "read_file".into(),
-                target: Some("migrations/001.sql".into()),
-                targets: vec!["migrations/001.sql".into()],
-                detail: None,
-                status: ToolCallStatus::Done,
-                started_at: 1000,
-                finished_at: Some(1500),
-                after_message: None,
-            },
-            ToolCall {
-                id: "tc-2".into(),
-                kind: ActivityKind::Running,
-                title: "run_command".into(),
-                target: Some("cargo test".into()),
-                targets: Vec::new(),
-                detail: Some("cargo test --locked".into()),
-                status: ToolCallStatus::Running,
-                started_at: 2000,
-                finished_at: None,
-                after_message: None,
-            },
-        ];
         // Add a subagent under nori-1
         state.agents.agents.push(Agent {
             id: "sub-duna".into(),
@@ -6883,7 +7015,8 @@ mod tests {
             }),
             plan: Vec::new(),
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             archived: false,
             recovered: false,
             bot: None,
@@ -6918,7 +7051,8 @@ mod tests {
             }),
             plan: Vec::new(),
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             archived: false,
             recovered: false,
             bot: Some(BotConfig {
@@ -6952,7 +7086,8 @@ mod tests {
             activity: None,
             plan: Vec::new(),
             messages: Vec::new(),
-            tool_calls: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             archived: false,
             recovered: false,
             bot: Some(BotConfig {
@@ -6967,6 +7102,8 @@ mod tests {
             chief: Some("bot-sol".into()),
             rules: String::new(),
             messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
             project: Some("shield".into()),
             is_bot_group: true,
             pinned: false,
@@ -6974,25 +7111,6 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         });
-
-        // mh tools <agent> --limit 2
-        let Plan::Print(tools_out) = run_connector(
-            &state,
-            Some("chief"),
-            &["tools", "nori-1", "--limit", "2"],
-            &[],
-            "",
-        )
-        .unwrap() else {
-            panic!("expected Print for mh tools");
-        };
-        assert!(tools_out.contains("read_file"), "{tools_out}");
-        assert!(tools_out.contains("migrations/001.sql"), "{tools_out}");
-        assert!(tools_out.contains("cargo test --locked"), "{tools_out}");
-        assert!(
-            !tools_out.contains("ACP") && !tools_out.contains("acp:"),
-            "{tools_out}"
-        );
 
         // mh subagents --chief
         let Plan::Print(chief_subs) =
@@ -7011,6 +7129,40 @@ mod tests {
         };
         assert!(nori_subs.contains("Duna"), "{nori_subs}");
         assert!(nori_subs.contains("running"), "{nori_subs}");
+
+        // mh chat / mh messages / mh diff plan paginated/on-demand fetches
+        assert_eq!(
+            run_connector(&state, Some("chief"), &["chat", "--limit", "25"], &[], "").unwrap(),
+            Plan::FetchChatHistory {
+                before: None,
+                limit: Some(25),
+                all: false,
+            }
+        );
+        assert_eq!(
+            run_connector(
+                &state,
+                Some("chief"),
+                &["messages", "nori-1", "--all"],
+                &[],
+                ""
+            )
+            .unwrap(),
+            Plan::FetchAgentHistory {
+                agent_id: "nori-1".into(),
+                name: "Nori".into(),
+                before: None,
+                limit: None,
+                all: true,
+            }
+        );
+        assert_eq!(
+            run_connector(&state, Some("chief"), &["diff", "nori-1"], &[], "").unwrap(),
+            Plan::FetchAgentDiff {
+                agent_id: "nori-1".into(),
+                name: "Nori".into(),
+            }
+        );
 
         // mh group status Growth includes Group Chief (supervisor) even when omitted from members
         let Plan::Print(group_status) = run_connector(
@@ -7076,7 +7228,8 @@ mod tests {
                 archived: false,
                 recovered: false,
                 messages: Vec::new(),
-                tool_calls: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
                 bot: Some(mh_protocol::agents::BotConfig {
                     role: "Growth".into(),
                     wiki: if id == "bot-sol" {

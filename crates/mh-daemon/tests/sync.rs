@@ -402,3 +402,201 @@ async fn one_daemon_owns_the_data() {
     daemon.stop().await.unwrap();
     boot(dir.path()).await.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_chats_and_pr_diffs_send_bounded_snapshots_and_paginate_over_http() {
+    use mh_protocol::agents::{
+        Agent, AgentAvatar, AgentMessage, AgentMessageSender, DiffLine, FileDiff, Group,
+        GroupMessage, GroupSender, Inspector, LineKind, PullRequest, Status,
+    };
+    use mh_protocol::chat::{Message, Role};
+    use mh_protocol::history::{
+        SNAPSHOT_AGENT_MESSAGES, SNAPSHOT_CHAT_MESSAGES, SNAPSHOT_GROUP_MESSAGES,
+        SNAPSHOT_PR_DIFF_LINES,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = boot(dir.path()).await;
+    let hub = daemon.hub();
+
+    for i in 0..140 {
+        hub.emit(Event::Chat(mh_protocol::chat::Event::MessageUpserted(
+            Message {
+                id: format!("cm-{i}"),
+                role: if i % 2 == 0 { Role::Owner } else { Role::Chief },
+                text: format!("Chief message #{i}"),
+                at: i as i64,
+                routed: Vec::new(),
+                reply_to: None,
+                audio: None,
+                error: None,
+                attachments: Vec::new(),
+            },
+        )));
+    }
+
+    let big_files: Vec<FileDiff> = (0..25)
+        .map(|f| FileDiff {
+            path: format!("src/mod_{f}.rs"),
+            additions: 40,
+            deletions: 5,
+            lines: (0..40)
+                .map(|l| DiffLine {
+                    kind: LineKind::Add,
+                    old_no: None,
+                    new_no: Some(l),
+                    text: format!("pub const V_{f}_{l}: usize = {l};"),
+                })
+                .collect(),
+        })
+        .collect();
+    hub.emit(Event::Agents(mh_protocol::agents::Event::AgentUpserted(
+        Box::new(Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "sonata".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: "Growth".into(),
+            status: Status::Done,
+            started_at: 1,
+            finished_at: Some(2),
+            progress: Some(100),
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: AgentAvatar {
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+            },
+            inspector: Some(Inspector::Pr(PullRequest {
+                number: 159,
+                title: "Big PR".into(),
+                url: "https://example.test/pr/159".into(),
+                branch: "fix/big".into(),
+                base: "main".into(),
+                additions: 1000,
+                deletions: 125,
+                checks_passed: 1,
+                checks_total: 1,
+                mergeable: Some(true),
+                updated_at: 10,
+                files: big_files,
+                diff_omitted: false,
+            })),
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: (0..90)
+                .map(|i| AgentMessage {
+                    id: format!("am-{i}"),
+                    sender: AgentMessageSender::Agent,
+                    text: format!("Agent message #{i}"),
+                    at: i as i64,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                })
+                .collect(),
+            total_messages: 0,
+            has_more_messages: false,
+            bot: Some(mh_protocol::agents::BotConfig::default()),
+        }),
+    )));
+
+    hub.emit(Event::Agents(mh_protocol::agents::Event::GroupUpserted(
+        Box::new(Group {
+            id: "grp-1".into(),
+            name: "Growth".into(),
+            members: vec!["bot-sol".into()],
+            chief: Some("bot-sol".into()),
+            rules: String::new(),
+            project: None,
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 1,
+            updated_at: 2,
+            messages: (0..85)
+                .map(|i| GroupMessage {
+                    id: format!("gm-{i}"),
+                    sender: GroupSender::Chief,
+                    text: format!("Group message #{i}"),
+                    at: i as i64,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                })
+                .collect(),
+            total_messages: 0,
+            has_more_messages: false,
+        }),
+    )));
+
+    let mut wire = Wire::hello(daemon.endpoint(), None).await;
+    let (_, snap) = wire.snapshot().await;
+    assert_eq!(snap.chat.messages.len(), SNAPSHOT_CHAT_MESSAGES);
+    assert!(snap.chat.has_more_messages);
+    assert_eq!(snap.chat.total_messages, 140);
+
+    let sol = snap
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == "bot-sol")
+        .unwrap();
+    assert_eq!(sol.messages.len(), SNAPSHOT_AGENT_MESSAGES);
+    assert!(sol.has_more_messages);
+    assert_eq!(sol.total_messages, 90);
+    let Some(Inspector::Pr(pr)) = &sol.inspector else {
+        panic!("expected PR inspector");
+    };
+    assert!(pr.diff_omitted);
+    let wire_lines: usize = pr.files.iter().map(|f| f.lines.len()).sum();
+    assert!(wire_lines <= SNAPSHOT_PR_DIFF_LINES);
+
+    let grp = snap.agents.groups.iter().find(|g| g.id == "grp-1").unwrap();
+    assert_eq!(grp.messages.len(), SNAPSHOT_GROUP_MESSAGES);
+    assert!(grp.has_more_messages);
+    assert_eq!(grp.total_messages, 85);
+
+    // Fetch older pages & full diff via mh_client HTTP helpers (blocking call on spawn_blocking).
+    let ep = daemon.endpoint();
+    let oldest_chat = snap.chat.messages[0].id.clone();
+    let oldest_agent = sol.messages[0].id.clone();
+    let oldest_group = grp.messages[0].id.clone();
+    let (chat_page, agent_page, group_page, diff_resp) = tokio::task::spawn_blocking(move || {
+        (
+            mh_client::fetch_chat_history(&ep, Some(&oldest_chat), Some(50)).unwrap(),
+            mh_client::fetch_agent_history(&ep, "bot-sol", Some(&oldest_agent), Some(50)).unwrap(),
+            mh_client::fetch_group_history(&ep, "grp-1", Some(&oldest_group), Some(50)).unwrap(),
+            mh_client::fetch_agent_diff(&ep, "bot-sol").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(chat_page.messages.len(), 40);
+    assert!(!chat_page.has_more);
+    assert_eq!(chat_page.messages[0].id, "cm-0");
+
+    assert_eq!(agent_page.messages.len(), 30);
+    assert!(!agent_page.has_more);
+    assert_eq!(agent_page.messages[0].id, "am-0");
+
+    assert_eq!(group_page.messages.len(), 25);
+    assert!(!group_page.has_more);
+    assert_eq!(group_page.messages[0].id, "gm-0");
+
+    assert_eq!(diff_resp.kind, "pr");
+    assert_eq!(diff_resp.files.len(), 25);
+    let full_lines: usize = diff_resp.files.iter().map(|f| f.lines.len()).sum();
+    assert_eq!(full_lines, 25 * 40);
+
+    daemon.stop().await.unwrap();
+}

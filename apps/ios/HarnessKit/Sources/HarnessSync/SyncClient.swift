@@ -431,23 +431,27 @@ public final class SyncClient {
             try await current.value
             try Task.checkCancellation()
         }
-        guard let seq = lastSeq, dirtyVersion != savedVersion else { return }
-        let targetVersion = dirtyVersion
-        let generation = saveGeneration
-        let snapshot = SavedWorkspace(clientID: journal.clientID, seq: seq, state: workspace.state)
-        let work = Task { try await store.save(snapshot) }
-        activeSave = work
-        defer {
+        while let seq = lastSeq, dirtyVersion != savedVersion {
+            let targetVersion = dirtyVersion
+            let generation = saveGeneration
+            let snapshot = SavedWorkspace(
+                clientID: journal.clientID, seq: seq, state: workspace.state)
+            let work = Task { try await store.save(snapshot) }
+            activeSave = work
+            do {
+                try await work.value
+            } catch {
+                if saveGeneration == generation { activeSave = nil }
+                throw error
+            }
             if saveGeneration == generation { activeSave = nil }
-        }
-        try await work.value
-        guard saveGeneration == generation else { return }
-        savedVersion = targetVersion
-        if dirtyVersion != savedVersion {
-            if immediate {
-                try await saveNow(immediate: true)
-            } else {
-                saveSoon()
+            guard saveGeneration == generation else { return }
+            savedVersion = targetVersion
+            if !immediate {
+                if dirtyVersion != savedVersion {
+                    saveSoon()
+                }
+                return
             }
         }
     }

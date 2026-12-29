@@ -32,6 +32,7 @@ struct GroupChatBody: View {
     }
 
     @State private var isSending = false
+    @State private var isLoadingOlder = false
     @State private var isPinnedToBottom = true
     @State private var isUserScrolling = false
     @State private var lastNearBottom = true
@@ -82,6 +83,30 @@ struct GroupChatBody: View {
                         .padding(.top, 64)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 18) {
+                            if group.hasMoreMessages {
+                                LoadOlderMessagesButton(isLoading: isLoadingOlder) {
+                                    guard !isLoadingOlder else { return }
+                                    let anchorID = group.messages.first?.id
+                                    isPinnedToBottom = false
+                                    isLoadingOlder = true
+                                    Task {
+                                        defer { isLoadingOlder = false }
+                                        do {
+                                            try await client.loadOlderGroupMessages(groupID: group.id)
+                                            if let anchorID {
+                                                await Task.yield()
+                                                var tx = Transaction()
+                                                tx.disablesAnimations = true
+                                                withTransaction(tx) {
+                                                    proxy.scrollTo(anchorID, anchor: .top)
+                                                }
+                                            }
+                                        } catch {
+                                            app.notify("Could not load older messages.")
+                                        }
+                                    }
+                                }
+                            }
                             ForEach(group.messages) { message in
                                 Group {
                                     if let notice = message.scheduledRun {
@@ -153,7 +178,7 @@ struct GroupChatBody: View {
                     lastContainerHeight = snap.containerHeight
                     lastContentHeight = CGFloat(snap.contentHeight)
                     lastNearBottom = snap.isNearBottom
-                    if snap.isNearBottom || isUserScrolling {
+                    if !isLoadingOlder && (snap.isNearBottom || isUserScrolling) {
                         isPinnedToBottom = snap.isNearBottom
                     }
                     if shouldReanchor {
@@ -180,9 +205,8 @@ struct GroupChatBody: View {
                     scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                 }
                 .onChange(of: group.messages.count) { oldCount, newCount in
-                    guard newCount > oldCount else { return }
-                    if isPinnedToBottom || lastMessageIsOwner {
-                        isPinnedToBottom = true
+                    guard newCount > oldCount, !isLoadingOlder else { return }
+                    if isPinnedToBottom {
                         scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                     }
                 }

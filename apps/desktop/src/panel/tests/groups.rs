@@ -19,6 +19,8 @@ fn deployed_agents_tab_never_renders_legacy_agent_groups() {
                 created_at: 1,
                 updated_at: 1,
                 messages: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
             });
             agent(&mut state.agents, "milo").group = Some("legacy-crew".into());
         });

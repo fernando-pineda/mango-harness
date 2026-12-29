@@ -5,7 +5,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use mh_core::{Hub, now_ms};
 use mh_i18n::Lang;
-use mh_protocol::{Event, UnixMs, WorkspaceState, settings};
+use mh_protocol::agents::{AgentMessage, GroupMessage, Inspector};
+use mh_protocol::history::{
+    AgentDiffResponse, HistoryPage, agent_message_bytes, chat_message_bytes, group_message_bytes,
+    page_slice,
+};
+use mh_protocol::{Event, UnixMs, WorkspaceState, chat, settings};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokio::sync::broadcast::{
     self,
@@ -230,6 +235,81 @@ impl Store {
         self.log().checkpoint()
     }
 
+    pub fn chat_history_page(
+        &self,
+        before: Option<&str>,
+        limit: usize,
+    ) -> HistoryPage<chat::Message> {
+        let log = self.log();
+        page_slice(
+            &log.state.chat.messages,
+            before,
+            limit,
+            |m| m.id.as_str(),
+            chat_message_bytes,
+        )
+    }
+
+    pub fn agent_history_page(
+        &self,
+        agent_id: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Option<HistoryPage<AgentMessage>> {
+        let log = self.log();
+        let agent = log.state.agents.agents.iter().find(|a| a.id == agent_id)?;
+        Some(page_slice(
+            &agent.messages,
+            before,
+            limit,
+            |m| m.id.as_str(),
+            agent_message_bytes,
+        ))
+    }
+
+    pub fn group_history_page(
+        &self,
+        group_id: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Option<HistoryPage<GroupMessage>> {
+        let log = self.log();
+        let group = log.state.agents.groups.iter().find(|g| g.id == group_id)?;
+        Some(page_slice(
+            &group.messages,
+            before,
+            limit,
+            |m| m.id.as_str(),
+            group_message_bytes,
+        ))
+    }
+
+    pub fn agent_diff(&self, agent_id: &str) -> Option<AgentDiffResponse> {
+        let log = self.log();
+        let agent = log.state.agents.agents.iter().find(|a| a.id == agent_id)?;
+        match agent.inspector.as_ref()? {
+            Inspector::Pr(pr) => Some(AgentDiffResponse {
+                kind: "pr".into(),
+                files: pr.files.clone(),
+                truncated: pr.diff_omitted,
+            }),
+            Inspector::Visual(visual) => {
+                let pr = visual.pr.as_ref()?;
+                Some(AgentDiffResponse {
+                    kind: "visual".into(),
+                    files: pr.files.clone(),
+                    truncated: pr.diff_omitted,
+                })
+            }
+            Inspector::Gate(gate) => Some(AgentDiffResponse {
+                kind: "gate".into(),
+                files: gate.files.clone(),
+                truncated: gate.diff_omitted,
+            }),
+            Inspector::Task { .. } => None,
+        }
+    }
+
     pub fn failure(&self) -> Option<String> {
         self.failure.borrow().clone()
     }
@@ -441,7 +521,7 @@ impl Log {
         if missed > REPLAY_LIMIT {
             return Ok(None);
         }
-        events_after(&self.db, seq).map(Some)
+        events_after(&self.db, seq).map(|batch| Some(batch.events))
     }
 }
 
@@ -449,6 +529,24 @@ struct StoredState {
     state: WorkspaceState,
     seq: u64,
     since_snapshot: u64,
+}
+
+struct EventBatch {
+    events: Vec<(u64, Event)>,
+    last_seq: Option<u64>,
+    seen_rows: u64,
+}
+
+fn is_retired_legacy_event(raw: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    val.get("domain").and_then(|v| v.as_str()) == Some("agents")
+        && val
+            .get("event")
+            .and_then(|e| e.get("type"))
+            .and_then(|t| t.as_str())
+            == Some("agent_tool_call_upserted")
 }
 
 fn read_state(db: &Connection) -> Result<Option<StoredState>, StoreError> {
@@ -463,29 +561,40 @@ fn read_state(db: &Connection) -> Result<Option<StoredState>, StoreError> {
     let mut state: WorkspaceState =
         serde_json::from_str(&state).map_err(|source| StoreError::Snapshot { seq, source })?;
     let pending = events_after(db, seq)?;
-    for (_, event) in &pending {
+    for (_, event) in &pending.events {
         state.apply(event);
     }
     state.normalize();
     Ok(Some(StoredState {
         state,
-        seq: pending.last().map_or(seq, |(seq, _)| *seq),
-        since_snapshot: pending.len() as u64,
+        seq: pending.last_seq.unwrap_or(seq),
+        since_snapshot: pending.seen_rows,
     }))
 }
 
-fn events_after(db: &Connection, seq: u64) -> Result<Vec<(u64, Event)>, StoreError> {
+fn events_after(db: &Connection, seq: u64) -> Result<EventBatch, StoreError> {
     let mut statement =
         db.prepare_cached("SELECT seq, event FROM events WHERE seq > ?1 ORDER BY seq")?;
     let mut rows = statement.query(params![seq])?;
     let mut events = Vec::new();
+    let mut last_seq = None;
+    let mut seen_rows = 0u64;
     while let Some(row) = rows.next()? {
         let seq = row.get(0)?;
-        let event = serde_json::from_str(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)
-            .map_err(|source| StoreError::Event { seq, source })?;
-        events.push((seq, event));
+        let raw = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        last_seq = Some(seq);
+        seen_rows += 1;
+        match serde_json::from_str::<Event>(raw) {
+            Ok(event) => events.push((seq, event)),
+            Err(_) if is_retired_legacy_event(raw) => continue,
+            Err(source) => return Err(StoreError::Event { seq, source }),
+        }
     }
-    Ok(events)
+    Ok(EventBatch {
+        events,
+        last_seq,
+        seen_rows,
+    })
 }
 
 #[cfg(test)]
@@ -883,5 +992,52 @@ mod tests {
             .collect();
         assert_eq!(opencode_configs.len(), 1);
         assert_eq!(opencode_configs[0].id, "opencode");
+    }
+
+    #[test]
+    fn legacy_tool_call_events_and_snapshots_load_and_paginate_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        for i in 0..8 {
+            store.emit(message(i));
+        }
+        store.checkpoint().unwrap();
+
+        let snap_seq: u64 = store
+            .log()
+            .db
+            .query_row("SELECT seq FROM snapshot WHERE id = 0", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        // Inject a retired legacy agent_tool_call_upserted event after the snapshot.
+        let legacy_ev = r#"{"domain":"agents","event":{"type":"agent_tool_call_upserted","data":{"agent":"a1","tool_call":{"id":"tc-1","kind":"reading","title":"read_file","status":"done","started_at":1}}}}"#;
+        store
+            .log()
+            .db
+            .execute(
+                "INSERT INTO events (seq, at, event) VALUES (?1, 0, ?2)",
+                params![snap_seq + 1, legacy_ev],
+            )
+            .unwrap();
+        drop(store);
+
+        let reopened = open(&dir);
+        assert_eq!(reopened.snapshot().chat.messages.len(), 8);
+        let page1 = reopened.chat_history_page(None, 3);
+        assert_eq!(page1.total, 8);
+        assert!(page1.has_more);
+        let ids1: Vec<&str> = page1.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids1, ["m5", "m6", "m7"]);
+
+        let page2 = reopened.chat_history_page(Some("m5"), 3);
+        assert!(page2.has_more);
+        let ids2: Vec<&str> = page2.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids2, ["m2", "m3", "m4"]);
+
+        let page3 = reopened.chat_history_page(Some("m2"), 3);
+        assert!(!page3.has_more);
+        let ids3: Vec<&str> = page3.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids3, ["m0", "m1"]);
     }
 }

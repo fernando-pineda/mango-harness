@@ -5,6 +5,7 @@ pub(crate) mod composer;
 mod draft;
 pub mod file_viewer;
 pub mod group_chat;
+pub mod history;
 mod learning;
 mod look;
 pub mod mentions;
@@ -39,6 +40,7 @@ pub struct ShellState {
     pub(crate) group_more: Option<String>,
     pub attachments: attachments::AttachmentsState,
     pub file_viewer: file_viewer::FileViewerState,
+    pub history: history::HistoryState,
     draft: draft::DraftFile,
     pub last_look: look::LastLook,
     pub(crate) picker: Option<picker::Picker>,
@@ -76,6 +78,7 @@ impl Default for ShellState {
             group_more: None,
             attachments: attachments::AttachmentsState::default(),
             file_viewer: file_viewer::FileViewerState::default(),
+            history: history::HistoryState::default(),
             draft: draft::DraftFile::default(),
             last_look: look::LastLook::default(),
             picker: None,
@@ -319,6 +322,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         | working::poll(s, tx)
         | attachments::poll(s, tx)
         | file_viewer::poll(s, tx)
+        | history::poll(s, tx)
         | command_palette::poll(s, tx)
 }
 

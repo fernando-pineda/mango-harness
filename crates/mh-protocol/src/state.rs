@@ -32,5 +32,12 @@ impl WorkspaceState {
     pub fn normalize(&mut self) {
         self.providers.normalize();
         self.settings.normalize();
+        self.agents.compact_stored_diffs();
+    }
+
+    pub fn bounded_for_wire(&self) -> Self {
+        let mut out = self.clone();
+        crate::history::bound_state_for_wire(&mut out);
+        out
     }
 }

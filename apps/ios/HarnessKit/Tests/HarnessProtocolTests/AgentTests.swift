@@ -212,11 +212,11 @@ struct AgentTests {
         #expect(deployedState.groupChief(for: crew) == nil)
     }
 
-    @Test func toolCallsAndGroupWorkingBotsReduceCleanly() throws {
+    @Test func legacyToolCallsDecodeCleanlyAndGroupWorkingBotsReduce() throws {
         let json = #"""
             {"agents":{"agents":[
-              {"id":"bot-vera","name":"Vera","status":"running","bot":{"role":"Media"}},
-              {"id":"bot-sol","name":"Sol","status":"planning","bot":{"role":"Supervisor"}},
+              {"id":"bot-vera","name":"Vera","status":"running","tool_calls":[{"id":"tc-1","kind":"editing","title":"edit_file","status":"running","started_at":100}],"bot":{"role":"Media"}},
+              {"id":"bot-sol","name":"Sol","status":"planning","bot":{"role":"Supervisor"},"messages":[{"id":"m1","sender":"agent","text":"one","at":1},{"id":"m2","sender":"agent","text":"two","at":2},{"id":"m3","sender":"agent","text":"three","at":3}]},
               {"id":"bot-mateo","name":"Mateo","status":"done","bot":{"role":"Copy"}}
             ],"groups":[
               {"id":"growth","name":"Growth","members":["bot-vera","bot-mateo"],"chief":"bot-sol","is_bot_group":true}
@@ -226,20 +226,12 @@ struct AgentTests {
         let group = try #require(state.groups.first)
         #expect(state.groupWorkingBots(group).map(\.id) == ["bot-sol", "bot-vera"])
 
-        let upsertJson = #"""
-            {"type":"agent_tool_call_upserted","data":{"agent":"bot-sol","tool_call":{"id":"tc-1","kind":"editing","title":"edit_file","target":"hooks.md","targets":["hooks.md"],"status":"running","started_at":100}}}
+        let boundedJson = #"""
+            {"type":"agent_upserted","data":{"id":"bot-sol","name":"Sol","status":"done","bot":{"role":"Supervisor"},"messages":[{"id":"m3","sender":"agent","text":"three","at":3},{"id":"m4","sender":"agent","text":"four","at":4}],"has_more_messages":true,"total_messages":4}}
             """#
-        let ev = try Wire.decoder().decode(Agents.Event.self, from: Data(upsertJson.utf8))
-        state.apply(ev)
+        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(boundedJson.utf8)))
         let sol = try #require(state.agents.first { $0.id == "bot-sol" })
-        #expect(sol.toolCalls.count == 1)
-        #expect(sol.toolCalls[0].target == "hooks.md")
-
-        let doneJson = #"""
-            {"type":"agent_progress","data":{"id":"bot-sol","status":"done","progress":100,"output":"Done"}}
-            """#
-        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(doneJson.utf8)))
-        let solAfter = try #require(state.agents.first { $0.id == "bot-sol" })
-        #expect(solAfter.toolCalls[0].status == .done)
+        #expect(sol.messages.map(\.id) == ["m1", "m2", "m3", "m4"])
+        #expect(!sol.hasMoreMessages)
     }
 }

@@ -931,6 +931,12 @@ pub(crate) fn embedded_chat(
         let gid_key = group.id.clone();
         let gid_build = group.id.clone();
         let total = group.messages.len();
+        let version = (
+            group.id.as_str(),
+            total,
+            group.messages.first().map(|m| m.id.as_str()),
+            group.messages.last().map(|m| m.id.as_str()),
+        );
         let mut column = col()
             .key("group-chat-messages")
             .role("list")
@@ -938,8 +944,9 @@ pub(crate) fn embedded_chat(
             .focus_group()
             .w_full()
             .px(options.padding_x)
+            .pt(options.top_pad)
             .growth(GrowthSpec::default())
-            .virtual_rows_version(group.id.as_str())
+            .virtual_rows_version(version)
             .virtual_rows_key_with(
                 total,
                 EST_GROUP_MSG_H,
@@ -974,16 +981,23 @@ pub(crate) fn embedded_chat(
         if let Some(max_w) = options.max_w {
             column = column.max_w(max_w);
         }
+        let load_older = group.has_more_messages.then(|| {
+            super::history::load_older_button(
+                s,
+                t,
+                super::history::HistoryTarget::Group(group.id.clone()),
+            )
+        });
         col()
             .key(GROUP_SCROLL)
             .grow(1.0)
             .min_h(0.0)
             .w_full()
             .items_center()
-            .pt(options.top_pad)
             .pb(8.0)
             .scroll(ScrollSpec::stick_bottom())
             .scroll_anchor()
+            .children(load_older)
             .child(column)
     };
 

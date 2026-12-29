@@ -106,6 +106,14 @@ pub struct ChiefSubagent {
     pub finished_at: Option<UnixMs>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub messages: Vec<Message>,
@@ -114,6 +122,10 @@ pub struct State {
     pub chief_activity: Option<ChiefActivity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chief_subagents: Vec<ChiefSubagent>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub total_messages: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_messages: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -153,18 +165,65 @@ pub enum Event {
 }
 
 impl State {
+    pub fn effective_total_messages(&self) -> usize {
+        (self.total_messages as usize).max(self.messages.len())
+    }
+
+    pub fn prepend_history(&mut self, older: Vec<Message>, has_more: bool, total: u32) {
+        if !older.is_empty() {
+            let existing: std::collections::HashSet<&str> =
+                self.messages.iter().map(|m| m.id.as_str()).collect();
+            let mut prefix: Vec<Message> = older
+                .into_iter()
+                .filter(|m| !existing.contains(m.id.as_str()))
+                .collect();
+            if !prefix.is_empty() {
+                prefix.append(&mut self.messages);
+                self.messages = prefix;
+            }
+        }
+        let next_total = (total as usize).max(self.messages.len());
+        self.has_more_messages = has_more && next_total > self.messages.len();
+        self.total_messages = if self.has_more_messages {
+            next_total.min(u32::MAX as usize) as u32
+        } else {
+            0
+        };
+    }
+
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::MessageUpserted(m) => match self.messages.iter_mut().find(|x| x.id == m.id) {
                 Some(x) => *x = m.clone(),
-                None => self.messages.push(m.clone()),
+                None => {
+                    self.messages.push(m.clone());
+                    if self.has_more_messages || self.total_messages > 0 {
+                        self.total_messages = self
+                            .total_messages
+                            .saturating_add(1)
+                            .max(self.messages.len() as u32);
+                    }
+                }
             },
             Event::TextAppended { id, text } => {
                 if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
                     m.text.push_str(text);
                 }
             }
-            Event::MessageRemoved { id } => self.messages.retain(|m| &m.id != id),
+            Event::MessageRemoved { id } => {
+                let before = self.messages.len();
+                self.messages.retain(|m| &m.id != id);
+                if self.messages.len() < before && self.total_messages > 0 {
+                    self.total_messages = self
+                        .total_messages
+                        .saturating_sub((before - self.messages.len()) as u32)
+                        .max(self.messages.len() as u32);
+                    if (self.total_messages as usize) <= self.messages.len() {
+                        self.has_more_messages = false;
+                        self.total_messages = 0;
+                    }
+                }
+            }
             Event::ChiefBusy(b) => {
                 self.chief_busy = *b;
                 if !*b {

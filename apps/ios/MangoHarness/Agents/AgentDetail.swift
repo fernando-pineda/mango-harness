@@ -88,8 +88,7 @@ struct AgentChatBody: View {
     @State private var isProviderPickerOpen = false
     @State private var isProgressOpen = false
     @State private var isSubagentsOpen = false
-    @State private var expandedToolIds: Set<String> = []
-    @State private var expandedToolGroups: Set<String> = []
+    @State private var isLoadingOlder = false
     @State private var isPickerOpen = false
     @State private var pickerKind: ComposerPicker.Kind = .project
     @State private var pickerSearch = ""
@@ -169,52 +168,59 @@ struct AgentChatBody: View {
     }
 
     private func agentConversation(_ agent: Agents.Agent) -> some View {
-        let items = buildTimeline(for: agent)
-        let lastItemId = items.last?.id
-        let lastMessageLine: AgentChatLine? = items.last(where: {
-            if case .message = $0 { true } else { false }
-        }).flatMap {
-            if case .message(let l) = $0 { l } else { nil }
-        }
-        let lastAgentId: String? = items.last(where: {
-            if case .message(let l) = $0 { l.sender == .agent } else { false }
-        }).flatMap {
-            if case .message(let l) = $0 { l.id } else { nil }
-        }
-        let lastLineTextCount = lastMessageLine?.text.count ?? 0
+        let lines = buildLines(for: agent)
+        let lastLine = lines.last
+        let lastItemId = lastLine?.id
+        let lastAgentId = lines.last(where: { $0.sender == .agent })?.id
+        let lastLineTextCount = lastLine?.text.count ?? 0
 
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    ForEach(items) { item in
-                        Group {
-                            switch item {
-                            case .message(let line):
-                                if let notice = line.scheduledRun {
-                                    ScheduledRunNoticePill(notice: notice, isGroup: false)
-                                } else {
-                                    AgentMessageRow(
-                                        line: line,
-                                        agent: agent,
-                                        isArriving: agent.isActive && line.id == lastAgentId,
-                                        onCopy: { text in
-                                            UIPasteboard.general.string = text
-                                            app.notify("Copied")
-                                        },
-                                        onReuse: { text in
-                                            appendDraft(text)
-                                            focus = .message
-                                        })
+                    if agent.hasMoreMessages {
+                        LoadOlderMessagesButton(isLoading: isLoadingOlder) {
+                            guard !isLoadingOlder else { return }
+                            let anchorID = agent.messages.first?.id ?? lines.first?.id
+                            isPinnedToBottom = false
+                            isLoadingOlder = true
+                            Task {
+                                defer { isLoadingOlder = false }
+                                do {
+                                    try await client.loadOlderAgentMessages(agentID: agent.id)
+                                    if let anchorID {
+                                        await Task.yield()
+                                        var tx = Transaction()
+                                        tx.disablesAnimations = true
+                                        withTransaction(tx) {
+                                            proxy.scrollTo(anchorID, anchor: .top)
+                                        }
+                                    }
+                                } catch {
+                                    app.notify("Could not load older messages.")
                                 }
-                            case .toolGroup(let groupKey, let calls):
-                                AgentToolCallGroupView(
-                                    groupKey: groupKey,
-                                    calls: calls,
-                                    expandedToolIds: $expandedToolIds,
-                                    expandedToolGroups: $expandedToolGroups)
                             }
                         }
-                        .id(item.id)
+                    }
+                    ForEach(lines) { line in
+                        Group {
+                            if let notice = line.scheduledRun {
+                                ScheduledRunNoticePill(notice: notice, isGroup: false)
+                            } else {
+                                AgentMessageRow(
+                                    line: line,
+                                    agent: agent,
+                                    isArriving: agent.isActive && line.id == lastAgentId,
+                                    onCopy: { text in
+                                        UIPasteboard.general.string = text
+                                        app.notify("Copied")
+                                    },
+                                    onReuse: { text in
+                                        appendDraft(text)
+                                        focus = .message
+                                    })
+                            }
+                        }
+                        .id(line.id)
                     }
                     Color.clear
                         .frame(height: 1)
@@ -266,7 +272,7 @@ struct AgentChatBody: View {
                 lastContainerHeight = snap.containerHeight
                 lastContentHeight = CGFloat(snap.contentHeight)
                 lastNearBottom = snap.isNearBottom
-                if snap.isNearBottom || isUserScrolling {
+                if !isLoadingOlder && (snap.isNearBottom || isUserScrolling) {
                     isPinnedToBottom = snap.isNearBottom
                 }
                 if shouldReanchor {
@@ -292,21 +298,14 @@ struct AgentChatBody: View {
                 isPinnedToBottom = true
                 scrollToBottom(proxy: proxy, lastItemId: lastItemId)
             }
-            .onChange(of: items.count) { oldCount, newCount in
-                guard newCount > oldCount else { return }
-                let latestIsOwner: Bool =
-                    if case .message(let line) = items.last {
-                        line.sender == .owner
-                    } else {
-                        false
-                    }
-                if isPinnedToBottom || latestIsOwner {
-                    isPinnedToBottom = true
+            .onChange(of: lines.count) { oldCount, newCount in
+                guard newCount > oldCount, !isLoadingOlder else { return }
+                if isPinnedToBottom {
                     scrollToBottom(proxy: proxy, lastItemId: lastItemId)
                 }
             }
-            .onChange(of: lastMessageLine?.id) { _, _ in
-                if isPinnedToBottom || lastMessageLine?.sender == .owner {
+            .onChange(of: lastLine?.id) { _, _ in
+                if isPinnedToBottom || lastLine?.sender == .owner {
                     isPinnedToBottom = true
                     scrollToBottom(proxy: proxy, lastItemId: lastItemId)
                 }
@@ -314,11 +313,6 @@ struct AgentChatBody: View {
             .onChange(of: lastLineTextCount) { _, _ in
                 if isPinnedToBottom && !isUserScrolling {
                     proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-                }
-            }
-            .onChange(of: agent.toolCalls.count) { _, _ in
-                if isPinnedToBottom && !isUserScrolling {
-                    scrollToBottom(proxy: proxy, lastItemId: lastItemId)
                 }
             }
             .onChange(of: agent.isActive) { _, _ in
@@ -572,65 +566,6 @@ struct AgentChatBody: View {
         .animation(.easeOut(duration: 0.16), value: isSubagentsOpen)
     }
 
-    private func buildTimeline(for agent: Agents.Agent) -> [AgentTimelineItem] {
-        let lines = buildLines(for: agent)
-        let messageIds = Set(agent.messages.map(\.id))
-        var items: [AgentTimelineItem] = []
-
-        func appendTools(after anchor: String?) {
-            var idx = 0
-            while idx < agent.toolCalls.count {
-                let matches: Bool =
-                    if let anchor {
-                        agent.toolCalls[idx].afterMessage == anchor
-                    } else {
-                        agent.toolCalls[idx].afterMessage == nil
-                            || !messageIds.contains(agent.toolCalls[idx].afterMessage ?? "")
-                    }
-                if !matches {
-                    idx += 1
-                    continue
-                }
-                let start = idx
-                while idx < agent.toolCalls.count {
-                    let same: Bool =
-                        if let anchor {
-                            agent.toolCalls[idx].afterMessage == anchor
-                        } else {
-                            agent.toolCalls[idx].afterMessage == nil
-                                || !messageIds.contains(agent.toolCalls[idx].afterMessage ?? "")
-                        }
-                    if !same { break }
-                    idx += 1
-                }
-                let slice = Array(agent.toolCalls[start..<idx])
-                items.append(.toolGroup(key: "tools-\(slice[0].id)", calls: slice))
-            }
-        }
-
-        var insertedInitialTools = false
-        for line in lines {
-            if line.id == "task-0" {
-                items.append(.message(line))
-                appendTools(after: nil)
-                insertedInitialTools = true
-            } else {
-                if !insertedInitialTools {
-                    appendTools(after: nil)
-                    insertedInitialTools = true
-                }
-                items.append(.message(line))
-                if messageIds.contains(line.id) {
-                    appendTools(after: line.id)
-                }
-            }
-        }
-        if !insertedInitialTools {
-            appendTools(after: nil)
-        }
-        return items
-    }
-
     private func buildLines(for agent: Agents.Agent) -> [AgentChatLine] {
         var lines: [AgentChatLine] = []
         if showTaskFallback {
@@ -839,237 +774,6 @@ struct AgentChatBody: View {
             app.notify("Could not upload \(name).")
         }
     }
-}
-
-private enum AgentTimelineItem: Identifiable {
-    case message(AgentChatLine)
-    case toolGroup(key: String, calls: [Agents.ToolCall])
-
-    var id: String {
-        switch self {
-        case .message(let line): "msg-\(line.id)"
-        case .toolGroup(let key, _): key
-        }
-    }
-}
-
-private struct AgentToolCallGroupView: View {
-    @Environment(\.frozenNow) private var frozenNow
-    let groupKey: String
-    let calls: [Agents.ToolCall]
-    @Binding var expandedToolIds: Set<String>
-    @Binding var expandedToolGroups: Set<String>
-
-    private static let compactThreshold = 4
-
-    var body: some View {
-        let hasRunning = calls.contains { $0.status == .running }
-        if hasRunning {
-            Ticking(every: 1) { nowMs in
-                content(nowMs: nowMs)
-            }
-        } else {
-            content(nowMs: frozenNow ?? Int(Date().timeIntervalSince1970 * 1000))
-        }
-    }
-
-    @ViewBuilder
-    private func content(nowMs: Int) -> some View {
-        if calls.count <= Self.compactThreshold {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(calls) { call in
-                    toolRow(call, nowMs: nowMs, nested: false)
-                }
-            }
-        } else {
-            let running = calls.count { $0.status == .running }
-            let anyFailed = calls.contains { $0.status == .failed }
-            let isOpen = expandedToolGroups.contains(groupKey)
-            VStack(alignment: .leading, spacing: 2) {
-                Button {
-                    if !expandedToolGroups.remove(groupKey).isNil {
-                        return
-                    }
-                    expandedToolGroups.insert(groupKey)
-                } label: {
-                    HStack(spacing: 7) {
-                        if running > 0 {
-                            OrangeSpinnerGlyph(size: 13, lineWidth: 1.8)
-                        } else if anyFailed {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.red)
-                        } else {
-                            Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.text3)
-                        }
-                        summaryTitle(count: calls.count, running: running)
-                            .type(12.5, .medium)
-                            .foregroundStyle(running > 0 ? Theme.text : Theme.text2)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.text3)
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    }
-                    .frame(minHeight: 26)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-
-                if isOpen {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(calls) { call in
-                            toolRow(call, nowMs: nowMs, nested: true)
-                        }
-                    }
-                    .padding(.leading, 12)
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(Board.separatorBorder)
-                            .frame(width: 1)
-                            .padding(.leading, 5)
-                    }
-                } else if let active = calls.last(where: { $0.status == .running }) {
-                    toolRow(active, nowMs: nowMs, nested: true)
-                        .padding(.leading, 18)
-                }
-            }
-        }
-    }
-
-    private func summaryTitle(count: Int, running: Int) -> Text {
-        if running > 0 {
-            return count == 1 ? Text("Running 1 tool") : Text("Using \(count) tools")
-        } else {
-            return count == 1 ? Text("Used 1 tool") : Text("Used \(count) tools")
-        }
-    }
-
-    @ViewBuilder
-    private func toolRow(_ call: Agents.ToolCall, nowMs: Int, nested: Bool) -> some View {
-        let hasDetails =
-            !call.targets.isEmpty
-            || !(call.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let isOpen = hasDetails && expandedToolIds.contains(call.id)
-        let dur = durationLabel(call, nowMs: nowMs)
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                guard hasDetails else { return }
-                if expandedToolIds.remove(call.id) == nil {
-                    expandedToolIds.insert(call.id)
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    toolGlyph(call)
-                    Group {
-                        if call.status == .failed {
-                            Text("Failed") + Text(verbatim: " · ") + Text(toolCallLabel(call))
-                        } else {
-                            Text(toolCallLabel(call))
-                        }
-                    }
-                        .type(nested ? 12 : 12.5, call.status == .running ? .medium : .regular)
-                        .foregroundStyle(
-                            call.status == .running
-                                ? Theme.text
-                                : (call.status == .failed ? Theme.red : Theme.text2)
-                        )
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let dur {
-                        Text(verbatim: dur)
-                            .mono(10.5)
-                            .foregroundStyle(Theme.text3)
-                    }
-                    if hasDetails {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.text3)
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    }
-                }
-                .frame(minHeight: nested ? 24 : 26)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .disabled(!hasDetails)
-
-            if isOpen {
-                VStack(alignment: .leading, spacing: 5) {
-                    if !call.targets.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 5) {
-                                ForEach(call.targets, id: \.self) { chip in
-                                    Text(verbatim: chip)
-                                        .mono(11)
-                                        .foregroundStyle(Theme.text2)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Theme.hover, in: .rect(cornerRadius: 5))
-                                }
-                            }
-                        }
-                    }
-                    if let detail = call.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
-                        !detail.isEmpty
-                    {
-                        Text(verbatim: detail)
-                            .mono(call.kind == .running && call.status != .failed ? 11 : 11.5)
-                            .foregroundStyle(call.status == .failed ? Theme.red : Theme.text3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.leading, 20)
-                .padding(.bottom, 4)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func toolGlyph(_ call: Agents.ToolCall) -> some View {
-        switch call.status {
-        case .running:
-            OrangeSpinnerGlyph(size: 13, lineWidth: 1.8)
-        case .failed:
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.red)
-        case .done:
-            Image(systemName: sfSymbol(for: call.kind))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.text3)
-                .frame(width: 14)
-        }
-    }
-
-    private func sfSymbol(for kind: Chat.ActivityKind) -> String {
-        switch kind {
-        case .reading: "doc.text"
-        case .editing: "pencil"
-        case .searching: "magnifyingglass"
-        case .running: "chevron.left.forwardslash.chevron.right"
-        case .browsing: "globe"
-        case .delegating: "person.2"
-        case .thinking: "sparkles"
-        case .replying: "bubble.left"
-        }
-    }
-
-    private func durationLabel(_ call: Agents.ToolCall, nowMs: Int) -> String? {
-        guard call.startedAt > 0 else { return nil }
-        let end = call.finishedAt ?? nowMs
-        let secs = max(0, end - call.startedAt) / 1000
-        if secs == 0 && call.status == .done { return nil }
-        if secs < 60 { return "\(secs)s" }
-        return String(format: "%dm %02ds", secs / 60, secs % 60)
-    }
-}
-
-private extension Optional {
-    var isNil: Bool { self == nil }
 }
 
 private struct AgentChatLine: Identifiable {

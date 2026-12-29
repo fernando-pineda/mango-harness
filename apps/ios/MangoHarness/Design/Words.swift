@@ -127,34 +127,37 @@ func shortActivityLabel(_ activity: Chat.ChiefActivity) -> LocalizedStringKey {
     }
 }
 
-func toolCallLabel(_ call: Agents.ToolCall) -> LocalizedStringKey {
-    let running = call.status == .running
-    let target = call.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let title = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    switch call.kind {
-    case .reading:
-        if target.isEmpty { return running ? "Reading files" : "Read files" }
-        return running ? "Reading \(target)" : "Read \(target)"
-    case .editing:
-        if target.isEmpty { return running ? "Editing files" : "Edited files" }
-        return running ? "Editing \(target)" : "Edited \(target)"
-    case .searching:
-        if target.isEmpty { return running ? "Searching files" : "Searched files" }
-        return running ? "Searching \(target)" : "Searched \(target)"
-    case .running:
-        if !target.isEmpty { return running ? "Running \(target)" : "Ran \(target)" }
-        if !title.isEmpty { return running ? "Running \(title)" : "\(title)" }
-        return running ? "Running tool" : "Ran tool"
-    case .browsing:
-        if target.isEmpty { return running ? "Browsing web" : "Checked web" }
-        return running ? "Checking \(target)" : "Checked \(target)"
-    case .delegating:
-        if target.isEmpty { return running ? "Delegating task" : "Delegated task" }
-        return running ? "Delegating to \(target)" : "Delegated to \(target)"
-    case .thinking, .replying:
-        if !target.isEmpty { return "\(target)" }
-        if !title.isEmpty { return "\(title)" }
-        return running ? "Running tool" : "Ran tool"
+struct LoadOlderMessagesButton: View {
+    let isLoading: Bool
+    let action: () -> Void
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(isLoading ? "Loading older messages…" : "Load older messages")
+                        .type(12.5, .medium)
+                        .foregroundStyle(isLoading ? Theme.text3 : Theme.text2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Theme.chip, in: .capsule)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Board.separatorBorder, lineWidth: 1)
+                }
+                .contentShape(.capsule.inset(by: -8))
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
     }
 }
 

@@ -29,8 +29,8 @@ use crate::thread::write_atomic;
 use crate::{now_ms, random};
 
 const MAX_BYTES: usize = 256 << 20;
-const MAX_INLINE_BYTES: u64 = 5 << 20;
-const MAX_INLINE_TOTAL: u64 = 20 << 20;
+const MAX_INLINE_BYTES: u64 = 3 << 20;
+const MAX_INLINE_TOTAL: u64 = 8 << 20;
 const INLINE: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const HEAD_BYTES: usize = 8 << 10;
 const MAX_ID_CHARS: usize = 64;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use mh_protocol::agents::{PlanStep, PlanStepStatus, ToolCallStatus};
+use mh_protocol::agents::{PlanStep, PlanStepStatus};
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use mh_protocol::providers::ProviderCommand;
 use serde::{Deserialize, Serialize};
@@ -718,17 +718,6 @@ pub(crate) enum End {
     Detached { prompt_pending: bool },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ToolCallDraft {
-    pub id: String,
-    pub kind: ActivityKind,
-    pub title: String,
-    pub target: Option<String>,
-    pub targets: Vec<String>,
-    pub detail: Option<String>,
-    pub status: ToolCallStatus,
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum Step<'a> {
     Text {
@@ -741,11 +730,9 @@ pub(crate) enum Step<'a> {
     Tool {
         kind: &'a str,
         activity: Option<ChiefActivity>,
-        call: Option<ToolCallDraft>,
     },
     ToolFailed {
         text: String,
-        call: Option<ToolCallDraft>,
     },
     Rejected {
         tool: String,
@@ -777,17 +764,7 @@ impl Step<'_> {
     fn is_own_work(&self) -> bool {
         match self {
             Self::Text { .. } => true,
-            Self::Tool {
-                kind,
-                activity,
-                call,
-            } => {
-                !kind.is_empty()
-                    || activity.is_some()
-                    || call
-                        .as_ref()
-                        .is_some_and(|c| c.status == ToolCallStatus::Running)
-            }
+            Self::Tool { kind, activity } => !kind.is_empty() || activity.is_some(),
             _ => false,
         }
     }
@@ -795,17 +772,7 @@ impl Step<'_> {
     fn is_spontaneous_work(&self) -> bool {
         match self {
             Self::Text { .. } | Self::Thinking | Self::Plan { .. } => true,
-            Self::Tool {
-                kind,
-                activity,
-                call,
-            } => {
-                !kind.is_empty()
-                    || activity.is_some()
-                    || call
-                        .as_ref()
-                        .is_some_and(|c| c.status == ToolCallStatus::Running)
-            }
+            Self::Tool { kind, activity } => !kind.is_empty() || activity.is_some(),
             _ => false,
         }
     }
@@ -1680,57 +1647,34 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
                 && update["content"]["text"].as_str()?.starts_with(NOTICE),
         }),
         "agent_thought_chunk" => Some(Step::Thinking),
-        "tool_call_update" if update["status"] == "failed" => {
-            let text = failure(update);
-            let call = describe_tool_call(update, ToolCallStatus::Failed, Some(text.clone()));
-            Some(Step::ToolFailed { text, call })
-        }
+        "tool_call_update" if update["status"] == "failed" => Some(Step::ToolFailed {
+            text: failure(update),
+        }),
         "tool_call" => {
             if let Some(plan) = parse_plan_tool(update) {
                 return Some(plan);
             }
-            let status = match update["status"].as_str() {
-                Some("completed") => ToolCallStatus::Done,
-                Some("failed" | "cancelled" | "error") => ToolCallStatus::Failed,
-                _ => ToolCallStatus::Running,
-            };
-            let activity = describe_tool(update);
-            let call = describe_tool_call(update, status, None);
             Some(Step::Tool {
                 kind: update["kind"].as_str().unwrap_or("other"),
-                activity,
-                call,
+                activity: describe_tool(update),
             })
         }
         "tool_call_update" => {
             if let Some(plan) = parse_plan_tool(update) {
                 return Some(plan);
             }
-            if matches!(update["status"].as_str(), Some("completed")) {
-                let call = describe_tool_call(update, ToolCallStatus::Done, None)?;
-                return Some(Step::Tool {
-                    kind: "",
-                    activity: None,
-                    call: Some(call),
-                });
-            }
             if matches!(
                 update["status"].as_str(),
                 Some("failed" | "cancelled" | "error")
             ) {
-                let text = failure(update);
-                let call = describe_tool_call(update, ToolCallStatus::Failed, Some(text.clone()));
-                return Some(Step::ToolFailed { text, call });
+                return Some(Step::ToolFailed {
+                    text: failure(update),
+                });
             }
-            let activity = describe_tool(update);
-            let call = describe_tool_call(update, ToolCallStatus::Running, None);
-            if activity.is_none() && call.is_none() {
-                return None;
-            }
+            let activity = describe_tool(update)?;
             Some(Step::Tool {
                 kind: update["kind"].as_str().unwrap_or(""),
-                activity,
-                call,
+                activity: Some(activity),
             })
         }
         "plan" => build_plan_step(update["entries"].as_array()?),
@@ -1873,156 +1817,6 @@ fn failure(update: &Value) -> String {
     };
     let tool = tool_name(update).unwrap_or_else(|| "tool".to_owned());
     truncate(&format!("{tool}: {}", output.trim()), FAILURE_CHARS)
-}
-
-fn sanitize_tool_text(raw: &str, max_chars: usize) -> String {
-    let mut cleaned = raw.trim();
-    if let Some((prefix, rest)) = cleaned.split_once(':')
-        && prefix.trim().eq_ignore_ascii_case("acp")
-    {
-        cleaned = rest.trim();
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    if lower.contains("acp") {
-        let mut out = String::with_capacity(cleaned.len());
-        let bytes = cleaned.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if lower.as_bytes()[i..].starts_with(b"acp") {
-                out.push_str("provider");
-                i += 3;
-            } else if let Some(ch) = cleaned[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-        return short_target(&out, max_chars).unwrap_or_default();
-    }
-    short_target(cleaned, max_chars).unwrap_or_default()
-}
-
-fn sanitize_tool_label(raw: &str) -> String {
-    sanitize_tool_text(raw, 60)
-}
-
-fn extract_targets(update: &Value, raw: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut push = |item: String| {
-        if out.len() < 8 && !out.iter().any(|seen| seen == &item) {
-            out.push(item);
-        }
-    };
-    for key in [
-        "path",
-        "file_path",
-        "filePath",
-        "Path",
-        "TargetFile",
-        "AbsolutePath",
-        "file",
-    ] {
-        if let Some(name) = raw[key].as_str().and_then(file_basename) {
-            push(name);
-        }
-    }
-    if let Some(paths) = raw["paths"].as_array() {
-        for p in paths {
-            if let Some(name) = p.as_str().and_then(file_basename) {
-                push(name);
-            }
-        }
-    }
-    if let Some(locations) = update["locations"].as_array() {
-        for loc in locations {
-            if let Some(name) = loc["path"].as_str().and_then(file_basename) {
-                push(name);
-            }
-        }
-    }
-    out
-}
-
-fn describe_tool_call(
-    update: &Value,
-    status: ToolCallStatus,
-    failure_text: Option<String>,
-) -> Option<ToolCallDraft> {
-    let id = update["toolCallId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let raw = &update["rawInput"];
-    let activity = describe_tool(update);
-    let kind = activity.as_ref().map(|a| a.kind).unwrap_or_else(|| {
-        match update["kind"].as_str().unwrap_or("") {
-            "edit" | "delete" | "move" => ActivityKind::Editing,
-            "read" => ActivityKind::Reading,
-            "search" => ActivityKind::Searching,
-            "fetch" => ActivityKind::Browsing,
-            "think" => ActivityKind::Thinking,
-            _ => ActivityKind::Running,
-        }
-    });
-    let raw_name = tool_name(update)
-        .or_else(|| update["title"].as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let title = sanitize_tool_label(&raw_name);
-    let target = activity
-        .and_then(|a| a.target)
-        .map(|t| sanitize_tool_text(&t, 120))
-        .filter(|t| !t.is_empty());
-    let targets: Vec<String> = extract_targets(update, raw)
-        .into_iter()
-        .map(|t| sanitize_tool_text(&t, 80))
-        .filter(|t| !t.is_empty())
-        .collect();
-    let detail = if let Some(err) = failure_text {
-        let clean = sanitize_tool_text(&err, 220);
-        (!clean.is_empty()).then_some(clean)
-    } else if let Some(cmd) = ["command", "CommandLine", "Input"]
-        .iter()
-        .find_map(|key| raw[key].as_str())
-        .and_then(|s| collapse_short(s, 180))
-    {
-        let clean = sanitize_tool_text(&cmd, 180);
-        (!clean.is_empty()).then_some(clean)
-    } else if let Some(query) = ["pattern", "query", "Query", "Pattern", "glob"]
-        .iter()
-        .find_map(|key| raw[key].as_str())
-        .and_then(|s| collapse_short(s, 180))
-    {
-        let clean = sanitize_tool_text(&query, 180);
-        (!clean.is_empty()).then_some(clean)
-    } else if let Some(url) = ["url", "Url"]
-        .iter()
-        .find_map(|key| raw[key].as_str())
-        .and_then(|s| collapse_short(s, 180))
-    {
-        let clean = sanitize_tool_text(&url, 180);
-        (!clean.is_empty()).then_some(clean)
-    } else {
-        update["title"]
-            .as_str()
-            .and_then(|s| collapse_short(s, 180))
-            .map(|t| sanitize_tool_text(&t, 180))
-            .filter(|t| {
-                !t.is_empty()
-                    && !t.eq_ignore_ascii_case(&title)
-                    && target.as_deref() != Some(t.as_str())
-            })
-    };
-    Some(ToolCallDraft {
-        id,
-        kind,
-        title,
-        target,
-        targets,
-        detail,
-        status,
-    })
 }
 
 fn describe_tool(update: &Value) -> Option<ChiefActivity> {
@@ -3252,7 +3046,6 @@ mod tests {
             step("r", &update("r", failed)),
             Some(Step::ToolFailed {
                 text: "Bash: exit 1".to_owned(),
-                call: None,
             })
         );
     }

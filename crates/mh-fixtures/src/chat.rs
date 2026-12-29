@@ -81,5 +81,7 @@ pub fn demo(lang: Lang) -> State {
         chief_busy: false,
         chief_activity: None,
         chief_subagents: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
     }
 }

@@ -104,6 +104,7 @@ fn ask_for_approval(hub: &Workspace) {
         facts: Vec::new(),
         files: Vec::new(),
         requested_at: 1,
+        diff_omitted: false,
     }));
     hub.emit(Event::Agents(agents::Event::AgentUpserted(Box::new(agent))));
 }
@@ -449,7 +450,8 @@ fn sample_bot(
         archived: false,
         recovered: false,
         messages: Vec::new(),
-        tool_calls: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
         bot: Some(agents::BotConfig {
             role: "Operations".into(),
             expression: "worried".into(),
@@ -480,6 +482,8 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
         created_at: 1,
         updated_at: 1,
         messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
     };
     {
         let mut state = hub.state.lock().unwrap();

@@ -2,7 +2,7 @@
   "client": [
     {
       "type": "hello",
-      "protocol": 1,
+      "protocol": 2,
       "build": "0.1.0",
       "client": "mobile",
       "client_id": "phone-1",
@@ -10,7 +10,7 @@
     },
     {
       "type": "hello",
-      "protocol": 1,
+      "protocol": 2,
       "build": "0.1.0",
       "client": "desktop",
       "client_id": "phone-1",
@@ -1391,7 +1391,7 @@
   "server": [
     {
       "type": "welcome",
-      "protocol": 1,
+      "protocol": 2,
       "build": "0.1.0"
     },
     {
