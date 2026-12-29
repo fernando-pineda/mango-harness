@@ -40,10 +40,10 @@ mobile, CLI) sees the same state.
 
 1. The daemon only communicates and persists sessions. It never modifies a provider's harness,
    never injects prompts or hooks, and ships nothing like `mango-tools`. The only context passed
-   to the Chief is what the owner writes in Settings > `Rules` and the Chief and project
-   instructions.
+   to the Chief is its instructions (`settings.chief.instructions`); each bot receives its own
+   soul, rules, instructions, memories, wiki, and project/group context.
 2. Providers run through their own CLIs over the Agent Client Protocol; sessions persist and
-   resume. Auto-compaction (Settings > Rules, 70-90 %, default 80 %) is preserved from
+   resume. Auto-compaction (Settings > General, 70-90 %, default 80 %) is preserved from
    Mango ADE.
 3. Silent lockstep auto-update: client, daemon and bundled `voxl` (and `mcpjungle`) update
    together from one signed bundle, with zero notifications and no version mismatch. A client

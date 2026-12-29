@@ -26,7 +26,6 @@ pub enum SettingsSection {
     General,
     Chief,
     Projects,
-    Rules,
     Providers,
     Connectors,
     Machines,

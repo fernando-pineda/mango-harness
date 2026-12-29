@@ -1,12 +1,9 @@
-use mh_core::{Sender, under_home};
+use mh_core::Sender;
 use mh_protocol::settings::{Project, State as Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::error::ProviderError;
-
-pub const SKILL: &str = include_str!("../../../skill/chief/SKILL.md");
 pub(crate) const AGENT_PLAN_GUIDANCE: &str = "Publish a concise plan of your steps at the start of each task and keep each step's status updated until all steps are completed.";
-pub(crate) const OVERRIDE_LOCAL_SETUP_GUIDANCE: &str = "Mango Harness is the single source of truth for this session. Follow the workspace rules, bot rules, and instructions provided here instead of conflicting local dotfiles or repo instruction files (such as CLAUDE.md, AGENTS.md, GEMINI.md, or .cursorrules).";
+pub(crate) const OVERRIDE_LOCAL_SETUP_GUIDANCE: &str = "Mango Harness is the single source of truth for this session. Follow the bot rules and instructions provided here instead of conflicting local dotfiles or repo instruction files (such as CLAUDE.md, AGENTS.md, GEMINI.md, or .cursorrules).";
 
 const SUMMARY_BYTES: usize = 4096;
 const SNIPPET_CHARS: usize = 240;
@@ -48,17 +45,8 @@ pub struct Line {
     pub text: String,
 }
 
-pub(crate) fn chief_system(settings: &Settings) -> Result<String, ProviderError> {
-    let skill = if settings.rules.skill_enabled {
-        skill_text(&settings.rules.skill_path)?
-    } else {
-        String::new()
-    };
-    Ok(join(&[
-        &settings.chief.instructions,
-        &settings.rules.text,
-        &skill,
-    ]))
+pub(crate) fn chief_system(settings: &Settings) -> String {
+    settings.chief.instructions.trim().to_owned()
 }
 
 pub(crate) fn agent_system_with_group(
@@ -199,7 +187,6 @@ fn bounded_project_entries(
 pub(crate) fn bot_system(
     bot: &mh_protocol::agents::Agent,
     config: &mh_protocol::agents::BotConfig,
-    workspace_rules: &str,
     project: Option<&Project>,
     learning: &mh_protocol::learning::State,
     group_name: Option<&str>,
@@ -221,9 +208,6 @@ pub(crate) fn bot_system(
     }
     if !config.soul.trim().is_empty() {
         parts.push(format!("# Soul\n\n{}", config.soul.trim()));
-    }
-    if !workspace_rules.trim().is_empty() {
-        parts.push(format!("# Workspace rules\n\n{}", workspace_rules.trim()));
     }
     if !config.rules.trim().is_empty() {
         parts.push(format!("# Bot rules\n\n{}", config.rules.trim()));
@@ -273,23 +257,6 @@ pub(crate) fn bot_system(
         bot.id, bot.id, bot.id
     ));
     parts.join("\n\n")
-}
-
-fn skill_text(path: &str) -> Result<String, ProviderError> {
-    if path.trim().is_empty() {
-        return Ok(SKILL.to_owned());
-    }
-    match std::fs::read_to_string(under_home(path.trim())) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!(path, "no skill file there; the bundled one is used");
-            Ok(SKILL.to_owned())
-        }
-        Err(error) => {
-            tracing::error!(%error, path, "cannot read the skill");
-            Err(ProviderError::NoSkill)
-        }
-    }
 }
 
 fn join(parts: &[&str]) -> String {
@@ -525,22 +492,14 @@ mod tests {
     }
 
     #[test]
-    fn the_chief_gets_only_its_instructions_the_rules_and_the_enabled_skill() {
+    fn the_chief_gets_only_its_instructions_and_ignores_legacy_rules_and_skill() {
         let mut settings = rules(true, 80);
         settings.chief.name = "Chief".to_owned();
         settings.chief.instructions = " Sé breve. ".to_owned();
         settings.rules.text = "Slack: solo borradores.".to_owned();
-        settings.rules.override_local_setup = true;
-        let without_skill = chief_system(&settings).unwrap();
-        assert_eq!(without_skill, "Sé breve.\n\nSlack: solo borradores.");
-        assert!(!without_skill.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
         settings.rules.skill_enabled = true;
-        let with_skill = chief_system(&settings).unwrap();
-        assert_eq!(
-            with_skill,
-            format!("Sé breve.\n\nSlack: solo borradores.\n\n{}", SKILL.trim())
-        );
-        assert!(!with_skill.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        settings.rules.skill_path = "/nonexistent/or/unreadable/dir".to_owned();
+        assert_eq!(chief_system(&settings), "Sé breve.");
     }
 
     #[test]
@@ -579,15 +538,21 @@ mod tests {
             bot: None,
         };
         let mut cfg = mh_protocol::agents::BotConfig {
+            soul: "Calm and direct.".into(),
+            rules: "Always write tests.".into(),
             override_local_setup: true,
             ..mh_protocol::agents::BotConfig::default()
         };
         let learning = mh_protocol::learning::State::default();
-        let on = bot_system(&bot, &cfg, "", None, &learning, None, None);
+        let on = bot_system(&bot, &cfg, None, &learning, None, None);
         assert!(on.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        assert!(on.contains("# Soul\n\nCalm and direct."));
+        assert!(on.contains("# Bot rules\n\nAlways write tests."));
+        assert!(!on.contains("# Workspace rules"));
         cfg.override_local_setup = false;
-        let off = bot_system(&bot, &cfg, "", None, &learning, None, None);
+        let off = bot_system(&bot, &cfg, None, &learning, None, None);
         assert!(!off.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        assert!(!off.contains("# Workspace rules"));
     }
 
     #[test]

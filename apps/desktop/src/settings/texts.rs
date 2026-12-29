@@ -11,13 +11,11 @@ pub const OFFLINE: Text = Text::new(
 pub const SAVE: Text = Text::new("Save changes", "Guardar cambios");
 pub const SAVED: Text = Text::new("Changes saved", "Cambios guardados");
 pub const NAME: Text = Text::new("Name", "Nombre");
-pub const PLAIN_TEXT: Text = Text::new("Plain text", "Texto plano");
 pub const RETRY: Text = Text::new("Try again", "Reintentar");
 
 pub const GENERAL: Text = Text::new("General", "General");
 pub const CHIEF: Text = Text::new("Main agent", "Agente principal");
 pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
-pub const RULES: Text = Text::new("Rules", "Reglas");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
 pub const CONNECTORS: Text = Text::new("Connectors", "Conectores");
 pub const MACHINES: Text = Text::new("Machines", "Máquinas");
@@ -49,8 +47,8 @@ pub const DAEMON_RUNNING: Text = Text::new("Running", "En ejecución");
 pub const DAEMON_OFFLINE: Text = Text::new("Offline", "Sin conexión");
 
 pub const GENERAL_ABOUT: Text = Text::new(
-    "Appearance, updates and sync for Mango Harness.",
-    "Apariencia, actualización y sincronización de Mango Harness.",
+    "Appearance, updates, sync and auto-compaction for Mango Harness.",
+    "Apariencia, actualización, sincronización y auto-compactación de Mango Harness.",
 );
 pub const THEME: Text = Text::new("Theme", "Tema");
 pub const THEME_ABOUT: Text = Text::new(
@@ -246,15 +244,6 @@ pub fn folders(lang: Lang, count: usize) -> String {
     }
 }
 
-pub const RULES_ABOUT: Text = Text::new(
-    "Work rules, local setup override and auto-compaction for your workspace.",
-    "Reglas de trabajo, sobrescritura local y auto-compactación para tu workspace.",
-);
-pub const WORK_RULES: Text = Text::new("Work rules", "Reglas de trabajo");
-pub const WORK_RULES_ABOUT: Text = Text::new(
-    "The Chief gets them as base context in every conversation.",
-    "Se aplican como contexto base del Chief en todas las conversaciones.",
-);
 pub const COMPACTION: Text = Text::new("Auto-compaction", "Auto-compactación");
 pub const COMPACTION_ABOUT: Text = Text::new(
     "Compacts the context when it reaches the threshold. Same behavior as Mango ADE.",
@@ -263,10 +252,6 @@ pub const COMPACTION_ABOUT: Text = Text::new(
 pub const COMPACTION_THRESHOLD: Text =
     Text::new("Auto-compaction threshold", "Umbral de auto-compactación");
 pub const CONTEXT_THRESHOLD: Text = Text::new("Context threshold", "Umbral de contexto");
-pub const CONTEXT_ABOUT: Text = Text::new(
-    "The only context the Chief gets under the hood; the daemon only relays and stores sessions.",
-    "Único contexto que recibe Chief por debajo; el daemon solo comunica y persiste sesiones.",
-);
 
 pub const PROVIDERS_ABOUT: Text = Text::new(
     "The AI programs installed on the daemon machine that run the Chief and deployed agents.",
@@ -577,13 +562,6 @@ pub const REGISTRY_INSTALLED: Text = Text::new("Installed", "Instalado");
 pub const REGISTRY_INSTALLING: Text =
     Text::new("Installing provider...", "Instalando proveedor...");
 pub const REGISTRY_UPDATING: Text = Text::new("Updating provider...", "Actualizando proveedor...");
-
-pub const OVERRIDE_LOCAL_SETUP: Text =
-    Text::new("Override local setup", "Sobrescribir configuración local");
-pub const OVERRIDE_LOCAL_SETUP_ABOUT: Text = Text::new(
-    "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.",
-    "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores.",
-);
 
 pub fn registry_description(lang: Lang, id: &str, fallback: &str) -> String {
     if lang == Es {

@@ -34,7 +34,7 @@ use mh_i18n::Lang;
 use mh_protocol::{UnixMs, providers as providers_protocol};
 
 pub use agents::Told;
-pub use context::{Line, SKILL, Speaker};
+pub use context::{Line, Speaker};
 pub use error::{ProviderError, lang_of};
 pub use host::Options;
 pub use oneshot::{OneShot, OneShots};

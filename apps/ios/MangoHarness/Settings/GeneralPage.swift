@@ -9,8 +9,9 @@ struct GeneralPage: View {
 
     var body: some View {
         let general = client.workspace.settings.general
+        let rules = client.workspace.settings.rules
         SettingsScaffold(
-            title: Text("General"), subtitle: "Appearance, updates and sync."
+            title: Text("General"), subtitle: "Appearance, updates, sync and auto-compaction."
         ) {
             VStack(spacing: 0) {
                 InfoRow(title: Text("Theme"), note: Text("Dark, light or system.")) {
@@ -38,7 +39,7 @@ struct GeneralPage: View {
                     note: Text("All your devices always see the same state")
                 ) { Text("Continuous") }
                 InfoRow(
-                    title: Text("Language"), note: Text("Interface language."), isLast: true
+                    title: Text("Language"), note: Text("Interface language.")
                 ) {
                     BoardSegmentedControl(
                         label: "Language",
@@ -51,6 +52,46 @@ struct GeneralPage: View {
                         app.perform(.settings(.setGeneral(next)))
                     }
                 }
+                InfoRow(
+                    title: Text("Auto-compaction"),
+                    note: Text("Compacts the context when it reaches the threshold.")
+                ) {
+                    BoardSwitch(
+                        label: "Auto-compaction",
+                        isOn: Binding(
+                            get: { rules.autoCompact },
+                            set: { nextValue in
+                                var next = rules
+                                next.autoCompact = nextValue
+                                app.perform(.settings(.setRules(next)))
+                            }
+                        )
+                    )
+                }
+                VStack(spacing: 0) {
+                    Hairline()
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Context threshold")
+                            .type(16)
+                            .foregroundStyle(Theme.text)
+                        BoardSegmentedControl(
+                            label: "Auto-compaction threshold",
+                            options: [70, 75, 80, 85, 90],
+                            selection: rules.compactThresholdPct,
+                            title: { Text(verbatim: "\($0)%") }
+                        ) { pct in
+                            var next = rules
+                            next.compactThresholdPct = pct
+                            app.perform(.settings(.setRules(next)))
+                        }
+                        .disabled(!rules.autoCompact)
+                        .opacity(rules.autoCompact ? 1 : 0.45)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 12)
+                    Hairline()
+                }
+                .accessibilityElement(children: .contain)
             }
             .padding(.top, 12)
         }

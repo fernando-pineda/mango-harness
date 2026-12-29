@@ -4,7 +4,7 @@ import HarnessSync
 import SwiftUI
 
 enum SettingsPage: Hashable {
-    case general, chief, projects, rules, providers, connectors, browser, machines
+    case general, chief, projects, providers, connectors, browser, machines
     case project(String?)
     case connector(String)
 }
@@ -22,7 +22,6 @@ struct SettingsSheet: View {
                     case .chief: ChiefPage()
                     case .projects: ProjectsPage()
                     case .project(let id): ProjectPage(id: id)
-                    case .rules: RulesPage()
                     case .providers: ProvidersPage()
                     case .connectors: ConnectorsPage()
                     case .connector(let id): ConnectorPage(id: id)
@@ -217,12 +216,6 @@ struct SettingsHome: View {
                     row(
                         .projects, "projects", "Projects",
                         Text(verbatim: "\(settings.projects.count)"))
-                    row(
-                        .rules, "rules", "Rules",
-                        settings.rules.autoCompact
-                            ? Text("Compacts at \(settings.rules.compactThresholdPct)%")
-                            : Text("No compaction")
-                    )
                     row(
                         .providers, "providers", "Providers",
                         Text(verbatim: "\(client.workspace.providers.deduplicated.count)"))

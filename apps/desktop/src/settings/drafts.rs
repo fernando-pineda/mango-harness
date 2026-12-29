@@ -12,7 +12,6 @@ use crate::app::AppState;
 pub enum Field {
     ChiefName,
     ChiefInstructions,
-    RulesText,
     ProjectName,
     ProjectPath,
     ProjectInstructions,
@@ -40,7 +39,6 @@ impl Field {
 }
 
 pub const CHIEF: &[Field] = &[Field::ChiefName, Field::ChiefInstructions];
-pub const RULES: &[Field] = &[Field::RulesText];
 pub const PROJECT: &[Field] = &[
     Field::ProjectName,
     Field::ProjectPath,
@@ -189,12 +187,6 @@ fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
         send(s, settings::Command::SetChief(chief));
     }
 
-    let mut rules = current.rules.clone();
-    merge(Field::RulesText, &mut rules.text);
-    if rules != current.rules {
-        send(s, settings::Command::SetRules(rules));
-    }
-
     if let Some(before) = project(s) {
         let mut after = before.clone();
         merge(Field::ProjectName, &mut after.name);
@@ -207,14 +199,13 @@ fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
 }
 
 pub fn restore(s: &mut AppState, rejected: &settings::Command) {
-    use settings::Command::{SetChief, SetRules, UpsertProject};
+    use settings::Command::{SetChief, UpsertProject};
     s.settings.drafts.retain(|_, draft| draft.changed());
     let texts = match rejected.clone() {
         SetChief(chief) => vec![
             (Field::ChiefName, chief.name),
             (Field::ChiefInstructions, chief.instructions),
         ],
-        SetRules(rules) => vec![(Field::RulesText, rules.text)],
         UpsertProject(rejected)
             if projects::reopen_form(s, &rejected)
                 || project(s).is_some_and(|p| p.id == rejected.id) =>
@@ -248,7 +239,6 @@ fn stored(s: &AppState, field: Field) -> String {
     match field {
         Field::ChiefName => settings.chief.name.clone(),
         Field::ChiefInstructions => settings.chief.instructions.clone(),
-        Field::RulesText => settings.rules.text.clone(),
         Field::ProjectName => project().name,
         Field::ProjectPath => project().path,
         Field::ProjectInstructions if s.settings.adding_project => {

@@ -3,7 +3,7 @@ use mh_protocol::Command as WorkspaceCommand;
 use mh_protocol::providers::{
     Command as ProviderCommand, Provider, RegistryEntry, Usage, UsageWindow,
 };
-use mh_protocol::settings::{Command, General, Theme};
+use mh_protocol::settings::{Command, General, Rules, Theme};
 use rune::{Cx, El, Tx, col, el, row};
 
 use super::parts::{head, help, item, line, list, page, value};
@@ -16,8 +16,11 @@ use crate::ui::{
     segmented_control, switch, usage_window_bar,
 };
 
+const THRESHOLDS: [u8; 5] = [70, 75, 80, 85, 90];
+
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
+    let rules = &settings.rules;
     let active = value(t, texts::ALWAYS_ON.get(t.lang));
     let devices = settings
         .devices
@@ -58,11 +61,63 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
                     Some(texts::LANGUAGE_ABOUT.get(t.lang).into()),
                     languages(t),
                 ),
+                item(
+                    t,
+                    texts::COMPACTION.get(t.lang),
+                    Some(texts::COMPACTION_ABOUT.get(t.lang).into()),
+                    switch(
+                        t,
+                        "compact-toggle",
+                        texts::COMPACTION.get(t.lang),
+                        rules.auto_compact,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        update_rules(s, |rules| rules.auto_compact = !rules.auto_compact);
+                    }),
+                ),
+                item(
+                    t,
+                    texts::CONTEXT_THRESHOLD.get(t.lang),
+                    None,
+                    thresholds(t, rules),
+                ),
                 mobile::connect(s, cx, t),
             ]
             .into_iter()
             .chain(devices),
         ),
+    )
+}
+
+fn update_rules(s: &mut AppState, change: impl FnOnce(&mut Rules)) {
+    let mut rules = s.client.state().settings.rules.clone();
+    change(&mut rules);
+    drafts::send(s, Command::SetRules(rules));
+}
+
+fn thresholds(t: &Tokens, rules: &Rules) -> El {
+    let current = THRESHOLDS
+        .iter()
+        .position(|pct| *pct == rules.compact_threshold_pct);
+    let segments = THRESHOLDS.map(|pct| {
+        let selected = rules.compact_threshold_pct == pct;
+        segment(
+            t,
+            format!("compact-{pct}"),
+            format!("{pct}%"),
+            None,
+            selected,
+        )
+        .on_press(move |s: &mut AppState| {
+            update_rules(s, |rules| rules.compact_threshold_pct = pct);
+        })
+    });
+    segmented_control(
+        t,
+        "compact-threshold",
+        texts::COMPACTION_THRESHOLD.get(t.lang),
+        current,
+        segments.into(),
     )
 }
 

@@ -126,7 +126,7 @@ fn closes_with_its_button_escape_and_the_scrim() {
 
 #[test]
 fn one_click_on_journeys_closes_settings_and_opens_them() {
-    let mut rt = at(SettingsSection::Rules);
+    let mut rt = at(SettingsSection::Projects);
     click(&mut rt, "topbar-journeys");
     assert_eq!(rt.state.nav.settings, None);
     assert_eq!(rt.state.nav.journeys, Some(JourneysView::List));
@@ -681,7 +681,7 @@ fn a_refused_project_waits_for_the_owner_in_projects() {
     let refused = create_project(&mut rt);
     click(&mut rt, "settings-nav-general");
     refuse_project(&mut rt, refused);
-    click(&mut rt, "settings-nav-rules");
+    click(&mut rt, "settings-nav-providers");
     press(&mut rt, Key::Escape);
     assert_eq!(rt.state.nav.settings, None);
     rt.update(|s, _| open(s, SettingsSection::Projects));
@@ -803,57 +803,73 @@ fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
 }
 
 #[test]
-fn rules_switches_and_threshold_are_sent() {
-    let mut rt = at(SettingsSection::Rules);
-    let initial_skill_enabled = settings(&rt).rules.skill_enabled;
-    let initial_skill_path = settings(&rt).rules.skill_path.clone();
+fn general_compaction_switch_and_threshold_are_sent() {
+    let mut rt = at(SettingsSection::General);
+    let initial_rules = settings(&rt).rules.clone();
+    assert!(rt.find("settings-nav-rules").is_none());
     assert!(rt.find("skill-toggle").is_none());
     assert!(rt.find("skill-path").is_none());
-    assert!(rt.find("rules-text").is_some());
-    assert!(rt.find("rules-override-local-toggle").is_some());
-    click(&mut rt, "rules-override-local-toggle");
+    assert!(rt.find("rules-text").is_none());
+    assert!(rt.find("rules-override-local-toggle").is_none());
+    assert!(rt.find("compact-toggle").is_some());
+    assert!(rt.find("compact-threshold").is_some());
     click(&mut rt, "compact-toggle");
     click(&mut rt, "compact-90");
     let rules = settings(&rt).rules.clone();
-    assert!(!rules.override_local_setup);
     assert!(!rules.auto_compact);
     assert_eq!(rules.compact_threshold_pct, 90);
-    assert_eq!(rules.skill_enabled, initial_skill_enabled);
-    assert_eq!(rules.skill_path, initial_skill_path);
+    assert_eq!(rules.text, initial_rules.text);
+    assert_eq!(
+        rules.override_local_setup,
+        initial_rules.override_local_setup
+    );
+    assert_eq!(rules.skill_enabled, initial_rules.skill_enabled);
+    assert_eq!(rules.skill_path, initial_rules.skill_path);
 }
 
 #[test]
-fn rules_section_hides_skill_and_localizes_title() {
-    for (lang, expected_title, forbidden) in [
+fn general_section_localizes_compaction_and_omits_legacy_rules_nav() {
+    for (lang, expected, forbidden) in [
         (
             Lang::En,
-            "Rules",
-            &["Rules and skill", "Main skill", "Skill path"][..],
+            &["General", "Auto-compaction", "Context threshold"][..],
+            &[
+                "Rules",
+                "Rules and skill",
+                "Work rules",
+                "Override local setup",
+                "Main skill",
+                "Skill path",
+            ][..],
         ),
         (
             Lang::Es,
-            "Reglas",
-            &["Reglas y skill", "Skill principal", "Ruta de la skill"][..],
+            &["General", "Auto-compactación", "Umbral de contexto"][..],
+            &[
+                "Reglas",
+                "Reglas y skill",
+                "Reglas de trabajo",
+                "Sobrescribir configuración local",
+                "Skill principal",
+                "Ruta de la skill",
+            ][..],
         ),
     ] {
         let mut state = AppState::demo_in(lang);
-        let persisted_skill_enabled = state.client.state().settings.rules.skill_enabled;
-        let persisted_skill_path = state.client.state().settings.rules.skill_path.clone();
-        open(&mut state, SettingsSection::Rules);
+        open(&mut state, SettingsSection::General);
         let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert!(shows(&rt, expected_title));
+        for text in expected {
+            assert!(shows(&rt, text), "{lang:?} should show {text:?}");
+        }
         for text in forbidden {
             assert!(!shows(&rt, text), "{lang:?} should not show {text:?}");
         }
-        assert!(rt.find("skill-toggle").is_none());
-        assert!(rt.find("skill-path").is_none());
-        replace(&mut rt, Field::RulesText, "Updated workspace rules");
-        click(&mut rt, "rules-save");
-        let saved = settings(&rt).rules.clone();
-        assert_eq!(saved.text, "Updated workspace rules");
-        assert_eq!(saved.skill_enabled, persisted_skill_enabled);
-        assert_eq!(saved.skill_path, persisted_skill_path);
+        assert!(rt.find("settings-nav-rules").is_none());
+        assert!(rt.find("compact-toggle").is_some());
+        for pct in [70, 75, 80, 85, 90] {
+            assert!(rt.find(&format!("compact-{pct}")).is_some());
+        }
     }
 }
 
@@ -1151,14 +1167,14 @@ fn a_rejected_change_gives_the_typed_text_back() {
     assert!(rt.find("server-form").is_some());
     assert!(shows(&rt, "10 servers"));
 
-    let mut rules = settings(&rt).rules.clone();
-    rules.text = "Reglas largas".into();
+    let mut chief = settings(&rt).chief.clone();
+    chief.instructions = "Instrucciones largas".into();
     reject(
         &mut rt,
-        Command::Settings(settings::Command::SetRules(rules)),
+        Command::Settings(settings::Command::SetChief(chief)),
     );
-    let draft = &rt.state.settings.drafts[&Field::RulesText];
-    assert_eq!(draft.edit.text, "Reglas largas");
+    let draft = &rt.state.settings.drafts[&Field::ChiefInstructions];
+    assert_eq!(draft.edit.text, "Instrucciones largas");
 }
 
 #[test]
@@ -1847,7 +1863,7 @@ fn a_list_without_options_keeps_tab_inside() {
 #[test]
 fn nothing_can_be_edited_before_the_first_snapshot() {
     let mut state = AppState::with(WorkspaceState::default());
-    open(&mut state, SettingsSection::Rules);
+    open(&mut state, SettingsSection::General);
     let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.find("compact-80").is_none());

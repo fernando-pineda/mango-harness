@@ -1395,12 +1395,12 @@
         }
       }
     },
-    "Appearance, updates and sync.": {
+    "Appearance, updates, sync and auto-compaction.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apariencia, actualización y sincronización."
+            "value": "Apariencia, actualización, sincronización y auto-compactación."
           }
         }
       }
@@ -1541,6 +1541,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Auto-compactación"
+          }
+        }
+      }
+    },
+    "Auto-compaction threshold": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umbral de auto-compactación"
           }
         }
       }
@@ -2185,16 +2195,6 @@
         }
       }
     },
-    "Compacts at %lld%%": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compacta al %lld%%"
-          }
-        }
-      }
-    },
     "Compacts the context when it reaches the threshold.": {
       "localizations": {
         "es": {
@@ -2341,6 +2341,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Conectores"
+          }
+        }
+      }
+    },
+    "Context threshold": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umbral de contexto"
           }
         }
       }
@@ -4215,16 +4225,6 @@
         }
       }
     },
-    "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores."
-          }
-        }
-      }
-    },
     "Mango Harness lets you talk to your coding agents and approve their work from your phone. It connects to your own Mango Harness daemon, the program that runs them on your computer or server. Install it there first. You do not need an account.": {
       "localizations": {
         "es": {
@@ -4681,16 +4681,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin checks"
-          }
-        }
-      }
-    },
-    "No compaction": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin compactar"
           }
         }
       }
@@ -7195,16 +7185,6 @@
         }
       }
     },
-    "The only context the Chief gets under the hood; the daemon only relays and stores sessions.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Único contexto que recibe Chief por debajo; el daemon solo comunica y persiste sesiones."
-          }
-        }
-      }
-    },
     "The server refused the saved value. Enter it again, or leave it empty to remove it.": {
       "localizations": {
         "es": {
@@ -7841,16 +7821,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guiño"
-          }
-        }
-      }
-    },
-    "Work rules": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reglas de trabajo"
           }
         }
       }
