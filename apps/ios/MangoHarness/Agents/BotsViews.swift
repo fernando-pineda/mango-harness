@@ -64,6 +64,7 @@ struct BotsPanelList: View {
     @State private var groupEditor: BotGroupEditorPresentation?
     @State private var collapsedGroups: Set<String> = []
     @State private var pendingLeave: PendingLeaveBotGroup?
+    @State private var pendingDeleteBot: Agents.Agent?
     @State private var dropHighlightGroupId: String?
     @State private var dropHighlightLeave = false
 
@@ -175,8 +176,12 @@ struct BotsPanelList: View {
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 8)
                                         .padding(.horizontal, 4)
+                                        .contentShape(.rect)
                                     }
                                     .buttonStyle(.plain)
+                                    .contextMenu {
+                                        pinnedBotContextMenu(for: bot, state: state)
+                                    }
                                 }
                             }
                             .padding(.horizontal, 12)
@@ -225,6 +230,120 @@ struct BotsPanelList: View {
         } message: { item in
             Text(verbatim: leaveAlertMessage(for: item))
         }
+        .alert(
+            deleteBotAlertTitle,
+            isPresented: Binding(
+                get: { pendingDeleteBot != nil },
+                set: { if !$0 { pendingDeleteBot = nil } }
+            ),
+            presenting: pendingDeleteBot
+        ) { bot in
+            Button("Cancel", role: .cancel) {
+                pendingDeleteBot = nil
+            }
+            Button("Delete bot", role: .destructive) {
+                app.perform(.agents(.removeBot(id: bot.id)))
+                pendingDeleteBot = nil
+            }
+        } message: { _ in
+            Text("This permanently removes the bot, its chat history, memories and scheduled tasks.")
+        }
+    }
+
+    @ViewBuilder
+    private func pinnedBotContextMenu(
+        for bot: Agents.Agent, state: Agents.State
+    ) -> some View {
+        let pinned = bot.isBotPinned
+        let currentGroups = state.botGroups.filter { state.botBelongsToGroup($0, bot) }
+        let otherGroups = state.botGroups.filter { !state.botBelongsToGroup($0, bot) }
+
+        Button {
+            app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
+        } label: {
+            Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+        }
+
+        if !otherGroups.isEmpty {
+            Menu {
+                ForEach(otherGroups) { dest in
+                    Button {
+                        if currentGroups.count == 1 {
+                            requestLeaveOrMove(
+                                botId: bot.id, groupId: currentGroups[0].id,
+                                targetGroupId: dest.id, targetPosition: nil)
+                        } else {
+                            collapsedGroups.remove(dest.id)
+                            app.perform(
+                                .agents(
+                                    .assignBotToGroup(
+                                        bot: bot.id, group: dest.id, position: nil)))
+                        }
+                    } label: {
+                        Text(verbatim: dest.name)
+                    }
+                }
+            } label: {
+                Label(
+                    currentGroups.count == 1 ? "Move to group" : "Add to group",
+                    systemImage: "person.2"
+                )
+            }
+        }
+
+        if currentGroups.count == 1 {
+            Button {
+                requestLeaveOrMove(
+                    botId: bot.id, groupId: currentGroups[0].id,
+                    targetGroupId: nil, targetPosition: nil)
+            } label: {
+                Label("Remove from group", systemImage: "person.badge.minus")
+            }
+        } else if currentGroups.count > 1 {
+            Menu {
+                ForEach(currentGroups) { group in
+                    Button {
+                        requestLeaveOrMove(
+                            botId: bot.id, groupId: group.id,
+                            targetGroupId: nil, targetPosition: nil)
+                    } label: {
+                        Text(verbatim: group.name)
+                    }
+                }
+            } label: {
+                Label("Remove from group", systemImage: "person.badge.minus")
+            }
+        }
+
+        Button {
+            app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+        } label: {
+            Label(
+                bot.isBotPaused ? "Resume bot" : "Pause bot",
+                systemImage: bot.isBotPaused ? "play" : "pause"
+            )
+        }
+
+        Button {
+            botEditor = BotEditorPresentation(bot: bot)
+        } label: {
+            Label("Edit bot", systemImage: "pencil")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            pendingDeleteBot = bot
+        } label: {
+            Label("Delete bot", systemImage: "trash")
+        }
+    }
+
+    private var deleteBotAlertTitle: String {
+        guard let bot = pendingDeleteBot else { return "" }
+        return lang == "es"
+            ? "¿Eliminar a \(bot.name)?"
+            : "Delete \(bot.name)?"
     }
 
     private var leaveDropFooter: some View {
@@ -316,6 +435,7 @@ struct BotsPanelList: View {
                                     canMoveDown: mIdx + 1 < members.count,
                                     otherGroups: state.botGroups.filter { $0.id != group.id },
                                     onEdit: { botEditor = BotEditorPresentation(bot: bot) },
+                                    onDelete: { pendingDeleteBot = bot },
                                     onMoveUp: {
                                         moveGroupMember(
                                             groupId: group.id, botId: bot.id, delta: -1)
@@ -362,6 +482,7 @@ struct BotsPanelList: View {
                         canMoveDown: index + 1 < items.count,
                         availableGroups: state.botGroups,
                         onEdit: { botEditor = BotEditorPresentation(bot: bot) },
+                        onDelete: { pendingDeleteBot = bot },
                         onMoveUp: { moveTopItem(item, pinned: pinned, delta: -1) },
                         onMoveDown: { moveTopItem(item, pinned: pinned, delta: 1) },
                         onAssignToGroup: { groupId in
@@ -635,6 +756,7 @@ private struct BotRow: View {
     let canMoveDown: Bool
     let availableGroups: [Agents.Group]
     let onEdit: () -> Void
+    let onDelete: () -> Void
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
     let onAssignToGroup: (String) -> Void
@@ -691,17 +813,23 @@ private struct BotRow: View {
             return onDropPayload(payload)
         }
         .contextMenu {
-            Button(pinned ? "Unpin" : "Pin") {
+            Button {
                 app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
+            } label: {
+                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
             }
             if canMoveUp {
-                Button("Move up", action: onMoveUp)
+                Button(action: onMoveUp) {
+                    Label("Move up", systemImage: "arrow.up")
+                }
             }
             if canMoveDown {
-                Button("Move down", action: onMoveDown)
+                Button(action: onMoveDown) {
+                    Label("Move down", systemImage: "arrow.down")
+                }
             }
             if !availableGroups.isEmpty {
-                Menu("Add to group") {
+                Menu {
                     ForEach(availableGroups) { group in
                         Button {
                             onAssignToGroup(group.id)
@@ -709,14 +837,24 @@ private struct BotRow: View {
                             Text(verbatim: group.name)
                         }
                     }
+                } label: {
+                    Label("Add to group", systemImage: "person.2")
                 }
             }
-            Button("Edit bot", action: onEdit)
-            Button(bot.isBotPaused ? "Resume" : "Pause") {
+            Button {
                 app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+            } label: {
+                Label(
+                    bot.isBotPaused ? "Resume bot" : "Pause bot",
+                    systemImage: bot.isBotPaused ? "play" : "pause"
+                )
             }
-            Button("Delete bot", role: .destructive) {
-                app.perform(.agents(.removeBot(id: bot.id)))
+            Button(action: onEdit) {
+                Label("Edit bot", systemImage: "pencil")
+            }
+            Divider()
+            Button(role: .destructive, action: onDelete) {
+                Label("Delete bot", systemImage: "trash")
             }
         }
     }
@@ -830,10 +968,14 @@ private struct BotGroupRow: View {
                 app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
             }
             if canMoveUp {
-                Button("Move up", action: onMoveUp)
+                Button(action: onMoveUp) {
+                    Label("Move up", systemImage: "arrow.up")
+                }
             }
             if canMoveDown {
-                Button("Move down", action: onMoveDown)
+                Button(action: onMoveDown) {
+                    Label("Move down", systemImage: "arrow.down")
+                }
             }
             Button("Edit bot group", action: onEdit)
             Button("Delete group", role: .destructive) {
@@ -851,6 +993,7 @@ private struct NestedBotRow: View {
     let canMoveDown: Bool
     let otherGroups: [Agents.Group]
     let onEdit: () -> Void
+    let onDelete: () -> Void
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
     let onLeaveGroup: () -> Void
@@ -859,6 +1002,7 @@ private struct NestedBotRow: View {
 
     var body: some View {
         let isSupervisor = group.matchesChief(bot)
+        let pinned = bot.isBotPinned
 
         HStack(spacing: 10) {
             BotAvatarBadge(bot: bot, size: 26)
@@ -897,14 +1041,23 @@ private struct NestedBotRow: View {
             return onDropPayload(payload)
         }
         .contextMenu {
+            Button {
+                app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
+            } label: {
+                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+            }
             if canMoveUp {
-                Button("Move up", action: onMoveUp)
+                Button(action: onMoveUp) {
+                    Label("Move up", systemImage: "arrow.up")
+                }
             }
             if canMoveDown {
-                Button("Move down", action: onMoveDown)
+                Button(action: onMoveDown) {
+                    Label("Move down", systemImage: "arrow.down")
+                }
             }
             if !otherGroups.isEmpty {
-                Menu("Move to group") {
+                Menu {
                     ForEach(otherGroups) { dest in
                         Button {
                             onMoveToGroup(dest.id)
@@ -912,15 +1065,27 @@ private struct NestedBotRow: View {
                             Text(verbatim: dest.name)
                         }
                     }
+                } label: {
+                    Label("Move to group", systemImage: "person.2")
                 }
             }
-            Button("Remove from group", action: onLeaveGroup)
-            Button("Edit bot", action: onEdit)
-            Button(bot.isBotPaused ? "Resume" : "Pause") {
-                app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+            Button(action: onLeaveGroup) {
+                Label("Remove from group", systemImage: "person.badge.minus")
             }
-            Button("Delete bot", role: .destructive) {
-                app.perform(.agents(.removeBot(id: bot.id)))
+            Button {
+                app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+            } label: {
+                Label(
+                    bot.isBotPaused ? "Resume bot" : "Pause bot",
+                    systemImage: bot.isBotPaused ? "play" : "pause"
+                )
+            }
+            Button(action: onEdit) {
+                Label("Edit bot", systemImage: "pencil")
+            }
+            Divider()
+            Button(role: .destructive, action: onDelete) {
+                Label("Delete bot", systemImage: "trash")
             }
         }
     }

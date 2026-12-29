@@ -92,6 +92,16 @@ fn bots_v2_paused(s: &mut AppState) {
     });
 }
 
+fn bots_v2_context_menu(s: &mut AppState) {
+    bots_v2_home(s);
+    panel::bots::workspace::preview_bot_context_menu(s, "bot-vera", 168.0, 170.0, Some(1));
+}
+
+fn bots_v2_delete_bot(s: &mut AppState) {
+    bots_v2_home(s);
+    s.panel.bots.pending_delete_bot = Some("bot-kira".into());
+}
+
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
     "chat-file-links" => shell::scenes::chat_file_links,
@@ -175,6 +185,8 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-modal-rules" => bots_v2_modal_rules,
     "bots-v2-modal-identity" => bots_v2_modal_identity,
     "bots-v2-paused" => bots_v2_paused,
+    "bots-v2-context-menu" => bots_v2_context_menu,
+    "bots-v2-delete-bot" => bots_v2_delete_bot,
     "settings-provider-registry" => settings_provider_registry,
 };
 

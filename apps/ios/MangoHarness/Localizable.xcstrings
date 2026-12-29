@@ -7875,6 +7875,16 @@
         }
       }
     },
+    "This permanently removes the bot, its chat history, memories and scheduled tasks.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto elimina permanentemente el bot, su historial de chat, memorias y tareas programadas."
+          }
+        }
+      }
+    },
     "This path is outside allowed project folders.": {
       "localizations": {
         "es": {

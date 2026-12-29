@@ -613,3 +613,328 @@ fn bot_chats_and_bot_groups_never_show_subagents_or_steps_left_composer_pills() 
         assert!(!shows(&rt, "group-composer-progress-bot-sol"), "{lang:?}");
     }
 }
+
+fn right_click(rt: &mut Runtime<AppState>, key: &str) {
+    let rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("missing element {key}"))
+        .rect;
+    let cx = rect[0] + rect[2] * 0.5;
+    let cy = rect[1] + rect[3] * 0.5;
+    rt.secondary_down(cx, cy);
+    rt.secondary_up(cx, cy);
+    rt.frame(1.0);
+}
+
+fn find_ctx_key(rt: &Runtime<AppState>, prefix: &str, id: &str) -> Option<String> {
+    let suffix = format!("-{id}");
+    rt.elements().into_iter().find_map(|e| {
+        if e.exiting {
+            return None;
+        }
+        let key = e.key?;
+        if key.starts_with(prefix) && key.ends_with(&suffix) {
+            Some(key)
+        } else {
+            None
+        }
+    })
+}
+
+fn click_ctx_item(rt: &mut Runtime<AppState>, id: &str) {
+    if rune::popup_menu_supported() {
+        rt.resolve_popup(Some(id)).unwrap();
+        rt.frame(1.0);
+    } else {
+        let key = find_ctx_key(rt, "ctx-item-", id)
+            .unwrap_or_else(|| panic!("missing context menu item {id}"));
+        rt.click(&key);
+        rt.frame(1.0);
+    }
+}
+
+fn click_ctx_subitem(rt: &mut Runtime<AppState>, parent_id: &str, child_id: &str) {
+    if rune::popup_menu_supported() {
+        rt.resolve_popup(Some(child_id)).unwrap();
+        rt.frame(1.0);
+    } else {
+        let parent_key = find_ctx_key(rt, "ctx-item-", parent_id)
+            .unwrap_or_else(|| panic!("missing submenu item {parent_id}"));
+        rt.click(&parent_key);
+        rt.frame(1.0);
+        assert!(shows(rt, "context-submenu"));
+        let child_key = find_ctx_key(rt, "ctx-subitem-", child_id)
+            .unwrap_or_else(|| panic!("missing submenu child {child_id}"));
+        rt.click(&child_key);
+        rt.frame(1.0);
+    }
+}
+
+#[test]
+fn sidebar_bot_row_context_menu_supports_pin_move_pause_edit_and_confirmed_delete() {
+    let mut rt = v2_runtime(|_| ());
+    assert!(shows(&rt, "bots-v2-row-bot-kira"));
+
+    // Pin unpinned loose bot (no Remove from group item for loose bots)
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    if !rune::popup_menu_supported() {
+        assert!(shows(&rt, "context-menu"));
+        assert!(find_ctx_key(&rt, "ctx-item-", "leave-group").is_none());
+        assert!(
+            !rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.contains("-leave-group:"))
+            }),
+            "loose bot should not show Remove from group"
+        );
+    }
+    click_ctx_item(&mut rt, "pin");
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotPinned { id, pinned: true }) if id == "bot-kira"
+    )));
+
+    // Add to group via submenu
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    click_ctx_subitem(&mut rt, "move-group", "move-group:bot-group-growth");
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::AssignBotToGroup { bot, group, position: None })
+            if bot == "bot-kira" && group == "bot-group-growth"
+    )));
+
+    // Kira starts paused in demo fixtures -> Resume, then Pause
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    click_ctx_item(&mut rt, "pause");
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotPaused { id, paused: false }) if id == "bot-kira"
+    )));
+    rt.update(|s, _| {
+        s.edit_offline(|w| {
+            if let Some(b) = w.agents.agents.iter_mut().find(|a| a.id == "bot-kira")
+                && let Some(cfg) = &mut b.bot
+            {
+                cfg.paused = false;
+            }
+        });
+    });
+    rt.frame(1.0);
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    click_ctx_item(&mut rt, "pause");
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotPaused { id, paused: true }) if id == "bot-kira"
+    )));
+
+    // Edit opens BotModalSection::Identity for that bot
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    click_ctx_item(&mut rt, "edit");
+    assert_eq!(
+        rt.state.panel.bots.bot_modal,
+        Some(BotModalSection::Identity)
+    );
+    assert!(shows(&rt, "bot-modal-identity-page"));
+    assert_eq!(
+        rt.state.panel.bots.bot_editor.editing_id.as_deref(),
+        Some("bot-kira")
+    );
+    rt.click("bot-modal-close");
+    rt.frame(1.0);
+
+    // Delete requires confirmation modal before sending RemoveBot
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    click_ctx_item(&mut rt, "delete");
+    assert!(shows(&rt, "bot-delete-confirm-modal"));
+    assert!(
+        !rt.state
+            .client
+            .sent()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Agents(AgentCommand::RemoveBot { .. })))
+    );
+    rt.click("bot-delete-cancel");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bot-delete-confirm-modal"));
+    assert!(
+        !rt.state
+            .client
+            .sent()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Agents(AgentCommand::RemoveBot { .. })))
+    );
+
+    right_click(&mut rt, "bots-v2-row-bot-kira");
+    click_ctx_item(&mut rt, "delete");
+    assert!(shows(&rt, "bot-delete-confirm-modal"));
+    rt.click("bot-delete-confirm");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bot-delete-confirm-modal"));
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBot { id }) if id == "bot-kira"
+    )));
+}
+
+#[test]
+fn pinned_bot_tile_context_menu_supports_unpin_move_and_remove_from_group() {
+    let mut rt = v2_runtime(|_| ());
+    assert!(shows(&rt, "bots-v2-pin-bot-vera"));
+    assert!(shows(&rt, "bots-v2-pin-bot-sol"));
+
+    // Unpin pinned tile
+    right_click(&mut rt, "bots-v2-pin-bot-vera");
+    click_ctx_item(&mut rt, "pin");
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotPinned { id, pinned: false }) if id == "bot-vera"
+    )));
+
+    // Vera is in Growth with an assigned group task -> Move to group -> Product confirms via dialog
+    right_click(&mut rt, "bots-v2-pin-bot-vera");
+    click_ctx_subitem(&mut rt, "move-group", "move-group:bot-group-product");
+    assert!(shows(&rt, "bot-leave-confirm-modal"));
+    rt.click("bot-leave-confirm");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bot-leave-confirm-modal"));
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+            if bot == "bot-vera" && group == "bot-group-growth"
+    )));
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::AssignBotToGroup { bot, group, position: None })
+            if bot == "bot-vera" && group == "bot-group-product"
+    )));
+
+    // Direct Remove from group for single-group bot Vera confirms and removes
+    let before = rt.state.client.sent().len();
+    right_click(&mut rt, "bots-v2-pin-bot-vera");
+    click_ctx_item(&mut rt, "leave-group:bot-group-growth");
+    assert!(shows(&rt, "bot-leave-confirm-modal"));
+    rt.click("bot-leave-confirm");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bot-leave-confirm-modal"));
+    assert!(rt.state.client.sent()[before..].iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+            if bot == "bot-vera" && group == "bot-group-growth"
+    )));
+
+    // Multi-group bot Sol (Supervisor in Growth, plain member in Product)
+    // Removing from Growth opens leave confirmation dialog first
+    let before_sol = rt.state.client.sent().len();
+    right_click(&mut rt, "bots-v2-pin-bot-sol");
+    click_ctx_subitem(&mut rt, "leave-group", "leave-group:bot-group-growth");
+    assert!(shows(&rt, "bot-leave-confirm-modal"));
+    assert!(
+        !rt.state.client.sent()[before_sol..]
+            .iter()
+            .any(|cmd| matches!(
+                cmd,
+                Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+                    if bot == "bot-sol" && group == "bot-group-growth"
+            ))
+    );
+    rt.click("bot-leave-confirm");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bot-leave-confirm-modal"));
+    assert!(
+        rt.state.client.sent()[before_sol..]
+            .iter()
+            .any(|cmd| matches!(
+                cmd,
+                Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+                    if bot == "bot-sol" && group == "bot-group-growth"
+            ))
+    );
+
+    // Removing Sol from Product (no active role) executes immediately without modal
+    right_click(&mut rt, "bots-v2-pin-bot-sol");
+    click_ctx_subitem(&mut rt, "leave-group", "leave-group:bot-group-product");
+    assert!(!shows(&rt, "bot-leave-confirm-modal"));
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBotFromGroup { bot, group })
+            if bot == "bot-sol" && group == "bot-group-product"
+    )));
+}
+
+#[test]
+fn bot_sidebar_context_menu_and_delete_modal_render_cleanly_in_en_and_es() {
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| w.settings.general.language = lang.code().into());
+        });
+
+        right_click(&mut rt, "bots-v2-row-bot-kira");
+        if !rune::popup_menu_supported() {
+            assert!(shows(&rt, "context-menu"), "{lang:?}");
+            let sub_key = find_ctx_key(&rt, "ctx-item-", "move-group").unwrap();
+            rt.click(&sub_key);
+            rt.frame(1.0);
+            assert!(shows(&rt, "context-submenu"), "{lang:?}");
+            assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+            for key in ["context-menu", "context-submenu"] {
+                let rect = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                    .unwrap()
+                    .rect;
+                assert!(
+                    rect[0] >= 0.0 && rect[1] >= 0.0,
+                    "{key} clipped top/left: {rect:?}"
+                );
+                assert!(
+                    rect[0] + rect[2] <= WINDOW.0 && rect[1] + rect[3] <= WINDOW.1,
+                    "{key} clipped bottom/right: {rect:?}"
+                );
+            }
+
+            for el in rt.elements() {
+                for s in [el.text, el.label, el.help].into_iter().flatten() {
+                    assert_ne!(s.trim(), "Live", "unexpected Live badge in {lang:?}");
+                    assert!(
+                        !s.to_lowercase().contains("acp"),
+                        "protocol name leaked in {lang:?}: {s}"
+                    );
+                }
+            }
+        }
+
+        click_ctx_item(&mut rt, "delete");
+        assert!(shows(&rt, "bot-delete-confirm-modal"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bot-delete-confirm-modal") && !e.exiting)
+            .unwrap()
+            .rect;
+        assert!(
+            rect[0] >= 0.0
+                && rect[1] >= 0.0
+                && rect[0] + rect[2] <= WINDOW.0
+                && rect[1] + rect[3] <= WINDOW.1
+        );
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                assert_ne!(s.trim(), "Live", "unexpected Live badge in {lang:?}");
+                assert!(
+                    !s.to_lowercase().contains("acp"),
+                    "protocol name leaked in {lang:?}: {s}"
+                );
+            }
+        }
+        rt.click("bot-delete-cancel");
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bot-delete-confirm-modal"), "{lang:?}");
+    }
+}
