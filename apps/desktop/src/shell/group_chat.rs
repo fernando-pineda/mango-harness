@@ -575,7 +575,7 @@ fn build_group_row(
         item = match &msg.sender {
             GroupSender::Owner => {
                 let media = (!msg.attachments.is_empty())
-                    .then(|| attachments::chat_media(s, t, &msg.attachments, true));
+                    .then(|| attachments::chat_media_max_w(s, t, &msg.attachments, prose_w, true));
                 let bubble = (!msg.text.is_empty() || msg.attachments.is_empty()).then(|| {
                     row()
                         .max_w(content_w * 0.82)
@@ -594,8 +594,9 @@ fn build_group_row(
                     }))
             }
             GroupSender::Chief => {
-                let media = (!msg.attachments.is_empty())
-                    .then(|| attachments::chat_media(s, t, &msg.attachments, false).mb(6.0));
+                let media = (!msg.attachments.is_empty()).then(|| {
+                    attachments::chat_media_max_w(s, t, &msg.attachments, prose_w, false).mb(6.0)
+                });
                 let body = (!msg.text.is_empty() || writing || msg.attachments.is_empty())
                     .then(|| mentions::render_prose(s, t, &msg.text, writing, prose_w));
                 item.items_start()
@@ -656,8 +657,9 @@ fn build_group_row(
                         None => avatar::agent(av, 20.0),
                     },
                 };
-                let media = (!msg.attachments.is_empty())
-                    .then(|| attachments::chat_media(s, t, &msg.attachments, false).mb(6.0));
+                let media = (!msg.attachments.is_empty()).then(|| {
+                    attachments::chat_media_max_w(s, t, &msg.attachments, prose_w, false).mb(6.0)
+                });
                 let body = (!msg.text.is_empty() || msg.attachments.is_empty())
                     .then(|| mentions::render_prose(s, t, &msg.text, false, prose_w));
                 item.items_start()

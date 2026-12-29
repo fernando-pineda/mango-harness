@@ -365,8 +365,9 @@ impl Chat<'_> {
             });
         match line.sender {
             AgentMessageSender::Owner => {
-                let media = (!line.attachments.is_empty())
-                    .then(|| attachments::chat_media(s, t, line.attachments, true));
+                let media = (!line.attachments.is_empty()).then(|| {
+                    attachments::chat_media_max_w(s, t, line.attachments, self.content_w, true)
+                });
                 let bubble = (!line.text.is_empty() || line.attachments.is_empty()).then(|| {
                     row()
                         .max_w(self.content_w * 0.82)
@@ -385,8 +386,10 @@ impl Chat<'_> {
             }
             sender => {
                 let writing = self.working && self.last_agent == Some(id);
-                let media = (!line.attachments.is_empty())
-                    .then(|| attachments::chat_media(s, t, line.attachments, false).mb(6.0));
+                let media = (!line.attachments.is_empty()).then(|| {
+                    attachments::chat_media_max_w(s, t, line.attachments, self.content_w, false)
+                        .mb(6.0)
+                });
                 let body = (!line.text.is_empty() || writing)
                     .then(|| mentions::render_prose(s, t, line.text, writing, self.content_w));
                 item.items_start()

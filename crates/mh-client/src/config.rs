@@ -54,6 +54,25 @@ impl Endpoint {
         let url = self.url(path).replacen("http", "ws", 1);
         format!("{url}{separator}token={}", self.token)
     }
+
+    pub fn is_loopback(&self) -> bool {
+        let rest = self
+            .url
+            .trim()
+            .split_once("://")
+            .map_or(self.url.trim(), |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = if let Some(bracketed) = authority.strip_prefix('[') {
+            bracketed.split(']').next().unwrap_or("")
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        if host.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        host.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -156,5 +175,32 @@ mod tests {
             endpoint.ws("/v1/browser/nico/stream?fps=60"),
             "ws://100.64.0.7:4870/v1/browser/nico/stream?fps=60&token=abc"
         );
+    }
+
+    #[test]
+    fn identifies_loopback_endpoints() {
+        for url in [
+            "http://127.0.0.1:4870",
+            "http://localhost:4870",
+            "http://[::1]:4870",
+            "http://127.0.0.2:4870/",
+        ] {
+            let ep = Endpoint {
+                url: url.into(),
+                token: "tok".into(),
+            };
+            assert!(ep.is_loopback(), "{url}");
+        }
+        for url in [
+            "http://100.64.0.7:4870",
+            "http://192.168.1.10:4870",
+            "http://mango.tailnet.ts.net:4870",
+        ] {
+            let ep = Endpoint {
+                url: url.into(),
+                token: "tok".into(),
+            };
+            assert!(!ep.is_loopback(), "{url}");
+        }
     }
 }

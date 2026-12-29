@@ -189,7 +189,9 @@ struct FileViewerSheet: View {
                     return
                 }
                 if let player = InlineMediaStripView.streamingPlayer(
-                    client: client, path: SyncClient.fsMediaPath(for: target.path))
+                    client: client,
+                    path: SyncClient.fsMediaStreamPath(for: target.path),
+                    mime: InlineMediaStripView.guessVideoMime(for: target.fileName))
                 {
                     status = .mediaVideo(player)
                 } else {

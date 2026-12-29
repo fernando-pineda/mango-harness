@@ -270,6 +270,7 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .route("/v1/fs/list", get(info::fs_list))
         .route("/v1/fs/read", get(fs_read::read_file))
         .route("/v1/fs/media", get(fs_read::serve_media))
+        .route("/v1/fs/media/{name}", get(fs_read::serve_media))
         .route("/v1/fs/preview", get(fs_read::serve_preview))
         .route("/v1/fs/media/info", get(fs_read::media_info))
         .route("/v1/sessions", get(sessions::list))

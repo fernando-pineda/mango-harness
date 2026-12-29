@@ -17,14 +17,15 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
 pub use fs::{
-    FsMediaInfo, FsReadError, FsReadFile, fs_media_info_path, fs_media_path, fs_preview_path,
-    percent_encode_query,
+    FsMediaInfo, FsReadError, FsReadFile, fs_media_info_path, fs_media_path, fs_media_stream_path,
+    fs_preview_path, percent_encode_query,
 };
 use outbox::{Outbox, Shelf, waits_forever};
 pub use texts::Problem;
 use update::Outdated;
 
 const OFFLINE_PAIRING_LINK: &str = "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b5a69788796a5b4c3d2e1f00f";
+pub const AUTHORIZATION_HEADER: &str = "Authorization";
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 

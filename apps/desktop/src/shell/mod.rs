@@ -613,6 +613,68 @@ pub mod scenes {
         s.shell.attachments.open_lightbox_demo(item, Some(4));
     }
 
+    pub fn media_lightbox_video(s: &mut AppState) {
+        chat_inline_media(s);
+        let video_path = "/home/demo/recordings/checkout-walkthrough.mp4";
+        let item = super::attachments::MediaItem {
+            key: format!("file:{video_path}"),
+            name: "checkout-walkthrough.mp4".into(),
+            mime: "video/mp4".into(),
+            size: Some(4_820_000),
+            kind: Some(crate::ui::MediaKind::Video),
+            source: super::attachments::MediaSource::LocalFile {
+                path: video_path.into(),
+            },
+        };
+        s.shell.attachments.open_lightbox_demo(item, None);
+    }
+
+    pub fn bot_chat_video(s: &mut AppState) {
+        let thumb = include_bytes!("../panel/assets/checkout-thumb.png");
+        let lang = s.lang();
+        s.shell.attachments.stage_demo(
+            "/v1/chat/attachments/bot-walkthrough.mp4/thumb",
+            thumb.to_vec(),
+        );
+        s.shell.attachments.stage_demo_video_error(
+            "att:bot-broken-clip.mp4",
+            super::texts::VIDEO_OFFLINE_ERROR.get(lang),
+        );
+        s.edit_offline(|state| {
+            if let Some(sol) = state.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                sol.messages.push(mh_protocol::agents::AgentMessage {
+                    id: "m-demo-video-ok".into(),
+                    sender: mh_protocol::agents::AgentMessageSender::Agent,
+                    text: String::new(),
+                    at: mh_fixtures::NOW_MS - 12_000,
+                    attachments: vec![
+                        mh_protocol::chat::Attachment {
+                            id: "bot-walkthrough.mp4".into(),
+                            kind: mh_protocol::chat::AttachmentKind::Video,
+                            name: "checkout-walkthrough.mp4".into(),
+                            mime: "video/mp4".into(),
+                            size: 4_820_000,
+                            path: "/v1/chat/attachments/bot-walkthrough.mp4".into(),
+                        },
+                        mh_protocol::chat::Attachment {
+                            id: "bot-broken-clip.mp4".into(),
+                            kind: mh_protocol::chat::AttachmentKind::Video,
+                            name: "campaign-preview.mp4".into(),
+                            mime: "video/mp4".into(),
+                            size: 1_940_000,
+                            path: "/v1/chat/attachments/bot-broken-clip.mp4".into(),
+                        },
+                    ],
+                    error: None,
+                    scheduled_run: None,
+                });
+            }
+        });
+        s.nav.bots_v2 = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+    }
+
     pub fn chief_subagents(s: &mut AppState) {
         use mh_protocol::chat::{ActivityKind, ChiefActivity, ChiefSubagent, SubagentRunStatus};
         chief_working(s);

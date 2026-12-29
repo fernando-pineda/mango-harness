@@ -16,6 +16,7 @@ struct ChatMediaItem: Identifiable, Equatable {
 
     let id: String
     let name: String
+    let mime: String?
     let size: UInt64?
     let kind: MediaKind?
     let isSvg: Bool
@@ -24,6 +25,7 @@ struct ChatMediaItem: Identifiable, Equatable {
     init(attachment: Chat.Attachment) {
         self.id = "att:\(attachment.id)"
         self.name = attachment.name
+        self.mime = attachment.mime.isEmpty ? nil : attachment.mime
         self.size = attachment.size > 0 ? UInt64(attachment.size) : nil
         self.kind = MediaKind.classify(name: attachment.name, mime: attachment.mime)
         self.isSvg =
@@ -39,9 +41,11 @@ struct ChatMediaItem: Identifiable, Equatable {
         self.kind = fileMedia.kind
         switch fileMedia.source {
         case .localFile(let target):
+            self.mime = InlineMediaStripView.guessVideoMime(for: target.fileName)
             self.isSvg = target.fileName.lowercased().hasSuffix(".svg")
             self.source = .localFile(target)
         case .remoteURL(let url):
+            self.mime = InlineMediaStripView.guessVideoMime(for: url.lastPathComponent)
             self.isSvg = url.pathExtension.lowercased() == "svg"
             self.source = .remoteURL(url)
         }
@@ -68,6 +72,14 @@ struct ChatMediaItem: Identifiable, Equatable {
             SyncClient.fsMediaPath(for: target.path)
         case (.remoteURL(let url), _):
             url.absoluteString
+        }
+    }
+
+    var streamPath: String {
+        switch source {
+        case .attachment(let att): att.path
+        case .localFile(let target): SyncClient.fsMediaStreamPath(for: target.path)
+        case .remoteURL(let url): url.absoluteString
         }
     }
 
@@ -102,11 +114,41 @@ struct InlineMediaStripView: View {
         let url: URL
     }
 
-    static func streamingPlayer(client: SyncClient, path: String) -> AVPlayer? {
+    static func guessVideoMime(for fileName: String) -> String? {
+        switch (fileName as NSString).pathExtension.lowercased() {
+        case "mp4": "video/mp4"
+        case "mov": "video/quicktime"
+        case "m4v": "video/x-m4v"
+        case "webm": "video/webm"
+        case "mkv": "video/x-matroska"
+        case "avi": "video/x-msvideo"
+        default: nil
+        }
+    }
+
+    static func streamingPlayer(
+        client: SyncClient, path: String, mime: String? = nil
+    ) -> AVPlayer? {
         let req = client.endpoint.request(path)
         guard let url = req.url else { return nil }
         let headers = req.allHTTPHeaderFields ?? [:]
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        if let mime, !mime.isEmpty {
+            options[AVURLAssetOverrideMIMETypeKey] = mime
+        }
+        let asset = AVURLAsset(url: url, options: options)
+        return AVPlayer(playerItem: AVPlayerItem(asset: asset))
+    }
+
+    static func remoteStreamingPlayer(url: URL, mime: String? = nil) -> AVPlayer? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        var options: [String: Any] = [:]
+        if let mime, !mime.isEmpty {
+            options[AVURLAssetOverrideMIMETypeKey] = mime
+        }
+        let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
         return AVPlayer(playerItem: AVPlayerItem(asset: asset))
     }
 
@@ -139,7 +181,15 @@ struct InlineMediaStripView: View {
                                 fullImage = item
                             }
                         case .video:
-                            videoCard(item)
+                            InlineVideoCard(
+                                item: item,
+                                onExpand: { player in
+                                    playingVideo = VideoViewerItem(player: player)
+                                },
+                                onOpenExternally: {
+                                    Task { await openVideoExternally(item) }
+                                }
+                            )
                         case .audio:
                             InlineAudioCard(item: item)
                         case .pdf:
@@ -202,56 +252,17 @@ struct InlineMediaStripView: View {
         .quickLookPreview($previewFile)
     }
 
-    private func videoCard(_ item: ChatMediaItem) -> some View {
-        Button {
-            Task { await openVideo(item) }
-        } label: {
-            ZStack {
-                RemoteImage(path: item.previewPath, detail: 480)
-                    .background(Theme.bubble)
-                Color.black.opacity(0.28)
-                Image(systemName: "play.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .background(.black.opacity(0.6), in: .circle)
-                VStack {
-                    Spacer()
-                    HStack(spacing: 6) {
-                        Text("Video")
-                            .mono(10, .semibold)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(.white.opacity(0.18), in: .rect(cornerRadius: 4))
-                        Text(verbatim: item.name)
-                            .type(12, .medium)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        if let size = item.size {
-                            Text(
-                                verbatim: ByteCountFormatter.string(
-                                    fromByteCount: Int64(size), countStyle: .file)
-                            )
-                            .type(11)
-                            .foregroundStyle(.white.opacity(0.8))
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.black.opacity(0.55))
-                }
-            }
-            .frame(width: 248, height: 148)
-            .clipShape(.rect(cornerRadius: 14))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(Theme.composerBorder)
+    private func openVideoExternally(_ item: ChatMediaItem) async {
+        switch item.source {
+        case .remoteURL(let url):
+            openURL(url)
+        case .attachment, .localFile:
+            do {
+                previewFile = try await downloadItem(item)
+            } catch {
+                app.notify("Could not load \(item.name).")
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.name)
     }
 
     private func pdfCard(_ item: ChatMediaItem) -> some View {
@@ -348,17 +359,6 @@ struct InlineMediaStripView: View {
         case .remoteURL(let url):
             url
         }
-    }
-
-    private func openVideo(_ item: ChatMediaItem) async {
-        guard client.link == .online,
-            let player = Self.streamingPlayer(client: client, path: item.fullImagePath)
-        else {
-            app.notify("Could not load \(item.name).")
-            return
-        }
-        player.play()
-        playingVideo = VideoViewerItem(player: player)
     }
 
     private func openPdf(_ item: ChatMediaItem) async {
@@ -461,6 +461,509 @@ private struct InlineImageCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel(item.name)
         }
+    }
+}
+
+struct InlineVideoCard: View {
+    @Environment(SyncClient.self) private var client
+    let item: ChatMediaItem
+    let onExpand: (AVPlayer) -> Void
+    let onOpenExternally: () -> Void
+
+    private enum Phase: Equatable {
+        case idle
+        case loading
+        case playing
+        case paused
+        case ended
+        case failed(String)
+    }
+
+    @State private var player: AVPlayer?
+    @State private var sessionID = UUID()
+    @State private var phase: Phase = .idle
+    @State private var elapsed: Double = 0
+    @State private var duration: Double = 0
+    @State private var isMuted = false
+    @State private var expandedToSheet = false
+    @State private var isReplaying = false
+
+    private let cardWidth: CGFloat = 268
+    private let stageHeight: CGFloat = 156
+
+    var body: some View {
+        Group {
+            switch phase {
+            case .idle:
+                idlePoster
+            case .failed(let detail):
+                errorView(detail)
+            case .loading, .playing, .paused, .ended:
+                activePlayer
+            }
+        }
+        .frame(width: cardWidth)
+        .clipShape(.rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(Theme.composerBorder)
+        }
+        .task(id: sessionID) {
+            await observePlayback()
+        }
+        .onDisappear {
+            if !expandedToSheet {
+                player?.pause()
+                if case .playing = phase {
+                    phase = .paused
+                }
+            }
+            expandedToSheet = false
+        }
+    }
+
+    @ViewBuilder
+    private var posterBackground: some View {
+        if let url = item.externalURL {
+            RemoteImage(url: url, detail: 480)
+                .background(Theme.bubble)
+        } else {
+            RemoteImage(path: item.previewPath, detail: 480)
+                .background(Theme.bubble)
+        }
+    }
+
+    private var idlePoster: some View {
+        ZStack(alignment: .bottom) {
+            Button {
+                startPlayback()
+            } label: {
+                ZStack {
+                    posterBackground
+                    Color.black.opacity(0.28)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.66), in: .circle)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                        )
+                }
+                .frame(width: cardWidth, height: stageHeight)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(item.name), \(String(localized: "Play"))")
+
+            HStack(spacing: 6) {
+                Text("Video")
+                    .mono(10, .semibold)
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.16), in: .rect(cornerRadius: 4))
+                Text(verbatim: item.name)
+                    .type(12, .medium)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let size = item.size {
+                    Text(
+                        verbatim: ByteCountFormatter.string(
+                            fromByteCount: Int64(size), countStyle: .file)
+                    )
+                    .type(11)
+                    .foregroundStyle(.white.opacity(0.8))
+                }
+                Button {
+                    expandVideo()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Fullscreen")
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 2)
+            .padding(.vertical, 2)
+            .background(.black.opacity(0.64), in: .rect(cornerRadius: 8))
+            .padding(8)
+        }
+        .frame(width: cardWidth, height: stageHeight)
+    }
+
+    private var activePlayer: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                if let player {
+                    AVPlayerLayerView(player: player)
+                }
+                if case .loading = phase {
+                    posterBackground
+                        .opacity(0.45)
+                    HStack(spacing: 7) {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                        Text("Loading video...")
+                            .type(12, .medium)
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.72), in: .capsule)
+                } else if phase == .paused || phase == .ended {
+                    Color.black.opacity(0.22)
+                    Image(systemName: phase == .ended ? "arrow.counterclockwise" : "play.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.66), in: .circle)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                        )
+                }
+            }
+            .frame(width: cardWidth, height: stageHeight)
+            .contentShape(.rect)
+            .onTapGesture {
+                togglePlayback()
+            }
+
+            controlsBar
+        }
+        .background(Color.black)
+    }
+
+    private var controlsBar: some View {
+        let compact = cardWidth < 290
+        return HStack(spacing: compact ? 6 : 8) {
+            Button {
+                togglePlayback()
+            } label: {
+                Image(
+                    systemName: (phase == .playing || phase == .loading)
+                        ? "pause.fill"
+                        : (phase == .ended ? "arrow.counterclockwise" : "play.fill")
+                )
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                (phase == .playing || phase == .loading)
+                    ? "Pause"
+                    : (phase == .ended ? "Replay" : "Play"))
+
+            GeometryReader { geo in
+                let fraction = duration > 0 ? min(max(elapsed / duration, 0), 1) : 0
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.24))
+                        .frame(height: 5)
+                    Capsule()
+                        .fill(Theme.blue)
+                        .frame(width: geo.size.width * fraction, height: 5)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            seek(toFraction: value.location.x / max(geo.size.width, 1))
+                        }
+                )
+            }
+            .frame(height: 28)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Seek")
+            .accessibilityValue(fullTimeText)
+            .accessibilityAdjustableAction { direction in
+                guard duration > 0 else { return }
+                let step = 0.05
+                let currentFrac = min(max(elapsed / duration, 0), 1)
+                switch direction {
+                case .increment:
+                    seek(toFraction: currentFrac + step)
+                case .decrement:
+                    seek(toFraction: currentFrac - step)
+                @unknown default:
+                    break
+                }
+            }
+
+            Text(verbatim: compact ? formatTime(elapsed) : fullTimeText)
+                .mono(10)
+                .foregroundStyle(.white.opacity(0.76))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                isMuted.toggle()
+                player?.isMuted = isMuted
+            } label: {
+                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isMuted ? "Unmute" : "Mute")
+
+            Button {
+                expandVideo()
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Fullscreen")
+        }
+        .padding(.horizontal, compact ? 6 : 10)
+        .frame(height: 40)
+        .background(.black.opacity(0.84))
+    }
+
+    private func errorView(_ detail: String) -> some View {
+        VStack(spacing: 10) {
+            VStack(spacing: 4) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(Theme.red)
+                Text("Could not play video")
+                    .type(13, .semibold)
+                    .foregroundStyle(Theme.text)
+                if !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .type(11.5)
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                }
+                Text(verbatim: item.name)
+                    .mono(10.5)
+                    .foregroundStyle(Theme.text3)
+                    .lineLimit(1)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    startPlayback()
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .type(12, .medium)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.bubble, in: .rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onOpenExternally()
+                } label: {
+                    Label("Open externally", systemImage: "arrow.up.right.square")
+                        .type(12, .medium)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.bubble, in: .rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .frame(width: cardWidth)
+        .frame(minHeight: stageHeight)
+        .background(Theme.composer)
+    }
+
+    private var fullTimeText: String {
+        if duration > 0 {
+            return "\(formatTime(elapsed)) / \(formatTime(duration))"
+        }
+        return formatTime(elapsed)
+    }
+
+    private func seek(toFraction raw: Double) {
+        guard let player, duration > 0 else { return }
+        let frac = min(max(raw, 0), 1)
+        let target = duration * frac
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        elapsed = target
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        let hours = total / 3600
+        let mins = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, mins, secs)
+        }
+        return String(format: "%d:%02d", mins, secs)
+    }
+
+    private func makePlayer() -> AVPlayer? {
+        if let url = item.externalURL {
+            return InlineMediaStripView.remoteStreamingPlayer(url: url, mime: item.mime)
+        }
+        guard client.link == .online else { return nil }
+        return InlineMediaStripView.streamingPlayer(
+            client: client, path: item.streamPath, mime: item.mime)
+    }
+
+    private func startPlayback() {
+        player?.pause()
+        elapsed = 0
+        duration = 0
+        isReplaying = false
+        guard let next = makePlayer() else {
+            player = nil
+            phase = .failed(String(localized: "Connect to the daemon to play this video."))
+            return
+        }
+        next.isMuted = isMuted
+        player = next
+        phase = .loading
+        sessionID = UUID()
+        next.play()
+    }
+
+    private func togglePlayback() {
+        guard let player else {
+            startPlayback()
+            return
+        }
+        switch phase {
+        case .playing, .loading:
+            player.pause()
+            phase = .paused
+        case .ended:
+            isReplaying = true
+            elapsed = 0
+            phase = .loading
+            Task {
+                await player.seek(to: .zero)
+                isReplaying = false
+                player.play()
+            }
+        case .paused:
+            player.play()
+            if player.currentItem?.status == .readyToPlay {
+                phase = .playing
+            } else {
+                phase = .loading
+            }
+        case .idle, .failed:
+            startPlayback()
+        }
+    }
+
+    private func expandVideo() {
+        if let player {
+            expandedToSheet = true
+            onExpand(player)
+            return
+        }
+        guard let next = makePlayer() else {
+            phase = .failed(String(localized: "Connect to the daemon to play this video."))
+            return
+        }
+        next.isMuted = isMuted
+        player = next
+        phase = .loading
+        sessionID = UUID()
+        expandedToSheet = true
+        next.play()
+        onExpand(next)
+    }
+
+    private func observePlayback() async {
+        guard let player else { return }
+        while !Task.isCancelled {
+            if let currentItem = player.currentItem {
+                switch currentItem.status {
+                case .failed:
+                    player.pause()
+                    let detail =
+                        currentItem.error?.localizedDescription
+                        ?? String(localized: "Could not play video")
+                    phase = .failed(detail)
+                    return
+                case .readyToPlay:
+                    if isReplaying {
+                        break
+                    }
+                    let current = player.currentTime().seconds
+                    if current.isFinite {
+                        elapsed = max(current, 0)
+                    }
+                    let total = currentItem.duration.seconds
+                    if total.isFinite, total > 0 {
+                        duration = total
+                        if elapsed >= total - 0.05 && player.timeControlStatus != .playing {
+                            phase = .ended
+                        } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                            phase = .loading
+                        } else if player.timeControlStatus == .playing {
+                            phase = .playing
+                        } else {
+                            phase = .paused
+                        }
+                    } else if player.timeControlStatus == .playing {
+                        phase = .playing
+                    } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                        phase = .loading
+                    } else {
+                        phase = .paused
+                    }
+                case .unknown:
+                    if case .failed = phase {
+                        return
+                    }
+                @unknown default:
+                    break
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+}
+
+private struct AVPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerLayerContainer {
+        let view = PlayerLayerContainer()
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerContainer, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+
+    final class PlayerLayerContainer: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 }
 
