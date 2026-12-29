@@ -1,6 +1,5 @@
 pub mod attachments;
 mod chat;
-pub mod command_palette;
 pub(crate) mod composer;
 mod draft;
 pub mod file_viewer;
@@ -225,11 +224,9 @@ pub fn chat_column(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
     let t = s.tokens();
-    let now = s.now_ms(cx);
     let out = attachments::lightbox(s, cx, &t)
         .into_iter()
         .chain(file_viewer::view(s, cx, &t))
-        .chain(command_palette::overlay(s, now))
         .collect();
     attachments::release_undrawn(s);
     out
@@ -323,7 +320,6 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         | attachments::poll(s, tx)
         | file_viewer::poll(s, tx)
         | history::poll(s, tx)
-        | command_palette::poll(s, tx)
 }
 
 pub mod scenes {

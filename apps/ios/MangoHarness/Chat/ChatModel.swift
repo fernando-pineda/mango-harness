@@ -29,7 +29,6 @@ final class ChatModel {
     }
 
     var draft = ""
-    var scrollToMessage: String?
     var editing: Editing?
     var stagedAttachments: [StagedAttachment] = []
     var isPickerOpen = false

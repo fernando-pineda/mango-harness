@@ -1233,16 +1233,6 @@
         }
       }
     },
-    "Actions": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Acciones"
-          }
-        }
-      }
-    },
     "Active": {
       "localizations": {
         "es": {
@@ -1425,16 +1415,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Agents"
-          }
-        }
-      }
-    },
-    "Agents and groups": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agentes y grupos"
           }
         }
       }
@@ -3145,16 +3125,6 @@
         }
       }
     },
-    "Deployed agents": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deployed agents"
-          }
-        }
-      }
-    },
     "Deployed agents %lld": {
       "localizations": {
         "es": {
@@ -4731,16 +4701,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribe al grupo"
-          }
-        }
-      }
-    },
-    "Messages": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mensajes"
           }
         }
       }
@@ -6965,16 +6925,6 @@
         }
       }
     },
-    "Search messages, agents, projects...": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Buscar mensajes, agentes, proyectos..."
-          }
-        }
-      }
-    },
     "Search models...": {
       "localizations": {
         "es": {
@@ -8551,16 +8501,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ayer · %@"
-          }
-        }
-      }
-    },
-    "You": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tú"
           }
         }
       }

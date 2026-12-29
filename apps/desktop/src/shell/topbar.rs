@@ -335,3 +335,84 @@ fn popover(s: &AppState, t: &Tokens, opener: &str, now: UnixMs) -> El {
     ui::dismissable(surface, HALOS, |s: &mut AppState, _| s.shell.usage = None)
         .focus_return(format!("usage-{opener}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    use crate::app::{self, AppState, SettingsSection};
+
+    #[test]
+    fn topbar_uses_3d_icon_and_hides_controls_in_fullscreen() {
+        let mut rt = Runtime::new(
+            AppState::demo(),
+            app::view,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        rt.update(|s, _| s.demo_fullscreen = Some(false));
+        rt.frame(0.5);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("topbar-app-icon"))
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Mango Harness"))
+        );
+        let windowed_x = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("topbar-app-icon"))
+            .unwrap()
+            .rect[0];
+
+        rt.update(|s, _| s.demo_fullscreen = Some(true));
+        rt.frame(0.5);
+        let fullscreen_x = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("topbar-app-icon"))
+            .unwrap()
+            .rect[0];
+        assert!(fullscreen_x < windowed_x);
+    }
+
+    #[test]
+    fn command_palette_is_absent_and_topbar_settings_opens_settings() {
+        for bots_v2 in [true, false] {
+            let mut state = AppState::demo();
+            state.nav.bots_v2 = bots_v2;
+            let mut rt =
+                crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+
+            assert!(
+                rt.find("command-palette-trigger").is_none(),
+                "bots_v2={bots_v2}"
+            );
+            assert!(rt.find("command-palette").is_none(), "bots_v2={bots_v2}");
+            assert!(rt.find("topbar-settings").is_some(), "bots_v2={bots_v2}");
+
+            rt.key(KeyEvent {
+                key: Key::Text("p".into()),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            });
+            rt.frame(0.0);
+            assert!(rt.find("command-palette").is_none(), "bots_v2={bots_v2}");
+            assert!(
+                rt.find("command-palette-overlay").is_none(),
+                "bots_v2={bots_v2}"
+            );
+
+            rt.click("topbar-settings");
+            rt.frame(0.0);
+            assert_eq!(rt.state.nav.settings, Some(SettingsSection::General));
+        }
+    }
+}

@@ -55,7 +55,6 @@
                     levels: (0..<38).map { Float(3 + $0 * 7 % 17) / 20 })
             case "usage-popover": chat.isUsageOpen = true
             case "watchers-popover": chat.isWatchersOpen = true
-            case "command-palette": isPaletteOpen = true
             case "chief-memory-wiki": chat.isLearningOpen = true
             case "composer-dispatch":
                 chat.draft = "#kinal-web "

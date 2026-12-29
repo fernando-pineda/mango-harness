@@ -97,7 +97,6 @@ pub struct AppState {
     pub nav: Nav,
     pub live: live::LiveState,
     pub shell: shell::ShellState,
-    pub command_palette: shell::command_palette::CommandPaletteState,
     pub mentions: shell::mentions::MentionCache,
     pub panel: panel::PanelState,
     pub journeys: journeys::JourneysState,
@@ -159,7 +158,6 @@ impl AppState {
             nav: Nav::default(),
             live: live::LiveState::default(),
             shell: shell::ShellState::default(),
-            command_palette: shell::command_palette::CommandPaletteState::default(),
             mentions: shell::mentions::MentionCache::default(),
             panel: panel::PanelState::default(),
             journeys: journeys::JourneysState::default(),
@@ -469,7 +467,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .fill(t.canvas)
-        .on_key_preview(shell::command_palette::on_key_preview)
         .child(shell::topbar(s, cx).paint_order(1))
         .child(
             col()
@@ -481,9 +478,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(panel::overlays(s, cx))
                 .child(journeys::view(s, cx))
                 .child(settings::view(s, cx)),
-        )
-        .children(
-            (!s.nav.bots_v2).then(|| panel::behind_journeys(s, shell::command_palette::trigger(s))),
         )
         .children(shell::overlays(s, cx))
         .child(

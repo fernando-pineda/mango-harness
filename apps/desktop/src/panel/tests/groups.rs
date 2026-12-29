@@ -1,6 +1,4 @@
 use super::*;
-use crate::panel::bots::{BotGroupViewTab, JoinedSelection, PanelTab};
-use crate::shell::command_palette::{self, PaletteTarget};
 
 #[test]
 fn deployed_agents_tab_never_renders_legacy_agent_groups() {
@@ -30,31 +28,4 @@ fn deployed_agents_tab_never_renders_legacy_agent_groups() {
     assert!(!ui.labels().contains("Legacy crew"));
     // Deployed agents remain visible directly in Deployed agents even if a legacy group field exists.
     assert!(ui.shows(&list::row_key("milo")));
-}
-
-#[test]
-fn command_palette_only_opens_bot_groups_and_bot_group_modal() {
-    let mut ui = Harness::new(|_| ());
-    ui.update(|s| {
-        s.nav.panel_open = true;
-        s.panel.bots.tab = PanelTab::Deployed;
-    });
-
-    ui.0.update(|s, tx| {
-        command_palette::execute(s, PaletteTarget::Group("bot-group-growth".into()), tx);
-    });
-    ui.0.frame(0.0);
-    assert_eq!(ui.state().panel.bots.tab, PanelTab::Bots);
-    assert_eq!(
-        ui.state().panel.bots.joined,
-        Some(JoinedSelection::BotGroup("bot-group-growth".into()))
-    );
-    assert_eq!(ui.state().panel.bots.group_tab, BotGroupViewTab::Chat);
-
-    ui.0.update(|s, tx| {
-        command_palette::execute(s, PaletteTarget::NewGroup, tx);
-    });
-    ui.0.frame(0.0);
-    assert_eq!(ui.state().panel.bots.tab, PanelTab::Bots);
-    assert!(ui.state().panel.bots.group_editor.open);
 }

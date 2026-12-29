@@ -89,9 +89,6 @@ private struct ChatHeader: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Usage")
             }
-            IconButton(icon: "search", label: "Search", size: 18, width: 36) {
-                app.isPaletteOpen = true
-            }
             IconButton(icon: "journeys", label: "Journeys", size: 21, width: 38) {
                 app.pages = [.journeys]
             }
@@ -281,16 +278,6 @@ private struct MessageList: View {
                     if isPinnedToBottom && !isUserScrolling {
                         proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
                     }
-                }
-                .onChange(of: app.chat.scrollToMessage) { _, target in
-                    guard let target else { return }
-                    scrollTask?.cancel()
-                    scrollTask = nil
-                    isPinnedToBottom = false
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        proxy.scrollTo(target, anchor: .center)
-                    }
-                    app.chat.scrollToMessage = nil
                 }
                 .onDisappear {
                     scrollTask?.cancel()

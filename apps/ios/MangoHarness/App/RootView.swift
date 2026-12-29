@@ -49,10 +49,6 @@ struct RootView: View {
                     FileViewerSheet(target: target)
                         .preferredColorScheme(client.colorScheme)
                 }
-                .sheet(isPresented: $app.isPaletteOpen) {
-                    CommandPaletteSheet()
-                        .preferredColorScheme(client.colorScheme)
-                }
                 .environment(client)
                 .preferredColorScheme(client.colorScheme)
                 .onChange(of: client.link) { _, link in
