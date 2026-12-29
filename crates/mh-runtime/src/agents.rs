@@ -16,7 +16,7 @@ use mh_protocol::agents::{
     TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
-use mh_protocol::settings::{AgentProfile, Project};
+use mh_protocol::settings::AgentProfile;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
@@ -2497,10 +2497,7 @@ impl Worker {
         let settings = &snapshot.settings;
         let desk = lock(&self.desk);
         let agent = &desk.agent;
-        let project = settings
-            .projects
-            .iter()
-            .find(|project: &&Project| project.id == agent.folder);
+        let project = mh_protocol::agents::find_project(&settings.projects, &agent.folder);
         let group = snapshot.agents.agent_group(agent);
         let system = if let Some(bot_cfg) = &agent.bot {
             bot_system(
@@ -2514,7 +2511,9 @@ impl Worker {
             )
         } else {
             agent_system_with_group(
+                &settings.rules,
                 project,
+                &snapshot.learning,
                 &desk.papers.instructions,
                 group.map(|g| g.name.as_str()),
                 group.map(|g| g.rules.as_str()),
@@ -3410,7 +3409,9 @@ impl Runtime {
             paused: input.paused.unwrap_or(false),
             pinned: input.pinned.unwrap_or(false),
             self_learning: input.self_learning.unwrap_or(true),
-            override_local_setup: input.override_local_setup.unwrap_or(true),
+            override_local_setup: input
+                .override_local_setup
+                .unwrap_or(settings.rules.override_local_setup),
             memories: Vec::new(),
             wiki: Vec::new(),
         };

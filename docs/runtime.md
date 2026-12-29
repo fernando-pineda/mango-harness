@@ -9,7 +9,7 @@ gets only these extras:
 | Session | System text | Tools |
 |---|---|---|
 | Chief | `chief.instructions`, `rules.text` and the Chief skill | The shared connectors gateway |
-| Deployed agent | The project's `instructions` | The gateway and its own browser |
+| Deployed agent | Local-setup override guidance (when `rules.override_local_setup` is enabled), `rules.text`, profile instructions, project `instructions` + bounded project memories/wiki, and group rules | The gateway and its own browser |
 | Transcription, reviews | None | None. The CLI starts without any tool server, must ask before every tool, and each request is rejected |
 
 The Chief's and the agents' CLI also reads the owner's own configuration, as it does in a terminal,
