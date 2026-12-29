@@ -102,6 +102,7 @@ public struct LocalStore: Sendable {
 
     @concurrent
     public func save(_ workspace: SavedWorkspace) async throws {
+        try Task.checkCancellation()
         try write(workspace, to: workspaceFile)
     }
 

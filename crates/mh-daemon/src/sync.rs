@@ -78,9 +78,11 @@ async fn serve(
     else {
         return peer.close("expected hello").await;
     };
-    let same_build = build == app.build || matches!(client, ClientKind::Mobile | ClientKind::Cli);
+    let client_build = build;
+    let same_build =
+        client_build == app.build || matches!(client, ClientKind::Mobile | ClientKind::Cli);
     if protocol != PROTOCOL_VERSION || !same_build {
-        tracing::info!(?client, client_build = build, "client must update");
+        tracing::info!(?client, client_build, "client must update");
         let build = app.build.clone();
         peer.send(&ServerMsg::UpdateRequired { build }).await?;
         return peer.close("update required").await;
@@ -88,13 +90,18 @@ async fn serve(
     let build = app.build.clone();
     let protocol = PROTOCOL_VERSION;
     peer.send(&ServerMsg::Welcome { protocol, build }).await?;
-    tracing::debug!(?client, ?last_seq, "client connected");
 
     let follower = app.store.follow(last_seq)?;
+    if client == ClientKind::Mobile {
+        tracing::info!(?client, client_build, ?last_seq, "mobile client connected");
+    } else {
+        tracing::debug!(?client, ?last_seq, "client connected");
+    }
     let device = match &caller {
         Caller::Device(id) => Some(id.clone()),
         Caller::Owner | Caller::Agent { .. } => None,
     };
+    let is_mobile = client == ClientKind::Mobile;
     let seat = (caller.sender() == Sender::Owner).then(|| {
         app.hub.join(Presence {
             client_id: client_id.clone(),
@@ -112,7 +119,14 @@ async fn serve(
         host,
         seat,
     };
-    session.run().await
+    let result = session.run().await;
+    if is_mobile {
+        match &result {
+            Ok(()) => tracing::info!(client_build, "mobile client disconnected"),
+            Err(error) => tracing::info!(client_build, %error, "mobile client disconnected"),
+        }
+    }
+    result
 }
 
 struct Session {

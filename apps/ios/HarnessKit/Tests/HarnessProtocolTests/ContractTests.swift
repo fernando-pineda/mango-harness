@@ -82,7 +82,7 @@ struct ContractTests {
                 seen.append("snapshot \(seq)")
                 #expect(state.settings.chief.avatar.shape == "bean")
             case .event(let seq, _): seen.append("event \(seq)")
-            case .unknownEvent: seen.append("unknown")
+            case .unknownEvent(let seq): seen.append("unknown \(seq)")
             case .reply(let id, let error): seen.append("reply \(id) \(error ?? "ok")")
             case .unknown: seen.append("ignored")
             }
@@ -377,9 +377,9 @@ struct LeniencyTests {
             #"{"domain":"chat","event":{"type":"reaction_added","data":{"id":"m1"}}}"#,
             #"{"domain":"calendar","event":{"type":"x"}}"#,
         ] {
-            guard case .unknownEvent = try decode(#"{"type":"event","seq":3,"event":\#(event)}"#)
+            guard case .unknownEvent(3) = try decode(#"{"type":"event","seq":3,"event":\#(event)}"#)
             else {
-                Issue.record("expected an unknown event")
+                Issue.record("expected an unknown event with seq 3")
                 return
             }
         }
