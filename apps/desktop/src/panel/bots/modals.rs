@@ -26,6 +26,7 @@ use crate::ui::{
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> El {
     el().key("bots-modals-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .children(super::workspace::modal_overlay(s, cx, t))
         .children(tasks_overview_modal(s, cx, t))
         .children(task_history_modal(s, cx, t))
         .children(task_editor_modal(s, cx, t))
@@ -403,8 +404,12 @@ fn bot_edit_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El> {
                     expression: ed.avatar.expression.clone(),
                     soul: ed.soul.text.trim().to_owned(),
                     instructions: ed.instructions.text.trim().to_owned(),
+                    rules: None,
                     notifications: ed.notifications,
                     paused: None,
+                    pinned: None,
+                    self_learning: None,
+                    override_local_setup: None,
                 };
                 s.panel.bots.bot_editor.close();
                 s.client
@@ -1539,6 +1544,7 @@ fn save_task_from_editor(s: &mut AppState, and_run: bool, tx: &mut Tx) {
                 name,
                 prompt,
                 target,
+                agent_profile: None,
                 schedule,
                 enabled,
                 notify,

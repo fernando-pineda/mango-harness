@@ -770,6 +770,7 @@ pub fn task_row(
                 .color(t.blue)
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut AppState| {
+                    s.panel.bots.bot_modal = None;
                     s.panel.bots.bot_tab = BotViewTab::Chat;
                 }),
         );
@@ -787,7 +788,6 @@ pub fn task_row(
         .px(2.0)
         .gap(11.0)
         .items_start()
-        .opacity(if enabled { 1.0 } else { 0.65 })
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut AppState| {
             s.panel.bots.task_history = Some(hist_id.clone());
@@ -798,6 +798,7 @@ pub fn task_row(
                 .fill(t.chip)
                 .center()
                 .shrink()
+                .opacity(if enabled { 1.0 } else { 0.55 })
                 .child(icon(&icons::REPEAT, 15.0).color(t.text_2).a11y_hidden()),
         )
         .child(
@@ -805,6 +806,7 @@ pub fn task_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(4.0)
+                .opacity(if enabled { 1.0 } else { 0.65 })
                 .child(
                     row()
                         .gap(8.0)
@@ -1018,6 +1020,8 @@ fn bot_memory_body(s: &AppState, t: &Tokens, bot: &Agent, now: i64) -> El {
                                                 id: Some(save_mem_id.clone()),
                                                 text: trimmed,
                                                 source: None,
+                                                category: None,
+                                                from_agent: None,
                                             },
                                         ));
                                     }
@@ -1178,6 +1182,8 @@ fn add_bot_memory(s: &mut AppState, bot_id: &str) {
             id: None,
             text,
             source: Some(MemorySource::Owner),
+            category: None,
+            from_agent: None,
         }));
 }
 

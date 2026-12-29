@@ -373,7 +373,11 @@
             "expression": "neutral",
             "soul": "Direct and concise.",
             "instructions": "",
-            "notifications": true
+            "rules": "Stay concise.",
+            "notifications": true,
+            "pinned": true,
+            "self_learning": true,
+            "override_local_setup": true
           }
         }
       }
@@ -524,7 +528,9 @@
           "data": {
             "bot": "bot-sol",
             "text": "Remember Sonata funnel",
-            "source": "owner"
+            "source": "owner",
+            "category": "decision",
+            "from_agent": "analyst"
           }
         }
       }
@@ -549,6 +555,80 @@
       "command": {
         "domain": "agents",
         "command": {
+          "type": "upsert_bot_wiki",
+          "data": {
+            "bot": "bot-sol",
+            "title": "Funnel",
+            "content": "Activation target is 35%.",
+            "updated_by": "analyst"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 36,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "remove_bot_wiki",
+          "data": {
+            "bot": "bot-sol",
+            "id": "bw-1"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 37,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "set_bot_rules",
+          "data": {
+            "id": "bot-sol",
+            "rules": "Always validate data.",
+            "override_local_setup": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 38,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "set_bot_self_learning",
+          "data": {
+            "id": "bot-sol",
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 39,
+      "command": {
+        "domain": "agents",
+        "command": {
+          "type": "send_bot_handoff",
+          "data": {
+            "from_bot": "bot-sol",
+            "to_bot": "bot-vera",
+            "text": "Please review Q2 copy."
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 40,
+      "command": {
+        "domain": "agents",
+        "command": {
           "type": "upsert_scheduled_task",
           "data": {
             "name": "Morning recap",
@@ -557,6 +637,7 @@
               "kind": "bot",
               "bot_id": "bot-sol"
             },
+            "agent_profile": "analyst",
             "schedule": {
               "preset": "weekdays",
               "days": [
@@ -578,7 +659,7 @@
     },
     {
       "type": "command",
-      "id": 36,
+      "id": 41,
       "command": {
         "domain": "agents",
         "command": {
@@ -592,7 +673,7 @@
     },
     {
       "type": "command",
-      "id": 37,
+      "id": 42,
       "command": {
         "domain": "agents",
         "command": {
@@ -605,7 +686,7 @@
     },
     {
       "type": "command",
-      "id": 38,
+      "id": 43,
       "command": {
         "domain": "agents",
         "command": {
@@ -618,7 +699,7 @@
     },
     {
       "type": "command",
-      "id": 39,
+      "id": 44,
       "command": {
         "domain": "agents",
         "command": {
@@ -640,7 +721,7 @@
     },
     {
       "type": "command",
-      "id": 40,
+      "id": 45,
       "command": {
         "domain": "agents",
         "command": {
@@ -676,7 +757,7 @@
     },
     {
       "type": "command",
-      "id": 41,
+      "id": 46,
       "command": {
         "domain": "agents",
         "command": {
@@ -689,7 +770,7 @@
     },
     {
       "type": "command",
-      "id": 42,
+      "id": 47,
       "command": {
         "domain": "providers",
         "command": {
@@ -699,7 +780,43 @@
     },
     {
       "type": "command",
-      "id": 43,
+      "id": 48,
+      "command": {
+        "domain": "providers",
+        "command": {
+          "type": "sync_registry"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 49,
+      "command": {
+        "domain": "providers",
+        "command": {
+          "type": "install_registry_provider",
+          "data": {
+            "id": "claude-code"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 50,
+      "command": {
+        "domain": "providers",
+        "command": {
+          "type": "update_registry_provider",
+          "data": {
+            "id": "claude-code"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "id": 51,
       "command": {
         "domain": "learning",
         "command": {
@@ -715,7 +832,7 @@
     },
     {
       "type": "command",
-      "id": 44,
+      "id": 52,
       "command": {
         "domain": "learning",
         "command": {
@@ -728,7 +845,7 @@
     },
     {
       "type": "command",
-      "id": 45,
+      "id": 53,
       "command": {
         "domain": "connectors",
         "command": {
@@ -741,7 +858,7 @@
     },
     {
       "type": "command",
-      "id": 46,
+      "id": 54,
       "command": {
         "domain": "connectors",
         "command": {
@@ -761,7 +878,7 @@
     },
     {
       "type": "command",
-      "id": 47,
+      "id": 55,
       "command": {
         "domain": "connectors",
         "command": {
@@ -774,7 +891,7 @@
     },
     {
       "type": "command",
-      "id": 48,
+      "id": 56,
       "command": {
         "domain": "connectors",
         "command": {
@@ -787,7 +904,7 @@
     },
     {
       "type": "command",
-      "id": 49,
+      "id": 57,
       "command": {
         "domain": "connectors",
         "command": {
@@ -801,7 +918,7 @@
     },
     {
       "type": "command",
-      "id": 50,
+      "id": 58,
       "command": {
         "domain": "connectors",
         "command": {
@@ -824,7 +941,7 @@
     },
     {
       "type": "command",
-      "id": 51,
+      "id": 59,
       "command": {
         "domain": "connectors",
         "command": {
@@ -838,7 +955,7 @@
     },
     {
       "type": "command",
-      "id": 52,
+      "id": 60,
       "command": {
         "domain": "connectors",
         "command": {
@@ -853,7 +970,7 @@
     },
     {
       "type": "command",
-      "id": 53,
+      "id": 61,
       "command": {
         "domain": "connectors",
         "command": {
@@ -874,8 +991,11 @@
             "provider": "anthropic",
             "model": "claude-haiku-4.5",
             "effort": "low",
-            "routing": "notify_chief_if_actionable",
+            "routing": "notify_bot",
             "update_active_agents": true,
+            "bot_id": "bot-sol",
+            "evaluator_agent": "triager",
+            "summarize": true,
             "instructions": "Leave a Slack draft if no fix needs delegation.",
             "secret": "whsec-1"
           }
@@ -884,7 +1004,7 @@
     },
     {
       "type": "command",
-      "id": 54,
+      "id": 62,
       "command": {
         "domain": "connectors",
         "command": {
@@ -898,7 +1018,7 @@
     },
     {
       "type": "command",
-      "id": 55,
+      "id": 63,
       "command": {
         "domain": "connectors",
         "command": {
@@ -911,7 +1031,7 @@
     },
     {
       "type": "command",
-      "id": 56,
+      "id": 64,
       "command": {
         "domain": "browser",
         "command": {
@@ -924,7 +1044,7 @@
     },
     {
       "type": "command",
-      "id": 57,
+      "id": 65,
       "command": {
         "domain": "browser",
         "command": {
@@ -937,7 +1057,7 @@
     },
     {
       "type": "command",
-      "id": 58,
+      "id": 66,
       "command": {
         "domain": "browser",
         "command": {
@@ -951,7 +1071,7 @@
     },
     {
       "type": "command",
-      "id": 59,
+      "id": 67,
       "command": {
         "domain": "browser",
         "command": {
@@ -964,7 +1084,7 @@
     },
     {
       "type": "command",
-      "id": 60,
+      "id": 68,
       "command": {
         "domain": "settings",
         "command": {
@@ -980,7 +1100,7 @@
     },
     {
       "type": "command",
-      "id": 61,
+      "id": 69,
       "command": {
         "domain": "settings",
         "command": {
@@ -1006,7 +1126,7 @@
     },
     {
       "type": "command",
-      "id": 62,
+      "id": 70,
       "command": {
         "domain": "settings",
         "command": {
@@ -1030,7 +1150,7 @@
     },
     {
       "type": "command",
-      "id": 63,
+      "id": 71,
       "command": {
         "domain": "settings",
         "command": {
@@ -1043,7 +1163,7 @@
     },
     {
       "type": "command",
-      "id": 64,
+      "id": 72,
       "command": {
         "domain": "settings",
         "command": {
@@ -1059,7 +1179,7 @@
     },
     {
       "type": "command",
-      "id": 65,
+      "id": 73,
       "command": {
         "domain": "settings",
         "command": {
@@ -1072,7 +1192,7 @@
     },
     {
       "type": "command",
-      "id": 66,
+      "id": 74,
       "command": {
         "domain": "settings",
         "command": {
@@ -1082,14 +1202,16 @@
             "skill_path": "~/skills/chief/SKILL.md",
             "skill_enabled": true,
             "auto_compact": true,
-            "compact_threshold_pct": 80
+            "compact_threshold_pct": 80,
+            "override_local_setup": true,
+            "auto_update_providers": true
           }
         }
       }
     },
     {
       "type": "command",
-      "id": 67,
+      "id": 75,
       "command": {
         "domain": "settings",
         "command": {
@@ -1106,7 +1228,7 @@
     },
     {
       "type": "command",
-      "id": 68,
+      "id": 76,
       "command": {
         "domain": "settings",
         "command": {
@@ -1120,7 +1242,7 @@
     },
     {
       "type": "command",
-      "id": 69,
+      "id": 77,
       "command": {
         "domain": "settings",
         "command": {
@@ -1133,7 +1255,7 @@
     },
     {
       "type": "command",
-      "id": 70,
+      "id": 78,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1152,7 +1274,7 @@
     },
     {
       "type": "command",
-      "id": 71,
+      "id": 79,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1167,7 +1289,7 @@
     },
     {
       "type": "command",
-      "id": 72,
+      "id": 80,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1181,7 +1303,7 @@
     },
     {
       "type": "command",
-      "id": 73,
+      "id": 81,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1195,7 +1317,7 @@
     },
     {
       "type": "command",
-      "id": 74,
+      "id": 82,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1209,7 +1331,7 @@
     },
     {
       "type": "command",
-      "id": 75,
+      "id": 83,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1222,7 +1344,7 @@
     },
     {
       "type": "command",
-      "id": 76,
+      "id": 84,
       "command": {
         "domain": "journeys",
         "command": {
@@ -1235,7 +1357,7 @@
     },
     {
       "type": "command",
-      "id": 77,
+      "id": 85,
       "command": {
         "domain": "push",
         "command": {
@@ -1250,7 +1372,7 @@
     },
     {
       "type": "command",
-      "id": 78,
+      "id": 86,
       "command": {
         "domain": "push",
         "command": {
@@ -1569,15 +1691,30 @@
                 "role": "Growth analyst",
                 "soul": "Direct and concise.",
                 "instructions": "",
+                "rules": "Never edit production without approval.",
                 "expression": "neutral",
                 "notifications": true,
                 "paused": false,
                 "pinned": true,
+                "self_learning": true,
+                "override_local_setup": true,
                 "memories": [
                   {
                     "id": "bm-1",
                     "text": "Sonata lives at sonata.bynougat.com",
                     "source": "bot",
+                    "category": "lesson",
+                    "from_agent": "builder",
+                    "created_at": 1798360800000,
+                    "updated_at": 1798360800000
+                  }
+                ],
+                "wiki": [
+                  {
+                    "id": "bw-1",
+                    "title": "Funnel metrics",
+                    "content": "Track activation daily.",
+                    "updated_by": "analyst",
                     "created_at": 1798360800000,
                     "updated_at": 1798360800000
                   }
@@ -1736,7 +1873,19 @@
               ],
               "usage": null
             }
-          ]
+          ],
+          "registry": [
+            {
+              "id": "claude-code",
+              "name": "Claude Code",
+              "version": "1.4.2",
+              "description": "Anthropic coding agent",
+              "command": "claude",
+              "installed": true
+            }
+          ],
+          "registry_version": "v1",
+          "registry_synced_at": 1798360920000
         },
         "learning": {
           "active_tasks": [
@@ -1851,7 +2000,9 @@
             "skill_path": "~/skills/chief/SKILL.md",
             "skill_enabled": true,
             "auto_compact": true,
-            "compact_threshold_pct": 80
+            "compact_threshold_pct": 80,
+            "override_local_setup": true,
+            "auto_update_providers": true
           },
           "providers": [
             {

@@ -1861,6 +1861,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
                 instructions: "Track metrics.".into(),
                 notifications: true,
                 paused: None,
+                ..Default::default()
             },
         )))
         .await
@@ -1877,6 +1878,8 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
             id: Some("mem-1".into()),
             text: "Exclude QA signups.".into(),
             source: Some(mh_protocol::agents::MemorySource::Owner),
+            category: None,
+            from_agent: None,
         })
         .await
         .unwrap();
@@ -1927,6 +1930,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
                 target: mh_protocol::agents::TaskTarget::Bot {
                     bot_id: "bot-sol".into(),
                 },
+                agent_profile: None,
                 schedule: mh_protocol::agents::TaskSchedule::default(),
                 enabled: true,
                 notify: true,
@@ -1978,6 +1982,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
                 target: mh_protocol::agents::TaskTarget::Bot {
                     bot_id: "bot-sol".into(),
                 },
+                agent_profile: None,
                 schedule: mh_protocol::agents::TaskSchedule {
                     preset: mh_protocol::agents::SchedulePreset::Monthly,
                     days: vec![0, 32],
@@ -2002,6 +2007,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
                 target: mh_protocol::agents::TaskTarget::Bot {
                     bot_id: "bot-sol".into(),
                 },
+                agent_profile: None,
                 schedule: mh_protocol::agents::TaskSchedule {
                     preset: mh_protocol::agents::SchedulePreset::Weekly,
                     days: vec![7],
@@ -2026,6 +2032,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
                 target: mh_protocol::agents::TaskTarget::Bot {
                     bot_id: "bot-sol".into(),
                 },
+                agent_profile: None,
                 schedule: mh_protocol::agents::TaskSchedule {
                     preset: mh_protocol::agents::SchedulePreset::Monthly,
                     days: vec![30, 15, 30],
@@ -2117,6 +2124,7 @@ async fn bot_group_mentions_no_reply_and_supervisor_wake() {
                     instructions: String::new(),
                     notifications: true,
                     paused: None,
+                    ..Default::default()
                 },
             )))
             .await
@@ -2253,6 +2261,7 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
             instructions: String::new(),
             notifications: true,
             paused: Some(false),
+            ..Default::default()
         }))
     };
     for (id, name) in [
@@ -2417,6 +2426,7 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
                 group_id: "grp-1".into(),
                 assignees: vec!["bot-a".into()],
             },
+            agent_profile: None,
             schedule: schedule.clone(),
             enabled: true,
             notify: true,
@@ -2432,6 +2442,7 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
                 group_id: "grp-1".into(),
                 assignees: vec!["bot-a".into(), "bot-b".into()],
             },
+            agent_profile: None,
             schedule,
             enabled: true,
             notify: true,
@@ -2533,6 +2544,7 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
                 group_id: "grp-2".into(),
                 assignees: Vec::new(),
             },
+            agent_profile: None,
             schedule: grp2_sched,
             enabled: true,
             notify: true,
@@ -2606,6 +2618,7 @@ async fn bot_supervisor_sends_group_message_wakes_mentioned_bots_and_gets_closin
                     instructions: String::new(),
                     notifications: true,
                     paused: None,
+                    ..Default::default()
                 },
             )))
             .await

@@ -1314,6 +1314,7 @@ mod tests {
                 group_id: "grp-alerts".into(),
                 assignees: vec!["bot-sol".into()],
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Daily,
                 ..TaskSchedule::default()

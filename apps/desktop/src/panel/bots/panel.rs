@@ -456,10 +456,15 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
     }
 }
 
-pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, ring_bg: Color) -> El {
+pub fn bot_avatar_with_dot(
+    s: &AppState,
+    t: &Tokens,
+    bot: &Agent,
+    size: f32,
+    _ring_bg: Color,
+) -> El {
     let av = bot.bot_avatar();
     let is_working = working::is_agent_working(bot);
-    let paused = bot.is_bot_paused();
     let animated = s.frozen_now.is_none() && !s.disconnected();
     if is_working {
         let stroke = if size >= 30.0 { 2.0 } else { 1.6 };
@@ -480,19 +485,9 @@ pub fn bot_avatar_with_dot(s: &AppState, t: &Tokens, bot: &Agent, size: f32, rin
             )
             .child(avatar::chief_live(&av, face_size, &s.avatar_live, animated));
     }
-    let dot_color = if paused { t.text_3 } else { t.green };
-    let dot_size = if size >= 28.0 { 9.0 } else { 7.0 };
     el().size(size, size)
         .shrink()
         .child(avatar::chief_live(&av, size, &s.avatar_live, false))
-        .child(
-            el().size(dot_size, dot_size)
-                .radius(dot_size * 0.5)
-                .fill(dot_color)
-                .border(2.0, ring_bg)
-                .pin(None, None, Some(-1.0), Some(-1.0))
-                .a11y_hidden(),
-        )
 }
 
 pub fn group_avatar_stack(s: &AppState, t: &Tokens, group: &Group, item_size: f32) -> El {

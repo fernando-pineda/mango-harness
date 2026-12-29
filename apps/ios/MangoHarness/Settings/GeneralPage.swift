@@ -31,10 +31,7 @@ struct GeneralPage: View {
                         "Updates the client and the daemon together · no notifications · no version mismatch"
                     )
                 ) {
-                    HStack(spacing: 7) {
-                        BoardStatusDot(tone: .green)
-                        Text("Always on")
-                    }
+                    Text("Always on")
                 }
                 InfoRow(
                     title: Text("Sync"),
@@ -63,18 +60,110 @@ struct GeneralPage: View {
 struct ProvidersPage: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @State private var registryQuery = ""
 
     var body: some View {
         let providers = client.workspace.providers.deduplicated
+        let q = registryQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let registry = client.workspace.providers.registry.filter { entry in
+            q.isEmpty
+                || entry.name.lowercased().contains(q)
+                || entry.id.lowercased().contains(q)
+                || entry.description.lowercased().contains(q)
+        }
+        let rules = client.workspace.settings.rules
         SettingsScaffold(
             title: Text("Providers"), subtitle: "Usage per provider in the current window."
         ) {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(providers) { provider in
                     Hairline()
                     ProviderDetailRow(provider: provider)
                 }
                 Hairline()
+
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Provider Registry")
+                            .boardFont(.bodyMedium)
+                            .foregroundStyle(Board.textPrimary)
+                        Text("Install, launch and update providers from the remote catalog automatically.")
+                            .boardFont(.caption1Regular)
+                            .foregroundStyle(Board.textTertiary)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Sync catalog") {
+                        app.perform(.providers(.syncRegistry))
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+                }
+                .padding(.top, 20)
+                .padding(.bottom, 10)
+
+                InfoRow(
+                    title: Text("Auto-update providers"),
+                    note: Text("Keep installed registry providers up to date automatically."),
+                    isLast: true
+                ) {
+                    BoardSwitch(
+                        label: "Auto-update providers",
+                        isOn: Binding(
+                            get: { rules.autoUpdateProviders },
+                            set: { nextValue in
+                                var next = rules
+                                next.autoUpdateProviders = nextValue
+                                app.perform(.settings(.setRules(next)))
+                            }
+                        )
+                    )
+                }
+
+                SearchField(prompt: "Search providers...", text: $registryQuery, size: .small)
+                    .padding(.vertical, 8)
+
+                if registry.isEmpty {
+                    Text("No registry providers match your search.")
+                        .boardFont(.body2Regular)
+                        .foregroundStyle(Board.textTertiary)
+                        .padding(.vertical, 14)
+                } else {
+                    ForEach(registry) { entry in
+                        Hairline()
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: entry.name)
+                                    .boardFont(.bodyMedium)
+                                    .foregroundStyle(Board.textPrimary)
+                                Text(
+                                    verbatim: entry.version.isEmpty
+                                        ? entry.description
+                                        : "v\(entry.version) · \(entry.description)"
+                                )
+                                .boardFont(.caption1Regular)
+                                .foregroundStyle(Board.textTertiary)
+                                .lineLimit(2)
+                            }
+                            Spacer(minLength: 8)
+                            if entry.updateAvailable != nil {
+                                Button("Update") {
+                                    app.perform(.providers(.updateRegistryProvider(id: entry.id)))
+                                }
+                                .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                            } else if entry.installed {
+                                Text("Installed")
+                                    .boardFont(.body2Regular)
+                                    .foregroundStyle(Board.textSecondary)
+                            } else {
+                                Button("Install") {
+                                    app.perform(.providers(.installRegistryProvider(id: entry.id)))
+                                }
+                                .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+                            }
+                        }
+                        .padding(.vertical, 10)
+                    }
+                    Hairline()
+                }
             }
             .padding(.top, 12)
         }
@@ -120,17 +209,14 @@ private struct ProviderDetailRow: View {
                     }
                 }
                 Spacer(minLength: 4)
-                HStack(spacing: 6) {
-                    BoardStatusDot(tone: provider.available ? .green : .gray)
-                    if let usage = provider.usage {
-                        Text("\(usage.usedPct)% used")
-                            .boardFont(.body2Medium)
-                            .foregroundStyle(Board.textSecondary)
-                    } else {
-                        Text(provider.available ? "Available" : "Not available")
-                            .boardFont(.body2Regular)
-                            .foregroundStyle(Board.textSecondary)
-                    }
+                if let usage = provider.usage {
+                    Text("\(usage.usedPct)% used")
+                        .boardFont(.body2Medium)
+                        .foregroundStyle(Board.textSecondary)
+                } else {
+                    Text(provider.available ? "Available" : "Not available")
+                        .boardFont(.body2Regular)
+                        .foregroundStyle(Board.textSecondary)
                 }
             }
             if let usage = provider.usage {

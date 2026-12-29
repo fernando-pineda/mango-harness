@@ -1,0 +1,3121 @@
+use std::rc::Rc;
+
+use mh_protocol::Command as Workspace;
+use mh_protocol::agents::{
+    Agent, BotInput, Command as AgentCommand, Group, MemorySource, TaskTarget,
+};
+use mh_protocol::browser::Controller;
+use mh_protocol::connectors::{
+    Command as ConnectorCommand, Watcher, WatcherConfig, WatcherRouting, WatcherSource,
+};
+use mh_protocol::learning::Category;
+use mh_protocol::{AgentId, UnixMs};
+use rune::{
+    Align, Color, Cursor, Cx, El, Icon, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, spacer,
+    text,
+};
+
+use super::pane::task_row;
+use super::panel::{bot_avatar_with_dot, group_avatar_stack};
+use super::{
+    BotModalSection, JoinedSelection, LearningViewTab, open_new_bot_modal, open_new_group_modal,
+    texts,
+};
+use crate::app::{AppState, SettingsSection};
+use crate::avatar;
+use crate::panel::actions;
+use crate::panel::drawer::{self, ChatOptions};
+use crate::panel::texts as panel_texts;
+use crate::settings;
+use crate::settings::chief::{self, AvatarTarget};
+use crate::shell::group_chat::{self, GroupChatOptions};
+use crate::shell::texts as shell_texts;
+use crate::shell::working;
+use crate::theme::Tokens;
+use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
+use crate::ui::{
+    self, Button, ButtonKind, ButtonSize, CloseSize, FieldSize, MODAL_RADIUS, MenuItem, Select,
+    body_medium, body_regular, close_button, icons, menu, modal, modal_backdrop, modal_rail, mono,
+    rail_item, sans, search_field, segment, segmented_control, switch, text_area, text_field,
+};
+
+const SIDEBAR_W: f32 = 304.0;
+const RIGHT_SIDEBAR_W: f32 = 296.0;
+const CHAT_MAX_W: f32 = 860.0;
+const CHAT_PX: f32 = 36.0;
+const BROWSER_PREVIEW_W: f32 = 264.0;
+const BROWSER_PREVIEW_H: f32 = 156.0;
+
+const OVERRIDDEN_FILES: [&str; 4] = [
+    "~/.claude/CLAUDE.md",
+    ".claude/settings.json",
+    "AGENTS.md",
+    ".codex/config.toml",
+];
+
+pub fn active_selection<'a>(s: &'a AppState) -> Option<ActiveTarget<'a>> {
+    let agents = &s.client.state().agents;
+    match &s.panel.bots.joined {
+        Some(JoinedSelection::Bot(id)) => {
+            agents.bots().find(|b| b.id == *id).map(ActiveTarget::Bot)
+        }
+        Some(JoinedSelection::BotGroup(id)) => agents
+            .bot_groups()
+            .find(|g| g.id == *id)
+            .map(ActiveTarget::Group),
+        None => None,
+    }
+    .or_else(|| {
+        agents
+            .bots()
+            .find(|b| b.is_bot_pinned())
+            .or_else(|| agents.bots().next())
+            .map(ActiveTarget::Bot)
+    })
+    .or_else(|| agents.bot_groups().next().map(ActiveTarget::Group))
+}
+
+pub enum ActiveTarget<'a> {
+    Bot(&'a Agent),
+    Group(&'a Group),
+}
+
+pub fn open_bot_modal(s: &mut AppState, bot_id: &str, section: BotModalSection) {
+    let Some(bot) = s
+        .client
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == bot_id)
+        .cloned()
+    else {
+        return;
+    };
+    s.panel.bots.joined = Some(JoinedSelection::Bot(bot.id.clone()));
+    s.panel.bots.bot_modal = Some(section);
+    s.panel.bots.watcher_editor.close();
+    if section == BotModalSection::Rules {
+        let rules = bot
+            .bot
+            .as_ref()
+            .map(|c| c.rules.clone())
+            .unwrap_or_default();
+        s.panel.bots.bot_rules_draft = Some((bot.id.clone(), TextEdit::new(rules)));
+    } else if section == BotModalSection::Identity {
+        s.panel.bots.bot_editor.open_edit(&bot);
+        s.panel.bots.bot_editor.open = false;
+        let av = s.panel.bots.bot_editor.avatar.clone();
+        chief::sync_avatar_state(s, &av);
+    }
+}
+
+pub fn close_bot_modal(s: &mut AppState) {
+    s.panel.bots.bot_modal = None;
+    s.panel.bots.watcher_editor.close();
+    s.panel.bots.bot_editor.provider_open = false;
+    s.panel.bots.bot_editor.folder_open = false;
+    s.panel.bots.editing_memory = None;
+    s.panel.bots.editing_wiki_id = None;
+    s.panel.bots.confirm_delete_bot = None;
+}
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let t = s.tokens();
+    let now = s.now_ms(cx);
+    let target = active_selection(s);
+
+    let right_sidebar = if s.panel.bots.right_sidebar_open {
+        match &target {
+            Some(ActiveTarget::Bot(bot)) => Some(right_bot_sidebar(s, cx, &t, bot)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let main_w = (cx.window_width()
+        - SIDEBAR_W
+        - if right_sidebar.is_some() {
+            RIGHT_SIDEBAR_W
+        } else {
+            0.0
+        })
+    .max(320.0);
+
+    row()
+        .key("bots-v2-workspace")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(left_sidebar(s, &t, target.as_ref()))
+        .child(main_pane(s, &t, target.as_ref(), main_w, now))
+        .children(right_sidebar)
+}
+
+/* ============================================================
+LEFT BOTS SIDEBAR (~304px)
+============================================================ */
+
+fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> El {
+    let agents = &s.client.state().agents;
+    let query = s.panel.bots.sidebar_search.text.trim().to_lowercase();
+    let searching = s.panel.bots.sidebar_search_open && !query.is_empty();
+
+    let all_bots: Vec<&Agent> = agents.bots().collect();
+    let all_groups: Vec<&Group> = agents.bot_groups().collect();
+
+    let pinned_bots: Vec<&Agent> = all_bots
+        .iter()
+        .copied()
+        .filter(|b| b.is_bot_pinned())
+        .take(3)
+        .collect();
+    let pinned_ids: Vec<&str> = pinned_bots.iter().map(|b| b.id.as_str()).collect();
+
+    let list_bots: Vec<&Agent> = if searching {
+        all_bots
+            .iter()
+            .copied()
+            .filter(|b| {
+                let role = b.bot.as_ref().map(|c| c.role.as_str()).unwrap_or_default();
+                b.name.to_lowercase().contains(&query)
+                    || role.to_lowercase().contains(&query)
+                    || b.folder.to_lowercase().contains(&query)
+            })
+            .collect()
+    } else {
+        all_bots
+            .iter()
+            .copied()
+            .filter(|b| !pinned_ids.contains(&b.id.as_str()))
+            .collect()
+    };
+
+    let list_groups: Vec<&Group> = if searching {
+        all_groups
+            .iter()
+            .copied()
+            .filter(|g| g.name.to_lowercase().contains(&query))
+            .collect()
+    } else {
+        all_groups
+    };
+
+    let search_btn = el()
+        .key("bots-v2-search-btn")
+        .role("button")
+        .label(texts::SEARCH_BOTS_BTN.get(t.lang))
+        .checked(s.panel.bots.sidebar_search_open)
+        .size(30.0, 30.0)
+        .radius(15.0)
+        .center()
+        .fill(if s.panel.bots.sidebar_search_open {
+            t.selected
+        } else {
+            t.chip
+        })
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(icon(&icons::SEARCH, 15.0).color(t.text_2).a11y_hidden())
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.panel.bots.sidebar_search_open = !s.panel.bots.sidebar_search_open;
+            if s.panel.bots.sidebar_search_open {
+                tx.focus("bots-v2-search-input", false);
+            } else {
+                s.panel.bots.sidebar_search = TextEdit::default();
+            }
+        });
+
+    let new_trigger = el()
+        .key("bots-v2-new-btn")
+        .role("button")
+        .label(texts::NEW_BOT.get(t.lang))
+        .expanded(s.panel.bots.add_menu_open)
+        .size(30.0, 30.0)
+        .radius(15.0)
+        .center()
+        .fill(if s.panel.bots.add_menu_open {
+            t.selected
+        } else {
+            t.chip
+        })
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(icon(&icons::PLUS, 15.0).color(t.text_2).a11y_hidden())
+        .on_press(|s: &mut AppState| {
+            s.panel.bots.add_menu_open = !s.panel.bots.add_menu_open;
+        });
+
+    let new_btn = if s.panel.bots.add_menu_open {
+        let popup = menu(t, "bots-v2-add-menu", texts::ADD_MENU.get(t.lang))
+            .w(172.0)
+            .child(
+                MenuItem::new("bots-v2-add-bot", texts::ADD_BOT.get(t.lang))
+                    .leading(icon(&icons::NAV_CHIEF, 14.0).color(t.text_2).a11y_hidden())
+                    .build(t)
+                    .on_press(|s: &mut AppState| {
+                        s.panel.bots.add_menu_open = false;
+                        open_new_bot_modal(s);
+                    }),
+            )
+            .child(
+                MenuItem::new("bots-v2-add-group", texts::ADD_GROUP.get(t.lang))
+                    .leading(icon(&icons::NAV_AGENTS, 14.0).color(t.text_2).a11y_hidden())
+                    .build(t)
+                    .on_press(|s: &mut AppState| {
+                        s.panel.bots.add_menu_open = false;
+                        open_new_group_modal(s);
+                    }),
+            );
+        let anchored = ui::attach(
+            ui::dismissable(popup, "bots-v2-new-btn", |s: &mut AppState, _| {
+                s.panel.bots.add_menu_open = false;
+            }),
+            "bots-v2-new-btn",
+            Side::Bottom,
+            Align::End,
+            ui::MENU_GAP,
+        );
+        new_trigger.portal(ui::POPOVERS, anchored)
+    } else {
+        new_trigger
+    };
+
+    let top_row = row()
+        .w_full()
+        .px(16.0)
+        .pt(12.0)
+        .pb(10.0)
+        .center_y()
+        .justify_between()
+        .child(
+            text(texts::BOTS.get(t.lang))
+                .role("heading")
+                .font(sans(15.0, 600.0, 20.0, -0.015))
+                .color(t.text),
+        )
+        .child(row().gap(6.0).center_y().child(search_btn).child(new_btn));
+
+    let search_bar = s.panel.bots.sidebar_search_open.then(|| {
+        el().w_full().px(14.0).pb(10.0).child(search_field(
+            t,
+            "bots-v2-search-input",
+            &s.panel.bots.sidebar_search,
+            texts::SEARCH_BOTS.get(t.lang),
+            FieldSize::Small,
+            |s: &mut AppState| &mut s.panel.bots.sidebar_search,
+        ))
+    });
+
+    let pinned_grid = (!searching && !pinned_bots.is_empty()).then(|| {
+        let mut grid = row()
+            .key("bots-v2-pinned-grid")
+            .w_full()
+            .px(12.0)
+            .pb(12.0)
+            .gap(6.0)
+            .items_start();
+        for bot in &pinned_bots {
+            let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
+            let bid = bot.id.clone();
+            let role_short = bot
+                .bot
+                .as_ref()
+                .map(|c| c.role.split_whitespace().next().unwrap_or(""))
+                .filter(|r| !r.is_empty())
+                .unwrap_or(&bot.folder);
+            let animated =
+                s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(bot);
+            grid = grid.child(
+                col()
+                    .key(format!("bots-v2-pin-{}", bot.id))
+                    .role("button")
+                    .label(bot.name.clone())
+                    .checked(selected)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .py(8.0)
+                    .px(4.0)
+                    .gap(5.0)
+                    .items_center()
+                    .radius(12.0)
+                    .fill(if selected {
+                        t.selected
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover_fill(if selected { t.selected } else { t.hover })
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .press_on_return()
+                    .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                    .child(avatar::chief_live(
+                        &bot.bot_avatar(),
+                        54.0,
+                        &s.avatar_live,
+                        animated,
+                    ))
+                    .child(
+                        text(bot.name.clone())
+                            .font(sans(12.5, 500.0, 16.0, -0.008))
+                            .color(t.text)
+                            .truncate(),
+                    )
+                    .child(
+                        text(if bot.is_bot_paused() {
+                            texts::PAUSED.get(t.lang).to_owned()
+                        } else {
+                            role_short.to_owned()
+                        })
+                        .font(sans(10.5, 400.0, 14.0, 0.0))
+                        .color(t.text_3)
+                        .truncate(),
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+                        s.panel.bots.bot_modal = None;
+                    }),
+            );
+        }
+        col().w_full().child(grid).child(
+            el().w_full()
+                .px(16.0)
+                .a11y_hidden()
+                .child(el().w_full().h(1.0).fill(t.board.separator_border)),
+        )
+    });
+
+    let mut list_col = col()
+        .key("bots-v2-list")
+        .role("list")
+        .label(texts::BOTS.get(t.lang))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default());
+
+    for bot in &list_bots {
+        let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
+        list_col = list_col.child(sidebar_bot_row(s, t, bot, selected));
+    }
+
+    for group in &list_groups {
+        let selected = matches!(active, Some(ActiveTarget::Group(cur)) if cur.id == group.id);
+        list_col = list_col.child(sidebar_group_row(s, t, group, selected));
+    }
+
+    let chief = &s.client.state().settings.chief;
+    let footer = row()
+        .key("bots-v2-profile-footer")
+        .w_full()
+        .h(52.0)
+        .px(14.0)
+        .gap(10.0)
+        .center_y()
+        .justify_between()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+        .border_layout()
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(9.0)
+                .center_y()
+                .child(avatar::chief(&chief.avatar, 26.0))
+                .child(
+                    text(chief.name.clone())
+                        .font(sans(13.0, 500.0, 17.0, -0.008))
+                        .color(t.text)
+                        .truncate(),
+                ),
+        )
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(crate::shell::command_palette::inline_trigger(s))
+                .child(
+                    el().key("bots-v2-footer-settings")
+                        .role("button")
+                        .label(texts::SETTINGS_BTN.get(t.lang))
+                        .size(28.0, 28.0)
+                        .radius(8.0)
+                        .center()
+                        .hover_fill(t.hover)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .child(icon(&icons::SETTINGS, 15.0).color(t.text_3).a11y_hidden())
+                        .on_press(|s: &mut AppState| {
+                            settings::open(s, SettingsSection::General);
+                        }),
+                ),
+        );
+
+    col()
+        .key("bots-v2-sidebar")
+        .role("navigation")
+        .label(texts::BOTS.get(t.lang))
+        .w(SIDEBAR_W)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .fill(t.rail)
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.board.separator_border)
+        .border_layout()
+        .child(top_row)
+        .children(search_bar)
+        .children(pinned_grid)
+        .child(list_col)
+        .child(footer)
+}
+
+fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El {
+    let bid = bot.id.clone();
+    let preview = bot
+        .messages
+        .last()
+        .map(|m| m.text.trim())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            bot.bot
+                .as_ref()
+                .map(|c| c.role.as_str())
+                .filter(|r| !r.is_empty())
+        })
+        .unwrap_or(&bot.folder);
+    let paused = bot.is_bot_paused();
+
+    row()
+        .key(format!("bots-v2-row-{}", bot.id))
+        .role("button")
+        .label(bot.name.clone())
+        .checked(selected)
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .radius(10.0)
+        .fill(if selected {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if selected { t.selected } else { t.hover })
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(bot_avatar_with_dot(s, t, bot, 34.0, t.rail))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            text(bot.name.clone())
+                                .font(sans(13.0, 500.0, 17.0, -0.008))
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .children(paused.then(|| {
+                            text(texts::PAUSED.get(t.lang))
+                                .font(sans(10.5, 400.0, 14.0, 0.0))
+                                .color(t.text_3)
+                        })),
+                )
+                .child(
+                    text(preview.to_owned())
+                        .font(sans(11.5, 400.0, 15.0, 0.0))
+                        .color(t.text_3)
+                        .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut AppState| {
+            s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+            s.panel.bots.bot_modal = None;
+        })
+}
+
+fn sidebar_group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool) -> El {
+    let gid = group.id.clone();
+    let members = s.client.state().agents.group_member_bots(group).len();
+    row()
+        .key(format!("bots-v2-group-{}", group.id))
+        .role("button")
+        .label(group.name.clone())
+        .checked(selected)
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .radius(10.0)
+        .fill(if selected {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if selected { t.selected } else { t.hover })
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(group_avatar_stack(s, t, group, 20.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(group.name.clone())
+                        .font(sans(13.0, 500.0, 17.0, -0.008))
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(texts::bots_count(t.lang, members))
+                        .font(sans(11.5, 400.0, 15.0, 0.0))
+                        .color(t.text_3)
+                        .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut AppState| {
+            s.panel.bots.joined = Some(JoinedSelection::BotGroup(gid.clone()));
+            s.panel.bots.bot_modal = None;
+        })
+}
+
+/* ============================================================
+MAIN BOT CHAT PANE (Ultra-Minimal Header + Floating Agents + Native Chat)
+============================================================ */
+
+fn main_pane(
+    s: &AppState,
+    t: &Tokens,
+    active: Option<&ActiveTarget<'_>>,
+    main_w: f32,
+    now: UnixMs,
+) -> El {
+    let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
+    let link_notice: Option<String> = if s.link_lost && (s.disconnected() || waits_at_startup) {
+        Some(match s.client.outdated() {
+            Some(outdated) => outdated.text(t.lang).replace('\n', " "),
+            None => shell_texts::OFFLINE.get(t.lang).into(),
+        })
+    } else {
+        None
+    };
+
+    if !s.ready {
+        return col()
+            .key("bots-v2-starting")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .center()
+            .px(36.0)
+            .gap(10.0)
+            .children(s.startup_notice.as_deref().map(|notice| {
+                text(notice.to_owned())
+                    .key("bots-v2-startup-notice")
+                    .role("status")
+                    .font(sans(13.5, 400.0, 22.0, 0.0))
+                    .color(t.muted)
+                    .max_w(430.0)
+                    .wrap()
+                    .align(Align::Center)
+            }))
+            .children(link_notice.map(|notice| {
+                text(notice)
+                    .key("bots-v2-startup-link-notice")
+                    .role("status")
+                    .font(sans(12.0, 500.0, 16.0, 0.0))
+                    .color(t.text_2)
+                    .max_w(430.0)
+                    .wrap()
+                    .align(Align::Center)
+            }));
+    }
+
+    let offline_banner = link_notice.map(|notice| {
+        el().key("bots-v2-offline-banner")
+            .w_full()
+            .py(6.0)
+            .px(16.0)
+            .center()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.board.separator_border)
+            .border_layout()
+            .child(
+                text(notice)
+                    .role("status")
+                    .font(sans(12.0, 500.0, 16.0, 0.0))
+                    .color(t.text_2),
+            )
+    });
+
+    let Some(target) = active else {
+        return col()
+            .key("bots-v2-empty")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .children(offline_banner)
+            .child(
+                col()
+                    .key("bots-v2-empty-body")
+                    .grow(1.0)
+                    .w_full()
+                    .center()
+                    .px(36.0)
+                    .gap(10.0)
+                    .child(
+                        text(texts::NO_BOTS.get(t.lang))
+                            .font(sans(22.0, 600.0, 28.0, -0.02))
+                            .color(t.text),
+                    )
+                    .child(
+                        text(texts::NO_BOTS_ABOUT.get(t.lang))
+                            .font(sans(13.5, 400.0, 21.0, 0.0))
+                            .color(t.muted)
+                            .max_w(420.0)
+                            .wrap()
+                            .align(Align::Center),
+                    )
+                    .child(
+                        el().mt(8.0).child(
+                            Button::new("bots-v2-empty-new", texts::NEW_BOT.get(t.lang))
+                                .kind(ButtonKind::Primary)
+                                .size(ButtonSize::Small)
+                                .leading_icon(&icons::PLUS)
+                                .build(t)
+                                .on_press(|s: &mut AppState| open_new_bot_modal(s)),
+                        ),
+                    ),
+            );
+    };
+
+    let content_w = (main_w.min(CHAT_MAX_W) - 2.0 * CHAT_PX).max(280.0);
+
+    let (header, body) = match target {
+        ActiveTarget::Bot(bot) => (
+            minimal_bot_header(s, t, bot),
+            bot_chat_or_paused(s, t, bot, content_w, now),
+        ),
+        ActiveTarget::Group(group) => (
+            minimal_group_header(s, t, group),
+            el().w_full().grow(1.0).min_h(0.0).items_center().child(
+                col().w_full().max_w(CHAT_MAX_W).h_full().min_h(0.0).child(
+                    group_chat::embedded_chat(
+                        s,
+                        t,
+                        group,
+                        now,
+                        content_w,
+                        GroupChatOptions::bot_group(),
+                    ),
+                ),
+            ),
+        ),
+    };
+
+    col()
+        .key("bots-v2-main")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .children(offline_banner)
+        .child(header)
+        .child(body)
+}
+
+fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+    let bot_id = bot.id.clone();
+    let sidebar_open = s.panel.bots.right_sidebar_open;
+    let animated = s.frozen_now.is_none() && !s.disconnected() && working::is_agent_working(bot);
+    let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id));
+
+    let center_pill = row()
+        .key("bots-v2-head-pill")
+        .role("button")
+        .label(bot.name.clone())
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(16.0)
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(avatar::chief_live(
+            &bot.bot_avatar(),
+            22.0,
+            &s.avatar_live,
+            animated,
+        ))
+        .child(
+            text(bot.name.clone())
+                .font(sans(13.5, 600.0, 18.0, -0.01))
+                .color(t.text),
+        )
+        .on_press(move |s: &mut AppState| {
+            open_bot_modal(s, &bot_id, BotModalSection::Identity);
+        });
+
+    let toggle_sidebar = el()
+        .key("bots-v2-sidebar-toggle")
+        .role("button")
+        .label(texts::OPEN_BOT_SIDEBAR.get(t.lang))
+        .checked(sidebar_open)
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .center()
+        .fill(if sidebar_open {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(
+            icon(&icons::PANEL, 17.0)
+                .color(if sidebar_open { t.text } else { t.text_3 })
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut AppState| {
+            s.panel.bots.right_sidebar_open = !s.panel.bots.right_sidebar_open;
+        });
+
+    let right_controls = row()
+        .gap(8.0)
+        .center_y()
+        .children(floating_pill)
+        .child(toggle_sidebar);
+
+    row()
+        .key("bots-v2-header")
+        .w_full()
+        .h(52.0)
+        .px(16.0)
+        .center_y()
+        .justify_between()
+        .child(el().grow(1.0).min_w(0.0).a11y_hidden())
+        .child(center_pill)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_end()
+                .child(right_controls),
+        )
+}
+
+fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
+    let floating_pill = floating_deployed_agents(s, t, &group.members);
+    let gid_edit = group.id.clone();
+    let gid_edit_btn = group.id.clone();
+    let gid_tasks = group.id.clone();
+    let center_pill = row()
+        .key("bots-v2-group-head-pill")
+        .role("button")
+        .label(group.name.clone())
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(16.0)
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(group_avatar_stack(s, t, group, 18.0))
+        .child(
+            text(group.name.clone())
+                .font(sans(13.5, 600.0, 18.0, -0.01))
+                .color(t.text),
+        )
+        .on_press(move |s: &mut AppState| {
+            if let Some(grp) = s
+                .client
+                .state()
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == gid_edit)
+                .cloned()
+            {
+                s.panel.bots.group_editor.open_edit(&grp);
+            }
+        });
+
+    let tasks_btn = Button::new(
+        "bots-v2-group-tasks-btn",
+        texts::GROUP_TASKS_SHORT.get(t.lang),
+    )
+    .kind(ButtonKind::Ghost)
+    .size(ButtonSize::Xs)
+    .leading_icon(&icons::REPEAT)
+    .build(t)
+    .on_press(move |s: &mut AppState| {
+        s.panel.bots.task_editor.open_new(TaskTarget::Group {
+            group_id: gid_tasks.clone(),
+            assignees: Vec::new(),
+        });
+    });
+
+    let edit_btn = Button::new(
+        "bots-v2-group-edit-btn",
+        texts::EDIT_GROUP_SHORT.get(t.lang),
+    )
+    .kind(ButtonKind::Secondary)
+    .size(ButtonSize::Xs)
+    .leading_icon(&icons::EDIT)
+    .build(t)
+    .on_press(move |s: &mut AppState| {
+        if let Some(grp) = s
+            .client
+            .state()
+            .agents
+            .groups
+            .iter()
+            .find(|g| g.id == gid_edit_btn)
+            .cloned()
+        {
+            s.panel.bots.group_editor.open_edit(&grp);
+        }
+    });
+
+    row()
+        .key("bots-v2-header")
+        .w_full()
+        .h(52.0)
+        .px(16.0)
+        .center_y()
+        .justify_between()
+        .child(el().grow(1.0).min_w(0.0).a11y_hidden())
+        .child(center_pill)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .center_y()
+                .justify_end()
+                .children(floating_pill)
+                .child(tasks_btn)
+                .child(edit_btn),
+        )
+}
+
+fn floating_deployed_agents(s: &AppState, t: &Tokens, parent_bots: &[AgentId]) -> Option<El> {
+    let active: Vec<&Agent> = s
+        .client
+        .state()
+        .agents
+        .agents
+        .iter()
+        .filter(|a| {
+            a.is_active_in_panel()
+                && !a.is_bot()
+                && working::is_agent_working(a)
+                && a.parent
+                    .as_ref()
+                    .is_some_and(|pid| parent_bots.contains(pid))
+        })
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+
+    let animated = s.frozen_now.is_none() && !s.disconnected();
+    let count = active.len();
+    let open = s.panel.bots.floating_agents_open;
+
+    let mut avatars = row().center_y();
+    for (idx, agent) in active.iter().take(3).enumerate() {
+        avatars = avatars.child(el().ml(if idx > 0 { -5.0 } else { 0.0 }).child(
+            avatar::deployed_live(
+                agent,
+                &s.client.state().settings,
+                18.0,
+                &s.avatar_live,
+                animated,
+            ),
+        ));
+    }
+
+    let trigger = row()
+        .key("bots-v2-floating-agents")
+        .role("button")
+        .label(texts::DEPLOYED_FLOATING.get(t.lang))
+        .expanded(open)
+        .h(30.0)
+        .px(10.0)
+        .gap(7.0)
+        .center_y()
+        .radius(15.0)
+        .fill(if open { t.selected } else { t.chip })
+        .hover_fill(t.hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+        .child(avatars)
+        .child(
+            text(texts::running_agents_count(t.lang, count))
+                .font(sans(12.0, 500.0, 15.0, -0.005))
+                .color(t.text_2),
+        )
+        .on_press(|s: &mut AppState| {
+            s.panel.bots.floating_agents_open = !s.panel.bots.floating_agents_open;
+        });
+
+    if !open {
+        return Some(trigger);
+    }
+
+    let mut list = col().w(276.0).gap(2.0);
+    for agent in active.iter().take(8) {
+        let aid = agent.id.clone();
+        let activity = agent
+            .activity
+            .as_ref()
+            .and_then(|act| act.target.as_deref())
+            .filter(|txt| !txt.is_empty())
+            .unwrap_or(&agent.folder);
+        list = list.child(
+            row()
+                .key(format!("bots-v2-floating-agent-{}", agent.id))
+                .role("button")
+                .label(agent.name.clone())
+                .w_full()
+                .px(8.0)
+                .py(7.0)
+                .gap(9.0)
+                .center_y()
+                .radius(8.0)
+                .hover_fill(t.hover)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .press_on_return()
+                .child(avatar::deployed_live(
+                    agent,
+                    &s.client.state().settings,
+                    22.0,
+                    &s.avatar_live,
+                    animated,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(agent.name.clone())
+                                .font(sans(12.5, 500.0, 16.0, -0.005))
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(activity.to_owned())
+                                .font(mono(11.0, 400.0, 14.0, -0.02))
+                                .color(t.text_3)
+                                .truncate(),
+                        ),
+                )
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.panel.bots.floating_agents_open = false;
+                    actions::open_agent(s, aid.clone(), tx);
+                }),
+        );
+    }
+
+    let popup = ui::popover(
+        t,
+        "bots-v2-floating-agents-popover",
+        texts::DEPLOYED_FLOATING.get(t.lang),
+    )
+    .gap(6.0)
+    .child(
+        text(texts::DEPLOYED_FLOATING.get(t.lang))
+            .font(sans(11.5, 600.0, 15.0, 0.0))
+            .color(t.text_3),
+    )
+    .child(list);
+    let anchored = ui::attach(
+        ui::dismissable(popup, "bots-v2-floating-agents", |s: &mut AppState, _| {
+            s.panel.bots.floating_agents_open = false;
+        }),
+        "bots-v2-floating-agents",
+        Side::Bottom,
+        Align::End,
+        ui::POPOVER_GAP,
+    );
+    Some(trigger.portal(ui::POPOVERS, anchored))
+}
+
+fn bot_chat_or_paused(s: &AppState, t: &Tokens, bot: &Agent, content_w: f32, now: UnixMs) -> El {
+    if bot.is_bot_paused() && bot.messages.is_empty() {
+        let resume_id = bot.id.clone();
+        return col()
+            .key("bots-v2-paused-empty")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .center()
+            .px(36.0)
+            .gap(10.0)
+            .child(avatar::chief(&bot.bot_avatar(), 64.0))
+            .child(
+                text(bot.name.clone())
+                    .font(sans(22.0, 600.0, 28.0, -0.02))
+                    .color(t.text),
+            )
+            .child(
+                text(texts::PAUSED_SUB.get(t.lang))
+                    .font(sans(13.5, 400.0, 21.0, 0.0))
+                    .color(t.muted)
+                    .max_w(420.0)
+                    .wrap()
+                    .align(Align::Center),
+            )
+            .child(
+                row()
+                    .mt(8.0)
+                    .gap(8.0)
+                    .child(
+                        Button::new("bots-v2-resume-btn", texts::RESUME_BOT.get(t.lang))
+                            .kind(ButtonKind::Primary)
+                            .size(ButtonSize::Small)
+                            .leading_icon(&icons::PLAY_FILL)
+                            .build(t)
+                            .on_press(move |s: &mut AppState| {
+                                s.client.send(Workspace::Agents(AgentCommand::SetBotPaused {
+                                    id: resume_id.clone(),
+                                    paused: false,
+                                }));
+                            }),
+                    )
+                    .child(
+                        Button::new("bots-v2-paused-options", texts::OPEN_OPTIONS.get(t.lang))
+                            .kind(ButtonKind::Secondary)
+                            .size(ButtonSize::Small)
+                            .build(t)
+                            .on_press(|s: &mut AppState| {
+                                s.panel.bots.right_sidebar_open = true;
+                            }),
+                    ),
+            );
+    }
+
+    let next_task = s.client.state().agents.next_task_for_bot(&bot.id);
+    let status_row = next_task.map(|task| {
+        let when = task
+            .next_run_at
+            .or_else(|| task.schedule.next_run_at(now))
+            .map(|ts| texts::format_relative_next(t.lang, ts, now, &task.schedule))
+            .unwrap_or_else(|| texts::format_schedule(t.lang, &task.schedule));
+        row()
+            .key("bot-next-task-status")
+            .w_full()
+            .h(24.0)
+            .px(4.0)
+            .mb(6.0)
+            .gap(6.0)
+            .center_y()
+            .child(icon(&icons::CLOCK, 12.0).color(t.text_3).a11y_hidden())
+            .child(
+                text(format!("{}:", texts::NEXT.get(t.lang)))
+                    .font(sans(11.5, 400.0, 15.0, 0.0))
+                    .color(t.text_3),
+            )
+            .child(
+                text(format!("{when} · {}", task.name))
+                    .font(sans(11.5, 500.0, 15.0, 0.0))
+                    .color(t.text_2)
+                    .truncate(),
+            )
+    });
+
+    let paused_banner = bot.is_bot_paused().then(|| {
+        let resume_id = bot.id.clone();
+        row()
+            .key("bots-v2-paused-banner")
+            .w_full()
+            .max_w(CHAT_MAX_W)
+            .px(CHAT_PX)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .justify_between()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.board.separator_border)
+            .border_layout()
+            .child(
+                text(texts::PAUSED_SUB.get(t.lang))
+                    .font(sans(12.5, 400.0, 18.0, 0.0))
+                    .color(t.text_2)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(
+                Button::new(
+                    "bots-v2-paused-banner-resume",
+                    texts::RESUME_BOT.get(t.lang),
+                )
+                .kind(ButtonKind::Primary)
+                .size(ButtonSize::Xs)
+                .leading_icon(&icons::PLAY_FILL)
+                .build(t)
+                .on_press(move |s: &mut AppState| {
+                    s.client.send(Workspace::Agents(AgentCommand::SetBotPaused {
+                        id: resume_id.clone(),
+                        paused: false,
+                    }));
+                }),
+            )
+    });
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .children(paused_banner)
+        .child(
+            col()
+                .w_full()
+                .max_w(CHAT_MAX_W)
+                .grow(1.0)
+                .min_h(0.0)
+                .child(drawer::embedded_chat(
+                    s,
+                    t,
+                    bot,
+                    content_w,
+                    now,
+                    ChatOptions::bot_v2(status_row),
+                )),
+        )
+}
+
+/* ============================================================
+COLLAPSIBLE RIGHT BOT SIDEBAR (Browser at Top + Flat Bot Options)
+============================================================ */
+
+fn browser_session_for_bot<'a>(
+    s: &'a AppState,
+    bot: &Agent,
+) -> Option<(AgentId, &'a mh_protocol::browser::Session)> {
+    let state = s.client.state();
+    if let Some(session) = state.browser.session(&bot.id) {
+        return Some((bot.id.clone(), session));
+    }
+    for agent in &state.agents.agents {
+        if agent.parent.as_deref() == Some(bot.id.as_str())
+            && let Some(session) = state.browser.session(&agent.id)
+        {
+            return Some((agent.id.clone(), session));
+        }
+    }
+    None
+}
+
+fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agent) -> El {
+    let state = s.client.state();
+    let browser = browser_session_for_bot(s, bot);
+
+    let browser_expand = browser.as_ref().map(|(aid, _)| {
+        let aid = aid.clone();
+        el().key("bots-v2-browser-expand")
+            .role("button")
+            .label(texts::EXPAND_BROWSER.get(t.lang))
+            .size(24.0, 24.0)
+            .radius(6.0)
+            .center()
+            .hover_fill(t.hover)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .child(icon(&icons::EXPAND, 13.0).color(t.text_3).a11y_hidden())
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                actions::open_browser(s, aid.clone(), tx);
+            })
+    });
+
+    let browser_url = browser
+        .as_ref()
+        .map(|(_, sess)| sess.url.clone())
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| texts::BROWSER_NO_URL.get(t.lang).to_owned());
+
+    let browser_viewport = if let Some((aid, _)) = &browser {
+        el().key("bots-v2-browser-viewport")
+            .w(BROWSER_PREVIEW_W)
+            .h(BROWSER_PREVIEW_H)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .border(1.0, t.line)
+            .fill(t.canvas)
+            .child(crate::panel::browser::preview(
+                s,
+                aid,
+                BROWSER_PREVIEW_W,
+                BROWSER_PREVIEW_H,
+                cx,
+            ))
+    } else {
+        col()
+            .key("bots-v2-browser-idle")
+            .w(BROWSER_PREVIEW_W)
+            .h(120.0)
+            .px(16.0)
+            .gap(6.0)
+            .center()
+            .radius(10.0)
+            .border(1.0, t.board.separator_border)
+            .child(icon(&icons::GLOBE, 18.0).color(t.text_3).a11y_hidden())
+            .child(
+                text(texts::BROWSER_IDLE.get(t.lang))
+                    .font(sans(11.5, 400.0, 16.0, 0.0))
+                    .color(t.text_3)
+                    .wrap()
+                    .align(Align::Center),
+            )
+    };
+
+    let browser_control = browser.as_ref().map(|(aid, sess)| {
+        let aid = aid.clone();
+        let in_control = sess.controller == Controller::Owner;
+        Button::new(
+            "bots-v2-browser-control",
+            if in_control {
+                texts::RELEASE_CONTROL.get(t.lang)
+            } else {
+                texts::TAKE_CONTROL.get(t.lang)
+            },
+        )
+        .kind(if in_control {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        })
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::POINTER)
+        .build(t)
+        .on_press(move |s: &mut AppState| {
+            actions::toggle_control(s, aid.clone());
+        })
+    });
+
+    let browser_section = col()
+        .key("bots-v2-browser-section")
+        .w_full()
+        .px(16.0)
+        .pt(14.0)
+        .pb(14.0)
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text(texts::BROWSER_HEAD.get(t.lang))
+                        .font(sans(10.5, 600.0, 14.0, 0.06))
+                        .color(t.text_3),
+                )
+                .children(browser_expand),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(26.0)
+                .px(8.0)
+                .gap(6.0)
+                .center_y()
+                .radius(7.0)
+                .fill(t.chip)
+                .child(icon(&icons::GLOBE, 12.0).color(t.text_3).a11y_hidden())
+                .child(
+                    text(browser_url)
+                        .font(mono(11.0, 400.0, 14.0, -0.02))
+                        .color(t.text_2)
+                        .truncate(),
+                ),
+        )
+        .child(browser_viewport)
+        .children(browser_control);
+
+    let tasks_count = state.agents.tasks_for_bot(&bot.id).count();
+    let watchers_count = state
+        .connectors
+        .watchers
+        .iter()
+        .filter(|w| w.bot_id.as_deref() == Some(bot.id.as_str()))
+        .count();
+    let learning_count = bot
+        .bot
+        .as_ref()
+        .map_or(0, |cfg| cfg.memories.len() + cfg.wiki.len());
+    let override_meta = if bot.bot.as_ref().is_none_or(|c| c.override_local_setup) {
+        texts::OVERRIDE_ON.get(t.lang)
+    } else {
+        texts::OVERRIDE_OFF.get(t.lang)
+    };
+    let model_meta = bot
+        .model
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .map(|m| ui::model_display_name(None, m))
+        .unwrap_or_else(|| ui::provider_label(&bot.provider));
+
+    let option_row =
+        |key: &str, glyph: &'static Icon, label: &str, meta: String, section: BotModalSection| {
+            let bot_id = bot.id.clone();
+            row()
+                .key(key)
+                .role("button")
+                .label(label)
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .hover_fill(t.hover)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                .child(icon(glyph, 15.0).color(t.text_2).a11y_hidden())
+                .child(
+                    text(label)
+                        .font(sans(13.0, 500.0, 17.0, -0.008))
+                        .color(t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(meta)
+                        .font(mono(11.0, 400.0, 14.0, -0.02))
+                        .color(t.text_3)
+                        .max_w(90.0)
+                        .truncate(),
+                )
+                .child(
+                    icon(&icons::CHEVRON_RIGHT, 14.0)
+                        .color(t.text_3)
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut AppState| {
+                    open_bot_modal(s, &bot_id, section);
+                })
+        };
+
+    let options_section = col()
+        .key("bots-v2-options-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(10.0)
+        .py(12.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            el().px(6.0).pb(6.0).child(
+                text(texts::BOT_OPTIONS_HEAD.get(t.lang))
+                    .font(sans(10.5, 600.0, 14.0, 0.06))
+                    .color(t.text_3),
+            ),
+        )
+        .child(option_row(
+            "bots-v2-opt-tasks",
+            &icons::REPEAT,
+            texts::OPT_TASKS.get(t.lang),
+            tasks_count.to_string(),
+            BotModalSection::Tasks,
+        ))
+        .child(option_row(
+            "bots-v2-opt-watchers",
+            &icons::BELL_LINE,
+            texts::OPT_WATCHERS.get(t.lang),
+            watchers_count.to_string(),
+            BotModalSection::Watchers,
+        ))
+        .child(option_row(
+            "bots-v2-opt-learning",
+            &icons::SPARKLE,
+            texts::OPT_LEARNING.get(t.lang),
+            learning_count.to_string(),
+            BotModalSection::Learning,
+        ))
+        .child(option_row(
+            "bots-v2-opt-rules",
+            &icons::NAV_RULES,
+            texts::OPT_RULES_SHORT.get(t.lang),
+            override_meta.to_owned(),
+            BotModalSection::Rules,
+        ))
+        .child(option_row(
+            "bots-v2-opt-identity",
+            &icons::NAV_CHIEF,
+            texts::OPT_IDENTITY_SHORT.get(t.lang),
+            model_meta,
+            BotModalSection::Identity,
+        ));
+
+    let paused = bot.is_bot_paused();
+    let pause_id = bot.id.clone();
+    let bot_footer = row()
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+        .border_layout()
+        .child(
+            Button::new(
+                "bots-v2-sidebar-pause",
+                if paused {
+                    texts::RESUME_BOT.get(t.lang)
+                } else {
+                    texts::PAUSE_BOT.get(t.lang)
+                },
+            )
+            .kind(ButtonKind::Secondary)
+            .size(ButtonSize::Xs)
+            .leading_icon(if paused {
+                &icons::PLAY_FILL
+            } else {
+                &icons::PAUSE_FILL
+            })
+            .build(t)
+            .on_press(move |s: &mut AppState| {
+                s.client.send(Workspace::Agents(AgentCommand::SetBotPaused {
+                    id: pause_id.clone(),
+                    paused: !paused,
+                }));
+            }),
+        );
+
+    col()
+        .key("bots-v2-right-sidebar")
+        .role("complementary")
+        .label(texts::OPEN_BOT_SIDEBAR.get(t.lang))
+        .w(RIGHT_SIDEBAR_W)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .fill(t.rail)
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.board.separator_border)
+        .border_layout()
+        .child(browser_section)
+        .child(el().w_full().h(1.0).fill(t.board.separator_border))
+        .child(options_section)
+        .child(bot_footer)
+}
+
+/* ============================================================
+SETTINGS-STYLE PER-BOT MODAL
+============================================================ */
+
+pub fn modal_overlay(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
+    let section = s.panel.bots.bot_modal?;
+    let ActiveTarget::Bot(bot) = active_selection(s)? else {
+        return None;
+    };
+    let (win_w, win_h) = cx.window_size();
+    let now = s.now_ms(cx);
+
+    let nav_spec = [
+        (
+            BotModalSection::Tasks,
+            "tasks",
+            texts::OPT_TASKS.get(t.lang),
+            &icons::REPEAT,
+        ),
+        (
+            BotModalSection::Watchers,
+            "watchers",
+            texts::OPT_WATCHERS.get(t.lang),
+            &icons::BELL_LINE,
+        ),
+        (
+            BotModalSection::Learning,
+            "learning",
+            texts::OPT_LEARNING.get(t.lang),
+            &icons::SPARKLE,
+        ),
+        (
+            BotModalSection::Rules,
+            "rules",
+            texts::OPT_RULES.get(t.lang),
+            &icons::NAV_RULES,
+        ),
+        (
+            BotModalSection::Identity,
+            "identity",
+            texts::OPT_IDENTITY.get(t.lang),
+            &icons::NAV_CHIEF,
+        ),
+    ];
+
+    let nav_items: Vec<El> = nav_spec
+        .into_iter()
+        .map(|(target, id, label, glyph)| {
+            let bot_id = bot.id.clone();
+            rail_item(
+                t,
+                format!("bot-modal-nav-{id}"),
+                label,
+                glyph,
+                target == section,
+            )
+            .on_press(move |s: &mut AppState| open_bot_modal(s, &bot_id, target))
+        })
+        .collect();
+
+    let body = match section {
+        BotModalSection::Tasks => modal_tasks_page(s, t, bot, now),
+        BotModalSection::Watchers => modal_watchers_page(s, t, bot),
+        BotModalSection::Learning => modal_learning_page(s, t, bot, now),
+        BotModalSection::Rules => modal_rules_page(s, t, bot),
+        BotModalSection::Identity => modal_identity_page(s, t, bot),
+    };
+
+    let window = modal(t, "bot-options-modal", bot.name.clone())
+        .size((win_w * 0.88).min(1020.0), (win_h * 0.84).min(680.0))
+        .modal_tx(true, |s: &mut AppState, _| close_bot_modal(s))
+        .modal_scope(crate::app::BELOW_TOPBAR)
+        .on_escape(|s: &mut AppState, _| {
+            if s.panel.bots.watcher_editor.open {
+                s.panel.bots.watcher_editor.close();
+            } else {
+                close_bot_modal(s);
+            }
+        })
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .clip_rounded(MODAL_RADIUS)
+                .child(modal_rail(t, win_w, &bot.name, nav_items))
+                .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body)),
+        );
+
+    Some(
+        el().key("bot-options-modal-layer")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .child(modal_backdrop("bot-options-modal-scrim"))
+            .child(window),
+    )
+}
+
+fn page_header(t: &Tokens, title: &str, subtitle: &str, action: Option<El>) -> El {
+    row()
+        .w_full()
+        .pb(16.0)
+        .gap(12.0)
+        .items_start()
+        .justify_between()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(title)
+                        .font(sans(18.0, 600.0, 24.0, -0.02))
+                        .color(t.text),
+                )
+                .child(
+                    text(subtitle)
+                        .font(sans(12.5, 400.0, 18.0, 0.0))
+                        .color(t.text_3)
+                        .wrap(),
+                ),
+        )
+        .child(
+            row().gap(8.0).center_y().children(action).child(
+                close_button(
+                    t,
+                    "bot-modal-close",
+                    texts::CLOSE.get(t.lang),
+                    CloseSize::Sm,
+                )
+                .on_press(|s: &mut AppState| close_bot_modal(s)),
+            ),
+        )
+}
+
+fn modal_tasks_page(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
+    let tasks: Vec<_> = s.client.state().agents.tasks_for_bot(&bot.id).collect();
+    let bot_id = bot.id.clone();
+    let add_btn = Button::new("bot-modal-new-task", texts::NEW_TASK.get(t.lang))
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::PLUS)
+        .build(t)
+        .on_press(move |s: &mut AppState| {
+            s.panel.bots.task_editor.open_new(TaskTarget::Bot {
+                bot_id: bot_id.clone(),
+            });
+        });
+
+    let list = if tasks.is_empty() {
+        el().w_full().py(32.0).center().child(
+            text(texts::NO_TASKS_YET.get(t.lang))
+                .font(sans(12.5, 400.0, 18.0, 0.0))
+                .color(t.text_3),
+        )
+    } else {
+        col().w_full().children(
+            tasks
+                .into_iter()
+                .enumerate()
+                .map(|(i, tk)| task_row(s, t, tk, now, i > 0, false)),
+        )
+    };
+
+    col()
+        .key("bot-modal-tasks-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .scroll(ScrollSpec::default())
+        .child(page_header(
+            t,
+            texts::OPT_TASKS.get(t.lang),
+            &texts::bot_tasks_sub(t.lang, &bot.name),
+            Some(add_btn),
+        ))
+        .child(list)
+}
+
+fn modal_watchers_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+    if s.panel.bots.watcher_editor.open {
+        return modal_watcher_configure(s, t, bot);
+    }
+
+    let watchers: Vec<&Watcher> = s
+        .client
+        .state()
+        .connectors
+        .watchers
+        .iter()
+        .filter(|w| w.bot_id.as_deref() == Some(bot.id.as_str()))
+        .collect();
+
+    let add_btn = Button::new("bot-modal-add-watcher", texts::ADD_WATCHER.get(t.lang))
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::PLUS)
+        .build(t)
+        .on_press(|s: &mut AppState| s.panel.bots.watcher_editor.open_new());
+
+    let content = if watchers.is_empty() {
+        el().w_full().py(32.0).center().child(
+            text(texts::NO_WATCHERS_BOT.get(t.lang))
+                .font(sans(12.5, 400.0, 18.0, 0.0))
+                .color(t.text_3),
+        )
+    } else {
+        let mut list = col().w_full();
+        for (idx, w) in watchers.iter().enumerate() {
+            let w_edit = (*w).clone();
+            let toggle_id = w.id.clone();
+            let enabled = w.enabled;
+            let eval_label = w
+                .evaluator_agent
+                .as_deref()
+                .filter(|e| !e.is_empty())
+                .unwrap_or(&w.provider);
+            let meta = format!(
+                "{} · {} · {}",
+                texts::watcher_source_label(w.source),
+                eval_label,
+                texts::watcher_counts(t.lang, w.passed_count, w.filtered_count)
+            );
+            let mut item = col()
+                .key(format!("bot-watcher-row-{}", w.id))
+                .w_full()
+                .py(12.0)
+                .gap(8.0);
+            if idx > 0 {
+                item = item
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+                    .border_layout();
+            }
+            item = item.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(12.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(w.name.clone())
+                                    .font(sans(13.5, 600.0, 18.0, -0.01))
+                                    .color(t.text),
+                            )
+                            .child(
+                                text(meta)
+                                    .font(sans(11.5, 400.0, 16.0, 0.0))
+                                    .color(t.text_3),
+                            ),
+                    )
+                    .child(
+                        Button::new(
+                            format!("bot-watcher-cfg-{}", w.id),
+                            texts::CONFIGURE.get(t.lang),
+                        )
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Xs)
+                        .build(t)
+                        .on_press(move |s: &mut AppState| {
+                            s.panel.bots.watcher_editor.open_edit(&w_edit);
+                        }),
+                    )
+                    .child(
+                        switch(
+                            t,
+                            format!("bot-watcher-toggle-{}", w.id),
+                            w.name.clone(),
+                            enabled,
+                        )
+                        .on_press(move |s: &mut AppState| {
+                            s.client.send(Workspace::Connectors(
+                                ConnectorCommand::SetWatcherEnabled {
+                                    id: toggle_id.clone(),
+                                    enabled: !enabled,
+                                },
+                            ));
+                        }),
+                    ),
+            );
+            if !w.recent_decisions.is_empty() {
+                let mut decs = col().w_full().pl(12.0).gap(4.0);
+                for dec in w.recent_decisions.iter().take(3) {
+                    let badge_txt = if dec.passed {
+                        texts::WATCHER_PASSED.get(t.lang)
+                    } else {
+                        texts::WATCHER_FILTERED.get(t.lang)
+                    };
+                    let badge_color = if dec.passed { t.green } else { t.text_3 };
+                    decs = decs.child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                text(badge_txt)
+                                    .font(mono(10.5, 500.0, 14.0, -0.01))
+                                    .color(badge_color),
+                            )
+                            .child(
+                                text(dec.summary.clone())
+                                    .font(sans(11.5, 400.0, 16.0, 0.0))
+                                    .color(t.text_2)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .truncate(),
+                            ),
+                    );
+                }
+                item = item.child(decs);
+            }
+            list = list.child(item);
+        }
+        list
+    };
+
+    col()
+        .key("bot-modal-watchers-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .scroll(ScrollSpec::default())
+        .child(page_header(
+            t,
+            texts::OPT_WATCHERS.get(t.lang),
+            texts::WATCHERS_SUB.get(t.lang),
+            Some(add_btn),
+        ))
+        .child(content)
+}
+
+fn modal_watcher_configure(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+    let ed = &s.panel.bots.watcher_editor;
+    let bot_id = bot.id.clone();
+    let bot_folder = bot.folder.clone();
+    let bot_provider = bot.provider.clone();
+    let bot_model = bot.model.clone().unwrap_or_default();
+
+    let back_btn = Button::new("bot-watcher-back", texts::BACK_TO_LIST.get(t.lang))
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
+        .leading_icon(&icons::BACK)
+        .build(t)
+        .on_press(|s: &mut AppState| s.panel.bots.watcher_editor.close());
+
+    let sources = [
+        (WatcherSource::Slack, "slack"),
+        (WatcherSource::Github, "github"),
+        (WatcherSource::Sentry, "sentry"),
+        (WatcherSource::Webhook, "webhook"),
+    ];
+    let selected_src = sources.iter().position(|(src, _)| *src == ed.source);
+    let src_segments = sources.map(|(src, id)| {
+        segment(
+            t,
+            format!("bot-watcher-src-{id}"),
+            texts::watcher_source_label(src),
+            None,
+            ed.source == src,
+        )
+        .on_press(move |s: &mut AppState| {
+            s.panel.bots.watcher_editor.source = src;
+        })
+    });
+    let source_control = segmented_control(
+        t,
+        "bot-watcher-source",
+        texts::WATCHER_SOURCE.get(t.lang),
+        selected_src,
+        src_segments.into(),
+    );
+
+    let save_btn = Button::new("bot-watcher-save", texts::SAVE_WATCHER.get(t.lang))
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Small)
+        .build(t)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            let ed = &s.panel.bots.watcher_editor;
+            let name = ed.name.text.trim().to_owned();
+            if name.is_empty() {
+                return;
+            }
+            let evaluator = ed.evaluator_agent.text.trim().to_owned();
+            let existing = ed.editing_id.as_deref().and_then(|wid| {
+                s.client
+                    .state()
+                    .connectors
+                    .watchers
+                    .iter()
+                    .find(|w| w.id == wid)
+                    .cloned()
+            });
+            let config = WatcherConfig {
+                id: ed.editing_id.clone().unwrap_or_default(),
+                name,
+                enabled: ed.enabled,
+                source: ed.source,
+                connector: ed.connector.text.trim().to_owned(),
+                filter: existing
+                    .as_ref()
+                    .map(|w| w.filter.clone())
+                    .unwrap_or_default(),
+                events: existing.as_ref().map(|w| w.events.clone()),
+                channels: existing.as_ref().map(|w| w.channels.clone()),
+                debounce_secs: existing.as_ref().map_or(30, |w| w.debounce_secs),
+                poll_secs: existing.as_ref().map(|w| w.poll_secs),
+                provider: existing
+                    .as_ref()
+                    .map(|w| w.provider.clone())
+                    .unwrap_or_else(|| bot_provider.clone()),
+                model: existing
+                    .as_ref()
+                    .map(|w| w.model.clone())
+                    .unwrap_or_else(|| bot_model.clone()),
+                effort: existing
+                    .as_ref()
+                    .map(|w| w.effort.clone())
+                    .unwrap_or_else(|| "low".into()),
+                routing: existing
+                    .as_ref()
+                    .map_or(WatcherRouting::NotifyBot, |w| w.routing),
+                bot_id: Some(bot_id.clone()),
+                evaluator_agent: Some(evaluator),
+                summarize: Some(ed.summarize),
+                update_active_agents: existing
+                    .as_ref()
+                    .map(|w| w.update_active_agents)
+                    .or(Some(true)),
+                target_project: existing
+                    .as_ref()
+                    .and_then(|w| w.target_project.clone())
+                    .or_else(|| Some(bot_folder.clone())),
+                instructions: Some(ed.instructions.text.trim().to_owned()),
+                secret: None,
+            };
+            s.panel.bots.watcher_editor.close();
+            s.client
+                .send(Workspace::Connectors(ConnectorCommand::UpsertWatcher(
+                    Box::new(config),
+                )));
+            s.notify(texts::WATCHER_SAVED.get(s.lang()), tx);
+        });
+
+    col()
+        .key("bot-modal-watcher-config")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(14.0)
+        .scroll(ScrollSpec::default())
+        .child(page_header(
+            t,
+            texts::CONFIGURE.get(t.lang),
+            texts::WATCHERS_SUB.get(t.lang),
+            Some(back_btn),
+        ))
+        .child(text_field(
+            t,
+            "bot-watcher-name",
+            &ed.name,
+            texts::FIELD_NAME.get(t.lang),
+            texts::FIELD_NAME.get(t.lang),
+            false,
+            |s: &mut AppState| &mut s.panel.bots.watcher_editor.name,
+        ))
+        .child(row().child(source_control))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(el().grow(1.0).min_w(0.0).child(text_field(
+                    t,
+                    "bot-watcher-connector",
+                    &ed.connector,
+                    texts::WATCHER_CONNECTOR.get(t.lang),
+                    texts::WATCHER_CONNECTOR.get(t.lang),
+                    false,
+                    |s: &mut AppState| &mut s.panel.bots.watcher_editor.connector,
+                )))
+                .child(el().grow(1.0).min_w(0.0).child(text_field(
+                    t,
+                    "bot-watcher-evaluator",
+                    &ed.evaluator_agent,
+                    texts::EVALUATOR_AGENT.get(t.lang),
+                    texts::EVALUATOR_AGENT.get(t.lang),
+                    false,
+                    |s: &mut AppState| &mut s.panel.bots.watcher_editor.evaluator_agent,
+                ))),
+        )
+        .child(text_area(
+            t,
+            "bot-watcher-instructions",
+            &ed.instructions,
+            texts::WATCHER_CRITERIA.get(t.lang),
+            body_regular(),
+            96.0,
+            |s: &mut AppState| &mut s.panel.bots.watcher_editor.instructions,
+        ))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(texts::SUMMARIZE_EVENTS.get(t.lang))
+                                .font(sans(13.0, 500.0, 17.0, -0.008))
+                                .color(t.text),
+                        )
+                        .child(
+                            text(texts::SUMMARIZE_EVENTS_SUB.get(t.lang))
+                                .font(sans(11.5, 400.0, 16.0, 0.0))
+                                .color(t.text_3)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    switch(
+                        t,
+                        "bot-watcher-summarize",
+                        texts::SUMMARIZE_EVENTS.get(t.lang),
+                        ed.summarize,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.panel.bots.watcher_editor.summarize =
+                            !s.panel.bots.watcher_editor.summarize;
+                    }),
+                ),
+        )
+        .child(row().w_full().justify_end().child(save_btn))
+}
+
+fn modal_learning_page(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
+    let cfg = bot.bot.as_ref();
+    let self_learning = cfg.is_none_or(|c| c.self_learning);
+    let memories = cfg.map(|c| c.memories.as_slice()).unwrap_or(&[]);
+    let wiki = cfg.map(|c| c.wiki.as_slice()).unwrap_or(&[]);
+    let bot_id_sl = bot.id.clone();
+
+    let sl_row = row()
+        .w_full()
+        .pb(14.0)
+        .gap(12.0)
+        .center_y()
+        .justify_between()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.board.separator_border)
+        .border_layout()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(texts::SELF_LEARNING.get(t.lang))
+                        .font(sans(13.0, 500.0, 17.0, -0.008))
+                        .color(t.text),
+                )
+                .child(
+                    text(texts::SELF_LEARNING_SUB.get(t.lang))
+                        .font(sans(12.0, 400.0, 17.0, 0.0))
+                        .color(t.text_3)
+                        .wrap(),
+                ),
+        )
+        .child(
+            switch(
+                t,
+                "bot-modal-self-learning",
+                texts::SELF_LEARNING.get(t.lang),
+                self_learning,
+            )
+            .on_press(move |s: &mut AppState| {
+                s.client
+                    .send(Workspace::Agents(AgentCommand::SetBotSelfLearning {
+                        id: bot_id_sl.clone(),
+                        enabled: !self_learning,
+                    }));
+            }),
+        );
+
+    let active_tab = s.panel.bots.learning_tab;
+    let tabs = segmented_control(
+        t,
+        "bot-modal-learning-tabs",
+        texts::OPT_LEARNING.get(t.lang),
+        Some(usize::from(active_tab == LearningViewTab::Wiki)),
+        vec![
+            segment(
+                t,
+                "bot-modal-tab-memories",
+                format!("{} ({})", texts::MEMORIES_TAB.get(t.lang), memories.len()),
+                None,
+                active_tab == LearningViewTab::Memories,
+            )
+            .on_press(|s: &mut AppState| {
+                s.panel.bots.learning_tab = LearningViewTab::Memories;
+            }),
+            segment(
+                t,
+                "bot-modal-tab-wiki",
+                format!("{} ({})", texts::WIKI_TAB.get(t.lang), wiki.len()),
+                None,
+                active_tab == LearningViewTab::Wiki,
+            )
+            .on_press(|s: &mut AppState| {
+                s.panel.bots.learning_tab = LearningViewTab::Wiki;
+            }),
+        ],
+    );
+
+    let tab_body = match active_tab {
+        LearningViewTab::Memories => {
+            let bot_id_add = bot.id.clone();
+            let bot_id_submit = bot.id.clone();
+            let cats = [
+                (Category::Lesson, "lesson"),
+                (Category::Decision, "decision"),
+                (Category::AvoidedMistake, "mistake"),
+            ];
+            let selected_cat = cats
+                .iter()
+                .position(|(c, _)| *c == s.panel.bots.memory_category);
+            let cat_picker = segmented_control(
+                t,
+                "bot-modal-mem-cat",
+                texts::MEMORIES_TAB.get(t.lang),
+                selected_cat,
+                cats.into_iter()
+                    .map(|(cat, id)| {
+                        segment(
+                            t,
+                            format!("bot-modal-mem-cat-{id}"),
+                            texts::category_label(t.lang, cat),
+                            None,
+                            s.panel.bots.memory_category == cat,
+                        )
+                        .on_press(move |s: &mut AppState| s.panel.bots.memory_category = cat)
+                    })
+                    .collect(),
+            );
+
+            let add_row = row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().grow(1.0).min_w(0.0).child(
+                        text_field(
+                            t,
+                            "bot-modal-mem-input",
+                            &s.panel.bots.memory_input,
+                            texts::MEM_PLACEHOLDER.get(t.lang),
+                            texts::MEM_PLACEHOLDER.get(t.lang),
+                            false,
+                            |s: &mut AppState| &mut s.panel.bots.memory_input,
+                        )
+                        .on_submit(move |s: &mut AppState, _| submit_bot_memory(s, &bot_id_submit)),
+                    ),
+                )
+                .child(
+                    Button::new("bot-modal-mem-add", texts::MEM_ADD.get(t.lang))
+                        .kind(ButtonKind::Primary)
+                        .size(ButtonSize::Small)
+                        .leading_icon(&icons::PLUS)
+                        .build(t)
+                        .on_press(move |s: &mut AppState| submit_bot_memory(s, &bot_id_add)),
+                );
+
+            let list = if memories.is_empty() {
+                el().w_full().py(24.0).center().child(
+                    text(texts::NO_MEMORIES.get(t.lang))
+                        .font(sans(12.5, 400.0, 18.0, 0.0))
+                        .color(t.text_3),
+                )
+            } else {
+                col()
+                    .w_full()
+                    .children(memories.iter().enumerate().map(|(i, m)| {
+                        let del_bot = bot.id.clone();
+                        let del_id = m.id.clone();
+                        let edit_id = m.id.clone();
+                        let edit_text = m.text.clone();
+                        let is_editing = matches!(
+                            &s.panel.bots.editing_memory,
+                            Some((id, _)) if id == &m.id
+                        );
+                        let attr = if let Some(agent) = &m.from_agent {
+                            texts::from_agent_label(t.lang, agent)
+                        } else if m.source == MemorySource::Bot {
+                            texts::saved_by(t.lang, &bot.name)
+                        } else {
+                            texts::ADDED_BY_YOU.get(t.lang).to_owned()
+                        };
+                        let main_col = if is_editing {
+                            let save_bot = bot.id.clone();
+                            let save_id = m.id.clone();
+                            let save_cat = m.category;
+                            let save_src = m.source;
+                            let save_from = m.from_agent.clone();
+                            let ed_ref = &s.panel.bots.editing_memory.as_ref().unwrap().1;
+                            row()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(8.0)
+                                .center_y()
+                                .child(el().grow(1.0).min_w(0.0).child(text_field(
+                                    t,
+                                    &format!("bot-modal-mem-edit-input-{}", m.id),
+                                    ed_ref,
+                                    texts::MEM_PLACEHOLDER.get(t.lang),
+                                    texts::MEM_PLACEHOLDER.get(t.lang),
+                                    false,
+                                    |s: &mut AppState| {
+                                        &mut s.panel.bots.editing_memory.as_mut().unwrap().1
+                                    },
+                                )))
+                                .child(
+                                    Button::new(
+                                        format!("bot-modal-mem-save-{}", m.id),
+                                        texts::SAVE_CHANGES.get(t.lang),
+                                    )
+                                    .kind(ButtonKind::Primary)
+                                    .size(ButtonSize::Xs)
+                                    .build(t)
+                                    .on_press(
+                                        move |s: &mut AppState| {
+                                            let Some((_, ed)) = s.panel.bots.editing_memory.take()
+                                            else {
+                                                return;
+                                            };
+                                            let next = ed.text.trim().to_owned();
+                                            if next.is_empty() {
+                                                return;
+                                            }
+                                            s.client.send(Workspace::Agents(
+                                                AgentCommand::UpsertBotMemory {
+                                                    bot: save_bot.clone(),
+                                                    id: Some(save_id.clone()),
+                                                    text: next,
+                                                    source: Some(save_src),
+                                                    category: Some(save_cat),
+                                                    from_agent: save_from.clone(),
+                                                },
+                                            ));
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    Button::new(
+                                        format!("bot-modal-mem-cancel-{}", m.id),
+                                        texts::CANCEL.get(t.lang),
+                                    )
+                                    .kind(ButtonKind::Ghost)
+                                    .size(ButtonSize::Xs)
+                                    .build(t)
+                                    .on_press(
+                                        |s: &mut AppState| {
+                                            s.panel.bots.editing_memory = None;
+                                        },
+                                    ),
+                                )
+                        } else {
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(3.0)
+                                .child(
+                                    text(m.text.clone())
+                                        .font(sans(13.0, 400.0, 18.0, 0.0))
+                                        .color(t.text)
+                                        .wrap(),
+                                )
+                                .child(
+                                    row()
+                                        .gap(8.0)
+                                        .center_y()
+                                        .child(
+                                            text(texts::category_label(t.lang, m.category))
+                                                .font(mono(10.5, 500.0, 14.0, -0.01))
+                                                .color(t.text_2),
+                                        )
+                                        .child(
+                                            text(format!(
+                                                "{attr} · {}",
+                                                texts::day_stamp(s, t.lang, m.updated_at, now)
+                                            ))
+                                            .font(sans(11.0, 400.0, 15.0, 0.0))
+                                            .color(t.text_3),
+                                        ),
+                                )
+                        };
+                        let mut r = row()
+                            .key(format!("bot-modal-mem-{}", m.id))
+                            .w_full()
+                            .py(11.0)
+                            .gap(6.0)
+                            .items_start()
+                            .child(main_col)
+                            .children((!is_editing).then(|| {
+                                el().key(format!("bot-modal-mem-edit-{}", m.id))
+                                    .role("button")
+                                    .label(texts::EDIT_ITEM.get(t.lang))
+                                    .size(26.0, 26.0)
+                                    .radius(6.0)
+                                    .center()
+                                    .hover_fill(t.hover)
+                                    .cursor(Cursor::Pointer)
+                                    .child(icon(&icons::EDIT, 13.0).color(t.text_3).a11y_hidden())
+                                    .on_press(move |s: &mut AppState| {
+                                        s.panel.bots.editing_memory = Some((
+                                            edit_id.clone(),
+                                            TextEdit::new(edit_text.clone()),
+                                        ));
+                                    })
+                            }))
+                            .child(
+                                el().key(format!("bot-modal-mem-del-{}", m.id))
+                                    .role("button")
+                                    .label(texts::DELETE.get(t.lang))
+                                    .size(26.0, 26.0)
+                                    .radius(6.0)
+                                    .center()
+                                    .hover_fill(t.hover)
+                                    .cursor(Cursor::Pointer)
+                                    .child(icon(&icons::DELETE, 13.0).color(t.text_3).a11y_hidden())
+                                    .on_press(move |s: &mut AppState| {
+                                        s.client.send(Workspace::Agents(
+                                            AgentCommand::RemoveBotMemory {
+                                                bot: del_bot.clone(),
+                                                id: del_id.clone(),
+                                            },
+                                        ));
+                                    }),
+                            );
+                        if i > 0 {
+                            r = r
+                                .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+                                .border_layout();
+                        }
+                        r
+                    }))
+            };
+
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(row().child(cat_picker))
+                .child(add_row)
+                .child(list)
+        }
+        LearningViewTab::Wiki => {
+            let bot_id_wiki = bot.id.clone();
+            let editing_wiki = s.panel.bots.editing_wiki_id.is_some();
+            let add_wiki = col()
+                .w_full()
+                .gap(8.0)
+                .child(text_field(
+                    t,
+                    "bot-modal-wiki-title",
+                    &s.panel.bots.wiki_title_input,
+                    texts::WIKI_TITLE_PH.get(t.lang),
+                    texts::WIKI_TITLE_PH.get(t.lang),
+                    false,
+                    |s: &mut AppState| &mut s.panel.bots.wiki_title_input,
+                ))
+                .child(text_area(
+                    t,
+                    "bot-modal-wiki-content",
+                    &s.panel.bots.wiki_content_input,
+                    texts::WIKI_CONTENT_PH.get(t.lang),
+                    body_regular(),
+                    72.0,
+                    |s: &mut AppState| &mut s.panel.bots.wiki_content_input,
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .justify_end()
+                        .children(editing_wiki.then(|| {
+                            Button::new("bot-modal-wiki-cancel", texts::CANCEL.get(t.lang))
+                                .kind(ButtonKind::Ghost)
+                                .size(ButtonSize::Xs)
+                                .build(t)
+                                .on_press(|s: &mut AppState| {
+                                    s.panel.bots.editing_wiki_id = None;
+                                    s.panel.bots.wiki_title_input = TextEdit::default();
+                                    s.panel.bots.wiki_content_input = TextEdit::default();
+                                })
+                        }))
+                        .child(
+                            Button::new(
+                                "bot-modal-wiki-add",
+                                if editing_wiki {
+                                    texts::WIKI_SAVE.get(t.lang)
+                                } else {
+                                    texts::WIKI_ADD.get(t.lang)
+                                },
+                            )
+                            .kind(ButtonKind::Primary)
+                            .size(ButtonSize::Xs)
+                            .leading_icon(if editing_wiki {
+                                &icons::CHECK
+                            } else {
+                                &icons::PLUS
+                            })
+                            .build(t)
+                            .on_press(move |s: &mut AppState| {
+                                let title = s.panel.bots.wiki_title_input.text.trim().to_owned();
+                                let content =
+                                    s.panel.bots.wiki_content_input.text.trim().to_owned();
+                                if title.is_empty() || content.is_empty() {
+                                    return;
+                                }
+                                let id = s.panel.bots.editing_wiki_id.take();
+                                s.panel.bots.wiki_title_input = TextEdit::default();
+                                s.panel.bots.wiki_content_input = TextEdit::default();
+                                s.client
+                                    .send(Workspace::Agents(AgentCommand::UpsertBotWiki {
+                                        bot: bot_id_wiki.clone(),
+                                        id,
+                                        title,
+                                        content,
+                                        updated_by: None,
+                                    }));
+                            }),
+                        ),
+                );
+
+            let list = if wiki.is_empty() {
+                el().w_full().py(24.0).center().child(
+                    text(texts::NO_WIKI.get(t.lang))
+                        .font(sans(12.5, 400.0, 18.0, 0.0))
+                        .color(t.text_3),
+                )
+            } else {
+                col()
+                    .w_full()
+                    .children(wiki.iter().enumerate().map(|(i, page)| {
+                        let del_bot = bot.id.clone();
+                        let del_id = page.id.clone();
+                        let edit_id = page.id.clone();
+                        let edit_title = page.title.clone();
+                        let edit_content = page.content.clone();
+                        let mut r = row()
+                            .key(format!("bot-modal-wiki-{}", page.id))
+                            .w_full()
+                            .py(12.0)
+                            .gap(6.0)
+                            .items_start()
+                            .child(
+                                col()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .gap(4.0)
+                                    .child(
+                                        text(page.title.clone())
+                                            .font(sans(13.5, 600.0, 18.0, -0.01))
+                                            .color(t.text),
+                                    )
+                                    .child(
+                                        text(page.content.clone())
+                                            .font(sans(12.5, 400.0, 18.0, 0.0))
+                                            .color(t.text_2)
+                                            .wrap(),
+                                    )
+                                    .children(page.updated_by.as_deref().map(|who| {
+                                        text(texts::from_agent_label(t.lang, who))
+                                            .font(sans(11.0, 400.0, 15.0, 0.0))
+                                            .color(t.text_3)
+                                    })),
+                            )
+                            .child(
+                                el().key(format!("bot-modal-wiki-edit-{}", page.id))
+                                    .role("button")
+                                    .label(texts::EDIT_ITEM.get(t.lang))
+                                    .size(26.0, 26.0)
+                                    .radius(6.0)
+                                    .center()
+                                    .hover_fill(t.hover)
+                                    .cursor(Cursor::Pointer)
+                                    .child(icon(&icons::EDIT, 13.0).color(t.text_3).a11y_hidden())
+                                    .on_press(move |s: &mut AppState| {
+                                        s.panel.bots.editing_wiki_id = Some(edit_id.clone());
+                                        s.panel.bots.wiki_title_input =
+                                            TextEdit::new(edit_title.clone());
+                                        s.panel.bots.wiki_content_input =
+                                            TextEdit::new(edit_content.clone());
+                                    }),
+                            )
+                            .child(
+                                el().key(format!("bot-modal-wiki-del-{}", page.id))
+                                    .role("button")
+                                    .label(texts::DELETE.get(t.lang))
+                                    .size(26.0, 26.0)
+                                    .radius(6.0)
+                                    .center()
+                                    .hover_fill(t.hover)
+                                    .cursor(Cursor::Pointer)
+                                    .child(icon(&icons::DELETE, 13.0).color(t.text_3).a11y_hidden())
+                                    .on_press(move |s: &mut AppState| {
+                                        s.client.send(Workspace::Agents(
+                                            AgentCommand::RemoveBotWiki {
+                                                bot: del_bot.clone(),
+                                                id: del_id.clone(),
+                                            },
+                                        ));
+                                    }),
+                            );
+                        if i > 0 {
+                            r = r
+                                .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+                                .border_layout();
+                        }
+                        r
+                    }))
+            };
+
+            col().w_full().gap(12.0).child(add_wiki).child(list)
+        }
+    };
+
+    col()
+        .key("bot-modal-learning-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(14.0)
+        .scroll(ScrollSpec::default())
+        .child(page_header(
+            t,
+            texts::OPT_LEARNING.get(t.lang),
+            &texts::bot_memory_sub(t.lang, &bot.name),
+            None,
+        ))
+        .child(sl_row)
+        .child(row().child(tabs))
+        .child(tab_body)
+}
+
+fn submit_bot_memory(s: &mut AppState, bot_id: &str) {
+    let text = s.panel.bots.memory_input.text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let category = s.panel.bots.memory_category;
+    s.panel.bots.memory_input = TextEdit::default();
+    s.client
+        .send(Workspace::Agents(AgentCommand::UpsertBotMemory {
+            bot: bot_id.to_owned(),
+            id: None,
+            text,
+            source: Some(MemorySource::Owner),
+            category: Some(category),
+            from_agent: None,
+        }));
+}
+
+fn modal_rules_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+    static EMPTY_EDIT: std::sync::LazyLock<TextEdit> = std::sync::LazyLock::new(TextEdit::default);
+    let cfg = bot.bot.as_ref();
+    let override_local = cfg.is_none_or(|c| c.override_local_setup);
+    let draft = match &s.panel.bots.bot_rules_draft {
+        Some((id, ed)) if id == &bot.id => ed,
+        _ => &EMPTY_EDIT,
+    };
+    let bot_id_edit = bot.id.clone();
+    let bot_id_save = bot.id.clone();
+    let bot_id_override = bot.id.clone();
+
+    let save_btn = Button::new("bot-modal-rules-save", texts::SAVE_CHANGES.get(t.lang))
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Xs)
+        .build(t)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            let rules = s
+                .panel
+                .bots
+                .bot_rules_draft
+                .as_ref()
+                .filter(|(id, _)| id == &bot_id_save)
+                .map(|(_, ed)| ed.text.clone())
+                .unwrap_or_default();
+            s.client.send(Workspace::Agents(AgentCommand::SetBotRules {
+                id: bot_id_save.clone(),
+                rules,
+                override_local_setup: None,
+            }));
+            s.notify(texts::BOT_RULES_SAVED.get(s.lang()), tx);
+        });
+
+    let paths_row = row().w_full().gap(8.0).children(OVERRIDDEN_FILES.map(|p| {
+        el().px(8.0)
+            .py(4.0)
+            .radius(6.0)
+            .fill(t.chip)
+            .child(text(p).font(mono(11.0, 400.0, 14.0, -0.02)).color(t.text_3))
+    }));
+
+    col()
+        .key("bot-modal-rules-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(16.0)
+        .scroll(ScrollSpec::default())
+        .child(page_header(
+            t,
+            texts::OPT_RULES.get(t.lang),
+            texts::BOT_RULES_SUB.get(t.lang),
+            Some(save_btn),
+        ))
+        .child(
+            row()
+                .w_full()
+                .pb(14.0)
+                .gap(12.0)
+                .center_y()
+                .justify_between()
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.board.separator_border)
+                .border_layout()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(texts::OVERRIDE_LOCAL.get(t.lang))
+                                .font(sans(13.0, 500.0, 17.0, -0.008))
+                                .color(t.text),
+                        )
+                        .child(
+                            text(texts::OVERRIDE_LOCAL_SUB.get(t.lang))
+                                .font(sans(12.0, 400.0, 17.0, 0.0))
+                                .color(t.text_3)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    switch(
+                        t,
+                        "bot-modal-override-local",
+                        texts::OVERRIDE_LOCAL.get(t.lang),
+                        override_local,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        let rules = s
+                            .panel
+                            .bots
+                            .bot_rules_draft
+                            .as_ref()
+                            .filter(|(id, _)| id == &bot_id_override)
+                            .map(|(_, ed)| ed.text.clone())
+                            .or_else(|| {
+                                s.client
+                                    .state()
+                                    .agents
+                                    .bots()
+                                    .find(|b| b.id == bot_id_override)
+                                    .and_then(|b| b.bot.as_ref())
+                                    .map(|c| c.rules.clone())
+                            })
+                            .unwrap_or_default();
+                        s.client.send(Workspace::Agents(AgentCommand::SetBotRules {
+                            id: bot_id_override.clone(),
+                            rules,
+                            override_local_setup: Some(!override_local),
+                        }));
+                    }),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(texts::OVERRIDDEN_PATHS.get(t.lang))
+                        .font(sans(11.5, 500.0, 15.0, 0.0))
+                        .color(t.text_2),
+                )
+                .child(paths_row),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(texts::BOT_RULES_TITLE.get(t.lang))
+                        .font(sans(11.5, 500.0, 15.0, 0.0))
+                        .color(t.text_2),
+                )
+                .child(text_area(
+                    t,
+                    "bot-modal-rules-text",
+                    draft,
+                    texts::BOT_RULES_TITLE.get(t.lang),
+                    mono(12.5, 400.0, 19.0, -0.01),
+                    210.0,
+                    move |s: &mut AppState| {
+                        let needs_init = !matches!(
+                            &s.panel.bots.bot_rules_draft,
+                            Some((id, _)) if id == &bot_id_edit
+                        );
+                        if needs_init {
+                            let cur = s
+                                .client
+                                .state()
+                                .agents
+                                .bots()
+                                .find(|b| b.id == bot_id_edit)
+                                .and_then(|b| b.bot.as_ref())
+                                .map(|c| c.rules.clone())
+                                .unwrap_or_default();
+                            s.panel.bots.bot_rules_draft =
+                                Some((bot_id_edit.clone(), TextEdit::new(cur)));
+                        }
+                        &mut s.panel.bots.bot_rules_draft.as_mut().unwrap().1
+                    },
+                )),
+        )
+}
+
+fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+    let ed = &s.panel.bots.bot_editor;
+    let display_name = if ed.name.text.trim().is_empty() {
+        bot.name.clone()
+    } else {
+        ed.name.text.trim().to_owned()
+    };
+    let avatar_creator = chief::avatar_creator(
+        s,
+        t,
+        AvatarTarget::Bot,
+        &ed.avatar,
+        display_name,
+        &ed.provider,
+        &ed.model,
+        &ed.effort,
+    );
+
+    let provider_id = ui::canonical_provider_id(&ed.provider);
+    let provider_control = provider_picker::build(PickerSpec {
+        state: s.client.state(),
+        t,
+        labels: PickerLabels {
+            trigger_title: texts::PROVIDER_AND_MODEL.get(t.lang),
+            provider: panel_texts::PROVIDER.get(t.lang),
+            model: panel_texts::MODEL.get(t.lang),
+            own_model: panel_texts::OWN_MODEL.get(t.lang),
+            search_models: panel_texts::SEARCH_MODELS.get(t.lang),
+            clear_search: panel_texts::CLEAR_SEARCH.get(t.lang),
+            no_matching_models: panel_texts::NO_MATCHING_MODELS.get(t.lang),
+        },
+        trigger_key: "bot-modal-id-provider",
+        menu_key: "bot-modal-id-provider-menu",
+        search_key: "bot-modal-id-model-search",
+        item_prefix: "bot-modal-id",
+        style: TriggerStyle::Field,
+        side: Side::Bottom,
+        align: Align::Start,
+        open: ed.provider_open,
+        provider_id,
+        selected_model: &ed.model,
+        selected_effort: &ed.effort,
+        query: &ed.model_query,
+        on_toggle: Rc::new(|s: &mut AppState| {
+            s.panel.bots.bot_editor.provider_open = !s.panel.bots.bot_editor.provider_open;
+        }),
+        on_close: Rc::new(|s: &mut AppState| {
+            s.panel.bots.bot_editor.provider_open = false;
+            s.panel.bots.bot_editor.model_query = TextEdit::default();
+        }),
+        query_mut: Rc::new(|s: &mut AppState| &mut s.panel.bots.bot_editor.model_query),
+        on_clear_query: Rc::new(|s: &mut AppState| {
+            s.panel.bots.bot_editor.model_query = TextEdit::default();
+        }),
+        on_provider: Rc::new(|s: &mut AppState, id: String| {
+            s.panel.bots.bot_editor.model_query = TextEdit::default();
+            s.panel.bots.bot_editor.provider = id.clone();
+            let default_model = s
+                .client
+                .state()
+                .settings
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == id)
+                .map(|p| p.default_model.clone())
+                .unwrap_or_default();
+            s.panel.bots.bot_editor.model = default_model;
+        }),
+        on_model: Rc::new(|s: &mut AppState, m: String| {
+            s.panel.bots.bot_editor.model = m;
+        }),
+        on_effort: Rc::new(|s: &mut AppState, e: String| {
+            s.panel.bots.bot_editor.effort = e;
+        }),
+    });
+
+    let mut folder_opts: Vec<(String, String)> = s
+        .client
+        .state()
+        .settings
+        .projects
+        .iter()
+        .map(|p| (p.id.clone(), format!("#{}", p.id)))
+        .collect();
+    if !ed.folder.is_empty() && !folder_opts.iter().any(|(id, _)| id == &ed.folder) {
+        folder_opts.insert(0, (ed.folder.clone(), format!("#{}", ed.folder)));
+    }
+    let folder_current = if ed.folder.is_empty() {
+        format!("#{}", bot.folder)
+    } else {
+        format!("#{}", ed.folder)
+    };
+    let folder_select = Select::new(
+        "bot-modal-id-folder",
+        texts::PROJECT_FOLDER.get(t.lang),
+        folder_current,
+        folder_opts,
+        |s: &mut AppState, _| {
+            s.panel.bots.bot_editor.folder_open = !s.panel.bots.bot_editor.folder_open;
+        },
+        |s: &mut AppState, picked, _| {
+            s.panel.bots.bot_editor.folder = picked.to_owned();
+            s.panel.bots.bot_editor.folder_open = false;
+        },
+    )
+    .open(ed.folder_open)
+    .menu_width(220.0)
+    .build(t);
+
+    let pinned = bot.is_bot_pinned();
+    let pin_id = bot.id.clone();
+    let del_id = bot.id.clone();
+    let bot_id_save = bot.id.clone();
+
+    let save_btn = Button::new("bot-modal-id-save", texts::SAVE_CHANGES.get(t.lang))
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Xs)
+        .build(t)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            let name = s.panel.bots.bot_editor.name.text.trim().to_owned();
+            if name.is_empty() {
+                s.notify(texts::NEEDS_BOT_NAME.get(s.lang()), tx);
+                return;
+            }
+            let ed = &s.panel.bots.bot_editor;
+            let input = BotInput {
+                id: Some(bot_id_save.clone()),
+                name,
+                role: ed.role.text.trim().to_owned(),
+                folder: ed.folder.clone(),
+                provider: ed.provider.clone(),
+                model: (!ed.model.trim().is_empty()).then(|| ed.model.trim().to_owned()),
+                effort: (!ed.effort.trim().is_empty()).then(|| ed.effort.trim().to_owned()),
+                shape: ed.avatar.shape.clone(),
+                color: ed.avatar.color.clone(),
+                expression: ed.avatar.expression.clone(),
+                soul: ed.soul.text.trim().to_owned(),
+                instructions: ed.instructions.text.trim().to_owned(),
+                rules: None,
+                notifications: ed.notifications,
+                paused: None,
+                pinned: None,
+                self_learning: None,
+                override_local_setup: None,
+            };
+            s.client
+                .send(Workspace::Agents(AgentCommand::UpsertBot(Box::new(input))));
+            s.notify(texts::BOT_SAVED.get(s.lang()), tx);
+        });
+
+    let labeled = |label: &str, control: El| {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(5.0)
+            .child(
+                text(label)
+                    .font(sans(11.5, 500.0, 15.0, 0.0))
+                    .color(t.text_2),
+            )
+            .child(control)
+    };
+
+    let form_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(el().grow(1.0).min_w(0.0).child(labeled(
+                    texts::FIELD_NAME.get(t.lang),
+                    text_field(
+                        t,
+                        "bot-modal-id-name",
+                        &ed.name,
+                        texts::FIELD_NAME.get(t.lang),
+                        texts::DEFAULT_BOT_NAME,
+                        false,
+                        |s: &mut AppState| &mut s.panel.bots.bot_editor.name,
+                    ),
+                )))
+                .child(el().grow(1.0).min_w(0.0).child(labeled(
+                    texts::FIELD_ROLE.get(t.lang),
+                    text_field(
+                        t,
+                        "bot-modal-id-role",
+                        &ed.role,
+                        texts::FIELD_ROLE.get(t.lang),
+                        texts::ROLE_PLACEHOLDER.get(t.lang),
+                        false,
+                        |s: &mut AppState| &mut s.panel.bots.bot_editor.role,
+                    ),
+                ))),
+        )
+        .child(labeled(
+            texts::PROVIDER_AND_MODEL.get(t.lang),
+            provider_control,
+        ))
+        .child(labeled(texts::PROJECT_FOLDER.get(t.lang), folder_select))
+        .child(labeled(
+            texts::SOUL.get(t.lang),
+            text_area(
+                t,
+                "bot-modal-id-soul",
+                &ed.soul,
+                texts::SOUL.get(t.lang),
+                body_regular(),
+                92.0,
+                |s: &mut AppState| &mut s.panel.bots.bot_editor.soul,
+            ),
+        ))
+        .child(labeled(
+            texts::INSTRUCTIONS.get(t.lang),
+            text_area(
+                t,
+                "bot-modal-id-instructions",
+                &ed.instructions,
+                texts::INSTRUCTIONS_PH.get(t.lang),
+                body_regular(),
+                84.0,
+                |s: &mut AppState| &mut s.panel.bots.bot_editor.instructions,
+            ),
+        ))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(texts::PIN_TOP_3.get(t.lang))
+                                .font(body_medium())
+                                .color(t.text),
+                        )
+                        .child(
+                            text(texts::PIN_TOP_3_SUB.get(t.lang))
+                                .font(sans(11.5, 400.0, 15.0, 0.0))
+                                .color(t.text_3)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    switch(t, "bot-modal-id-pin", texts::PIN_TOP_3.get(t.lang), pinned).on_press(
+                        move |s: &mut AppState| {
+                            s.client.send(Workspace::Agents(AgentCommand::SetBotPinned {
+                                id: pin_id.clone(),
+                                pinned: !pinned,
+                            }));
+                        },
+                    ),
+                ),
+        )
+        .child({
+            let confirming = s.panel.bots.confirm_delete_bot.as_deref() == Some(bot.id.as_str());
+            let arm_id = del_id.clone();
+            if confirming {
+                row()
+                    .w_full()
+                    .pt(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        Button::new(
+                            "bot-modal-id-delete-confirm",
+                            texts::CONFIRM_DELETE_BOT.get(t.lang),
+                        )
+                        .kind(ButtonKind::Danger)
+                        .size(ButtonSize::Xs)
+                        .leading_icon(&icons::DELETE)
+                        .build(t)
+                        .on_press(move |s: &mut AppState| {
+                            close_bot_modal(s);
+                            s.panel.bots.close_joined();
+                            s.client.send(Workspace::Agents(AgentCommand::RemoveBot {
+                                id: del_id.clone(),
+                            }));
+                        }),
+                    )
+                    .child(
+                        Button::new("bot-modal-id-delete-cancel", texts::CANCEL.get(t.lang))
+                            .kind(ButtonKind::Ghost)
+                            .size(ButtonSize::Xs)
+                            .build(t)
+                            .on_press(|s: &mut AppState| {
+                                s.panel.bots.confirm_delete_bot = None;
+                            }),
+                    )
+                    .child(spacer())
+            } else {
+                row()
+                    .w_full()
+                    .pt(8.0)
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        Button::new("bot-modal-id-delete", texts::DELETE_BOT.get(t.lang))
+                            .kind(ButtonKind::Danger)
+                            .size(ButtonSize::Xs)
+                            .leading_icon(&icons::DELETE)
+                            .build(t)
+                            .on_press(move |s: &mut AppState| {
+                                s.panel.bots.confirm_delete_bot = Some(arm_id.clone());
+                            }),
+                    )
+                    .child(spacer())
+            }
+        });
+
+    col()
+        .key("bot-modal-identity-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(16.0)
+        .scroll(ScrollSpec::default())
+        .child(page_header(
+            t,
+            texts::OPT_IDENTITY.get(t.lang),
+            texts::BOT_SUB.get(t.lang),
+            Some(save_btn),
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(20.0)
+                .items_start()
+                .child(avatar_creator)
+                .child(form_col),
+        )
+}

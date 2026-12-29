@@ -901,6 +901,7 @@ mod tests {
     #[test]
     fn clicking_file_link_opens_viewer_highlights_range_and_esc_closes() {
         let mut state = AppState::demo();
+        state.nav.bots_v2 = false;
         state.shell.file_viewer.stage_demo(sample_file());
         state.edit_offline(|w| {
             let msg = w.chat.messages.iter_mut().find(|m| m.id == "m6").unwrap();

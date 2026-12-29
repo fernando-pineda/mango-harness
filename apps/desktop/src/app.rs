@@ -44,13 +44,27 @@ pub enum JourneysView {
     Viewer(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Nav {
+    pub bots_v2: bool,
     pub panel_open: bool,
     pub settings: Option<SettingsSection>,
     pub drawer: Option<Drawer>,
     pub browser: Option<AgentId>,
     pub journeys: Option<JourneysView>,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Self {
+            bots_v2: true,
+            panel_open: false,
+            settings: None,
+            drawer: None,
+            browser: None,
+            journeys: None,
+        }
+    }
 }
 
 type LoadConfig = fn() -> Result<Config, ConfigError>;
@@ -445,6 +459,48 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(page) = s.gallery.page {
         return ui::gallery::view(s, &t, page);
     }
+    let body = if s.nav.bots_v2 {
+        panel::behind_journeys(s, panel::bots::workspace::view(s, cx))
+    } else {
+        legacy_body(s, cx)
+    };
+    let toasts = s.toasts.view(&t, |s: &mut AppState| &mut s.toasts);
+    col()
+        .w_full()
+        .h_full()
+        .fill(t.canvas)
+        .on_key_preview(shell::command_palette::on_key_preview)
+        .child(shell::topbar(s, cx).paint_order(1))
+        .child(
+            col()
+                .key(BELOW_TOPBAR)
+                .w_full()
+                .h_full()
+                .pt(theme::TOPBAR_H)
+                .child(body)
+                .child(panel::overlays(s, cx))
+                .child(journeys::view(s, cx))
+                .child(settings::view(s, cx)),
+        )
+        .children(
+            (!s.nav.bots_v2).then(|| panel::behind_journeys(s, shell::command_palette::trigger(s))),
+        )
+        .children(shell::overlays(s, cx))
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .overlay_target(ui::POPOVERS)
+                .paint_order(1),
+        )
+        .children(ui::context_menu::overlay(s, cx, &t))
+        .child(
+            el().pin(None, Some(theme::TOPBAR_H + 12.0), Some(24.0), None)
+                .paint_order(1)
+                .modal_exempt(true)
+                .child(toasts),
+        )
+}
+
+fn legacy_body(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let has_joined_drawer =
         s.nav.panel_open && (panel::drawer::agent(s).is_some() || panel::bots::has_joined_pane(s));
     let mut chief_col = col()
@@ -510,41 +566,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(panel::joined_surface(s, cx)),
         );
     }
-    let toasts = s.toasts.view(&t, |s: &mut AppState| &mut s.toasts);
-    col()
-        .w_full()
-        .h_full()
-        .fill(t.canvas)
-        .on_key_preview(shell::command_palette::on_key_preview)
-        .child(shell::topbar(s, cx).paint_order(1))
-        .child(
-            col()
-                .key(BELOW_TOPBAR)
-                .w_full()
-                .h_full()
-                .pt(theme::TOPBAR_H)
-                .child(body)
-                .child(panel::overlays(s, cx))
-                .child(journeys::view(s, cx))
-                .child(settings::view(s, cx)),
-        )
-        .child(panel::behind_journeys(
-            s,
-            shell::command_palette::trigger(s),
-        ))
-        .children(shell::overlays(s, cx))
-        .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .overlay_target(ui::POPOVERS)
-                .paint_order(1),
-        )
-        .children(ui::context_menu::overlay(s, cx, &t))
-        .child(
-            el().pin(None, Some(theme::TOPBAR_H + 12.0), Some(24.0), None)
-                .paint_order(1)
-                .modal_exempt(true)
-                .child(toasts),
-        )
+    body
 }
 #[cfg(test)]
 mod tests {
@@ -821,8 +843,10 @@ mod tests {
             }),
         ];
         for (name, end) in endings {
-            let mut rt = crate::app_with(AppState::demo())
-                .headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+            let mut state = AppState::demo();
+            state.nav.bots_v2 = false;
+            let mut rt =
+                crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
             rt.frame(0.0);
             assert!(!rt.state.told_in_use, "{name}");
             let mut microphone = None;

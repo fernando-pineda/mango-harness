@@ -17,10 +17,78 @@ macro_rules! scenes {
 fn show(s: &mut AppState, theme: Theme, apply: fn(&mut AppState)) {
     let lang = s.lang();
     *s = AppState::demo_in(lang);
+    s.nav.bots_v2 = false;
     apply(s);
     s.edit_offline(|state| {
         state.settings.general.theme = theme;
         state.settings.general.language = lang.code().into();
+    });
+}
+
+fn bots_v2_home(s: &mut AppState) {
+    s.nav.bots_v2 = true;
+    s.panel.bots.right_sidebar_open = false;
+    s.panel.bots.bot_modal = None;
+}
+
+fn bots_v2_sidebar(s: &mut AppState) {
+    bots_v2_home(s);
+    s.panel.bots.right_sidebar_open = true;
+}
+
+fn bots_v2_modal(s: &mut AppState, section: panel::bots::BotModalSection) {
+    bots_v2_sidebar(s);
+    let first_id = s.client.state().agents.bots().next().map(|b| b.id.clone());
+    if let Some(bot_id) = first_id {
+        panel::bots::workspace::open_bot_modal(s, &bot_id, section);
+    }
+}
+
+fn bots_v2_modal_tasks(s: &mut AppState) {
+    bots_v2_modal(s, panel::bots::BotModalSection::Tasks);
+}
+
+fn bots_v2_modal_watchers(s: &mut AppState) {
+    bots_v2_modal(s, panel::bots::BotModalSection::Watchers);
+}
+
+fn bots_v2_modal_learning(s: &mut AppState) {
+    bots_v2_modal(s, panel::bots::BotModalSection::Learning);
+}
+
+fn bots_v2_modal_rules(s: &mut AppState) {
+    bots_v2_modal(s, panel::bots::BotModalSection::Rules);
+}
+
+fn bots_v2_modal_identity(s: &mut AppState) {
+    bots_v2_modal(s, panel::bots::BotModalSection::Identity);
+}
+
+fn settings_provider_registry(s: &mut AppState) {
+    bots_v2_home(s);
+    settings::scenes::settings_providers(s);
+    s.settings.providers_tab = 1;
+}
+
+fn settings_rules_skill_v2(s: &mut AppState) {
+    bots_v2_home(s);
+    settings::scenes::settings_rules_skill(s);
+}
+
+fn bots_v2_paused(s: &mut AppState) {
+    bots_v2_home(s);
+    s.edit_offline(|state| {
+        for a in &mut state.agents.agents {
+            if !a.is_bot() {
+                a.archived = true;
+            }
+        }
+        if let Some(sol) = state.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+            if let Some(cfg) = &mut sol.bot {
+                cfg.paused = true;
+            }
+            sol.messages.clear();
+        }
     });
 }
 
@@ -56,7 +124,7 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-general" => settings::scenes::settings_general,
     "settings-chief" => settings::scenes::settings_chief,
     "settings-projects" => settings::scenes::settings_projects,
-    "settings-rules-skill" => settings::scenes::settings_rules_skill,
+    "settings-rules-skill" => settings_rules_skill_v2,
     "settings-providers" => settings::scenes::settings_providers,
     "settings-connectors" => settings::scenes::settings_connectors,
     "settings-watchers" => settings::scenes::settings_watchers,
@@ -100,6 +168,15 @@ pub const SCENES: &[Scene] = scenes! {
     "agent-tool-calls-subagents" => panel::scenes::agent_tool_calls_subagents,
     "bot-group-working" => panel::scenes::bot_group_working,
     "chief-subagents" => shell::scenes::chief_subagents,
+    "bots-v2-home" => bots_v2_home,
+    "bots-v2-sidebar" => bots_v2_sidebar,
+    "bots-v2-modal-tasks" => bots_v2_modal_tasks,
+    "bots-v2-modal-watchers" => bots_v2_modal_watchers,
+    "bots-v2-modal-learning" => bots_v2_modal_learning,
+    "bots-v2-modal-rules" => bots_v2_modal_rules,
+    "bots-v2-modal-identity" => bots_v2_modal_identity,
+    "bots-v2-paused" => bots_v2_paused,
+    "settings-provider-registry" => settings_provider_registry,
 };
 
 #[cfg(test)]

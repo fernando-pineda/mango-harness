@@ -107,8 +107,17 @@ public enum Connectors {
         case notifyChiefIfActionable = "notify_chief_if_actionable"
         case alwaysNotifyChief = "always_notify_chief"
         case dispatchToProject = "dispatch_to_project"
+        case notifyBot = "notify_bot"
 
         public static let defaultValue = notifyChiefIfActionable
+    }
+
+    public struct WatcherDecision: Model, Identifiable {
+        @Default public var id: String
+        @Default public var source: String
+        @Default public var passed: Bool
+        @Default public var summary: String
+        @Default public var at: Int
     }
 
     public struct WatcherConfig: Encodable, Sendable {
@@ -126,6 +135,9 @@ public enum Connectors {
         public var model: String
         public var effort: String
         public var routing: WatcherRouting
+        public var botId: String?
+        public var evaluatorAgent: String?
+        public var summarize: Bool?
         public var updateActiveAgents: Bool?
         public var targetProject: String?
         public var instructions: String?
@@ -137,6 +149,7 @@ public enum Connectors {
             channels: [String]? = nil, debounceSecs: UInt64 = 30,
             pollSecs: UInt64? = nil, provider: String = "", model: String = "",
             effort: String = "", routing: WatcherRouting = .notifyChiefIfActionable,
+            botId: String? = nil, evaluatorAgent: String? = nil, summarize: Bool? = nil,
             updateActiveAgents: Bool? = nil,
             targetProject: String? = nil, instructions: String? = nil, secret: String? = nil
         ) {
@@ -154,6 +167,9 @@ public enum Connectors {
             self.model = model
             self.effort = effort
             self.routing = routing
+            self.botId = botId
+            self.evaluatorAgent = evaluatorAgent
+            self.summarize = summarize
             self.updateActiveAgents = updateActiveAgents
             self.targetProject = targetProject
             self.instructions = instructions
@@ -193,12 +209,18 @@ public enum Connectors {
         @Default public var model: String
         @Default public var effort: String
         @Default public var routing: WatcherRouting
+        public var botId: String?
+        public var evaluatorAgent: String?
+        @DefaultTrue public var summarize: Bool
         @DefaultTrue public var updateActiveAgents: Bool
         public var targetProject: String?
         @Default public var instructions: String
         @Default public var hasSecret: Bool
         @Default public var status: WatcherStatus
         @Default public var groupedEvents: UInt64
+        @Default public var passedCount: UInt64
+        @Default public var filteredCount: UInt64
+        @Default public var recentDecisions: [WatcherDecision]
         public var lastSummary: String?
         public var escalatedTo: String?
         public var routedAgent: String?

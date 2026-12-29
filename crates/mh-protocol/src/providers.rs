@@ -45,21 +45,52 @@ pub struct Provider {
     pub usage: Option<Usage>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegistryEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     pub providers: Vec<Provider>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registry: Vec<RegistryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_synced_at: Option<UnixMs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Command {
     RefreshUsage,
+    SyncRegistry,
+    InstallRegistryProvider { id: String },
+    UpdateRegistryProvider { id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
     ProviderUpserted(Provider),
+    RegistrySynced {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        synced_at: UnixMs,
+        entries: Vec<RegistryEntry>,
+    },
 }
 
 pub fn canonical_id(id: &str) -> &str {
@@ -101,6 +132,15 @@ impl State {
                     next.push(normalized);
                 }
                 self.providers = next;
+            }
+            Event::RegistrySynced {
+                version,
+                synced_at,
+                entries,
+            } => {
+                self.registry_version = version.clone();
+                self.registry_synced_at = Some(*synced_at);
+                self.registry = entries.clone();
             }
         }
     }
@@ -181,6 +221,7 @@ mod tests {
                 provider("fireworks", "Fireworks", false, &[]),
                 provider("opencode", "OpenCode", true, &["openai/gpt-5"]),
             ],
+            ..State::default()
         };
         state.normalize();
         assert_eq!(state.providers.len(), 2);
@@ -194,6 +235,7 @@ mod tests {
     fn normalize_renames_solo_legacy_fireworks() {
         let mut state = State {
             providers: vec![provider("fireworks", "Fireworks", true, &["m1"])],
+            ..State::default()
         };
         state.normalize();
         assert_eq!(state.providers.len(), 1);
@@ -205,6 +247,7 @@ mod tests {
     fn apply_replaces_legacy_fireworks_when_opencode_arrives() {
         let mut state = State {
             providers: vec![provider("fireworks", "Fireworks", false, &[])],
+            ..State::default()
         };
         state.apply(&Event::ProviderUpserted(provider(
             "opencode",

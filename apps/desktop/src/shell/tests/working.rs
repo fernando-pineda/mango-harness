@@ -65,6 +65,7 @@ fn linked(prepare: impl FnOnce(&mut AppState)) -> (Runtime<AppState>, Sender<()>
         wake.send(()).ok();
     });
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.ready = false;
     state.client = Client::connect(Config::new(endpoint, ClientKind::Desktop), waker);
     let rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));

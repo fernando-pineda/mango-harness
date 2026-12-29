@@ -44,7 +44,7 @@ pub fn short_date(s: &AppState, lang: Lang, at: UnixMs, now: UnixMs) -> String {
 }
 
 pub const BOTS: Text = Text::new("Bots", "Bots");
-pub const DEPLOYED_AGENTS: Text = Text::new("Deployed agents", "Deployed agents");
+pub const DEPLOYED_AGENTS: Text = Text::new("Deployed agents", "Agentes desplegados");
 pub const PANEL_SWITCH: Text = Text::new("Panel view", "Vista del panel");
 pub const NEW_BOT: Text = Text::new("New bot", "Nuevo bot");
 pub const ADD_MENU: Text = Text::new("Add", "Añadir");
@@ -721,5 +721,147 @@ pub fn leave_group_move_impact(lang: Lang, bot_name: &str, dest_group: &str) -> 
     match lang {
         En => format!("After leaving, {bot_name} will be added to {dest_group}."),
         Es => format!("Al salir, {bot_name} se agregará a {dest_group}."),
+    }
+}
+
+pub const SEARCH_BOTS: Text = Text::new("Search bots...", "Buscar bots...");
+pub const SEARCH_BOTS_BTN: Text = Text::new("Search bots", "Buscar bots");
+pub const OPEN_BOT_SIDEBAR: Text = Text::new("Bot sidebar", "Panel del bot");
+pub const BROWSER_HEAD: Text = Text::new("BROWSER", "NAVEGADOR");
+pub const BROWSER_IDLE: Text = Text::new(
+    "Browser preview appears here when the bot navigates.",
+    "La vista del navegador aparece aquí cuando el bot navega.",
+);
+pub const BROWSER_NO_URL: Text = Text::new("No active session", "Sin sesión activa");
+pub const TAKE_CONTROL: Text = Text::new("Take control", "Tomar control");
+pub const RELEASE_CONTROL: Text = Text::new("Release control", "Soltar control");
+pub const EXPAND_BROWSER: Text = Text::new("Expand browser", "Expandir navegador");
+pub const BOT_OPTIONS_HEAD: Text = Text::new("BOT OPTIONS", "OPCIONES DEL BOT");
+pub const OPT_TASKS: Text = Text::new("Scheduled tasks", "Tareas programadas");
+pub const OPT_WATCHERS: Text = Text::new("Watchers", "Watchers");
+pub const OPT_LEARNING: Text = Text::new("Learning", "Aprendizaje");
+pub const OPT_RULES: Text = Text::new("Rules & source of truth", "Reglas y fuente de verdad");
+pub const OPT_RULES_SHORT: Text = Text::new("Rules", "Reglas");
+pub const OPT_IDENTITY: Text = Text::new("Identity & model", "Identidad y modelo");
+pub const OPT_IDENTITY_SHORT: Text = Text::new("Identity", "Identidad");
+pub const DEPLOYED_FLOATING: Text = Text::new("Deployed agents", "Agentes desplegados");
+pub const SETTINGS_BTN: Text = Text::new("Settings", "Configuración");
+pub const PAUSED_SUB: Text = Text::new(
+    "This bot is paused. Scheduled tasks and watchers wait until you resume it.",
+    "Este bot está pausado. Las tareas programadas y watchers esperan hasta que lo reanudes.",
+);
+pub const OPEN_OPTIONS: Text = Text::new("Bot options", "Opciones del bot");
+
+pub const WATCHERS_SUB: Text = Text::new(
+    "Watchers scoped to this bot filter incoming events and deliver only actionable summaries.",
+    "Los watchers de este bot filtran eventos entrantes y entregan solo resúmenes accionables.",
+);
+pub const ADD_WATCHER: Text = Text::new("Add watcher", "Agregar watcher");
+pub const CONFIGURE: Text = Text::new("Configure", "Configurar");
+pub const WATCHER_SAVED: Text = Text::new("Watcher saved", "Watcher guardado");
+pub const NO_WATCHERS_BOT: Text = Text::new(
+    "No watchers assigned to this bot yet.",
+    "Aún no hay watchers asignados a este bot.",
+);
+pub const WATCHER_PASSED: Text = Text::new("Passed", "Aprobado");
+pub const WATCHER_FILTERED: Text = Text::new("Filtered", "Filtrado");
+pub const RECENT_DECISIONS: Text = Text::new("Recent decisions", "Decisiones recientes");
+pub const EVALUATOR_AGENT: Text = Text::new("Evaluator agent", "Agente evaluador");
+pub const SUMMARIZE_EVENTS: Text = Text::new("Summarize digest", "Resumir digest");
+pub const SUMMARIZE_EVENTS_SUB: Text = Text::new(
+    "Compress matching events into a concise brief before notifying this bot.",
+    "Comprime eventos relevantes en un resumen breve antes de avisar a este bot.",
+);
+pub const WATCHER_CRITERIA: Text = Text::new("Evaluation criteria", "Criterios de evaluación");
+pub const WATCHER_SOURCE: Text = Text::new("Source", "Origen");
+pub const WATCHER_CONNECTOR: Text = Text::new("Connector", "Conector");
+pub const BACK_TO_LIST: Text = Text::new("Back", "Volver");
+pub const SAVE_WATCHER: Text = Text::new("Save watcher", "Guardar watcher");
+
+pub const SELF_LEARNING: Text = Text::new("Per-bot self-learning", "Autoaprendizaje del bot");
+pub const SELF_LEARNING_SUB: Text = Text::new(
+    "Automatically distill memories and wiki pages from the agents this bot deploys.",
+    "Destila memorias y páginas de wiki automáticamente desde los agentes que despliega este bot.",
+);
+pub const MEMORIES_TAB: Text = Text::new("Memories", "Memorias");
+pub const WIKI_TAB: Text = Text::new("Wiki", "Wiki");
+pub const WIKI_TITLE_PH: Text = Text::new("Wiki page title...", "Título de página wiki...");
+pub const WIKI_CONTENT_PH: Text = Text::new(
+    "Document durable context, runbooks, or playbooks for this bot...",
+    "Documenta contexto duradero, guías o playbooks para este bot...",
+);
+pub const WIKI_ADD: Text = Text::new("Add wiki page", "Agregar página wiki");
+pub const WIKI_SAVE: Text = Text::new("Save wiki page", "Guardar página wiki");
+pub const EDIT_ITEM: Text = Text::new("Edit", "Editar");
+pub const CONFIRM_DELETE_BOT: Text = Text::new("Confirm delete", "Confirmar eliminación");
+pub const EDIT_GROUP_SHORT: Text = Text::new("Edit group", "Editar grupo");
+pub const GROUP_TASKS_SHORT: Text = Text::new("Tasks", "Tareas");
+pub const NO_WIKI: Text = Text::new(
+    "No wiki pages yet. Add a page above or let self-learning build them.",
+    "Aún no hay páginas wiki. Agrega una arriba o deja que el autoaprendizaje las genere.",
+);
+pub const CAT_LESSON: Text = Text::new("Lesson", "Lección");
+pub const CAT_DECISION: Text = Text::new("Decision", "Decisión");
+pub const CAT_AVOIDED_MISTAKE: Text = Text::new("Avoided mistake", "Error evitado");
+
+pub const BOT_RULES_TITLE: Text = Text::new("Bot rules", "Reglas del bot");
+pub const BOT_RULES_SUB: Text = Text::new(
+    "Injected as ground-truth operating instructions for this bot and every agent it deploys.",
+    "Se inyectan como instrucciones base para este bot y cada agente que despliega.",
+);
+pub const BOT_RULES_SAVED: Text = Text::new("Bot rules saved", "Reglas del bot guardadas");
+pub const OVERRIDE_LOCAL: Text =
+    Text::new("Override local setup", "Sobrescribir configuración local");
+pub const OVERRIDE_LOCAL_SUB: Text = Text::new(
+    "Ignore local dotfiles and repo instruction files when launching providers.",
+    "Ignora dotfiles locales y archivos de instrucciones del repo al iniciar proveedores.",
+);
+pub const OVERRIDDEN_PATHS: Text =
+    Text::new("Overridden local files", "Archivos locales sobrescritos");
+pub const OVERRIDE_ON: Text = Text::new("Override on", "Activo");
+pub const OVERRIDE_OFF: Text = Text::new("Override off", "Inactivo");
+pub const PIN_TOP_3: Text = Text::new("Pin to top 3", "Fijar en el top 3");
+pub const PIN_TOP_3_SUB: Text = Text::new(
+    "Show this bot in the pinned mascot grid at the top of the sidebar.",
+    "Muestra este bot en la cuadrícula fijada arriba del sidebar.",
+);
+
+pub fn running_agents_count(lang: Lang, n: usize) -> String {
+    match lang {
+        En => format!("{n} running"),
+        Es => format!("{n} en curso"),
+    }
+}
+
+pub fn watcher_counts(lang: Lang, passed: u64, filtered: u64) -> String {
+    match lang {
+        En => format!("{passed} passed · {filtered} filtered"),
+        Es => format!("{passed} aprobados · {filtered} filtrados"),
+    }
+}
+
+pub fn from_agent_label(lang: Lang, agent: &str) -> String {
+    match lang {
+        En => format!("Learned from {agent}"),
+        Es => format!("Aprendido de {agent}"),
+    }
+}
+
+pub fn category_label(lang: Lang, cat: mh_protocol::learning::Category) -> &'static str {
+    use mh_protocol::learning::Category;
+    match cat {
+        Category::Lesson => CAT_LESSON.get(lang),
+        Category::Decision => CAT_DECISION.get(lang),
+        Category::AvoidedMistake => CAT_AVOIDED_MISTAKE.get(lang),
+    }
+}
+
+pub fn watcher_source_label(source: mh_protocol::connectors::WatcherSource) -> &'static str {
+    use mh_protocol::connectors::WatcherSource;
+    match source {
+        WatcherSource::Webhook => "Webhook",
+        WatcherSource::Github => "GitHub",
+        WatcherSource::Sentry => "Sentry",
+        WatcherSource::Slack => "Slack",
     }
 }

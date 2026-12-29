@@ -24,6 +24,13 @@ struct RulesPage: View {
             .buttonStyle(SaveButtonStyle())
         } content: {
             VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ToggleRow(title: "Override local setup", isOn: rules.overrideLocalSetup)
+                    Help(
+                        text:
+                            "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers."
+                    )
+                }
                 AreaField(label: "Work rules", text: rules.text, isCode: true)
                 VStack(alignment: .leading, spacing: 10) {
                     ToggleRow(title: "Main skill", isOn: rules.skillEnabled)

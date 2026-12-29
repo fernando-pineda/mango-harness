@@ -130,6 +130,17 @@ public enum Agents {
         @Default public var id: String
         @Default public var text: String
         @Default public var source: MemorySource
+        @Default public var category: Learning.Category
+        public var fromAgent: String?
+        @Default public var createdAt: Int
+        @Default public var updatedAt: Int
+    }
+
+    public struct BotWikiEntry: Model, Identifiable {
+        @Default public var id: String
+        @Default public var title: String
+        @Default public var content: String
+        public var updatedBy: String?
         @Default public var createdAt: Int
         @Default public var updatedAt: Int
     }
@@ -138,11 +149,15 @@ public enum Agents {
         @Default public var role: String
         @Default public var soul: String
         @Default public var instructions: String
+        @Default public var rules: String
         @Default public var expression: String
         @DefaultTrue public var notifications: Bool
         @Default public var paused: Bool
         @Default public var pinned: Bool
+        @DefaultTrue public var selfLearning: Bool
+        @DefaultTrue public var overrideLocalSetup: Bool
         @Default public var memories: [BotMemory]
+        @Default public var wiki: [BotWikiEntry]
     }
 
     public enum RunStatus: String, Model, DefaultValue {
@@ -489,6 +504,7 @@ public enum Agents {
         @Default public var name: String
         @Default public var prompt: String
         public var target: TaskTarget
+        public var agentProfile: String?
         @Default public var schedule: TaskSchedule
         @DefaultTrue public var enabled: Bool
         @DefaultTrue public var notify: Bool
@@ -512,8 +528,12 @@ public enum Agents {
         public var expression: String
         public var soul: String
         public var instructions: String
+        public var rules: String?
         public var notifications: Bool
         public var paused: Bool?
+        public var pinned: Bool?
+        public var selfLearning: Bool?
+        public var overrideLocalSetup: Bool?
 
         public init(
             id: String? = nil,
@@ -528,8 +548,12 @@ public enum Agents {
             expression: String = "neutral",
             soul: String = "",
             instructions: String = "",
+            rules: String? = nil,
             notifications: Bool = true,
-            paused: Bool? = nil
+            paused: Bool? = nil,
+            pinned: Bool? = nil,
+            selfLearning: Bool? = nil,
+            overrideLocalSetup: Bool? = nil
         ) {
             self.id = id
             self.name = name
@@ -543,8 +567,12 @@ public enum Agents {
             self.expression = expression
             self.soul = soul
             self.instructions = instructions
+            self.rules = rules
             self.notifications = notifications
             self.paused = paused
+            self.pinned = pinned
+            self.selfLearning = selfLearning
+            self.overrideLocalSetup = overrideLocalSetup
         }
     }
 
@@ -553,6 +581,7 @@ public enum Agents {
         public var name: String
         public var prompt: String
         public var target: TaskTarget
+        public var agentProfile: String?
         public var schedule: TaskSchedule
         public var enabled: Bool
         public var notify: Bool
@@ -562,6 +591,7 @@ public enum Agents {
             name: String,
             prompt: String,
             target: TaskTarget,
+            agentProfile: String? = nil,
             schedule: TaskSchedule = TaskSchedule(),
             enabled: Bool = true,
             notify: Bool = true
@@ -570,6 +600,7 @@ public enum Agents {
             self.name = name
             self.prompt = prompt
             self.target = target
+            self.agentProfile = agentProfile
             self.schedule = schedule
             self.enabled = enabled
             self.notify = notify
@@ -1110,8 +1141,17 @@ public enum Agents {
         case removeBotFromGroup(bot: String, group: String)
         case reorderGroupMembers(group: String, members: [String])
         case setBotProvider(id: String, provider: String, model: String? = nil, effort: String? = nil)
-        case upsertBotMemory(bot: String, id: String? = nil, text: String, source: MemorySource? = nil)
+        case upsertBotMemory(
+            bot: String, id: String? = nil, text: String, source: MemorySource? = nil,
+            category: Learning.Category? = nil, fromAgent: String? = nil)
         case removeBotMemory(bot: String, id: String)
+        case upsertBotWiki(
+            bot: String, id: String? = nil, title: String, content: String,
+            updatedBy: String? = nil)
+        case removeBotWiki(bot: String, id: String)
+        case setBotRules(id: String, rules: String, overrideLocalSetup: Bool? = nil)
+        case setBotSelfLearning(id: String, enabled: Bool)
+        case sendBotHandoff(fromBot: String, toBot: String, text: String)
         case upsertScheduledTask(ScheduledTaskInput)
         case removeScheduledTask(id: String)
         case setScheduledTaskEnabled(id: String, enabled: Bool)
@@ -1195,12 +1235,34 @@ public enum Agents {
                 return TaggedCommand(
                     "set_bot_provider",
                     ["id": id, "provider": provider, "model": model, "effort": effort])
-            case .upsertBotMemory(let bot, let id, let text, let source):
-                return TaggedCommand(
-                    "upsert_bot_memory",
-                    ["bot": bot, "id": id, "text": text, "source": source])
+            case .upsertBotMemory(let bot, let id, let text, let source, let category, let fromAgent):
+                var fields: [String: any Encodable] = [
+                    "bot": bot, "id": id, "text": text, "source": source,
+                ]
+                if let category { fields["category"] = category.rawValue }
+                if let fromAgent { fields["from_agent"] = fromAgent }
+                return TaggedCommand("upsert_bot_memory", fields)
             case .removeBotMemory(let bot, let id):
                 return TaggedCommand("remove_bot_memory", ["bot": bot, "id": id])
+            case .upsertBotWiki(let bot, let id, let title, let content, let updatedBy):
+                var fields: [String: any Encodable] = [
+                    "bot": bot, "id": id, "title": title, "content": content,
+                ]
+                if let updatedBy { fields["updated_by"] = updatedBy }
+                return TaggedCommand("upsert_bot_wiki", fields)
+            case .removeBotWiki(let bot, let id):
+                return TaggedCommand("remove_bot_wiki", ["bot": bot, "id": id])
+            case .setBotRules(let id, let rules, let overrideLocalSetup):
+                var fields: [String: any Encodable] = ["id": id, "rules": rules]
+                if let overrideLocalSetup {
+                    fields["override_local_setup"] = overrideLocalSetup
+                }
+                return TaggedCommand("set_bot_rules", fields)
+            case .setBotSelfLearning(let id, let enabled):
+                return TaggedCommand("set_bot_self_learning", ["id": id, "enabled": enabled])
+            case .sendBotHandoff(let fromBot, let toBot, let text):
+                return TaggedCommand(
+                    "send_bot_handoff", ["from_bot": fromBot, "to_bot": toBot, "text": text])
             case .upsertScheduledTask(let input):
                 return TaggedCommand("upsert_scheduled_task", value: input)
             case .removeScheduledTask(let id):

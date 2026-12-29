@@ -414,18 +414,17 @@ pub fn execute(s: &mut AppState, target: PaletteTarget, tx: &mut Tx) {
     }
 }
 
-pub fn trigger(s: &AppState) -> El {
+pub fn inline_trigger(s: &AppState) -> El {
     let t = s.tokens();
     let label = texts::CMD_PALETTE_OPEN.get(t.lang);
     el().key(TRIGGER_KEY)
         .role("button")
         .label(label)
         .help(label)
-        .pin(Some(14.0), None, None, Some(12.0))
         .px(6.0)
         .py(3.0)
         .radius(6.0)
-        .opacity(0.62)
+        .opacity(0.68)
         .hover_fill(t.hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
@@ -445,6 +444,10 @@ pub fn trigger(s: &AppState) -> El {
                 tx.focus_when_shown(INPUT_KEY, false);
             }
         })
+}
+
+pub fn trigger(s: &AppState) -> El {
+    inline_trigger(s).pin(Some(14.0), None, None, Some(12.0))
 }
 
 fn kbd_cap(t: &Tokens, keys: &str) -> El {

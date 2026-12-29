@@ -223,6 +223,108 @@ impl Runtime {
         self.show_provider(provider);
     }
 
+    pub(crate) async fn sync_registry(&self) -> Result<(), String> {
+        const REGISTRY_URL: &str =
+            "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .get(REGISTRY_URL)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("registry returned HTTP {}", resp.status()));
+        }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let version = body
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let available_ids: std::collections::HashSet<String> = self
+            .host
+            .ctx
+            .hub
+            .snapshot()
+            .providers
+            .providers
+            .into_iter()
+            .filter(|p| p.available)
+            .map(|p| p.id)
+            .collect();
+        let mut entries = Vec::new();
+        if let Some(items) = body.get("agents").and_then(Value::as_array) {
+            for item in items {
+                let Some(id) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_owned();
+                let ver = item
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let description = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let installed = available_ids.contains(id)
+                    || (id.contains("claude") && available_ids.contains("anthropic"))
+                    || (id.contains("codex") && available_ids.contains("openai"))
+                    || ((id.contains("gemini") || id.contains("antigravity"))
+                        && available_ids.contains("google"));
+                entries.push(mh_protocol::providers::RegistryEntry {
+                    id: id.to_owned(),
+                    name,
+                    version: ver,
+                    description,
+                    command: format!("acpx run {id}"),
+                    installed,
+                    update_available: None,
+                });
+            }
+        }
+        self.host.ctx.hub.emit(AnyEvent::Providers(
+            mh_protocol::providers::Event::RegistrySynced {
+                version,
+                synced_at: crate::now_ms(),
+                entries,
+            },
+        ));
+        Ok(())
+    }
+
+    pub(crate) async fn manage_registry_provider(
+        &self,
+        id: &str,
+        update: bool,
+    ) -> Result<(), String> {
+        let id = id.trim();
+        if !is_valid_registry_id(id) {
+            return Err(format!("invalid provider registry id: {id}"));
+        }
+        let sub = if update { "update" } else { "install" };
+        let output = tokio::process::Command::new("acpx")
+            .args([sub, id])
+            .output()
+            .await
+            .map_err(|e| format!("failed to run provider {sub} for {id}: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("provider {sub} for {id} failed: {}", stderr.trim()));
+        }
+        let _ = self.sync_registry().await;
+        self.providers.refresh();
+        Ok(())
+    }
+
     async fn check_providers(&self) {
         for id in self.provider_ids() {
             self.check_provider(&id).await;
@@ -272,5 +374,30 @@ impl Runtime {
                 }
             }
         }
+    }
+}
+
+fn is_valid_registry_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod registry_id_tests {
+    use super::is_valid_registry_id;
+
+    #[test]
+    fn rejects_flags_and_shell_metachars_and_accepts_catalog_ids() {
+        assert!(is_valid_registry_id("claude-code"));
+        assert!(is_valid_registry_id("codex_v2.1"));
+        assert!(!is_valid_registry_id(""));
+        assert!(!is_valid_registry_id("--help"));
+        assert!(!is_valid_registry_id("-f"));
+        assert!(!is_valid_registry_id("foo bar"));
+        assert!(!is_valid_registry_id("../etc/passwd"));
     }
 }

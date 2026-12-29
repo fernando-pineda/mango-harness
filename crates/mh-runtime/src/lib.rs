@@ -200,6 +200,24 @@ impl Domain for Providers {
         Box::pin(async move {
             match command {
                 providers_protocol::Command::RefreshUsage => self.0.providers.refresh(),
+                providers_protocol::Command::SyncRegistry => {
+                    self.0
+                        .sync_registry()
+                        .await
+                        .map_err(DomainError::Internal)?;
+                }
+                providers_protocol::Command::InstallRegistryProvider { id } => {
+                    self.0
+                        .manage_registry_provider(&id, false)
+                        .await
+                        .map_err(DomainError::Internal)?;
+                }
+                providers_protocol::Command::UpdateRegistryProvider { id } => {
+                    self.0
+                        .manage_registry_provider(&id, true)
+                        .await
+                        .map_err(DomainError::Internal)?;
+                }
             }
             Ok(())
         })

@@ -201,6 +201,7 @@ extension Connectors.WatcherRouting {
         case .notifyChiefIfActionable: "Notify Chief if actionable"
         case .alwaysNotifyChief: "Always notify Chief"
         case .dispatchToProject: "Dispatch to project"
+        case .notifyBot: "Notify bot directly"
         }
     }
 }

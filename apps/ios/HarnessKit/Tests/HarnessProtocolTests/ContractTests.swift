@@ -142,7 +142,8 @@ struct ContractTests {
                         name: "Sol", role: "Growth analyst", folder: "sonata", provider: "google",
                         model: "gemini-3-pro", effort: "high", shape: "flower", color: "#b494f0",
                         expression: "neutral", soul: "Direct and concise.", instructions: "",
-                        notifications: true))),
+                        rules: "Stay concise.", notifications: true, pinned: true,
+                        selfLearning: true, overrideLocalSetup: true))),
             .agents(.setBotPaused(id: "bot-sol", paused: true)),
             .agents(.setBotNotifications(id: "bot-sol", notifications: false)),
             .agents(.setBotPinned(id: "bot-sol", pinned: true)),
@@ -156,13 +157,26 @@ struct ContractTests {
                     id: "bot-sol", provider: "google", model: "gemini-3-pro", effort: "high")),
             .agents(
                 .upsertBotMemory(
-                    bot: "bot-sol", id: nil, text: "Remember Sonata funnel", source: .owner)),
+                    bot: "bot-sol", id: nil, text: "Remember Sonata funnel", source: .owner,
+                    category: .decision, fromAgent: "analyst")),
             .agents(.removeBotMemory(bot: "bot-sol", id: "bm-1")),
+            .agents(
+                .upsertBotWiki(
+                    bot: "bot-sol", id: nil, title: "Funnel",
+                    content: "Activation target is 35%.", updatedBy: "analyst")),
+            .agents(.removeBotWiki(bot: "bot-sol", id: "bw-1")),
+            .agents(
+                .setBotRules(
+                    id: "bot-sol", rules: "Always validate data.", overrideLocalSetup: true)),
+            .agents(.setBotSelfLearning(id: "bot-sol", enabled: true)),
+            .agents(
+                .sendBotHandoff(
+                    fromBot: "bot-sol", toBot: "bot-vera", text: "Please review Q2 copy.")),
             .agents(
                 .upsertScheduledTask(
                     .init(
                         name: "Morning recap", prompt: "Summarize yesterday.",
-                        target: .bot(botId: "bot-sol"),
+                        target: .bot(botId: "bot-sol"), agentProfile: "analyst",
                         schedule: .init(
                             preset: .weekdays, days: [0, 1, 2, 3, 4], hour: 9, minute: 0,
                             timezone: "America/Mexico_City"),
@@ -186,6 +200,9 @@ struct ContractTests {
                         enabled: true, notify: true))),
             .agents(.removeBot(id: "bot-sol")),
             .providers(.refreshUsage),
+            .providers(.syncRegistry),
+            .providers(.installRegistryProvider(id: "claude-code")),
+            .providers(.updateRegistryProvider(id: "claude-code")),
             .learning(
                 .add(
                     store: .memorias, folder: "shield", category: .decision,
@@ -218,7 +235,8 @@ struct ContractTests {
                         filter: "level:fatal OR error.unhandled", events: ["error"], channels: [],
                         debounceSecs: 30, pollSecs: 30,
                         provider: "anthropic", model: "claude-haiku-4.5", effort: "low",
-                        routing: .notifyChiefIfActionable, updateActiveAgents: true,
+                        routing: .notifyBot, botId: "bot-sol", evaluatorAgent: "triager",
+                        summarize: true, updateActiveAgents: true,
                         targetProject: nil,
                         instructions: "Leave a Slack draft if no fix needs delegation.",
                         secret: "whsec-1"))),

@@ -1,24 +1,24 @@
 use mh_i18n::{Lang, reset_note, used, window};
-use mh_protocol::providers::{Provider, Usage, UsageWindow};
+use mh_protocol::Command as WorkspaceCommand;
+use mh_protocol::providers::{
+    Command as ProviderCommand, Provider, RegistryEntry, Usage, UsageWindow,
+};
 use mh_protocol::settings::{Command, General, Theme};
-use rune::{Cx, El, col, el, row};
+use rune::{Cx, El, Tx, col, el, row};
 
 use super::parts::{head, help, item, line, list, page, value};
 use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    DotTone, body_regular, canonical_provider_id, model_display_name, provider_icon,
-    provider_label, segment, segmented_control, status_dot, usage_window_bar,
+    Button, ButtonKind, ButtonSize, FieldSize, body_regular, canonical_provider_id, icons,
+    model_display_name, provider_icon, provider_label, sans, search_field, segment,
+    segmented_control, switch, usage_window_bar,
 };
 
 pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let settings = &s.client.state().settings;
-    let active = row()
-        .center_y()
-        .gap(6.0)
-        .child(status_dot(t, DotTone::Green))
-        .child(value(t, texts::ALWAYS_ON.get(t.lang)));
+    let active = value(t, texts::ALWAYS_ON.get(t.lang));
     let devices = settings
         .devices
         .iter()
@@ -179,19 +179,7 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
         Some(usage) => used(t.lang, usage.used_pct),
         None => status.to_owned(),
     };
-    let badge = row()
-        .shrink()
-        .center_y()
-        .gap(6.0)
-        .child(status_dot(
-            t,
-            if provider.available {
-                DotTone::Green
-            } else {
-                DotTone::Gray
-            },
-        ))
-        .child(value(t, right_text));
+    let badge = value(t, right_text);
     let title = if provider.label.is_empty() {
         provider_label(&provider.id)
     } else {
@@ -252,22 +240,203 @@ fn deduplicated_providers(providers: &[Provider]) -> Vec<&Provider> {
     out.into_iter().map(|(p, _)| p).collect()
 }
 
+fn registry_row(t: &Tokens, entry: &RegistryEntry) -> El {
+    let id_install = entry.id.clone();
+    let id_update = entry.id.clone();
+    let action = if entry.update_available.is_some() {
+        Button::new(
+            format!("registry-update-{}", entry.id),
+            texts::REGISTRY_UPDATE.get(t.lang),
+        )
+        .kind(ButtonKind::Primary)
+        .size(ButtonSize::Xs)
+        .build(t)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.client.send(WorkspaceCommand::Providers(
+                ProviderCommand::UpdateRegistryProvider {
+                    id: id_update.clone(),
+                },
+            ));
+            s.notify(texts::REGISTRY_UPDATING.get(s.lang()), tx);
+        })
+    } else if entry.installed {
+        value(t, texts::REGISTRY_INSTALLED.get(t.lang))
+    } else {
+        Button::new(
+            format!("registry-install-{}", entry.id),
+            texts::REGISTRY_INSTALL.get(t.lang),
+        )
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Xs)
+        .build(t)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.client.send(WorkspaceCommand::Providers(
+                ProviderCommand::InstallRegistryProvider {
+                    id: id_install.clone(),
+                },
+            ));
+            s.notify(texts::REGISTRY_INSTALLING.get(s.lang()), tx);
+        })
+    };
+    let desc = texts::registry_description(t.lang, &entry.id, &entry.description);
+    let subtitle = if entry.version.is_empty() {
+        desc
+    } else if desc.is_empty() {
+        format!("v{}", entry.version)
+    } else {
+        format!("v{} · {}", entry.version, desc)
+    };
+    row()
+        .key(format!("registry-row-{}", entry.id))
+        .w_full()
+        .min_h(52.0)
+        .py(10.0)
+        .center_y()
+        .gap(14.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(line(
+                    entry.name.clone(),
+                    body_regular(),
+                    t.board.text_primary,
+                ))
+                .child(help(subtitle, t)),
+        )
+        .child(action)
+}
+
 pub fn providers(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
     let now = s.now_ms(cx);
-    let rows = deduplicated_providers(&s.client.state().providers.providers)
-        .into_iter()
-        .map(|provider| provider_row(t, provider, now));
+    let state = s.client.state();
+    let tab = s.settings.providers_tab;
+    let tabs = segmented_control(
+        t,
+        "providers-tabs",
+        texts::PROVIDERS.get(t.lang),
+        Some(tab.min(1)),
+        vec![
+            segment(
+                t,
+                "providers-tab-installed",
+                texts::PROVIDERS_TAB_INSTALLED.get(t.lang),
+                None,
+                tab == 0,
+            )
+            .on_press(|s: &mut AppState| s.settings.providers_tab = 0),
+            segment(
+                t,
+                "providers-tab-registry",
+                texts::PROVIDER_REGISTRY.get(t.lang),
+                None,
+                tab == 1,
+            )
+            .on_press(|s: &mut AppState| s.settings.providers_tab = 1),
+        ],
+    );
+
+    let body = if tab == 0 {
+        let rows = deduplicated_providers(&state.providers.providers)
+            .into_iter()
+            .map(|provider| provider_row(t, provider, now));
+        col()
+            .key("settings-providers-installed")
+            .gap(12.0)
+            .child(list(t, rows))
+            .child(help(texts::PROVIDERS_HOW.get(t.lang), t))
+    } else {
+        let query = s.settings.registry_query.text.trim().to_lowercase();
+        let registry_rows: Vec<El> = state
+            .providers
+            .registry
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.name.to_lowercase().contains(&query)
+                    || entry.id.to_lowercase().contains(&query)
+                    || entry.description.to_lowercase().contains(&query)
+            })
+            .map(|entry| registry_row(t, entry))
+            .collect();
+        let auto_update = state.settings.rules.auto_update_providers;
+        let registry_header = row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(line(
+                        texts::PROVIDER_REGISTRY.get(t.lang),
+                        sans(15.0, 600.0, 20.0, -0.015),
+                        t.board.text_primary,
+                    ))
+                    .child(help(texts::PROVIDER_REGISTRY_ABOUT.get(t.lang), t)),
+            )
+            .child(
+                Button::new("registry-sync", texts::REGISTRY_SYNC.get(t.lang))
+                    .kind(ButtonKind::Secondary)
+                    .size(ButtonSize::Xs)
+                    .leading_icon(&icons::RELOAD)
+                    .build(t)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.client
+                            .send(WorkspaceCommand::Providers(ProviderCommand::SyncRegistry));
+                        s.notify(texts::REGISTRY_SYNCED.get(s.lang()), tx);
+                    }),
+            );
+        let registry_controls = col()
+            .w_full()
+            .gap(10.0)
+            .child(item(
+                t,
+                texts::REGISTRY_AUTO_UPDATE.get(t.lang),
+                Some(texts::REGISTRY_AUTO_UPDATE_ABOUT.get(t.lang).into()),
+                switch(
+                    t,
+                    "registry-auto-update",
+                    texts::REGISTRY_AUTO_UPDATE.get(t.lang),
+                    auto_update,
+                )
+                .on_press(|s: &mut AppState| {
+                    let mut rules = s.client.state().settings.rules.clone();
+                    rules.auto_update_providers = !rules.auto_update_providers;
+                    drafts::send(s, Command::SetRules(rules));
+                }),
+            ))
+            .child(search_field(
+                t,
+                "provider-registry-search",
+                &s.settings.registry_query,
+                texts::REGISTRY_SEARCH.get(t.lang),
+                FieldSize::Small,
+                |s: &mut AppState| &mut s.settings.registry_query,
+            ));
+        let registry_list = if registry_rows.is_empty() {
+            help(texts::REGISTRY_EMPTY.get(t.lang), t)
+        } else {
+            list(t, registry_rows)
+        };
+        col()
+            .key("settings-providers-registry")
+            .gap(12.0)
+            .child(registry_header)
+            .child(registry_controls)
+            .child(registry_list)
+    };
     page(
         "settings-providers",
         head(
             t,
             texts::PROVIDERS.get(t.lang),
             texts::PROVIDERS_ABOUT.get(t.lang),
-            None,
+            Some(tabs),
         ),
-        col()
-            .gap(12.0)
-            .child(list(t, rows))
-            .child(help(texts::PROVIDERS_HOW.get(t.lang), t)),
+        body,
     )
 }

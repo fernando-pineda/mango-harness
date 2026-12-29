@@ -823,6 +823,16 @@
         }
       }
     },
+    "%lld passed · %lld filtered": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld aprobados · %lld filtrados"
+          }
+        }
+      }
+    },
     "%lld screens": {
       "localizations": {
         "en": {
@@ -1359,6 +1369,26 @@
         }
       }
     },
+    "Add watcher": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agregar watcher"
+          }
+        }
+      }
+    },
+    "Add wiki page": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agregar página wiki"
+          }
+        }
+      }
+    },
     "Added by you": {
       "localizations": {
         "es": {
@@ -1645,6 +1675,26 @@
         }
       }
     },
+    "Auto-update providers": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizar proveedores automáticamente"
+          }
+        }
+      }
+    },
+    "Automatically distill memories and wiki pages from the agents this bot deploys.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destila memorias y páginas de wiki automáticamente desde los agentes que despliega este bot."
+          }
+        }
+      }
+    },
     "Available": {
       "localizations": {
         "es": {
@@ -1661,6 +1711,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Error evitado"
+          }
+        }
+      }
+    },
+    "BOT OPTIONS": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPCIONES DEL BOT"
+          }
+        }
+      }
+    },
+    "BROWSER": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NAVEGADOR"
           }
         }
       }
@@ -1745,6 +1815,26 @@
         }
       }
     },
+    "Bot options": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opciones del bot"
+          }
+        }
+      }
+    },
+    "Bot rules": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reglas del bot"
+          }
+        }
+      }
+    },
     "Bot saved": {
       "localizations": {
         "es": {
@@ -1781,6 +1871,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bots en este grupo"
+          }
+        }
+      }
+    },
+    "Browser preview appears here when the bot navigates.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La vista del navegador aparece aquí cuando el bot navega."
           }
         }
       }
@@ -1861,6 +1961,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Captura %1$lld, %2$@"
+          }
+        }
+      }
+    },
+    "Category": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Categoría"
           }
         }
       }
@@ -2231,6 +2341,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Completada"
+          }
+        }
+      }
+    },
+    "Configure": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurar"
           }
         }
       }
@@ -3135,6 +3255,16 @@
         }
       }
     },
+    "Document durable context...": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documenta contexto duradero..."
+          }
+        }
+      }
+    },
     "Done": {
       "localizations": {
         "es": {
@@ -3415,6 +3545,26 @@
         }
       }
     },
+    "Evaluation criteria": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Criterios de evaluación"
+          }
+        }
+      }
+    },
+    "Evaluator agent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agente evaluador"
+          }
+        }
+      }
+    },
     "Event filter": {
       "localizations": {
         "es": {
@@ -3601,6 +3751,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Filtrar tareas"
+          }
+        }
+      }
+    },
+    "Filtered": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtrado"
           }
         }
       }
@@ -3915,12 +4075,32 @@
         }
       }
     },
+    "Identity & model": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identidad y modelo"
+          }
+        }
+      }
+    },
     "Idle": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Inactivo"
+          }
+        }
+      }
+    },
+    "Ignore local dotfiles and repo instruction files when launching providers.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignora dotfiles locales y archivos de instrucciones del repo al iniciar proveedores."
           }
         }
       }
@@ -3941,6 +4121,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Insertar # de proyecto"
+          }
+        }
+      }
+    },
+    "Install": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar"
+          }
+        }
+      }
+    },
+    "Install, launch and update providers from the remote catalog automatically.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala, inicia y actualiza proveedores desde el catálogo remoto automáticamente."
+          }
+        }
+      }
+    },
+    "Installed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado"
           }
         }
       }
@@ -4035,6 +4245,16 @@
         }
       }
     },
+    "Keep installed registry providers up to date automatically.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantiene actualizados automáticamente los proveedores instalados del registro."
+          }
+        }
+      }
+    },
     "Language": {
       "localizations": {
         "es": {
@@ -4061,6 +4281,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lavanda"
+          }
+        }
+      }
+    },
+    "Learned from %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprendido de %@"
           }
         }
       }
@@ -4325,6 +4555,16 @@
         }
       }
     },
+    "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores."
+          }
+        }
+      }
+    },
     "Mango Harness lets you talk to your coding agents and approve their work from your phone. It connects to your own Mango Harness daemon, the program that runs them on your computer or server. Install it there first. You do not need an account.": {
       "localizations": {
         "es": {
@@ -4391,6 +4631,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Memorias"
+          }
+        }
+      }
+    },
+    "Memories (%lld)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memorias (%lld)"
           }
         }
       }
@@ -4935,6 +5185,16 @@
         }
       }
     },
+    "No registry providers match your search.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún proveedor del registro coincide con tu búsqueda."
+          }
+        }
+      }
+    },
     "No runs yet.": {
       "localizations": {
         "es": {
@@ -4971,6 +5231,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin datos de consumo"
+          }
+        }
+      }
+    },
+    "No watchers assigned to this bot yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no hay watchers asignados a este bot."
           }
         }
       }
@@ -5061,6 +5331,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Avisar al Chief solo si es accionable"
+          }
+        }
+      }
+    },
+    "Notify bot directly": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avisar directo al bot"
           }
         }
       }
@@ -5255,6 +5535,16 @@
         }
       }
     },
+    "Open browser": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir navegador"
+          }
+        }
+      }
+    },
     "Open chat": {
       "localizations": {
         "es": {
@@ -5325,6 +5615,26 @@
         }
       }
     },
+    "Override local setup": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sobrescribir configuración local"
+          }
+        }
+      }
+    },
+    "Owner": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agregado por ti"
+          }
+        }
+      }
+    },
     "PDF": {
       "localizations": {
         "es": {
@@ -5385,6 +5695,16 @@
         }
       }
     },
+    "Passed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobado"
+          }
+        }
+      }
+    },
     "Paste link": {
       "localizations": {
         "es": {
@@ -5425,6 +5745,16 @@
         }
       }
     },
+    "Pause bot": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausar bot"
+          }
+        }
+      }
+    },
     "Paused": {
       "localizations": {
         "es": {
@@ -5451,6 +5781,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pebble"
+          }
+        }
+      }
+    },
+    "Per-bot self-learning": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autoaprendizaje del bot"
           }
         }
       }
@@ -5531,6 +5871,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fijar"
+          }
+        }
+      }
+    },
+    "Pin to top 3": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fijar en el top 3"
           }
         }
       }
@@ -5691,6 +6041,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Proveedor"
+          }
+        }
+      }
+    },
+    "Provider Registry": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Registro de proveedores"
           }
         }
       }
@@ -5965,6 +6325,16 @@
         }
       }
     },
+    "Release control": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soltar control"
+          }
+        }
+      }
+    },
     "Releases": {
       "localizations": {
         "es": {
@@ -6135,6 +6505,16 @@
         }
       }
     },
+    "Resume bot": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reanudar bot"
+          }
+        }
+      }
+    },
     "Reusable agent profiles with custom avatar, provider and instructions.": {
       "localizations": {
         "es": {
@@ -6241,6 +6621,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reglas"
+          }
+        }
+      }
+    },
+    "Rules & source of truth": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reglas y fuente de verdad"
           }
         }
       }
@@ -6385,6 +6775,26 @@
         }
       }
     },
+    "Save watcher": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar watcher"
+          }
+        }
+      }
+    },
+    "Save wiki page": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar página wiki"
+          }
+        }
+      }
+    },
     "Saved by %@": {
       "localizations": {
         "es": {
@@ -6431,6 +6841,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tarea programada"
+          }
+        }
+      }
+    },
+    "Scheduled tasks": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tareas programadas"
           }
         }
       }
@@ -6541,6 +6961,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Buscar proyecto..."
+          }
+        }
+      }
+    },
+    "Search providers...": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar proveedores..."
           }
         }
       }
@@ -7055,6 +7485,16 @@
         }
       }
     },
+    "Summarize digest": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resumir digest"
+          }
+        }
+      }
+    },
     "Supervises": {
       "localizations": {
         "es": {
@@ -7101,6 +7541,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sincronización"
+          }
+        }
+      }
+    },
+    "Sync catalog": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar catálogo"
           }
         }
       }
@@ -7355,6 +7805,16 @@
         }
       }
     },
+    "This bot is paused. Scheduled tasks and watchers wait until you resume it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este bot está pausado. Las tareas programadas y watchers esperan hasta que lo reanudes."
+          }
+        }
+      }
+    },
     "This bot no longer exists.": {
       "localizations": {
         "es": {
@@ -7585,6 +8045,16 @@
         }
       }
     },
+    "Update": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizar"
+          }
+        }
+      }
+    },
     "Update running agents": {
       "localizations": {
         "es": {
@@ -7785,12 +8255,32 @@
         }
       }
     },
+    "Watcher": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watcher"
+          }
+        }
+      }
+    },
     "Watchers": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Watchers"
+          }
+        }
+      }
+    },
+    "Watchers scoped to this bot filter incoming events and deliver only actionable summaries.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los watchers de este bot filtran eventos entrantes y entregan solo resúmenes accionables."
           }
         }
       }
@@ -7931,6 +8421,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wiki"
+          }
+        }
+      }
+    },
+    "Wiki (%lld)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiki (%lld)"
+          }
+        }
+      }
+    },
+    "Wiki page title...": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Título de página wiki..."
           }
         }
       }

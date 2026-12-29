@@ -91,8 +91,21 @@ public enum Providers {
         }
     }
 
+    public struct RegistryEntry: Model, Identifiable {
+        public var id: String
+        @Default public var name: String
+        @Default public var version: String
+        @Default public var description: String
+        @Default public var command: String
+        @Default public var installed: Bool
+        public var updateAvailable: String?
+    }
+
     public struct State: Model, DefaultValue {
         @Default public var providers: [Provider]
+        @Default public var registry: [RegistryEntry]
+        public var registryVersion: String?
+        public var registrySyncedAt: Int?
 
         public static let defaultValue = State()
 
@@ -116,19 +129,39 @@ public enum Providers {
 
     public enum Command: Encodable, Sendable {
         case refreshUsage
+        case syncRegistry
+        case installRegistryProvider(id: String)
+        case updateRegistryProvider(id: String)
 
         public func encode(to encoder: any Encoder) throws {
-            try TaggedCommand("refresh_usage").encode(to: encoder)
+            switch self {
+            case .refreshUsage:
+                try TaggedCommand("refresh_usage").encode(to: encoder)
+            case .syncRegistry:
+                try TaggedCommand("sync_registry").encode(to: encoder)
+            case .installRegistryProvider(let id):
+                try TaggedCommand("install_registry_provider", ["id": id]).encode(to: encoder)
+            case .updateRegistryProvider(let id):
+                try TaggedCommand("update_registry_provider", ["id": id]).encode(to: encoder)
+            }
         }
+    }
+
+    public struct RegistrySyncedUpdate: Decodable, Sendable {
+        @Default public var entries: [RegistryEntry]
+        public var version: String?
+        @Default public var syncedAt: Int
     }
 
     public enum Event: Decodable, Sendable {
         case providerUpserted(Provider)
+        case registrySynced(RegistrySyncedUpdate)
 
         public init(from decoder: any Decoder) throws {
             let tagged = try Tagged(from: decoder)
             switch tagged.type {
             case "provider_upserted": self = .providerUpserted(try tagged.data())
+            case "registry_synced": self = .registrySynced(try tagged.data())
             default: throw UnknownVariant(name: tagged.type)
             }
         }
@@ -155,6 +188,10 @@ extension Providers.State {
             }
             if !replaced { next.append(normalized) }
             providers = next
+        case .registrySynced(let update):
+            registry = update.entries
+            registryVersion = update.version
+            registrySyncedAt = update.syncedAt
         }
     }
 }

@@ -243,7 +243,20 @@ pub enum WatcherRouting {
     NotifyChiefIfActionable,
     AlwaysNotifyChief,
     DispatchToProject,
+    NotifyBot,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatcherDecision {
+    pub id: String,
+    pub source: String,
+    pub passed: bool,
+    pub summary: String,
+    pub at: i64,
+}
+
+pub const MAX_WATCHER_DECISIONS: usize = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -269,6 +282,12 @@ pub struct WatcherConfig {
     pub update_active_agents: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summarize: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,11 +318,23 @@ pub struct Watcher {
     pub update_active_agents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_agent: Option<String>,
+    #[serde(default = "default_true")]
+    pub summarize: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
     pub has_secret: bool,
     pub status: WatcherStatus,
     pub grouped_events: u64,
+    #[serde(default)]
+    pub passed_count: u64,
+    #[serde(default)]
+    pub filtered_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_decisions: Vec<WatcherDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -335,10 +366,16 @@ impl Default for Watcher {
             routing: WatcherRouting::default(),
             update_active_agents: true,
             target_project: None,
+            bot_id: None,
+            evaluator_agent: None,
+            summarize: true,
             instructions: String::new(),
             has_secret: false,
             status: WatcherStatus::default(),
             grouped_events: 0,
+            passed_count: 0,
+            filtered_count: 0,
+            recent_decisions: Vec::new(),
             last_summary: None,
             escalated_to: None,
             routed_agent: None,

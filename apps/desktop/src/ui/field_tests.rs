@@ -151,6 +151,7 @@ fn chips_use_the_status_colors() {
 #[test]
 fn scrolled_multiline_composer_click_lands_on_the_clicked_line_in_live_mode() {
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.frozen_now = None;
     let lines: Vec<String> = (1..=16)
         .map(|i| format!("Line {i:02} with content"))

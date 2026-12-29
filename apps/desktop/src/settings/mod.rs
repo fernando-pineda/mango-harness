@@ -110,9 +110,11 @@ pub struct SettingsState {
     pub(super) machines: machines::MachinesState,
     pub(super) folder_browser: projects::FolderBrowser,
     pub(super) connectors_tab: usize,
+    pub(super) providers_tab: usize,
     pub(super) watchers: watchers::WatchersUiState,
     pub(super) confirm_delete_agent: Option<String>,
     pub(super) deleting_agent: bool,
+    pub(super) registry_query: TextEdit,
 }
 
 impl SettingsState {

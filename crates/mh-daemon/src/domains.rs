@@ -25,12 +25,17 @@ impl Domains {
     ) -> Self {
         let reviews = runtime.clone();
         let runtime = Arc::new(mh_runtime::Runtime::with_options(ctx.clone(), runtime));
+        let curator_runtime = runtime.clone();
+        let bot_sink: mh_curator::BotCommandSink = Arc::new(move |cmd| {
+            let rt = curator_runtime.clone();
+            Box::pin(async move { mh_runtime::Agents(rt).handle_from(Sender::Owner, cmd).await })
+        });
         Self {
             chat: mh_runtime::Chat(runtime.clone()),
             agents: mh_runtime::Agents(runtime.clone()),
             providers: mh_runtime::Providers(runtime.clone()),
             watchers: mh_runtime::Watchers(runtime),
-            learning: mh_curator::Service::with_options(ctx.clone(), reviews),
+            learning: mh_curator::Service::with_bot_sink(ctx.clone(), reviews, bot_sink),
             connectors: mh_connectors::Service::new(ctx.clone(), connectors),
             browser: mh_browser::Service::new(ctx.clone()),
             settings: mh_store::Service::new(ctx.clone()),
