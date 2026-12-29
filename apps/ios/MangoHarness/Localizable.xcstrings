@@ -2285,6 +2285,16 @@
         }
       }
     },
+    "Connect to the daemon to play this video.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate al daemon para reproducir este video."
+          }
+        }
+      }
+    },
     "Connect your phone": {
       "localizations": {
         "es": {
@@ -2511,6 +2521,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo abrir el archivo seleccionado."
+          }
+        }
+      }
+    },
+    "Could not play video": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo reproducir el video"
           }
         }
       }
@@ -3495,6 +3515,16 @@
         }
       }
     },
+    "Fullscreen": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pantalla completa"
+          }
+        }
+      }
+    },
     "Gate": {
       "localizations": {
         "es": {
@@ -4125,6 +4155,16 @@
         }
       }
     },
+    "Loading video...": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando video..."
+          }
+        }
+      }
+    },
     "Longer months:": {
       "localizations": {
         "es": {
@@ -4491,6 +4531,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Multicolor"
+          }
+        }
+      }
+    },
+    "Mute": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silenciar"
           }
         }
       }
@@ -5141,6 +5191,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir chat"
+          }
+        }
+      }
+    },
+    "Open externally": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir externamente"
           }
         }
       }
@@ -5955,6 +6015,16 @@
         }
       }
     },
+    "Replay": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver a reproducir"
+          }
+        }
+      }
+    },
     "Reply": {
       "localizations": {
         "es": {
@@ -6031,6 +6101,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reanudar bot"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reintentar"
           }
         }
       }
@@ -6531,6 +6611,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ver la página completa"
+          }
+        }
+      }
+    },
+    "Seek": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar posición"
           }
         }
       }
@@ -7451,6 +7541,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "URL o comando"
+          }
+        }
+      }
+    },
+    "Unmute": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar sonido"
           }
         }
       }

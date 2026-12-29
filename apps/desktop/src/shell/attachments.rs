@@ -1,18 +1,22 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use mh_client::{FsMediaInfo, fs_media_path, fs_preview_path};
+use mh_client::{
+    AUTHORIZATION_HEADER, Endpoint, FsMediaInfo, fs_media_path, fs_media_stream_path,
+    fs_preview_path,
+};
 use mh_protocol::chat::{Attachment, AttachmentKind};
 use rune::{
     ClipboardContent, Color, Cursor, Cx, El, FileDialogFilesResult, FileDialogOptions, Icon, Image,
-    ImageError, ImageId, Key, KeyEvent, MediaSource as RuneMediaSource, MediaStream, Player,
-    PointerButton, SurfaceFit, Tx, col, el, icon, row, text,
+    ImageError, ImageId, Key, KeyEvent, LiveRev, MediaSource as RuneMediaSource, MediaStream,
+    Player, PlayerState, PointerButton, SurfaceFit, Tx, col, el, icon, row, text,
 };
 
 use super::texts;
@@ -21,6 +25,10 @@ use crate::theme::Tokens;
 use crate::ui::file_link::{
     FileTarget, InlineFileMedia, InlineMediaSource, MediaKind, contains_inline_media_candidate,
     extract_file_media,
+};
+use crate::ui::video_player::{
+    self, CONTROLS_BAR_H, DEFAULT_INLINE_H, DEFAULT_INLINE_W, MAX_INLINE_H, MIN_INLINE_H,
+    MIN_INLINE_W, VideoPlayer, VideoPlayerActions, VideoPlayerLabels, VideoPlayerState,
 };
 use crate::ui::{self, Button, ButtonKind, ButtonSize, CloseSize, icons, mono, sans};
 
@@ -31,8 +39,6 @@ const WHOLE: u32 = 0;
 const TILE: f32 = 56.0;
 const MAX_CHAT_IMAGE_W: f32 = 360.0;
 const MAX_CHAT_IMAGE_H: f32 = 300.0;
-const VIDEO_CARD_W: f32 = 320.0;
-const VIDEO_CARD_H: f32 = 188.0;
 const AUDIO_CARD_W: f32 = 320.0;
 const PDF_CARD_W: f32 = 248.0;
 const PDF_PREVIEW_H: f32 = 176.0;
@@ -326,11 +332,64 @@ pub struct LightboxState {
     pub pdf_total_pages: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PlayerSnapshot {
+    state_tag: u8,
+    error_hash: u64,
+    is_playing: bool,
+    muted: bool,
+    has_sound: Option<bool>,
+    duration_bits: Option<u64>,
+    natural_size: Option<(u32, u32)>,
+    tick_bucket: u64,
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn snapshot_player_from(player: &Player, state: &PlayerState) -> PlayerSnapshot {
+    let (state_tag, error_hash) = match state {
+        PlayerState::Loading => (0, 0),
+        PlayerState::Ready => (1, 0),
+        PlayerState::Playing => (2, 0),
+        PlayerState::Ended => (3, 0),
+        PlayerState::Failed(msg) => (4, hash_str(msg)),
+        _ => (5, 0),
+    };
+    let time = player.time();
+    let tick_bucket = if time.is_finite() && time > 0.0 {
+        (time * 4.0) as u64
+    } else {
+        0
+    };
+    PlayerSnapshot {
+        state_tag,
+        error_hash,
+        is_playing: player.is_playing(),
+        muted: player.muted(),
+        has_sound: player.has_sound(),
+        duration_bits: player
+            .duration()
+            .filter(|d| d.is_finite())
+            .map(f64::to_bits),
+        natural_size: player.natural_size(),
+        tick_bucket,
+    }
+}
+
+fn snapshot_player(player: &Player) -> PlayerSnapshot {
+    let state = player.state();
+    snapshot_player_from(player, &state)
+}
+
 struct ActivePlayer {
     key: String,
     kind: MediaKind,
     player: Player,
-    tick_bucket: u64,
+    snapshot: PlayerSnapshot,
 }
 
 pub enum StageState {
@@ -384,6 +443,9 @@ pub struct AttachmentsState {
     path_buckets: RefCell<HashMap<String, Vec<u32>>>,
     media_info: HashMap<String, FsMediaInfo>,
     active_player: Option<ActivePlayer>,
+    failed_player: Option<(String, String)>,
+    spinner_rev: LiveRev,
+    spinner_step: Rc<Cell<u64>>,
     media_rev: u64,
     done_tx: Sender<WorkDone>,
     done_rx: Receiver<WorkDone>,
@@ -401,6 +463,9 @@ impl Default for AttachmentsState {
             path_buckets: RefCell::new(HashMap::new()),
             media_info: HashMap::new(),
             active_player: None,
+            failed_player: None,
+            spinner_rev: LiveRev::new(),
+            spinner_step: Rc::new(Cell::new(0)),
             media_rev: 0,
             done_tx,
             done_rx,
@@ -459,6 +524,11 @@ impl AttachmentsState {
         });
     }
 
+    pub fn stage_demo_video_error(&mut self, key: &str, message: &str) {
+        self.failed_player = Some((key.to_owned(), message.to_owned()));
+        self.media_rev += 1;
+    }
+
     pub fn restore(&mut self, target: ComposerTarget, attachments: Vec<Attachment>) {
         let list = self.staged.entry(target).or_default();
         for attachment in attachments {
@@ -494,6 +564,7 @@ pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writ
     }
     let mut h = DefaultHasher::new();
     let active = s.shell.attachments.active_player.as_ref();
+    let failed = s.shell.attachments.failed_player.as_ref();
     let mut images = s.shell.attachments.images.borrow_mut();
     let buckets = s.shell.attachments.path_buckets.borrow();
     let mut hash_item = |h: &mut DefaultHasher, item: &MediaItem| {
@@ -528,14 +599,15 @@ pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writ
         if let Some(ap) = active
             && ap.key == item.key
         {
-            true.hash(h);
-            ap.player.is_playing().hash(h);
-            ap.player.muted().hash(h);
-            ap.tick_bucket.hash(h);
-            ap.player.duration().map(|d| d.to_bits()).hash(h);
-            ap.player.natural_size().hash(h);
+            1u8.hash(h);
+            snapshot_player(&ap.player).hash(h);
+        } else if let Some((fkey, ferr)) = failed
+            && *fkey == item.key
+        {
+            2u8.hash(h);
+            ferr.hash(h);
         } else {
-            false.hash(h);
+            0u8.hash(h);
         }
     };
     for attachment in attachments {
@@ -575,7 +647,9 @@ pub fn open_lightbox(s: &mut AppState, item: MediaItem) {
         pdf_page: 1,
         pdf_total_pages: cached_pages,
     });
-    if item.kind == Some(MediaKind::Video) || item.kind == Some(MediaKind::Audio) {
+    if item.kind == Some(MediaKind::Video) {
+        ensure_player_active(s, &item, true);
+    } else if item.kind == Some(MediaKind::Audio) {
         ensure_player_active(s, &item, false);
     }
     if need_info && let Some(path) = local_path_for_info {
@@ -854,16 +928,26 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         s.shell.attachments.media_rev += 1;
         changed = true;
     }
-    if let Some(active) = &mut s.shell.attachments.active_player
-        && active.player.is_playing()
-    {
-        let bucket = (active.player.time().max(0.0) * 4.0) as u64;
-        if bucket != active.tick_bucket {
-            active.tick_bucket = bucket;
+    if let Some(active) = &mut s.shell.attachments.active_player {
+        let state = active.player.state();
+        let is_loading = matches!(state, PlayerState::Loading);
+        let is_playing = active.player.is_playing();
+        let next = snapshot_player_from(&active.player, &state);
+        if next != active.snapshot {
+            active.snapshot = next;
             s.shell.attachments.media_rev += 1;
             changed = true;
         }
-        tx.wake_after(PLAYER_POLL_DURATION);
+        if is_loading {
+            s.shell
+                .attachments
+                .spinner_step
+                .set(s.shell.attachments.spinner_step.get().wrapping_add(1));
+            s.shell.attachments.spinner_rev.bump();
+            tx.wake_after(PLAYER_POLL_DURATION);
+        } else if is_playing {
+            tx.wake_after(PLAYER_POLL_DURATION);
+        }
     }
     changed
 }
@@ -1046,8 +1130,18 @@ fn tile_glyph(
 }
 
 pub fn chat_media(s: &AppState, t: &Tokens, attachments: &[Attachment], align_end: bool) -> El {
+    chat_media_max_w(s, t, attachments, 540.0, align_end)
+}
+
+pub fn chat_media_max_w(
+    s: &AppState,
+    t: &Tokens,
+    attachments: &[Attachment],
+    max_w: f32,
+    align_end: bool,
+) -> El {
     let items: Vec<MediaItem> = attachments.iter().map(MediaItem::from_attachment).collect();
-    render_media_strip(s, t, &items, 540.0, align_end)
+    render_media_strip(s, t, &items, max_w.min(540.0), align_end)
 }
 
 pub fn chat_file_media(s: &AppState, t: &Tokens, files: &[InlineFileMedia], max_w: f32) -> El {
@@ -1129,156 +1223,124 @@ fn inline_image(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
     )
 }
 
+fn video_labels(lang: mh_i18n::Lang) -> VideoPlayerLabels<'static> {
+    VideoPlayerLabels {
+        badge: texts::VIDEO_BADGE.get(lang),
+        play: texts::PLAY_MEDIA.get(lang),
+        pause: texts::PAUSE_MEDIA.get(lang),
+        replay: texts::REPLAY_MEDIA.get(lang),
+        seek: texts::SEEK_MEDIA.get(lang),
+        mute: texts::MUTE_MEDIA.get(lang),
+        unmute: texts::UNMUTE_MEDIA.get(lang),
+        expand: texts::EXPAND_MEDIA.get(lang),
+        loading: texts::LOADING_VIDEO.get(lang),
+        error_title: texts::VIDEO_LOAD_FAILED.get(lang),
+        retry: texts::RETRY_MEDIA.get(lang),
+        open_externally: texts::OPEN_EXTERNALLY.get(lang),
+    }
+}
+
+fn video_actions(item: &MediaItem, allow_expand: bool) -> VideoPlayerActions<AppState> {
+    let play_item = item.clone();
+    let seek_item = item.clone();
+    let mute_item = item.clone();
+    let retry_item = item.clone();
+    let open_item = item.clone();
+    let on_expand = allow_expand.then(|| {
+        let expand_item = item.clone();
+        Rc::new(move |s: &mut AppState, _tx: &mut Tx| {
+            open_lightbox(s, expand_item.clone());
+        }) as Rc<dyn Fn(&mut AppState, &mut Tx)>
+    });
+    VideoPlayerActions {
+        on_toggle_play: Rc::new(move |s: &mut AppState, _tx: &mut Tx| toggle_play(s, &play_item)),
+        on_seek: Rc::new(move |s: &mut AppState, frac: f64, _tx: &mut Tx| {
+            seek_media(s, &seek_item, frac);
+        }),
+        on_toggle_mute: Rc::new(move |s: &mut AppState, _tx: &mut Tx| toggle_mute(s, &mute_item)),
+        on_expand,
+        on_retry: Rc::new(move |s: &mut AppState, _tx: &mut Tx| retry_play(s, &retry_item)),
+        on_open_externally: Rc::new(move |s: &mut AppState, tx: &mut Tx| {
+            open_media_externally(s, &open_item, tx);
+        }),
+    }
+}
+
+fn video_state_for<'a>(s: &'a AppState, item: &MediaItem) -> VideoPlayerState<'a> {
+    if let Some(active) = s
+        .shell
+        .attachments
+        .active_player
+        .as_ref()
+        .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Video)
+    {
+        let raw_state = active.player.state();
+        match video_player::classify_player_phase(&raw_state, active.player.is_playing()) {
+            Ok(phase) => VideoPlayerState::Active {
+                player: &active.player,
+                phase,
+                elapsed: active.player.time(),
+                duration: active.player.duration(),
+                muted: active.player.muted(),
+                has_sound: active.player.has_sound(),
+                spinner_rev: &s.shell.attachments.spinner_rev,
+                spinner_step: &s.shell.attachments.spinner_step,
+            },
+            Err(message) => VideoPlayerState::Failed { message },
+        }
+    } else if let Some((key, message)) = &s.shell.attachments.failed_player
+        && *key == item.key
+    {
+        VideoPlayerState::Failed {
+            message: message.clone(),
+        }
+    } else {
+        VideoPlayerState::Idle
+    }
+}
+
 fn inline_video(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
-    let b = t.board;
-    let card_w = VIDEO_CARD_W.min(max_w.max(180.0));
+    let card_max_w = DEFAULT_INLINE_W.min(max_w.max(MIN_INLINE_W));
     let key = match &item.source {
         MediaSource::Attachment { id, .. } => format!("chat-video-{id}"),
         MediaSource::LocalFile { .. } | MediaSource::RemoteUrl { .. } => {
             format!("chat-file-video-{}", item.key_slug())
         }
     };
-    let active_player = s
-        .shell
-        .attachments
-        .active_player
-        .as_ref()
-        .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Video);
-
-    if let Some(active) = active_player {
-        let video_h = match active.player.natural_size() {
-            Some((nw, nh)) if nw > 0 && nh > 0 => {
-                (card_w * nh as f32 / nw as f32).clamp(120.0, 240.0).round()
-            }
-            _ => VIDEO_CARD_H,
-        };
-        let expand_item = item.clone();
-        return col()
-            .key(key)
-            .w(card_w)
-            .radius(12.0)
-            .clip_rounded(12.0)
-            .fill(Color::BLACK)
-            .border(1.0, b.separator_border)
-            .child(
-                el().size(card_w, video_h)
-                    .fill(Color::BLACK)
-                    .video(&active.player, SurfaceFit::Fit)
-                    .a11y_hidden(),
-            )
-            .child(player_controls_bar(
-                t,
-                &active.player,
-                item,
-                Some(expand_item),
-                true,
-            ));
-    }
-
     let thumb_path = item.preview_fetch_path(1);
-    let thumb = load(s, &thumb_path, card_w);
-    let play_item = item.clone();
-    let expand_item = item.clone();
-    let meta = match item.size {
-        Some(size) => format!("{} · {}", item.name, texts::format_size(size)),
-        None => item.name.clone(),
-    };
-    let mut poster = el()
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .role("button")
-        .label(meta)
-        .help(texts::PLAY_MEDIA.get(t.lang))
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .on_press(move |s: &mut AppState| toggle_play(s, &play_item));
-    if thumb.is_ready() {
-        poster = poster.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .pixels_fit(thumb.pixels(), SurfaceFit::Fill)
-                .a11y_hidden(),
-        );
+    let thumb = load(s, &thumb_path, card_max_w);
+    let state = video_state_for(s, item);
+    let natural = match &state {
+        VideoPlayerState::Active { player, .. } => player.natural_size(),
+        _ => None,
     }
-    poster = poster.child(
-        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.28))
-            .center()
-            .child(
-                el().size(42.0, 42.0)
-                    .radius(21.0)
-                    .fill(Color::BLACK.alpha(0.64))
-                    .center()
-                    .child(icon(&icons::PLAY_FILL, 18.0).color(Color::WHITE)),
-            )
-            .a11y_hidden(),
+    .or_else(|| {
+        thumb
+            .is_ready()
+            .then(|| thumb.size())
+            .flatten()
+            .map(|[w, h]| (w, h))
+    });
+    let (w, h) = video_player::video_frame_size(
+        natural,
+        card_max_w,
+        MAX_INLINE_H,
+        MIN_INLINE_W.min(card_max_w),
+        MIN_INLINE_H,
+        (card_max_w, DEFAULT_INLINE_H),
     );
-    el().key(key)
-        .size(card_w, VIDEO_CARD_H)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(b.background_tertiary_default)
-        .border(1.0, b.separator_border)
-        .child(poster)
-        .child(
-            row()
-                .pin(Some(8.0), None, Some(8.0), Some(8.0))
-                .px(8.0)
-                .py(5.0)
-                .radius(8.0)
-                .fill(Color::BLACK.alpha(0.62))
-                .center_y()
-                .justify_between()
-                .gap(6.0)
-                .child(
-                    row()
-                        .min_w(0.0)
-                        .shrink()
-                        .center_y()
-                        .gap(6.0)
-                        .child(
-                            text(texts::VIDEO_BADGE.get(t.lang))
-                                .font(mono(9.5, 600.0, 12.0, 0.04))
-                                .color(Color::WHITE.alpha(0.9))
-                                .px(4.0)
-                                .py(1.0)
-                                .radius(4.0)
-                                .fill(Color::WHITE.alpha(0.16)),
-                        )
-                        .child(
-                            text(item.name.clone())
-                                .font(sans(11.0, 500.0, 15.0, 0.0))
-                                .color(Color::WHITE)
-                                .truncate()
-                                .shrink(),
-                        ),
-                )
-                .child(
-                    row()
-                        .center_y()
-                        .gap(6.0)
-                        .children(item.size.map(|size| {
-                            text(texts::format_size(size))
-                                .font(sans(10.5, 400.0, 14.0, 0.0))
-                                .color(Color::WHITE.alpha(0.8))
-                        }))
-                        .child(
-                            el().role("button")
-                                .label(texts::EXPAND_MEDIA.get(t.lang))
-                                .help(texts::EXPAND_MEDIA.get(t.lang))
-                                .size(22.0, 22.0)
-                                .radius(6.0)
-                                .center()
-                                .hover_fill(Color::WHITE.alpha(0.16))
-                                .cursor(Cursor::Pointer)
-                                .focusable(true)
-                                .focus_ring(2.0, 0.0, b.border_focus_ring)
-                                .child(icon(&icons::EXPAND, 12.0).color(Color::WHITE).a11y_hidden())
-                                .on_press(move |s: &mut AppState| {
-                                    open_lightbox(s, expand_item.clone());
-                                }),
-                        ),
-                ),
-        )
+    VideoPlayer::new(
+        key,
+        item.name.clone(),
+        w,
+        h,
+        state,
+        video_labels(t.lang),
+        video_actions(item, true),
+    )
+    .size_label(item.size.map(texts::format_size))
+    .poster(thumb.is_ready().then_some(&thumb), SurfaceFit::Fill)
+    .build(t)
 }
 
 fn inline_audio(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
@@ -1568,149 +1630,6 @@ fn inline_pdf(s: &AppState, t: &Tokens, item: &MediaItem, max_w: f32) -> El {
         )
 }
 
-fn player_controls_bar(
-    t: &Tokens,
-    player: &Player,
-    item: &MediaItem,
-    expand_item: Option<MediaItem>,
-    dark_surface: bool,
-) -> El {
-    let b = t.board;
-    let playing = player.is_playing();
-    let muted = player.muted();
-    let elapsed = player.time().max(0.0);
-    let duration = player.duration();
-    let fraction = duration
-        .filter(|&d| d > 0.0)
-        .map_or(0.0, |d| (elapsed / d).clamp(0.0, 1.0) as f32);
-    let time_text = match duration {
-        Some(d) if d > 0.0 => format!("{} / {}", format_duration(elapsed), format_duration(d)),
-        _ => format_duration(elapsed),
-    };
-    let fg = if dark_surface {
-        Color::WHITE
-    } else {
-        b.text_primary
-    };
-    let fg_muted = if dark_surface {
-        Color::WHITE.alpha(0.75)
-    } else {
-        b.text_tertiary
-    };
-    let track_bg = if dark_surface {
-        Color::WHITE.alpha(0.24)
-    } else {
-        b.background_tertiary_default
-    };
-
-    let toggle_item = item.clone();
-    let mute_item = item.clone();
-    let seek_item = item.clone();
-
-    let bar = row()
-        .w_full()
-        .px(10.0)
-        .py(7.0)
-        .center_y()
-        .gap(8.0)
-        .fill(if dark_surface {
-            Color::BLACK.alpha(0.78)
-        } else {
-            b.background_secondary_default
-        })
-        .child(
-            el().role("button")
-                .label(if playing {
-                    texts::PAUSE_MEDIA.get(t.lang)
-                } else {
-                    texts::PLAY_MEDIA.get(t.lang)
-                })
-                .size(26.0, 26.0)
-                .radius(6.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .hover_fill(fg.alpha(0.14))
-                .child(
-                    icon(
-                        if playing {
-                            &icons::PAUSE_FILL
-                        } else {
-                            &icons::PLAY_FILL
-                        },
-                        14.0,
-                    )
-                    .color(fg)
-                    .a11y_hidden(),
-                )
-                .on_press(move |s: &mut AppState| toggle_play(s, &toggle_item)),
-        )
-        .child(
-            el().grow(1.0)
-                .min_w(48.0)
-                .h(16.0)
-                .center_y()
-                .cursor(Cursor::Pointer)
-                .child(
-                    el().w_full()
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(track_bg)
-                        .child(el().w_frac(fraction).h(4.0).radius(2.0).fill(b.accent_500)),
-                )
-                .on_any_press(move |s: &mut AppState, button, p, _| {
-                    if button == PointerButton::Primary {
-                        let frac = (p.x / p.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                        seek_media(s, &seek_item, frac);
-                    }
-                }),
-        )
-        .child(
-            text(time_text)
-                .font(mono(10.0, 400.0, 14.0, -0.02))
-                .color(fg_muted),
-        )
-        .child(
-            el().role("button")
-                .label(if muted {
-                    texts::UNMUTE_MEDIA.get(t.lang)
-                } else {
-                    texts::MUTE_MEDIA.get(t.lang)
-                })
-                .size(24.0, 24.0)
-                .radius(6.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .hover_fill(fg.alpha(0.14))
-                .child(
-                    icon(
-                        if muted {
-                            &icons::VOLUME_MUTE
-                        } else {
-                            &icons::VOLUME_UP
-                        },
-                        14.0,
-                    )
-                    .color(fg)
-                    .a11y_hidden(),
-                )
-                .on_press(move |s: &mut AppState| toggle_mute(s, &mute_item)),
-        );
-    match expand_item {
-        Some(target) => bar.child(
-            el().role("button")
-                .label(texts::EXPAND_MEDIA.get(t.lang))
-                .size(24.0, 24.0)
-                .radius(6.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .hover_fill(fg.alpha(0.14))
-                .child(icon(&icons::EXPAND, 13.0).color(fg).a11y_hidden())
-                .on_press(move |s: &mut AppState| open_lightbox(s, target.clone())),
-        ),
-        None => bar,
-    }
-}
-
 fn file_chip(t: &Tokens, item: &MediaItem) -> El {
     let b = t.board;
     let clicked = item.clone();
@@ -1791,67 +1710,42 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
 
     let (body, content_w) = match item.kind {
         Some(MediaKind::Video) => {
-            let active = s
-                .shell
-                .attachments
-                .active_player
-                .as_ref()
-                .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Video);
-            let (vw, vh) = match active.and_then(|ap| ap.player.natural_size()) {
-                Some((w, h)) if w > 0 && h > 0 => {
-                    let (w, h) = (w as f32, h as f32);
-                    let scale = (max_body_w / w).min((max_body_h - 44.0) / h).min(1.0);
-                    (
-                        (w * scale).round().max(240.0),
-                        (h * scale).round().max(160.0),
-                    )
-                }
-                _ => (max_body_w.min(820.0), (max_body_h - 44.0).min(460.0)),
-            };
-            let surface = if let Some(ap) = active {
-                col()
-                    .key("lightbox-preview")
-                    .w(vw)
-                    .radius(12.0)
-                    .clip_rounded(12.0)
-                    .fill(Color::BLACK)
-                    .child(
-                        el().size(vw, vh)
-                            .fill(Color::BLACK)
-                            .video(&ap.player, SurfaceFit::Fit)
-                            .a11y_hidden(),
-                    )
-                    .child(player_controls_bar(t, &ap.player, item, None, true))
-            } else {
-                let thumb = hold(s, &item.preview_fetch_path(1), WHOLE);
-                let play_item = item.clone();
-                let mut box_el = el()
-                    .key("lightbox-preview")
-                    .size(vw, vh)
-                    .radius(12.0)
-                    .clip_rounded(12.0)
-                    .fill(Color::BLACK)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut AppState| toggle_play(s, &play_item));
-                if thumb.is_ready() {
-                    box_el = box_el.child(
-                        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                            .pixels_fit(thumb.pixels(), SurfaceFit::Fit)
-                            .a11y_hidden(),
-                    );
-                }
-                box_el.child(
-                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .center()
-                        .child(
-                            el().size(56.0, 56.0)
-                                .radius(28.0)
-                                .fill(Color::BLACK.alpha(0.65))
-                                .center()
-                                .child(icon(&icons::PLAY_FILL, 24.0).color(Color::WHITE)),
-                        ),
-                )
-            };
+            let state = video_state_for(s, item);
+            let thumb = hold(s, &item.preview_fetch_path(1), WHOLE);
+            let natural = match &state {
+                VideoPlayerState::Active { player, .. } => player.natural_size(),
+                _ => None,
+            }
+            .or_else(|| {
+                thumb
+                    .is_ready()
+                    .then(|| thumb.size())
+                    .flatten()
+                    .map(|[w, h]| (w, h))
+            });
+            let max_stage_h = (max_body_h - CONTROLS_BAR_H).max(160.0);
+            let (vw, vh) = video_player::video_frame_size(
+                natural,
+                max_body_w,
+                max_stage_h,
+                240.0,
+                160.0,
+                (max_body_w.min(820.0), max_stage_h.min(460.0)),
+            );
+            let surface = VideoPlayer::new(
+                "lightbox-preview",
+                item.name.clone(),
+                vw,
+                vh,
+                state,
+                video_labels(t.lang),
+                video_actions(item, false),
+            )
+            .size_label(item.size.map(texts::format_size))
+            .poster(thumb.is_ready().then_some(&thumb), SurfaceFit::Fit)
+            .border(false)
+            .footer(false)
+            .build(t);
             (surface, vw)
         }
         Some(MediaKind::Audio) => {
@@ -2147,35 +2041,120 @@ fn step_pdf_page(s: &mut AppState, delta: isize) {
     };
 }
 
-fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Option<Player> {
-    let is_video = kind == MediaKind::Video;
-    let player = if let Some((url, auth)) = s.client.media_request(&item.media_fetch_path()) {
-        let req = Player::request(url).header("authorization", auth);
-        if is_video { req.video() } else { req.audio() }
-    } else if let Some(bytes) = s
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PlaybackSource {
+    LocalFile(PathBuf),
+    DaemonHttp { url: String, auth: String },
+    RemoteHttp { url: String },
+    InMemoryBytes,
+}
+
+fn looks_like_still_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff)
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+}
+
+fn in_memory_media_bytes<'a>(s: &'a AppState, item: &MediaItem) -> Option<&'a Vec<u8>> {
+    let exact = s
         .shell
         .attachments
         .local_bytes
-        .get(&item.media_fetch_path())
-        .or_else(|| {
-            item.local_file_path()
-                .and_then(|p| s.shell.attachments.local_bytes.get(p))
-        })
+        .get(&item.media_fetch_path());
+    if let Some(bytes) = exact
+        && !looks_like_still_image(bytes)
     {
-        let ext = item.safe_extension().unwrap_or_default();
-        let stream = MediaStream::from_bytes(Arc::from(bytes.as_slice()), item.mime.clone(), ext);
-        if is_video {
-            Player::stream(stream)
-        } else {
-            Player::audio_stream(stream)
+        return Some(bytes);
+    }
+    if let Some(path) = item.local_file_path()
+        && let Some(bytes) = s.shell.attachments.local_bytes.get(path)
+        && !looks_like_still_image(bytes)
+    {
+        return Some(bytes);
+    }
+    None
+}
+
+pub(crate) fn resolve_playback_source(
+    s: &AppState,
+    item: &MediaItem,
+) -> Result<PlaybackSource, String> {
+    let lang = s.lang();
+    match &item.source {
+        MediaSource::LocalFile { path } => {
+            // Prefer direct native file playback when offline or talking to a loopback daemon
+            // so AVFoundation/GStreamer read the file directly without HTTP range/extension quirks.
+            if s.client.endpoint().is_none_or(Endpoint::is_loopback)
+                && let Some(local) = canonical_offline_allowed(s, path)
+            {
+                return Ok(PlaybackSource::LocalFile(local));
+            }
+            if let Some((url, auth)) = s.client.media_request(&fs_media_stream_path(path)) {
+                return Ok(PlaybackSource::DaemonHttp { url, auth });
+            }
+            if in_memory_media_bytes(s, item).is_some() {
+                return Ok(PlaybackSource::InMemoryBytes);
+            }
+            Err(texts::VIDEO_UNAVAILABLE_ERROR.get(lang).to_owned())
         }
-    } else {
-        let path = item.local_file_path()?;
-        let p = canonical_offline_allowed(s, path)?;
-        if is_video {
-            Player::file(p)
-        } else {
-            Player::audio(RuneMediaSource::File(p))
+        MediaSource::Attachment { path, .. } => {
+            if let Some((url, auth)) = s.client.media_request(path) {
+                return Ok(PlaybackSource::DaemonHttp { url, auth });
+            }
+            if in_memory_media_bytes(s, item).is_some() {
+                return Ok(PlaybackSource::InMemoryBytes);
+            }
+            Err(texts::VIDEO_OFFLINE_ERROR.get(lang).to_owned())
+        }
+        MediaSource::RemoteUrl { url } => {
+            // Never attach daemon Bearer credentials to third-party URLs.
+            let valid = crate::ui::file_link::parse_remote_image_url(url).is_some();
+            if !valid {
+                Err(texts::MEDIA_UNSUPPORTED.get(lang).to_owned())
+            } else if s.client.endpoint().is_some() {
+                Ok(PlaybackSource::RemoteHttp { url: url.clone() })
+            } else {
+                Err(texts::VIDEO_OFFLINE_ERROR.get(lang).to_owned())
+            }
+        }
+    }
+}
+
+fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Result<Player, String> {
+    let is_video = kind == MediaKind::Video;
+    let source = resolve_playback_source(s, item)?;
+    let player = match source {
+        PlaybackSource::LocalFile(path) => {
+            if is_video {
+                Player::file(path)
+            } else {
+                Player::audio(RuneMediaSource::File(path))
+            }
+        }
+        PlaybackSource::DaemonHttp { url, auth } => {
+            let req = Player::request(url).header(AUTHORIZATION_HEADER, auth);
+            if is_video { req.video() } else { req.audio() }
+        }
+        PlaybackSource::RemoteHttp { url } => {
+            if is_video {
+                Player::url(url)
+            } else {
+                Player::audio(url)
+            }
+        }
+        PlaybackSource::InMemoryBytes => {
+            let bytes = in_memory_media_bytes(s, item)
+                .ok_or_else(|| texts::VIDEO_UNAVAILABLE_ERROR.get(s.lang()).to_owned())?;
+            let ext = item.safe_extension().unwrap_or_default();
+            let stream =
+                MediaStream::from_bytes(Arc::from(bytes.as_slice()), item.mime.clone(), ext);
+            if is_video {
+                Player::stream(stream)
+            } else {
+                Player::audio_stream(stream)
+            }
         }
     };
     if let Some(waker) = s.waker_clone() {
@@ -2184,47 +2163,77 @@ fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Option<Playe
     if is_video {
         player.set_muted(false);
     }
-    Some(player)
+    Ok(player)
 }
 
 fn ensure_player_active(s: &mut AppState, item: &MediaItem, autoplay: bool) {
     let Some(kind @ (MediaKind::Video | MediaKind::Audio)) = item.kind else {
         return;
     };
-    if let Some(active) = &s.shell.attachments.active_player
+    if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
     {
-        if autoplay {
-            active.player.play();
+        if matches!(active.player.state(), PlayerState::Failed(_)) {
+            if let Some(prev) = s.shell.attachments.active_player.take() {
+                prev.player.pause();
+            }
+        } else {
+            if autoplay {
+                active.player.play();
+            }
+            active.snapshot = snapshot_player(&active.player);
+            s.shell.attachments.failed_player = None;
+            s.shell.attachments.media_rev += 1;
+            return;
         }
-        return;
     }
     if let Some(prev) = s.shell.attachments.active_player.take() {
         prev.player.pause();
     }
-    if let Some(player) = build_player(s, item, kind) {
-        if autoplay {
-            player.play();
+    s.shell.attachments.failed_player = None;
+    match build_player(s, item, kind) {
+        Ok(player) => {
+            if autoplay {
+                player.play();
+            }
+            let snapshot = snapshot_player(&player);
+            s.shell.attachments.active_player = Some(ActivePlayer {
+                key: item.key.clone(),
+                kind,
+                player,
+                snapshot,
+            });
+            s.shell.attachments.media_rev += 1;
         }
-        s.shell.attachments.active_player = Some(ActivePlayer {
-            key: item.key.clone(),
-            kind,
-            player,
-            tick_bucket: 0,
-        });
-        s.shell.attachments.media_rev += 1;
+        Err(message) => {
+            s.shell.attachments.failed_player = Some((item.key.clone(), message));
+            s.shell.attachments.media_rev += 1;
+        }
     }
 }
 
+fn retry_play(s: &mut AppState, item: &MediaItem) {
+    if let Some(prev) = s.shell.attachments.active_player.take() {
+        prev.player.pause();
+    }
+    s.shell.attachments.failed_player = None;
+    ensure_player_active(s, item, true);
+}
+
 fn toggle_play(s: &mut AppState, item: &MediaItem) {
-    if let Some(active) = &s.shell.attachments.active_player
+    if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
     {
+        if matches!(active.player.state(), PlayerState::Failed(_)) {
+            retry_play(s, item);
+            return;
+        }
         if active.player.is_playing() {
             active.player.pause();
         } else {
             active.player.play();
         }
+        active.snapshot = snapshot_player(&active.player);
         s.shell.attachments.media_rev += 1;
         return;
     }
@@ -2232,10 +2241,11 @@ fn toggle_play(s: &mut AppState, item: &MediaItem) {
 }
 
 fn toggle_mute(s: &mut AppState, item: &MediaItem) {
-    if let Some(active) = &s.shell.attachments.active_player
+    if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
     {
         active.player.set_muted(!active.player.muted());
+        active.snapshot = snapshot_player(&active.player);
         s.shell.attachments.media_rev += 1;
     }
 }
@@ -2245,11 +2255,12 @@ fn seek_media(s: &mut AppState, item: &MediaItem, fraction: f64) {
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
         && let Some(duration) = active.player.duration()
+        && duration.is_finite()
         && duration > 0.0
     {
-        let target = (duration * fraction).max(0.0);
+        let target = (duration * fraction.clamp(0.0, 1.0)).max(0.0);
         active.player.seek(target);
-        active.tick_bucket = (target * 4.0) as u64;
+        active.snapshot = snapshot_player(&active.player);
         s.shell.attachments.media_rev += 1;
     }
 }
@@ -2309,7 +2320,7 @@ fn open_media_externally(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
         }
         return;
     }
-    if s.client.endpoint().is_none()
+    if s.client.endpoint().is_none_or(Endpoint::is_loopback)
         && let MediaSource::LocalFile { path } = &item.source
         && let Some(local) = canonical_offline_allowed(s, path)
     {
@@ -2547,5 +2558,360 @@ fn guess_mime(name: &str) -> &'static str {
         ".aac" => "audio/aac",
         ".zip" => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mh_client::{Client, Config, Endpoint};
+    use mh_protocol::envelope::ClientKind;
+
+    fn online_app(url: &str) -> AppState {
+        let mut s = AppState::demo();
+        let config = Config::new(
+            Endpoint {
+                url: url.into(),
+                token: "test-token".into(),
+            },
+            ClientKind::Desktop,
+        );
+        s.client = Client::connect(config, Arc::new(|| {}));
+        s
+    }
+
+    #[test]
+    fn resolves_local_file_directly_for_offline_and_loopback_daemons() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("walkthrough.mp4");
+        std::fs::write(&clip, b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom").unwrap();
+        let clip_str = clip.to_string_lossy().to_string();
+        let canon = std::fs::canonicalize(&clip).unwrap();
+
+        let item = MediaItem::from_file_target(&FileTarget {
+            path: clip_str.clone(),
+            line_start: None,
+            line_end: None,
+        });
+
+        // Offline: plays directly when inside an allowed project folder.
+        let mut offline = AppState::demo();
+        offline.edit_offline(|w| {
+            w.settings.projects.push(mh_protocol::settings::Project {
+                id: "tmp".into(),
+                name: "tmp".into(),
+                path: dir.path().to_string_lossy().into(),
+                ..Default::default()
+            });
+        });
+        assert_eq!(
+            resolve_playback_source(&offline, &item),
+            Ok(PlaybackSource::LocalFile(canon.clone()))
+        );
+
+        // Loopback daemon: still prefers direct local file playback when accessible locally.
+        let local_daemon = online_app("http://127.0.0.1:4870");
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let temp_dir = std::env::temp_dir().join("mango-harness-attachments");
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let temp_clip = temp_dir.join(format!("test-loopback-{}.mp4", std::process::id()));
+        let _cleanup = TempCleanup(temp_clip.clone());
+        std::fs::write(
+            &temp_clip,
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom",
+        )
+        .unwrap();
+        let temp_canon = std::fs::canonicalize(&temp_clip).unwrap();
+        let temp_item = MediaItem::from_file_target(&FileTarget {
+            path: temp_clip.to_string_lossy().into(),
+            line_start: None,
+            line_end: None,
+        });
+        assert_eq!(
+            resolve_playback_source(&local_daemon, &temp_item),
+            Ok(PlaybackSource::LocalFile(temp_canon))
+        );
+
+        // Remote daemon: streams over HTTP using extension-bearing URL + Bearer auth.
+        let remote_daemon = online_app("http://100.64.0.7:4870");
+        let resolved = resolve_playback_source(&remote_daemon, &item).unwrap();
+        match resolved {
+            PlaybackSource::DaemonHttp { url, auth } => {
+                assert!(
+                    url.starts_with("http://100.64.0.7:4870/v1/fs/media/walkthrough.mp4?path="),
+                    "expected extension-bearing stream URL, got {url}"
+                );
+                assert_eq!(auth, "Bearer test-token");
+            }
+            other => panic!("expected DaemonHttp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_urls_never_receive_daemon_auth_and_png_posters_are_not_played_as_video() {
+        let remote_daemon = online_app("http://100.64.0.7:4870");
+        let remote_item = MediaItem {
+            key: "remote:https://cdn.example.com/demo.mp4".into(),
+            name: "demo.mp4".into(),
+            mime: "video/mp4".into(),
+            size: None,
+            kind: Some(MediaKind::Video),
+            source: MediaSource::RemoteUrl {
+                url: "https://cdn.example.com/demo.mp4".into(),
+            },
+        };
+        assert_eq!(
+            resolve_playback_source(&remote_daemon, &remote_item),
+            Ok(PlaybackSource::RemoteHttp {
+                url: "https://cdn.example.com/demo.mp4".into(),
+            })
+        );
+
+        let mut offline = AppState::demo();
+        let path = "/home/demo/recordings/demo.mp4";
+        offline
+            .shell
+            .attachments
+            .stage_demo(path, b"\x89PNG\r\n\x1a\nfake-poster".to_vec());
+        let poster_only = MediaItem::from_file_target(&FileTarget {
+            path: path.into(),
+            line_start: None,
+            line_end: None,
+        });
+        assert!(resolve_playback_source(&offline, &poster_only).is_err());
+
+        // Real MP4 header bytes staged in memory are accepted.
+        offline.shell.attachments.stage_demo(
+            path,
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+        );
+        assert_eq!(
+            resolve_playback_source(&offline, &poster_only),
+            Ok(PlaybackSource::InMemoryBytes)
+        );
+    }
+
+    #[test]
+    fn media_row_hash_updates_on_video_failure_and_active_player_changes() {
+        let mut s = AppState::demo();
+        let att = Attachment {
+            id: "clip1.mp4".into(),
+            kind: AttachmentKind::Video,
+            name: "clip1.mp4".into(),
+            mime: "video/mp4".into(),
+            size: 1024,
+            path: "/v1/chat/attachments/clip1.mp4".into(),
+        };
+        let other = Attachment {
+            id: "other.mp4".into(),
+            kind: AttachmentKind::Video,
+            name: "other.mp4".into(),
+            mime: "video/mp4".into(),
+            size: 2048,
+            path: "/v1/chat/attachments/other.mp4".into(),
+        };
+        let item = MediaItem::from_attachment(&att);
+
+        let idle_hash = media_row_hash(&s, std::slice::from_ref(&att), "", false);
+        let other_idle = media_row_hash(&s, std::slice::from_ref(&other), "", false);
+
+        // Clicking play offline records a visible error and invalidates ONLY that item's row hash.
+        toggle_play(&mut s, &item);
+        let failed_hash = media_row_hash(&s, std::slice::from_ref(&att), "", false);
+        let other_after_fail = media_row_hash(&s, std::slice::from_ref(&other), "", false);
+        assert_ne!(idle_hash, failed_hash);
+        assert_eq!(other_idle, other_after_fail);
+        assert!(matches!(
+            video_state_for(&s, &item),
+            VideoPlayerState::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn real_mp4_inline_playback_decodes_frames_and_updates_controls() {
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let clip_path = dir.path().join("real-walkthrough.mp4");
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=640x360:rate=24:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&clip_path)
+            .status();
+        let Ok(status) = generated else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+
+        let clip_url = format!("file://{}", clip_path.display());
+        let text_body = format!("Clip: [real-walkthrough.mp4]({clip_url})");
+        let mut s = AppState::demo();
+        s.edit_offline(|state| {
+            state
+                .settings
+                .projects
+                .push(mh_protocol::settings::Project {
+                    id: "real-video-proj".into(),
+                    name: "RealVideo".into(),
+                    path: dir.path().to_string_lossy().into(),
+                    ..Default::default()
+                });
+            let sol = state
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .expect("bot-sol");
+            sol.messages.push(mh_protocol::agents::AgentMessage {
+                id: "m-real-mp4".into(),
+                sender: mh_protocol::agents::AgentMessageSender::Agent,
+                text: text_body.clone(),
+                at: 300,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+            });
+        });
+        s.nav.bots_v2 = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+
+        let item = MediaItem::from_file_target(&FileTarget {
+            path: clip_path.to_string_lossy().into(),
+            line_start: None,
+            line_end: None,
+        });
+        let slug = item.key_slug();
+        let base_key = format!("chat-file-video-{slug}");
+        let idle_hash = media_row_hash(&s, &[], &text_body, false);
+
+        toggle_play(&mut s, &item);
+        assert!(
+            s.shell.attachments.active_player.is_some(),
+            "expected native player to activate for real MP4, failed_player={:?}",
+            s.shell.attachments.failed_player
+        );
+
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::app::view,
+            (1440.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        // Drive headless frames so Rune's media backend probes & decodes the real MP4.
+        rt.frame(0.0);
+        rt.frame(0.5);
+
+        let playing_hash = {
+            let st = &rt.state;
+            let active = st
+                .shell
+                .attachments
+                .active_player
+                .as_ref()
+                .expect("active player stays mounted");
+            assert!(
+                !matches!(active.player.state(), rune::PlayerState::Failed(_)),
+                "real MP4 playback failed unexpectedly: {:?}",
+                active.player.state()
+            );
+            assert!(active.player.is_playing());
+            if let Some(sz) = active.player.natural_size() {
+                assert_eq!(sz, (640, 360));
+            }
+            if let Some(dur) = active.player.duration() {
+                assert!(dur >= 1.5, "expected duration >= 1.5s, got {dur}");
+            }
+            media_row_hash(st, &[], &text_body, false)
+        };
+        assert_ne!(idle_hash, playing_hash);
+
+        // Verify the active VideoPlayer controls bar renders cleanly inside the bot chat
+        // with play/pause, scrub slider, mute, and expand all live and within bounds.
+        let rect_of = |rt: &rune::Runtime<AppState>, suffix: &str| {
+            let k = format!("{base_key}{suffix}");
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(&k))
+                .unwrap_or_else(|| panic!("expected active element {k}"))
+                .rect
+        };
+        let _stage = rect_of(&rt, "-stage");
+        let controls = rect_of(&rt, "-controls");
+        let play = rect_of(&rt, "-play-toggle");
+        let scrub = rect_of(&rt, "-scrub");
+        let mute = rect_of(&rt, "-mute");
+        let expand = rect_of(&rt, "-expand");
+        assert!(play[0] + play[2] <= scrub[0] + 1.0);
+        assert!(scrub[0] + scrub[2] <= mute[0] + 1.0);
+        assert!(mute[0] + mute[2] <= expand[0] + 1.0);
+        assert!(
+            expand[0] + expand[2] <= controls[0] + controls[2] + 1.0,
+            "controls bar overflowed: expand={expand:?} controls={controls:?}"
+        );
+
+        // Mute, seek, and pause all update player state and invalidate the row hash.
+        rt.update(|s, _| toggle_mute(s, &item));
+        rt.frame(0.1);
+        let muted_hash = {
+            let st = &rt.state;
+            assert!(
+                st.shell
+                    .attachments
+                    .active_player
+                    .as_ref()
+                    .unwrap()
+                    .player
+                    .muted()
+            );
+            media_row_hash(st, &[], &text_body, false)
+        };
+        assert_ne!(playing_hash, muted_hash);
+
+        rt.update(|s, _| {
+            seek_media(s, &item, 0.5);
+            toggle_play(s, &item);
+        });
+        rt.frame(0.1);
+        let paused_hash = {
+            let st = &rt.state;
+            assert!(
+                !st.shell
+                    .attachments
+                    .active_player
+                    .as_ref()
+                    .unwrap()
+                    .player
+                    .is_playing()
+            );
+            media_row_hash(st, &[], &text_body, false)
+        };
+        assert_ne!(muted_hash, paused_hash);
     }
 }

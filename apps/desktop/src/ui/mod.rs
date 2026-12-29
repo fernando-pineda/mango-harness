@@ -29,6 +29,7 @@ mod text;
 mod toast;
 mod tree;
 mod usage;
+pub mod video_player;
 
 #[cfg(test)]
 mod button_tests;

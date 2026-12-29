@@ -1362,6 +1362,58 @@ mod tests {
         let chunk = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&chunk[..], &payload[..12]);
 
+        // Extension-bearing media stream route (/v1/fs/media/{name}?path=...) supports Range & HEAD
+        // so AVFoundation/GStreamer can identify the container format from the URL path.
+        let named_uri = format!("/v1/fs/media/demo.mp4?{encoded}");
+        let named_range_req = Request::builder()
+            .uri(&named_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::RANGE, "bytes=0-11")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_router().oneshot(named_range_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
+        assert_eq!(resp.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        let named_chunk = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&named_chunk[..], &payload[..12]);
+
+        let named_head_req = Request::builder()
+            .method(axum::http::Method::HEAD)
+            .uri(&named_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let head_resp = make_router().oneshot(named_head_req).await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
+        assert_eq!(
+            head_resp.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+
+        // `/v1/fs/media/info` must remain routed to JSON metadata, not `/v1/fs/media/{name}`.
+        let info_check_req = Request::builder()
+            .uri(&info_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let info_resp = make_router().oneshot(info_check_req).await.unwrap();
+        assert_eq!(info_resp.status(), StatusCode::OK);
+        assert_eq!(
+            info_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+
         // Real PDF preview endpoint renders page 1 to PNG and reports X-Pdf-Pages.
         let pdf = dir.path().join("sample.pdf");
         let minimal_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000054 00000 n \n0000000105 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n171\n%%EOF\n";

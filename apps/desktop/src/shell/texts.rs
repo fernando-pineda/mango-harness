@@ -77,9 +77,24 @@ pub const OPEN_ATTACHMENT: Text = Text::new("Open", "Abrir");
 pub const ATTACHMENT_FALLBACK: Text = Text::new("Attachment", "Archivo adjunto");
 pub const PLAY_MEDIA: Text = Text::new("Play", "Reproducir");
 pub const PAUSE_MEDIA: Text = Text::new("Pause", "Pausar");
+pub const REPLAY_MEDIA: Text = Text::new("Replay", "Volver a reproducir");
+pub const SEEK_MEDIA: Text = Text::new("Seek", "Buscar posición");
 pub const MUTE_MEDIA: Text = Text::new("Mute", "Silenciar");
 pub const UNMUTE_MEDIA: Text = Text::new("Unmute", "Activar sonido");
 pub const EXPAND_MEDIA: Text = Text::new("Open viewer", "Abrir visor");
+pub const LOADING_VIDEO: Text = Text::new("Loading video...", "Cargando video...");
+pub const VIDEO_LOAD_FAILED: Text =
+    Text::new("Could not play video", "No se pudo reproducir el video");
+pub const RETRY_MEDIA: Text = Text::new("Retry", "Reintentar");
+pub const OPEN_EXTERNALLY: Text = Text::new("Open externally", "Abrir externamente");
+pub const VIDEO_OFFLINE_ERROR: Text = Text::new(
+    "Connect to the daemon to play this video.",
+    "Conéctate al daemon para reproducir este video.",
+);
+pub const VIDEO_UNAVAILABLE_ERROR: Text = Text::new(
+    "This video file is not available locally.",
+    "Este archivo de video no está disponible localmente.",
+);
 pub const PDF_BADGE: Text = Text::new("PDF", "PDF");
 pub const AUDIO_BADGE: Text = Text::new("Audio", "Audio");
 pub const VIDEO_BADGE: Text = Text::new("Video", "Video");

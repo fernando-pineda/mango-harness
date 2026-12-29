@@ -69,6 +69,36 @@ pub fn fs_media_path(path: &str) -> String {
     format!("/v1/fs/media?path={}", percent_encode_query(path))
 }
 
+/// Extension-bearing media URL path (`/v1/fs/media/<safe_name>?path=...`) so native media
+/// backends (`AVURLAsset`, GStreamer) can infer the container format directly from the URL path.
+pub fn fs_media_stream_path(path: &str) -> String {
+    let encoded = percent_encode_query(path);
+    let raw_name = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    if let Some((_, ext)) = raw_name.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.len() <= 8
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        let mut safe_stem: String = raw_name[..raw_name.len() - ext.len() - 1]
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(48)
+            .collect();
+        if safe_stem.is_empty() {
+            safe_stem.push_str("media");
+        }
+        return format!(
+            "/v1/fs/media/{safe_stem}.{}?path={encoded}",
+            ext.to_ascii_lowercase()
+        );
+    }
+    format!("/v1/fs/media?path={encoded}")
+}
+
 pub fn fs_preview_path(path: &str, page: usize) -> String {
     format!(
         "/v1/fs/preview?path={}&page={}",
@@ -213,6 +243,22 @@ mod tests {
         assert_eq!(
             read_from(Some(outside), "/etc/hosts".into()),
             Err(FsReadError::OutsideAllowed)
+        );
+    }
+
+    #[test]
+    fn fs_media_stream_path_preserves_safe_extension() {
+        assert_eq!(
+            fs_media_stream_path("/Users/fer/demo clip (1).MP4"),
+            "/v1/fs/media/democlip1.mp4?path=%2FUsers%2Ffer%2Fdemo%20clip%20%281%29.MP4"
+        );
+        assert_eq!(
+            fs_media_stream_path("/Users/fer/noext"),
+            "/v1/fs/media?path=%2FUsers%2Ffer%2Fnoext"
+        );
+        assert_eq!(
+            fs_media_stream_path("/Users/fer/.mov"),
+            "/v1/fs/media/media.mov?path=%2FUsers%2Ffer%2F.mov"
         );
     }
 }

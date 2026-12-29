@@ -465,8 +465,9 @@ fn bubble(s: &AppState, t: &Tokens, message: &Message, beside: bool) -> El {
             let is_last = last.is_some_and(|last| last.id == message.id);
             let writing = chat.chief_busy && is_last;
             let prose_w = content_w(s.nav.panel_open) - 20.0;
-            let media = (!message.attachments.is_empty())
-                .then(|| attachments::chat_media(s, t, &message.attachments, false).mb(6.0));
+            let media = (!message.attachments.is_empty()).then(|| {
+                attachments::chat_media_max_w(s, t, &message.attachments, prose_w, false).mb(6.0)
+            });
             let body = (!message.text.is_empty() || writing || message.attachments.is_empty())
                 .then(|| mentions::render_prose(s, t, &message.text, writing, prose_w));
             item = item
@@ -505,8 +506,9 @@ fn failure(t: &Tokens, message: &Message, max_w: f32) -> Option<El> {
 }
 
 fn owner_content(s: &AppState, t: &Tokens, message: &Message) -> El {
+    let max_w = content_w(s.nav.panel_open) * 0.82;
     let media = (!message.attachments.is_empty())
-        .then(|| attachments::chat_media(s, t, &message.attachments, true));
+        .then(|| attachments::chat_media_max_w(s, t, &message.attachments, max_w, true));
     let bubble =
         (message.audio.is_some() || !message.text.is_empty() || message.attachments.is_empty())
             .then(|| owner_bubble(s, t, message));

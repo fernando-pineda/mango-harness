@@ -99,6 +99,27 @@ extension SyncClient {
         "/v1/fs/media?path=\(percentEncodeQuery(path))"
     }
 
+    public static func fsMediaStreamPath(for path: String) -> String {
+        let encoded = percentEncodeQuery(path)
+        let rawName = (path as NSString).lastPathComponent
+        if let dot = rawName.lastIndex(of: ".") {
+            let extStart = rawName.index(after: dot)
+            let rawExt = String(rawName[extStart...])
+            let safeExt = rawExt.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.lowercased()
+            if !safeExt.isEmpty && safeExt.count <= 8 && safeExt.count == rawExt.count {
+                let rawStem = String(rawName[..<dot])
+                let filtered = String(
+                    rawStem.filter {
+                        $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+                    }
+                    .prefix(48))
+                let stem = filtered.isEmpty ? "media" : filtered
+                return "/v1/fs/media/\(stem).\(safeExt)?path=\(encoded)"
+            }
+        }
+        return "/v1/fs/media?path=\(encoded)"
+    }
+
     public static func fsPreviewPath(for path: String, page: Int = 1) -> String {
         "/v1/fs/preview?path=\(percentEncodeQuery(path))&page=\(max(page, 1))"
     }

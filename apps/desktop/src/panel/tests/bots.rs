@@ -1251,3 +1251,99 @@ fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
         assert!(!all_text.contains("ACP"), "{lang}: {all_text}");
     }
 }
+
+#[test]
+fn bot_chat_renders_inline_video_player_and_handles_playback_controls_and_errors() {
+    use mh_protocol::chat::{Attachment, AttachmentKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let clip_path = dir.path().join("bot-demo.mp4");
+    // Minimal MP4 ftyp header so the file exists inside an allowed project folder.
+    std::fs::write(
+        &clip_path,
+        b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom",
+    )
+    .unwrap();
+    let clip_url = format!("file://{}", clip_path.display());
+
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            state
+                .settings
+                .projects
+                .push(mh_protocol::settings::Project {
+                    id: "video-proj".into(),
+                    name: "Video".into(),
+                    path: dir.path().to_string_lossy().into(),
+                    ..Default::default()
+                });
+            let sol = state
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .expect("bot-sol");
+            sol.messages.push(mh_protocol::agents::AgentMessage {
+                id: "m-bot-video".into(),
+                sender: mh_protocol::agents::AgentMessageSender::Agent,
+                text: format!("Recorded walkthrough:\n\n[bot-demo.mp4]({clip_url})"),
+                at: 200,
+                attachments: vec![Attachment {
+                    id: "bot-vid-1.mp4".into(),
+                    kind: AttachmentKind::Video,
+                    name: "campaign-preview.mp4".into(),
+                    mime: "video/mp4".into(),
+                    size: 1_420_000,
+                    path: "/v1/chat/attachments/bot-vid-1.mp4".into(),
+                }],
+                error: None,
+                scheduled_run: None,
+            });
+        });
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+    });
+
+    // Both attachment video and inline file:// video render inside the bot chat.
+    assert!(ui.shows("chat-video-bot-vid-1.mp4"));
+    let file_video_key =
+        ui.0.elements()
+            .iter()
+            .find_map(|e| {
+                let k = e.key.as_deref()?;
+                (k.starts_with("chat-file-video-")
+                    && !k.ends_with("-poster")
+                    && !k.ends_with("-expand"))
+                .then(|| k.to_owned())
+            })
+            .expect("inline file:// video player in bot chat");
+
+    // Clicking expand opens the video lightbox modal and starts playback cleanly.
+    // Because the demo harness is offline, the lightbox immediately surfaces the
+    // visible error state (Retry + Open externally) rather than a silent blank box.
+    ui.click("chat-video-bot-vid-1.mp4-expand");
+    assert!(ui.shows("attachment-lightbox"));
+    assert!(ui.shows("lightbox-preview"));
+    assert!(ui.shows("lightbox-preview-retry"));
+    assert!(ui.shows("lightbox-preview-open-ext"));
+    ui.click("lightbox-close");
+    assert!(!ui.shows("attachment-lightbox"));
+
+    // After closing the lightbox, the inline video card reflects the same visible
+    // error state and Retry stays responsive.
+    assert!(ui.shows("chat-video-bot-vid-1.mp4-retry"));
+    assert!(ui.shows("chat-video-bot-vid-1.mp4-open-ext"));
+    ui.click("chat-video-bot-vid-1.mp4-retry");
+    assert!(ui.shows("chat-video-bot-vid-1.mp4-retry"));
+
+    // Clicking play on the local file:// video attempts native inline playback directly
+    // (building a real Player, which surfaces decode error cleanly on stub bytes instead of a
+    // silent black box).
+    ui.click(&format!("{file_video_key}-poster"));
+    let active_or_failed = ui.shows(&format!("{file_video_key}-controls"))
+        || ui.shows(&format!("{file_video_key}-retry"));
+    assert!(
+        active_or_failed,
+        "clicking play on bot file:// video must mount player controls or visible error state"
+    );
+}

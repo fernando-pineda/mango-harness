@@ -1263,6 +1263,18 @@ fn chat_renders_image_video_and_file_attachments_and_opens_lightbox() {
     assert!(shown(&rt, "chat-pdf-doc1.pdf"));
     assert!(shown(&rt, "chat-file-pkg1.zip"));
 
+    // Clicking play on an unavailable offline video transitions inline to the visible error state
+    // with Retry and Open externally actions rather than failing silently.
+    rt.click("chat-video-vid1.mp4-poster");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "chat-video-vid1.mp4-retry"));
+    assert!(shown(&rt, "chat-video-vid1.mp4-open-ext"));
+
+    // Clicking Retry re-attempts playback cleanly without crashing.
+    rt.click("chat-video-vid1.mp4-retry");
+    rt.frame(FRAME);
+    assert!(shown(&rt, "chat-video-vid1.mp4-retry"));
+
     rt.click("chat-img-img1.png");
     rt.frame(FRAME);
     assert!(shown(&rt, "attachment-lightbox"));
