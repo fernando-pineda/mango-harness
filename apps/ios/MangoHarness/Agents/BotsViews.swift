@@ -1178,6 +1178,7 @@ struct BotDetailView: View {
             agent: bot,
             showProviderPicker: true,
             showTaskFallback: false,
+            showStatusPills: false,
             nextTask: nextTask
         )
         .id(bot.id)
@@ -1975,7 +1976,7 @@ struct BotGroupDetailView: View {
     }
 
     private func groupChatTab(_ group: Agents.Group) -> some View {
-        GroupChatBody(group: group, showEmptyWelcome: false)
+        GroupChatBody(group: group, showEmptyWelcome: false, showStatusPills: false)
             .id(group.id)
     }
 

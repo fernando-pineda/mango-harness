@@ -628,16 +628,50 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
                 error: None,
                 scheduled_run: None,
             });
+            w.agents.agents.push(mh_protocol::agents::Agent {
+                id: "sub-bot-sol-v1".into(),
+                name: "Cohort QA".into(),
+                folder: "sonata".into(),
+                provider: "google".into(),
+                model: None,
+                effort: None,
+                task: "Audit cohort SQL".into(),
+                status: Status::Running,
+                started_at: 1000,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: Some("bot-sol".into()),
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "duna".into(),
+                    color: "#7dd3fc".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Searching,
+                    target: Some("cohorts.sql".into()),
+                }),
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
+                bot: None,
+            });
         });
     });
 
-    // Progress indicator (stars + thinking + steps pill + popover) is shown above bot composer
+    // Working indicator stays above bot composer without subagents or steps-left pills
     assert!(ui.shows("drawer-status-row"));
-    assert!(ui.shows("agent-composer-progress"));
-    ui.click("agent-composer-progress");
-    assert!(ui.shows("agent-progress-popover"));
-    ui.click("agent-composer-progress");
+    assert!(!ui.shows("agent-composer-progress"));
     assert!(!ui.shows("agent-progress-popover"));
+    assert!(!ui.shows("agent-composer-subagents"));
+    assert!(!ui.shows("agent-subagents-popover"));
 
     // Attachment in message thread renders inline
     assert!(ui.shows("chat-pdf-a-pdf"));
@@ -745,13 +779,12 @@ fn bot_group_chat_supports_attachments_voice_and_progress_indicator() {
         });
     });
 
-    // Progress indicator row + steps pill + popover shown for working bot in group
+    // Working indicator row shown for working bot in group without subagents or steps-left pills
     assert!(ui.shows("group-status-row-bot-sol"));
-    assert!(ui.shows("group-composer-progress-bot-sol"));
-    ui.click("group-composer-progress-bot-sol");
-    assert!(ui.shows("group-progress-popover-bot-sol"));
-    ui.click("group-composer-progress-bot-sol");
+    assert!(!ui.shows("group-composer-progress-bot-sol"));
     assert!(!ui.shows("group-progress-popover-bot-sol"));
+    assert!(!ui.shows("group-composer-subagents-bot-sol"));
+    assert!(!ui.shows("group-subagents-popover-bot-sol"));
 
     // Attachment renders inline in bot group thread
     assert!(ui.shows("chat-pdf-g-pdf"));
@@ -997,7 +1030,7 @@ fn pressing_or_focusing_chief_composer_keeps_bot_and_bot_group_chat_open() {
 }
 
 #[test]
-fn bot_group_and_supervisor_show_working_indicators_and_subagents_pill() {
+fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
     use mh_protocol::agents::{Agent, AgentAvatar, PlanStep, PlanStepStatus, Status};
     use mh_protocol::chat::{ActivityKind, ChiefActivity};
 
@@ -1083,33 +1116,13 @@ fn bot_group_and_supervisor_show_working_indicators_and_subagents_pill() {
     assert!(all_text.contains("Supervisor"), "{all_text}");
     assert!(!all_text.contains("ACP"), "{all_text}");
 
-    // Open group chat -> header shows working status and subagents pill sits left of steps left
+    // Open group chat -> header and composer row show working status without subagents/steps pills
     ui.click("bot-group-row-bot-group-growth");
     assert!(ui.shows("bot-group-joined-pane"));
     assert!(ui.shows("bot-group-head-working-bot-group-growth"));
-    assert!(ui.shows("group-composer-subagents-bot-sol"));
-    assert!(ui.shows("group-composer-progress-bot-sol"));
-
-    let sub_rect = rect_of(&ui, "group-composer-subagents-bot-sol");
-    let prog_rect = rect_of(&ui, "group-composer-progress-bot-sol");
-    assert!(
-        sub_rect[0] + sub_rect[2] <= prog_rect[0] + 1.0,
-        "subagents pill ({sub_rect:?}) must be to the left of progress pill ({prog_rect:?})"
-    );
-
-    // Clicking subagents pill opens popover showing Growth QA
-    ui.click("group-composer-subagents-bot-sol");
-    assert!(ui.shows("group-subagents-popover-bot-sol"));
-    let pop_text: String =
-        ui.0.elements()
-            .iter()
-            .filter_map(|e| e.text.as_deref())
-            .collect::<Vec<_>>()
-            .join(" ");
-    assert!(pop_text.contains("Growth QA"), "{pop_text}");
-
-    // Clicking progress pill swaps popovers cleanly
-    ui.click("group-composer-progress-bot-sol");
+    assert!(ui.shows("group-status-row-bot-sol"));
+    assert!(!ui.shows("group-composer-subagents-bot-sol"));
     assert!(!ui.shows("group-subagents-popover-bot-sol"));
-    assert!(ui.shows("group-progress-popover-bot-sol"));
+    assert!(!ui.shows("group-composer-progress-bot-sol"));
+    assert!(!ui.shows("group-progress-popover-bot-sol"));
 }

@@ -14,6 +14,7 @@ struct GroupChatBody: View {
 
     let group: Agents.Group
     let showEmptyWelcome: Bool
+    var showStatusPills: Bool = true
 
     @State private var draft = ""
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
@@ -48,10 +49,12 @@ struct GroupChatBody: View {
         let state = client.workspace.agents
         let members = groupMembers(in: state)
         let activeProvider = groupProviderId(group)
+        let showPills = showStatusPills && !group.isBotGroup
         let statusMembers = members.compactMap {
             member -> (Agents.Agent, AgentProgressModel?, SubagentsModel?)? in
-            let model = AgentProgressModel.build(for: member)
-            let subagents = SubagentsModel.build(for: member.id, in: state)
+            let memberPills = showPills && !member.isBot
+            let model = memberPills ? AgentProgressModel.build(for: member) : nil
+            let subagents = memberPills ? SubagentsModel.build(for: member.id, in: state) : nil
             if member.isActive || model != nil || subagents != nil {
                 return (member, model, subagents)
             }

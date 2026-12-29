@@ -19,6 +19,7 @@ struct AgentDetail: View {
                     agent: agent,
                     showProviderPicker: true,
                     showTaskFallback: true,
+                    showStatusPills: true,
                     nextTask: nil
                 )
                 .id(agent.id)
@@ -78,6 +79,7 @@ struct AgentChatBody: View {
     let agent: Agents.Agent
     let showProviderPicker: Bool
     let showTaskFallback: Bool
+    var showStatusPills: Bool = true
     let nextTask: Agents.ScheduledTask?
 
     @State private var draft = ""
@@ -350,8 +352,10 @@ struct AgentChatBody: View {
 
     private func agentComposerDock(_ agent: Agents.Agent) -> some View {
         let isWorking = agent.isActive
-        let progressModel = AgentProgressModel.build(for: agent)
-        let subagentsModel = SubagentsModel.build(for: agent.id, in: client.workspace.agents)
+        let showPills = showStatusPills && !agent.isBot
+        let progressModel = showPills ? AgentProgressModel.build(for: agent) : nil
+        let subagentsModel =
+            showPills ? SubagentsModel.build(for: agent.id, in: client.workspace.agents) : nil
         let providerId = Providers.canonicalId(agent.provider)
         let providerInfo = client.workspace.providers.providers.first {
             Providers.canonicalId($0.id) == providerId

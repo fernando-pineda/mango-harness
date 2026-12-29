@@ -440,3 +440,176 @@ fn bot_sidebar_and_options_use_geist_sans_only() {
         );
     }
 }
+
+#[test]
+fn bot_chats_and_bot_groups_never_show_subagents_or_steps_left_composer_pills() {
+    use crate::panel::{ProgressPopover, SubagentsPopover};
+    use mh_protocol::agents::{Agent, AgentAvatar, PlanStep, PlanStepStatus, Status};
+    use mh_protocol::chat::{ActivityKind, ChiefActivity};
+
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime(|s| {
+            s.panel.subagents_popover = Some(SubagentsPopover::Drawer("bot-sol".into()));
+            s.panel.progress_popover = Some(ProgressPopover::Drawer("bot-sol".into()));
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    sol.status = Status::Running;
+                    sol.activity = Some(ChiefActivity {
+                        kind: ActivityKind::Thinking,
+                        target: Some("Coordinating launch tasks".into()),
+                    });
+                    sol.plan = vec![
+                        PlanStep {
+                            title: "Audit metrics".into(),
+                            status: PlanStepStatus::Completed,
+                        },
+                        PlanStep {
+                            title: "Draft update".into(),
+                            status: PlanStepStatus::InProgress,
+                        },
+                        PlanStep {
+                            title: "Verify QA".into(),
+                            status: PlanStepStatus::Pending,
+                        },
+                        PlanStep {
+                            title: "Open PR".into(),
+                            status: PlanStepStatus::Pending,
+                        },
+                    ];
+                }
+                for i in 0..13 {
+                    w.agents.agents.push(Agent {
+                        id: format!("sub-sol-{i}"),
+                        name: format!("Subagent {i}"),
+                        folder: "mango-harness".into(),
+                        provider: "google".into(),
+                        model: None,
+                        effort: None,
+                        task: format!("Task {i}/13: verify work"),
+                        status: Status::Running,
+                        started_at: 1000 + i as i64,
+                        finished_at: None,
+                        progress: None,
+                        output: String::new(),
+                        answer: String::new(),
+                        approved: false,
+                        parent: Some("bot-sol".into()),
+                        avatar: AgentAvatar {
+                            shape: "duna".into(),
+                            color: "#7dd3fc".into(),
+                        },
+                        inspector: None,
+                        profile_id: None,
+                        group: None,
+                        activity: Some(ChiefActivity {
+                            kind: ActivityKind::Searching,
+                            target: Some("drawer.rs".into()),
+                        }),
+                        plan: Vec::new(),
+                        archived: false,
+                        recovered: false,
+                        messages: Vec::new(),
+                        total_messages: 0,
+                        has_more_messages: false,
+                        bot: None,
+                    });
+                }
+            });
+        });
+
+        // Working bot chat keeps the working indicator and top-right deployed-agents pill,
+        // while omitting both composer pills and their popovers.
+        assert!(shows(&rt, "drawer-status-row"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-floating-agents"), "{lang:?}");
+        assert!(!shows(&rt, "agent-composer-subagents"), "{lang:?}");
+        assert!(!shows(&rt, "agent-subagents-popover"), "{lang:?}");
+        assert!(!shows(&rt, "agent-composer-progress"), "{lang:?}");
+        assert!(!shows(&rt, "agent-progress-popover"), "{lang:?}");
+        let visible_text: String = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !visible_text.contains("subagents") && !visible_text.contains("subagentes"),
+            "subagents text leaked in {lang:?}: {visible_text}"
+        );
+        assert!(
+            !visible_text.contains("steps left")
+                && !visible_text.contains("Falta 1 paso")
+                && !visible_text.contains("Faltan "),
+            "steps-left text leaked in {lang:?}: {visible_text}"
+        );
+
+        // When the bot is idle, no empty status row or pills appear even with plan/subagents in state.
+        rt.update(|s, _| {
+            s.edit_offline(|w| {
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    sol.status = Status::Done;
+                }
+            });
+        });
+        rt.frame(1.0);
+        assert!(!shows(&rt, "drawer-status-row"), "{lang:?}");
+        assert!(!shows(&rt, "agent-composer-subagents"), "{lang:?}");
+        assert!(!shows(&rt, "agent-composer-progress"), "{lang:?}");
+
+        // Switch to bot group chat with Sol working -> working row stays, pills stay hidden.
+        rt.update(|s, _| {
+            s.panel.subagents_popover = Some(SubagentsPopover::Group(
+                "bot-group-growth".into(),
+                "bot-sol".into(),
+            ));
+            s.panel.progress_popover = Some(ProgressPopover::Group(
+                "bot-group-growth".into(),
+                "bot-sol".into(),
+            ));
+            s.edit_offline(|w| {
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    sol.status = Status::Running;
+                }
+            });
+            s.panel.bots.open_group("bot-group-growth".into());
+        });
+        rt.frame(1.0);
+        assert!(shows(&rt, "group-status-row-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "group-composer-subagents-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "group-subagents-popover-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "group-composer-progress-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "group-progress-popover-bot-sol"), "{lang:?}");
+        let group_visible_text: String = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !group_visible_text.contains("subagents") && !group_visible_text.contains("subagentes"),
+            "subagents text leaked in group {lang:?}: {group_visible_text}"
+        );
+        assert!(
+            !group_visible_text.contains("steps left")
+                && !group_visible_text.contains("Falta 1 paso")
+                && !group_visible_text.contains("Faltan "),
+            "steps-left text leaked in group {lang:?}: {group_visible_text}"
+        );
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Idle bot group member hides the status row too.
+        rt.update(|s, _| {
+            s.edit_offline(|w| {
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    sol.status = Status::Done;
+                }
+            });
+        });
+        rt.frame(1.0);
+        assert!(!shows(&rt, "group-status-row-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "group-composer-subagents-bot-sol"), "{lang:?}");
+        assert!(!shows(&rt, "group-composer-progress-bot-sol"), "{lang:?}");
+    }
+}
