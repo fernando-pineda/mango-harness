@@ -12,6 +12,7 @@ const SUMMARY_BYTES: usize = 4096;
 const SNIPPET_CHARS: usize = 240;
 const EARLIER_CHARS: usize = 480;
 const RECENT_BYTES: usize = 24 * 1024;
+const PROJECT_LEARNING_BYTES: usize = 16 * 1024;
 const QUOTE_CHARS: usize = 160;
 const DEFAULT_THRESHOLD: u8 = 80;
 
@@ -60,35 +61,139 @@ pub(crate) fn chief_system(settings: &Settings) -> Result<String, ProviderError>
     ]))
 }
 
-pub(crate) fn agent_system(project: &Project) -> String {
-    project.instructions.trim().to_owned()
-}
-
-pub(crate) fn agent_system_with_profile(
-    project: Option<&Project>,
-    profile_instructions: &str,
-) -> String {
-    let project_text = project.map(agent_system).unwrap_or_default();
-    join(&[profile_instructions, &project_text])
-}
-
 pub(crate) fn agent_system_with_group(
+    rules: &mh_protocol::settings::Rules,
     project: Option<&Project>,
+    learning: &mh_protocol::learning::State,
     profile_instructions: &str,
     group_name: Option<&str>,
     group_rules: Option<&str>,
 ) -> String {
-    let base = agent_system_with_profile(project, profile_instructions);
-    let group_block = match (
+    let mut parts: Vec<String> = Vec::new();
+    if rules.override_local_setup {
+        parts.push(OVERRIDE_LOCAL_SETUP_GUIDANCE.to_owned());
+    }
+    if !rules.text.trim().is_empty() {
+        parts.push(format!("# Workspace rules\n\n{}", rules.text.trim()));
+    }
+    if !profile_instructions.trim().is_empty() {
+        parts.push(profile_instructions.trim().to_owned());
+    }
+    if let Some(proj) = project {
+        push_project_context(&mut parts, proj, learning);
+    }
+    match (
         group_name.map(str::trim).filter(|s| !s.is_empty()),
         group_rules.map(str::trim).filter(|s| !s.is_empty()),
     ) {
-        (Some(name), Some(rules)) => format!("# Group: {name}\n\n{rules}"),
-        (Some(name), None) => format!("# Group: {name}"),
-        (None, Some(rules)) => format!("# Group rules\n\n{rules}"),
-        (None, None) => String::new(),
-    };
-    join(&[&base, &group_block, AGENT_PLAN_GUIDANCE])
+        (Some(name), Some(group_rules)) => parts.push(format!("# Group: {name}\n\n{group_rules}")),
+        (Some(name), None) => parts.push(format!("# Group: {name}")),
+        (None, Some(group_rules)) => parts.push(format!("# Group rules\n\n{group_rules}")),
+        (None, None) => {}
+    }
+    if let Some(proj) = project {
+        parts.push(format!(
+            "To save reusable project learnings so parallel agents share them at project level, run `mh memories add '#{}' \"<fact>\"` or `mh wiki add '#{}' \"<entry>\"`.",
+            proj.id, proj.id
+        ));
+    }
+    parts.push(AGENT_PLAN_GUIDANCE.to_owned());
+    parts.join("\n\n")
+}
+
+fn push_project_context(
+    parts: &mut Vec<String>,
+    project: &Project,
+    learning: &mh_protocol::learning::State,
+) {
+    if !project.instructions.trim().is_empty() {
+        parts.push(format!(
+            "# Project #{}\n\n{}",
+            project.id,
+            project.instructions.trim()
+        ));
+    }
+    if let Some((body, omitted)) = bounded_project_entries(
+        learning,
+        mh_protocol::learning::Store::Memorias,
+        &project.id,
+        PROJECT_LEARNING_BYTES,
+    ) {
+        if omitted > 0 {
+            parts.push(format!(
+                "# Project #{} memory\n\n(... {omitted} earlier entries omitted; run `mh memories '#{}'` to read all)\n{body}",
+                project.id, project.id
+            ));
+        } else {
+            parts.push(format!("# Project #{} memory\n\n{body}", project.id));
+        }
+    }
+    if let Some((body, omitted)) = bounded_project_entries(
+        learning,
+        mh_protocol::learning::Store::Wiki,
+        &project.id,
+        PROJECT_LEARNING_BYTES,
+    ) {
+        if omitted > 0 {
+            parts.push(format!(
+                "# Project #{} wiki\n\n(... {omitted} earlier entries omitted; run `mh wiki '#{}'` to read all)\n{body}",
+                project.id, project.id
+            ));
+        } else {
+            parts.push(format!("# Project #{} wiki\n\n{body}", project.id));
+        }
+    }
+}
+
+fn bounded_project_entries(
+    learning: &mh_protocol::learning::State,
+    store: mh_protocol::learning::Store,
+    project_id: &str,
+    max_bytes: usize,
+) -> Option<(String, usize)> {
+    const PREFIX: &str = "- ";
+    const ELLIPSIS: &str = "...";
+    let mut kept = Vec::new();
+    let mut used: usize = 0;
+    let mut omitted = 0;
+    let mut capped = false;
+    for entry in learning.entries.iter().rev() {
+        if entry.store != store || !entry.folder.eq_ignore_ascii_case(project_id) {
+            continue;
+        }
+        let text = entry.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if capped {
+            omitted += 1;
+            continue;
+        }
+        let line_len = PREFIX.len().saturating_add(text.len());
+        let sep = usize::from(!kept.is_empty());
+        if !kept.is_empty() && used.saturating_add(sep).saturating_add(line_len) > max_bytes {
+            capped = true;
+            omitted += 1;
+            continue;
+        }
+        let line = if line_len > max_bytes {
+            let max_text = max_bytes.saturating_sub(PREFIX.len() + ELLIPSIS.len());
+            let mut end = max_text.min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{PREFIX}{}{ELLIPSIS}", &text[..end])
+        } else {
+            format!("{PREFIX}{text}")
+        };
+        used = used.saturating_add(sep).saturating_add(line.len());
+        kept.push(line);
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    kept.reverse();
+    Some((kept.join("\n"), omitted))
 }
 
 pub(crate) fn bot_system(
@@ -153,45 +258,7 @@ pub(crate) fn bot_system(
         parts.push(format!("# Bot wiki\n\n{}", pages.join("\n\n")));
     }
     if let Some(proj) = project {
-        if !proj.instructions.trim().is_empty() {
-            parts.push(format!(
-                "# Project #{}\n\n{}",
-                proj.id,
-                proj.instructions.trim()
-            ));
-        }
-        let proj_memories: Vec<String> = learning
-            .entries
-            .iter()
-            .filter(|e| {
-                e.store == mh_protocol::learning::Store::Memorias
-                    && e.folder.eq_ignore_ascii_case(&proj.id)
-            })
-            .map(|e| format!("- {}", e.text.trim()))
-            .collect();
-        if !proj_memories.is_empty() {
-            parts.push(format!(
-                "# Project #{} memory\n\n{}",
-                proj.id,
-                proj_memories.join("\n")
-            ));
-        }
-        let proj_wiki: Vec<String> = learning
-            .entries
-            .iter()
-            .filter(|e| {
-                e.store == mh_protocol::learning::Store::Wiki
-                    && e.folder.eq_ignore_ascii_case(&proj.id)
-            })
-            .map(|e| format!("- {}", e.text.trim()))
-            .collect();
-        if !proj_wiki.is_empty() {
-            parts.push(format!(
-                "# Project #{} wiki\n\n{}",
-                proj.id,
-                proj_wiki.join("\n")
-            ));
-        }
+        push_project_context(&mut parts, proj, learning);
     }
     if let Some(name) = group_name.map(str::trim).filter(|s| !s.is_empty()) {
         let rules = group_rules.map(str::trim).unwrap_or("");
@@ -255,7 +322,7 @@ pub(crate) fn prompt(system: Option<&str>, seed: Option<&str>, text: &str) -> St
 
 pub(crate) fn seed(summary: Option<&str>, lines: &[Line]) -> Option<String> {
     let mut kept = Vec::new();
-    let mut used = 0;
+    let mut used: usize = 0;
     for line in lines.iter().rev() {
         let speaker = match line.speaker {
             Speaker::Owner => "Owner",
@@ -285,7 +352,7 @@ pub(crate) fn summary(prefix: &str, previous: Option<&str>, lines: &[Line]) -> S
         .unwrap_or_default();
     let budget = SUMMARY_BYTES.saturating_sub(prefix.len() + 2 + earlier.len());
     let mut kept = Vec::new();
-    let mut used = 0;
+    let mut used: usize = 0;
     for line in lines.iter().rev() {
         let speaker = match line.speaker {
             Speaker::Owner => "Owner",
@@ -389,7 +456,7 @@ fn without_links(text: &str) -> String {
 
 fn truncate_bytes(mut text: String, max: usize) -> String {
     if text.len() > max {
-        let mut end = max - 3;
+        let mut end = max.saturating_sub(3);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -439,21 +506,41 @@ mod tests {
         assert!(!over_threshold(10, 0, 80));
     }
 
+    fn learning_entry(
+        id: &str,
+        store: mh_protocol::learning::Store,
+        folder: &str,
+        text: &str,
+    ) -> mh_protocol::learning::Entry {
+        mh_protocol::learning::Entry {
+            id: id.into(),
+            store,
+            folder: folder.into(),
+            category: mh_protocol::learning::Category::Lesson,
+            text: text.into(),
+            agent: None,
+            at: 0,
+            status: mh_protocol::learning::EntryStatus::Saved,
+        }
+    }
+
     #[test]
     fn the_chief_gets_only_its_instructions_the_rules_and_the_enabled_skill() {
         let mut settings = rules(true, 80);
         settings.chief.name = "Chief".to_owned();
         settings.chief.instructions = " Sé breve. ".to_owned();
         settings.rules.text = "Slack: solo borradores.".to_owned();
-        assert_eq!(
-            chief_system(&settings).unwrap(),
-            "Sé breve.\n\nSlack: solo borradores."
-        );
+        settings.rules.override_local_setup = true;
+        let without_skill = chief_system(&settings).unwrap();
+        assert_eq!(without_skill, "Sé breve.\n\nSlack: solo borradores.");
+        assert!(!without_skill.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
         settings.rules.skill_enabled = true;
+        let with_skill = chief_system(&settings).unwrap();
         assert_eq!(
-            chief_system(&settings).unwrap(),
+            with_skill,
             format!("Sé breve.\n\nSlack: solo borradores.\n\n{}", SKILL.trim())
         );
+        assert!(!with_skill.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
     }
 
     #[test]
@@ -510,10 +597,274 @@ mod tests {
             path: "~/code/shield".into(),
             instructions: "Usa RLS.".into(),
         };
-        let sys = agent_system_with_group(Some(&project), "Be thorough.", None, None);
+        let workspace_rules = Rules::default();
+        let learning = mh_protocol::learning::State::default();
+        let sys = agent_system_with_group(
+            &workspace_rules,
+            Some(&project),
+            &learning,
+            "Be thorough.",
+            None,
+            None,
+        );
         assert!(sys.contains("Be thorough."));
-        assert!(sys.contains("Usa RLS."));
+        assert!(sys.contains("# Project #shield\n\nUsa RLS."));
         assert!(sys.contains(AGENT_PLAN_GUIDANCE));
+    }
+
+    #[test]
+    fn deployed_agents_respect_override_local_setup_toggle() {
+        let project = Project {
+            id: "shield".into(),
+            name: "Shield".into(),
+            path: "~/code/shield".into(),
+            instructions: "Usa RLS.".into(),
+        };
+        let learning = mh_protocol::learning::State::default();
+        let mut workspace_rules = Rules {
+            override_local_setup: true,
+            ..Rules::default()
+        };
+        let on = agent_system_with_group(
+            &workspace_rules,
+            Some(&project),
+            &learning,
+            "Be thorough.",
+            None,
+            None,
+        );
+        assert!(on.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+
+        workspace_rules.override_local_setup = false;
+        let off = agent_system_with_group(
+            &workspace_rules,
+            Some(&project),
+            &learning,
+            "Be thorough.",
+            None,
+            None,
+        );
+        assert!(!off.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        assert!(off.contains("# Project #shield\n\nUsa RLS."));
+        assert!(off.contains(AGENT_PLAN_GUIDANCE));
+    }
+
+    #[test]
+    fn deployed_agents_get_workspace_rules_and_scoped_project_learning() {
+        let project = Project {
+            id: "shield".into(),
+            name: "Shield".into(),
+            path: "~/code/shield".into(),
+            instructions: "Always run migrations cleanly.".into(),
+        };
+        let workspace_rules = Rules {
+            text: "Slack: drafts only.".into(),
+            override_local_setup: true,
+            ..Rules::default()
+        };
+        let learning = mh_protocol::learning::State {
+            entries: vec![
+                learning_entry(
+                    "m1",
+                    mh_protocol::learning::Store::Memorias,
+                    "shield",
+                    "Keep RLS enabled on every table.",
+                ),
+                learning_entry(
+                    "m2",
+                    mh_protocol::learning::Store::Memorias,
+                    "SHIELD",
+                    "Never drop production columns directly.",
+                ),
+                learning_entry(
+                    "m3",
+                    mh_protocol::learning::Store::Memorias,
+                    "other",
+                    "Secret other-project memory.",
+                ),
+                learning_entry(
+                    "m-blank",
+                    mh_protocol::learning::Store::Memorias,
+                    "shield",
+                    "   ",
+                ),
+                learning_entry(
+                    "w1",
+                    mh_protocol::learning::Store::Wiki,
+                    "shield",
+                    "Auth tokens expire after 15 minutes.",
+                ),
+                learning_entry(
+                    "w2",
+                    mh_protocol::learning::Store::Wiki,
+                    "other",
+                    "Other project wiki entry.",
+                ),
+            ],
+            ..mh_protocol::learning::State::default()
+        };
+        let sys = agent_system_with_group(
+            &workspace_rules,
+            Some(&project),
+            &learning,
+            "Be thorough.",
+            Some("Core"),
+            Some("Coordinate before editing shared schemas."),
+        );
+        assert!(sys.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        assert!(sys.contains("# Workspace rules\n\nSlack: drafts only."));
+        assert!(sys.contains("Be thorough."));
+        assert!(sys.contains("# Project #shield\n\nAlways run migrations cleanly."));
+        assert!(sys.contains(
+            "# Project #shield memory\n\n- Keep RLS enabled on every table.\n- Never drop production columns directly."
+        ));
+        assert!(sys.contains("# Project #shield wiki\n\n- Auth tokens expire after 15 minutes."));
+        assert!(sys.contains("# Group: Core\n\nCoordinate before editing shared schemas."));
+        assert!(sys.contains("mh memories add '#shield'"));
+        assert!(sys.contains("mh wiki add '#shield'"));
+        assert!(sys.contains(AGENT_PLAN_GUIDANCE));
+        assert!(!sys.contains("Secret other-project memory."));
+        assert!(!sys.contains("Other project wiki entry."));
+
+        let no_project = agent_system_with_group(
+            &workspace_rules,
+            None,
+            &learning,
+            "Generalist.",
+            None,
+            Some("Group only rule."),
+        );
+        assert!(no_project.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        assert!(no_project.contains("# Workspace rules\n\nSlack: drafts only."));
+        assert!(no_project.contains("# Group rules\n\nGroup only rule."));
+        assert!(!no_project.contains("# Project #"));
+        assert!(!no_project.contains("mh memories add"));
+        assert!(!no_project.contains("Keep RLS enabled"));
+    }
+
+    #[test]
+    fn project_learning_is_bounded_and_keeps_latest_entries_for_agents_and_bots() {
+        let project = Project {
+            id: "shield".into(),
+            name: "Shield".into(),
+            path: "~/code/shield".into(),
+            instructions: String::new(),
+        };
+        let entries: Vec<_> = (0..120)
+            .map(|i| {
+                learning_entry(
+                    &format!("w-{i}"),
+                    mh_protocol::learning::Store::Wiki,
+                    "shield",
+                    &format!("wiki-entry-{i:03} {}", "a".repeat(300)),
+                )
+            })
+            .collect();
+        let learning = mh_protocol::learning::State {
+            entries,
+            ..mh_protocol::learning::State::default()
+        };
+        let workspace_rules = Rules::default();
+        let agent_sys =
+            agent_system_with_group(&workspace_rules, Some(&project), &learning, "", None, None);
+        assert!(agent_sys.contains("wiki-entry-119 "));
+        assert!(!agent_sys.contains("wiki-entry-000 "));
+        assert!(agent_sys.contains("earlier entries omitted; run `mh wiki '#shield'` to read all"));
+        assert!(agent_sys.len() < PROJECT_LEARNING_BYTES + 2048);
+
+        let bot = mh_protocol::agents::Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: String::new(),
+            status: mh_protocol::agents::Status::Done,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "sun".into(),
+                color: "#f2a18f".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
+            bot: None,
+        };
+        let cfg = mh_protocol::agents::BotConfig::default();
+        let bot_sys = bot_system(&bot, &cfg, "", Some(&project), &learning, None, None);
+        assert!(bot_sys.contains("wiki-entry-119 "));
+        assert!(!bot_sys.contains("wiki-entry-000 "));
+        assert!(bot_sys.contains("earlier entries omitted; run `mh wiki '#shield'` to read all"));
+        assert!(bot_sys.len() < PROJECT_LEARNING_BYTES + 2048);
+
+        let huge_after_small_state = mh_protocol::learning::State {
+            entries: vec![
+                learning_entry(
+                    "m-tiny-old",
+                    mh_protocol::learning::Store::Memorias,
+                    "shield",
+                    "old-tiny",
+                ),
+                learning_entry(
+                    "m-huge-mid",
+                    mh_protocol::learning::Store::Memorias,
+                    "shield",
+                    &"ñ".repeat(PROJECT_LEARNING_BYTES),
+                ),
+                learning_entry(
+                    "m-tiny-new",
+                    mh_protocol::learning::Store::Memorias,
+                    "shield",
+                    "new-tiny",
+                ),
+            ],
+            ..mh_protocol::learning::State::default()
+        };
+        let huge_after_small = agent_system_with_group(
+            &workspace_rules,
+            Some(&project),
+            &huge_after_small_state,
+            "",
+            None,
+            None,
+        );
+        assert!(huge_after_small.contains("# Project #shield memory"));
+        assert!(huge_after_small.contains("- new-tiny"));
+        assert!(!huge_after_small.contains("old-tiny"));
+        assert!(
+            huge_after_small.contains(
+                "(... 2 earlier entries omitted; run `mh memories '#shield'` to read all)"
+            )
+        );
+
+        let huge_utf8 = mh_protocol::learning::State {
+            entries: vec![learning_entry(
+                "m-big",
+                mh_protocol::learning::Store::Memorias,
+                "shield",
+                &"ñ".repeat(PROJECT_LEARNING_BYTES),
+            )],
+            ..mh_protocol::learning::State::default()
+        };
+        let huge_sys =
+            agent_system_with_group(&workspace_rules, Some(&project), &huge_utf8, "", None, None);
+        assert!(huge_sys.contains("# Project #shield memory"));
+        assert!(huge_sys.contains("..."));
+        assert!(huge_sys.len() < PROJECT_LEARNING_BYTES + 2048);
     }
 
     #[test]

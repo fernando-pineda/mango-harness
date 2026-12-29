@@ -34,7 +34,15 @@ async fn an_agent_works_in_its_own_worktree_with_the_project_instructions() {
         .as_str()
         .unwrap();
     assert!(
-        system_text.starts_with("Usa RLS en cada tabla."),
+        system_text.starts_with("Mango Harness is the single source of truth for this session."),
+        "{system_text}"
+    );
+    assert!(
+        system_text.contains("# Project #shield\n\nUsa RLS en cada tabla."),
+        "{system_text}"
+    );
+    assert!(
+        system_text.contains("mh memories add '#shield'"),
         "{system_text}"
     );
     assert!(
@@ -1201,7 +1209,10 @@ async fn a_task_cut_before_it_reached_the_provider_starts_after_the_restart() {
     world.agent(&agent.id, Status::Done).await;
     let prompts = world.prompts();
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].starts_with("Usa RLS en cada tabla.\n\n"));
+    assert!(
+        prompts[0].starts_with("Mango Harness is the single source of truth for this session.")
+    );
+    assert!(prompts[0].contains("# Project #shield\n\nUsa RLS en cada tabla."));
     assert!(prompts[0].contains("Publish a concise plan of your steps"));
     assert!(prompts[0].ends_with("\n\nlínea uno\nlínea dos"));
 }
