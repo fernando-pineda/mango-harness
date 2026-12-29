@@ -4,8 +4,7 @@ import HarnessSync
 import SwiftUI
 
 enum SettingsPage: Hashable {
-    case general, chief, agents, projects, rules, providers, connectors, browser, machines
-    case agent(String?)
+    case general, chief, projects, rules, providers, connectors, browser, machines
     case project(String?)
     case connector(String)
 }
@@ -21,8 +20,6 @@ struct SettingsSheet: View {
                     switch page {
                     case .general: GeneralPage()
                     case .chief: ChiefPage()
-                    case .agents: AgentsSettingsPage()
-                    case .agent(let id): AgentProfilePage(id: id)
                     case .projects: ProjectsPage()
                     case .project(let id): ProjectPage(id: id)
                     case .rules: RulesPage()
@@ -217,9 +214,6 @@ struct SettingsHome: View {
                     }
                     .buttonStyle(.plain)
                     row(.general, "general", "General", Text(settings.general.theme.label))
-                    systemRow(
-                        .agents, "person.2", "Agents",
-                        Text(verbatim: "\(settings.agents.count)"))
                     row(
                         .projects, "projects", "Projects",
                         Text(verbatim: "\(settings.projects.count)"))

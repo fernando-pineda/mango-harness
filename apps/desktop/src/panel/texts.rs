@@ -129,17 +129,11 @@ pub fn toggle_group_agents(lang: Lang, open: bool, n: usize, name: &str) -> Stri
         (Es, false) => format!("Mostrar {agents} de {name}"),
     }
 }
-pub const NO_GROUP_MEMBERS: Text = Text::new(
-    "No saved agents in Settings > Agents yet.",
-    "Todavía no hay agentes guardados en Settings > Agents.",
-);
-pub const ADD_AGENT: Text = Text::new("+ Add agent", "+ Añadir agente");
 pub const OPEN_CHAT: Text = Text::new("Open chat", "Abrir chat");
 pub const OPEN_GROUP: Text = Text::new("Open group chat", "Abrir chat grupal");
 pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
 pub const ADD_TO_GROUP: Text = Text::new("New group with agent", "Crear grupo con agente");
 pub const COPY_ID: Text = Text::new("Copy ID", "Copiar ID");
-pub const MANAGE_AGENTS: Text = Text::new("Manage saved agents", "Gestionar agentes guardados");
 pub const YOU: Text = Text::new("You", "Tú");
 pub const EFFORT: Text = Text::new("Effort", "Esfuerzo");
 pub const USING_BROWSER: Text = Text::new("Using browser", "Usando navegador");

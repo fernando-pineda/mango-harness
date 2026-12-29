@@ -1199,16 +1199,6 @@
         }
       }
     },
-    "Add agent": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agregar agente"
-          }
-        }
-      }
-    },
     "Add entry": {
       "localizations": {
         "es": {
@@ -1305,16 +1295,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Agente terminado"
-          }
-        }
-      }
-    },
-    "Agent removed": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agente eliminado"
           }
         }
       }
@@ -2665,16 +2645,6 @@
         }
       }
     },
-    "Create reusable profiles to mention with @ or assign to groups.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crea perfiles reutilizables para mencionar con @ o asignar a grupos."
-          }
-        }
-      }
-    },
     "Create task": {
       "localizations": {
         "es": {
@@ -2835,16 +2805,6 @@
         }
       }
     },
-    "Default project": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proyecto predeterminado"
-          }
-        }
-      }
-    },
     "Default provider": {
       "localizations": {
         "es": {
@@ -2911,16 +2871,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "¿Eliminar %@?"
-          }
-        }
-      }
-    },
-    "Delete agent": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eliminar agente"
           }
         }
       }
@@ -3105,26 +3055,6 @@
         }
       }
     },
-    "Duplicate": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Duplicar"
-          }
-        }
-      }
-    },
-    "Each task runs in the group chat and can be assigned to one bot or everyone.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cada tarea se ejecuta en el chat del grupo y puede asignarse a un bot o a todos."
-          }
-        }
-      }
-    },
     "Edit": {
       "localizations": {
         "es": {
@@ -3251,16 +3181,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ampliar captura, %@"
-          }
-        }
-      }
-    },
-    "Enter an agent name.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escribe un nombre para el agente."
           }
         }
       }
@@ -4625,16 +4545,6 @@
         }
       }
     },
-    "New agent": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nuevo agente"
-          }
-        }
-      }
-    },
     "New bot": {
       "localizations": {
         "es": {
@@ -4805,16 +4715,6 @@
         }
       }
     },
-    "No deployed or saved agents available yet.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Todavía no hay agentes disponibles."
-          }
-        }
-      }
-    },
     "No image": {
       "localizations": {
         "es": {
@@ -4931,26 +4831,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin ejecuciones todavía."
-          }
-        }
-      }
-    },
-    "No saved agents in Settings > Agents yet.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Todavía no hay agentes guardados en Settings > Agents."
-          }
-        }
-      }
-    },
-    "No saved agents yet.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Todavía no hay agentes guardados."
           }
         }
       }
@@ -5615,16 +5495,6 @@
         }
       }
     },
-    "Plain text · guides how this agent works when deployed.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Texto plano · guía cómo trabaja este agente al desplegarse."
-          }
-        }
-      }
-    },
     "Planning": {
       "localizations": {
         "es": {
@@ -6181,16 +6051,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reanudar bot"
-          }
-        }
-      }
-    },
-    "Reusable agent profiles with custom avatar, provider and instructions.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Perfiles de agente reutilizables con avatar, proveedor e instrucciones."
           }
         }
       }
@@ -7541,16 +7401,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este teléfono dejará el daemon que usa ahora y perderá sus mensajes en cola. Continúa solo si creaste este enlace en tu propio escritorio."
-          }
-        }
-      }
-    },
-    "This removes the saved agent profile.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esto elimina el perfil de agente guardado."
           }
         }
       }

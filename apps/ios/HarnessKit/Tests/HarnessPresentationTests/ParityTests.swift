@@ -83,6 +83,32 @@ struct ParityTests {
         #expect(ComposerPicker.insertCommand("compact", in: "/comp") == "/compact ")
     }
 
+    @Test func composerPickerMentionsIgnoreLegacySavedAgentProfiles() throws {
+        let workspace = try Wire.decoder().decode(
+            WorkspaceState.self,
+            from: Data(
+                """
+                {
+                  "settings": {
+                    "agents": [
+                      {"id":"reviewer","name":"Reviewer","provider":"anthropic","model":"claude-opus-4.6","effort":"high"}
+                    ]
+                  },
+                  "agents": {
+                    "agents": [
+                      {"id":"milo","name":"Milo","folder":"kinal-web","provider":"anthropic","status":"running"},
+                      {"id":"bot-sol","name":"Sol","folder":"sonata","provider":"google","status":"done",
+                       "bot":{"role":"Growth","soul":"","instructions":"","expression":"neutral","notifications":true,"paused":false}}
+                    ]
+                  }
+                }
+                """.utf8))
+        let all = ComposerPicker.mentions(for: "", in: workspace)
+        #expect(all.map(\.name) == ["Milo", "Sol"])
+        let filtered = ComposerPicker.mentions(for: "rev", in: workspace)
+        #expect(filtered.isEmpty)
+    }
+
     @Test func composerPickerFiltersBotGroupMentions() throws {
         let sol = try Wire.decoder().decode(
             Agents.Agent.self,

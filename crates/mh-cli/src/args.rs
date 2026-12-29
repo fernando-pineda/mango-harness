@@ -77,9 +77,6 @@ pub enum Verb {
         /// Optional effort override
         #[arg(long)]
         effort: Option<String>,
-        /// Saved reusable agent id or name from Settings > Agents
-        #[arg(long)]
-        agent: Option<String>,
         /// Optional short display name for the deployed agent (derived from the task when omitted)
         #[arg(long)]
         name: Option<String>,
@@ -89,9 +86,6 @@ pub enum Verb {
     },
     /// Send a live message or note to a working or idle agent
     Send { agent: String, text: String },
-    /// Manage saved reusable agents in Settings
-    #[command(subcommand)]
-    Agent(AgentVerb),
     /// Manage persistent bots and their memories
     #[command(subcommand)]
     Bot(BotVerb),
@@ -201,41 +195,6 @@ pub enum Verb {
         #[arg(long, default_value = "lesson")]
         category: String,
     },
-}
-
-#[derive(Debug, Args)]
-pub struct SaveAgentArgs {
-    /// Agent id slug (e.g. reviewer)
-    pub id: String,
-    /// Display name (e.g. Reviewer)
-    pub name: String,
-    /// Provider id (anthropic, openai, google, opencode, zcode)
-    #[arg(long)]
-    pub provider: String,
-    #[arg(long, default_value = "")]
-    pub model: String,
-    #[arg(long, default_value = "")]
-    pub effort: String,
-    #[arg(long, default_value = "")]
-    pub instructions: String,
-    #[arg(long, default_value = "bean")]
-    pub shape: String,
-    #[arg(long, default_value = "durazno")]
-    pub color: String,
-    #[arg(long, default_value = "neutral")]
-    pub expression: String,
-    #[arg(long)]
-    pub project: Option<String>,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum AgentVerb {
-    /// List saved reusable agents
-    List,
-    /// Create or update a reusable agent
-    Save(Box<SaveAgentArgs>),
-    /// Remove a saved reusable agent
-    Remove { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -449,9 +408,6 @@ pub struct SaveTaskArgs {
     /// Target bot group id or name
     #[arg(long, conflicts_with = "bot")]
     pub group: Option<String>,
-    /// Optional reusable agent profile id or name from Settings > Agents
-    #[arg(long = "agent-profile")]
-    pub agent_profile: Option<String>,
     /// Assignee bot ids or names for a group task (empty means everyone)
     #[arg(long = "assignee")]
     pub assignees: Vec<String>,

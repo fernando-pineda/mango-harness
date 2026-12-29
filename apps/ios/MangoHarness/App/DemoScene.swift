@@ -102,7 +102,6 @@
                     switch scene.dropFirst("settings-".count) {
                     case "general": [.general]
                     case "chief", "chief-learning": [.chief]
-                    case "agents": [.agents]
                     case "projects": [.projects]
                     case "project-edit": [.projects, .project("kinal-web")]
                     case "rules-skill": [.rules]

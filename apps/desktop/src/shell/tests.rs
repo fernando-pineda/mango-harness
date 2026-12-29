@@ -1337,16 +1337,17 @@ fn typing_at_opens_agent_mention_menu_and_inserts_selected_agent() {
     rt.click(composer::COMPOSER);
     press(&mut rt, Key::Text("@".into()));
     assert!(shown(&rt, "picker"));
-    assert!(shown(&rt, "pick-mention-reviewer"));
+    assert!(!shown(&rt, "pick-mention-reviewer"));
     assert!(shown(&rt, "pick-mention-milo"));
+    assert!(shown(&rt, "pick-mention-tito"));
 
-    press(&mut rt, Key::Text("rev".into()));
-    assert!(shown(&rt, "pick-mention-reviewer"));
-    assert!(!shown(&rt, "pick-mention-milo"));
+    press(&mut rt, Key::Text("mil".into()));
+    assert!(shown(&rt, "pick-mention-milo"));
+    assert!(!shown(&rt, "pick-mention-tito"));
 
     press(&mut rt, Key::Enter);
     assert!(!shown(&rt, "picker"));
-    assert_eq!(rt.state.shell.composer.text, "@Reviewer ");
+    assert_eq!(rt.state.shell.composer.text, "@Milo ");
 
     // Mid-word @ (like an email) never opens the mention menu
     press(&mut rt, Key::Text("user@example".into()));

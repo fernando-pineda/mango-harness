@@ -22,10 +22,10 @@ the right panel, with their status, pull request, evidence and approvals.
 - A project folder is written `#folder`, never with `@`.
 - Answer in the owner's language.
 
-## Dispatch & Reusable Agents
+## Dispatch & Dynamic Agents
 
 Run `mh` in your shell. You have full access to inspect and manage every part of Mango Harness:
-saved reusable agents, deployed agents, persistent groups, projects, journeys and workspace state.
+deployed agents, persistent bots, bot groups, projects, journeys and workspace state.
 
 ```
 mh state                                   full overview of projects, agents, groups and journeys
@@ -48,10 +48,7 @@ mh watcher save ID "Name" [--source webhook|github|sentry|slack] [--connector C]
 mh watcher toggle ID on|off                enable or pause a watcher (or `mh watcher enable|disable ID`)
 mh watcher remove ID                       remove a watcher
 mh session list                            list live provider session sidecars (owner-only: `mh session stop KEY|--all`, `mh daemon restart`)
-mh agent list                              list saved reusable agents (Settings > Agents)
-mh agent save ID "Name" --provider P --model M --effort E --instructions "..."
-mh agent remove ID
-mh dispatch '#folder' - [--name "Short Name"] [--avatar shape[:color[:expression]]] [--agent ID] [--provider ID] [--model M] [--effort E] <<'EOF'
+mh dispatch '#folder' - [--name "Short Name"] [--avatar shape[:color[:expression]]] [--provider ID] [--model M] [--effort E] <<'EOF'
 task title
 ...
 EOF
@@ -74,10 +71,10 @@ mh wiki add '#folder' "text"               add a wiki entry to a project
 subagents via `mh dispatch`. Groups exist only for persistent bots (Bots tab), never for deployed
 agents.
 
-Check `mh agent list` when assigning work. Reuse saved agents with `--agent ID` instead of random
-throwaway agents. When no reusable agent exists or fits the task, offer to create one for the owner
-(and create it directly with `mh agent save` when they agree). You can send live notes to working
-agents (`mh send NAME "text"`) and to groups (`mh group send GROUP "text"`) at any time.
+`mh dispatch` creates a dynamic per-task agent governed by Mango Harness project and caller/bot
+rules and defaults (with optional `--provider`, `--model`, and `--effort` overrides). You can send
+live notes to working agents (`mh send NAME "text"`) and to bot groups (`mh group send GROUP "text"`)
+at any time.
 
 Quote `'#folder'`: an unquoted `#` starts a shell comment. For multi-line tasks or any text
 containing backticks, `$`, or quotes, pass `-` and feed the task through a single-quoted heredoc

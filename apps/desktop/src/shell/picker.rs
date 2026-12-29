@@ -16,7 +16,7 @@ use crate::app::{AppState, SettingsSection};
 use crate::avatar;
 use crate::settings;
 use crate::theme::Tokens;
-use crate::ui::{self, icons, provider_picker};
+use crate::ui::{self, icons};
 
 const OPENERS: [char; 5] = ['(', '[', '{', '"', '\''];
 const PICKER: &str = "picker";
@@ -329,24 +329,6 @@ fn mention_suggestions(s: &AppState, query: &str) -> Vec<MentionCandidate> {
     let state = s.client.state();
     let mut all = Vec::new();
     let mut seen_names: Vec<String> = Vec::new();
-
-    for profile in &state.settings.agents {
-        let name = profile.name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        let lower = name.to_lowercase();
-        if seen_names.contains(&lower) {
-            continue;
-        }
-        seen_names.push(lower);
-        all.push(MentionCandidate {
-            key: profile.id.clone(),
-            name: name.to_owned(),
-            detail: provider_picker::provider_display_name(state, &profile.provider),
-            face: MentionFace::Profile(profile.avatar.clone()),
-        });
-    }
 
     for agent in &state.agents.agents {
         let name = agent.name.trim();

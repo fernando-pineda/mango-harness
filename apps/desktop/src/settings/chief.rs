@@ -43,7 +43,6 @@ const SLIDER_H: f32 = 14.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AvatarTarget {
     Chief,
-    Agent,
     Bot,
 }
 
@@ -51,7 +50,6 @@ impl AvatarTarget {
     fn prefix(self) -> &'static str {
         match self {
             Self::Chief => "chief",
-            Self::Agent => "agent",
             Self::Bot => "bot",
         }
     }
@@ -59,7 +57,6 @@ impl AvatarTarget {
     fn current_color(self, s: &AppState) -> String {
         match self {
             Self::Chief => s.client.state().settings.chief.avatar.color.clone(),
-            Self::Agent => s.settings.agent_editor.avatar.color.clone(),
             Self::Bot => s.panel.bots.bot_editor.avatar.color.clone(),
         }
     }
@@ -67,7 +64,6 @@ impl AvatarTarget {
     fn mutate(self, s: &mut AppState, change: impl FnOnce(&mut Avatar)) {
         match self {
             Self::Chief => update(s, |chief| change(&mut chief.avatar)),
-            Self::Agent => change(&mut s.settings.agent_editor.avatar),
             Self::Bot => change(&mut s.panel.bots.bot_editor.avatar),
         }
     }

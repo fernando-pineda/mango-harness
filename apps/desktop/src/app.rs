@@ -25,7 +25,6 @@ pub enum SettingsSection {
     #[default]
     General,
     Chief,
-    Agents,
     Projects,
     Rules,
     Providers,

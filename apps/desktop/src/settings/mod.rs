@@ -6,7 +6,6 @@ use crate::app::{AppState, SettingsSection};
 use crate::theme::Tokens;
 use crate::ui::{MODAL_RADIUS, icons, modal, modal_backdrop, modal_rail, rail_item};
 
-mod agents;
 mod brands;
 pub(crate) mod chief;
 mod credentials;
@@ -26,12 +25,7 @@ mod texts;
 
 pub use texts::NO_BROWSER;
 
-pub fn open_add_agent(s: &mut AppState) {
-    open(s, SettingsSection::Agents);
-    agents::open_new_agent(s);
-}
-
-const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
+const NAV: [(SettingsSection, &str, Text, &Icon); 7] = [
     (
         SettingsSection::General,
         "general",
@@ -43,12 +37,6 @@ const NAV: [(SettingsSection, &str, Text, &Icon); 8] = [
         "chief",
         texts::CHIEF,
         &icons::NAV_CHIEF,
-    ),
-    (
-        SettingsSection::Agents,
-        "agents",
-        texts::AGENTS,
-        &icons::NAV_AGENTS,
     ),
     (
         SettingsSection::Projects,
@@ -105,12 +93,9 @@ pub struct SettingsState {
     server_name: TextEdit,
     server_target: TextEdit,
     pub(super) avatar_anim: chief::AvatarCreatorState,
-    pub(super) agent_editor: agents::AgentEditor,
     pub(super) machines: machines::MachinesState,
     pub(super) folder_browser: projects::FolderBrowser,
     pub(super) providers_tab: usize,
-    pub(super) confirm_delete_agent: Option<String>,
-    pub(super) deleting_agent: bool,
     pub(super) registry_query: TextEdit,
 }
 
@@ -126,9 +111,6 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     if s.nav.settings == Some(SettingsSection::Projects) {
         projects::close_form(s);
     }
-    if s.nav.settings == Some(SettingsSection::Agents) {
-        agents::close_form(s);
-    }
     drafts::commit(s);
     s.settings.acting = None;
     s.settings.removing_project = None;
@@ -137,8 +119,6 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     s.settings.tools_of = None;
     s.settings.avatar_anim.color_open = false;
     s.settings.folder_browser.close();
-    s.settings.confirm_delete_agent = None;
-    s.settings.deleting_agent = false;
     servers::close_form(s);
     s.settings.awaiting.clear();
     s.nav.settings = Some(section);
@@ -178,17 +158,12 @@ pub fn restore(s: &mut AppState, command: &Command) {
 }
 
 fn step_back(s: &mut AppState, tx: &mut Tx) {
-    if s.settings.confirm_delete_agent.take().is_some() {
-        s.settings.deleting_agent = false;
-        return;
-    }
     if s.settings.folder_browser.close() {
         return;
     }
     let is_new = s.settings.adding_project;
     if is_new && s.nav.settings == Some(SettingsSection::Projects) {
         projects::cancel(s, tx);
-    } else if s.nav.settings == Some(SettingsSection::Agents) && agents::close_form(s) {
     } else if s.settings.tools_of.take().is_none() && !servers::close_form(s) {
         close(s);
     }
@@ -229,10 +204,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(modal_rail(&t, width, title, nav.into()))
                 .child(content(s, cx, &t, section)),
         );
-    layer
-        .child(modal_backdrop("settings-scrim"))
-        .child(window)
-        .children(agents::delete_dialog(s, &t))
+    layer.child(modal_backdrop("settings-scrim")).child(window)
 }
 
 fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection) -> El {
@@ -244,7 +216,6 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
         ),
         SettingsSection::General => general::general(s, cx, t),
         SettingsSection::Chief => chief::view(s, cx, t),
-        SettingsSection::Agents => agents::view(s, cx, t),
         SettingsSection::Projects => projects::view(s, cx, t),
         SettingsSection::Rules => rules::view(s, t),
         SettingsSection::Providers => general::providers(s, cx, t),
@@ -256,7 +227,7 @@ fn content(s: &AppState, cx: &Cx<AppState>, t: &Tokens, section: SettingsSection
 pub mod scenes {
     use mh_protocol::connectors::Credential;
 
-    use super::{open, texts};
+    use super::open;
     use crate::app::{AppState, SettingsSection};
 
     pub fn settings_general(s: &mut AppState) {
@@ -281,48 +252,6 @@ pub mod scenes {
 
     pub fn settings_connectors(s: &mut AppState) {
         open(s, SettingsSection::Connectors);
-    }
-
-    pub fn settings_agents(s: &mut AppState) {
-        let lang = s.lang();
-        open(s, SettingsSection::Agents);
-        s.edit_offline(|state| {
-            state.settings.agents = vec![
-                mh_protocol::settings::AgentProfile {
-                    id: "builder".into(),
-                    name: super::texts::DEMO_AGENT_BUILDER_NAME.get(lang).into(),
-                    avatar: mh_protocol::settings::Avatar {
-                        expression: "neutral".into(),
-                        shape: "bean".into(),
-                        color: "durazno".into(),
-                    },
-                    provider: "google".into(),
-                    model: "gemini-2.5-flash".into(),
-                    effort: "high".into(),
-                    instructions: super::texts::DEMO_AGENT_BUILDER.get(lang).into(),
-                    default_project: None,
-                },
-                mh_protocol::settings::AgentProfile {
-                    id: "contador".into(),
-                    name: super::texts::DEMO_AGENT_CONTADOR_NAME.get(lang).into(),
-                    avatar: mh_protocol::settings::Avatar {
-                        expression: "neutral".into(),
-                        shape: "bean".into(),
-                        color: "arena".into(),
-                    },
-                    provider: "anthropic".into(),
-                    model: "claude-sonnet-4.5".into(),
-                    effort: "high".into(),
-                    instructions: super::texts::DEMO_AGENT_CONTADOR.get(lang).into(),
-                    default_project: None,
-                },
-            ];
-        });
-    }
-
-    pub fn settings_agents_delete(s: &mut AppState) {
-        settings_agents(s);
-        s.settings.confirm_delete_agent = Some("builder".into());
     }
 
     pub fn settings_connector_tools(s: &mut AppState) {
@@ -367,14 +296,5 @@ pub mod scenes {
     pub fn settings_projects_folder(s: &mut AppState) {
         open(s, SettingsSection::Projects);
         super::projects::open_folder_browser(s);
-    }
-
-    pub fn settings_agent_editor(s: &mut AppState) {
-        let lang = s.lang();
-        open(s, SettingsSection::Agents);
-        super::agents::open_new_agent(s);
-        s.settings.agent_editor.name = rune::TextEdit::new(texts::DEMO_AGENT_NAME.get(lang));
-        s.settings.agent_editor.instructions =
-            rune::TextEdit::new(texts::DEMO_AGENT_INSTRUCTIONS.get(lang));
     }
 }

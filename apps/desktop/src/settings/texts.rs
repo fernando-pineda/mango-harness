@@ -18,7 +18,6 @@ pub const RETRY: Text = Text::new("Try again", "Reintentar");
 
 pub const GENERAL: Text = Text::new("General", "General");
 pub const CHIEF: Text = Text::new("Main agent", "Agente principal");
-pub const AGENTS: Text = Text::new("Agents", "Agentes");
 pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
 pub const RULES: Text = Text::new("Rules and skill", "Reglas y skill");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
@@ -520,50 +519,7 @@ pub fn port_unusable(lang: Lang, port: u16) -> String {
     }
 }
 
-pub const AGENTS_ABOUT: Text = Text::new(
-    "Saved agents you can reuse by name in any chat.",
-    "Agentes guardados que puedes reutilizar por nombre en cualquier chat.",
-);
-pub const SAVED_AGENTS: Text = Text::new("SAVED AGENTS", "AGENTES GUARDADOS");
-pub const ADD_AGENT: Text = Text::new("+ Add agent", "+ Añadir agente");
-pub const NEW_AGENT: Text = Text::new("Add agent", "Nuevo agente");
-pub const EDIT_AGENT: Text = Text::new("Edit agent", "Editar agente");
-pub const AGENT_FORM_ABOUT: Text = Text::new(
-    "The agent keeps these instructions every time you dispatch it by name.",
-    "El agente conserva estas instrucciones cada vez que lo despachas por nombre.",
-);
-pub const NO_SAVED_AGENTS: Text = Text::new("No saved agents yet", "Aún no hay agentes guardados");
-pub const NO_SAVED_AGENTS_ABOUT: Text = Text::new(
-    "Create reusable agents with their own provider, model, avatar and instructions.",
-    "Crea agentes reutilizables con su propio proveedor, modelo, avatar e instrucciones.",
-);
-pub const AGENT_INSTRUCTIONS: Text = Text::new("Instructions", "Instrucciones");
-pub const AGENT_INSTRUCTIONS_ABOUT: Text = Text::new(
-    "Plain text · the agent follows these instructions every time it is dispatched.",
-    "Texto plano · el agente sigue estas instrucciones cada vez que se despacha.",
-);
-pub const SAVE_AGENT: Text = Text::new("Save agent", "Guardar agente");
-pub const AGENT_SAVED: Text = Text::new("Agent saved", "Agente guardado");
-pub const EFFORT: Text = Text::new("Effort", "Esfuerzo");
-pub const EDIT: Text = Text::new("Edit", "Editar");
 pub const DELETE: Text = Text::new("Delete", "Eliminar");
-pub const DUPLICATE: Text = Text::new("Duplicate", "Duplicar");
-
-pub fn agents_count(lang: Lang, count: usize) -> String {
-    match (lang, count) {
-        (En, 1) => "1 agent".into(),
-        (En, _) => format!("{count} agents"),
-        (Es, 1) => "1 agente".into(),
-        (Es, _) => format!("{count} agentes"),
-    }
-}
-
-pub const AGENT_NAME_EXAMPLE: Text = Text::new("Reviewer", "Revisor");
-pub const DEMO_AGENT_NAME: Text = Text::new("Accountant", "Contador");
-pub const DEMO_AGENT_INSTRUCTIONS: Text = Text::new(
-    "Respond concisely with verified figures from project files.\nAlways inspect resumen-sat-2026-10-23.md, analisis-iva-2026-10-23.md, declaraciones/, cfdi/, pagos/, and documentos/ before answering.\nWhen asked to record an expense or draft a report, validate totals against the ledger and confirm the exact date range and currency.\nKeep explanations clear and avoid duplicating raw tables.",
-    "Responde de forma concisa con cifras verificadas en los archivos del proyecto.\nRevisa resumen-sat-2026-10-23.md, analisis-iva-2026-10-23.md, declaraciones/, cfdi/, pagos/ y documentos/ antes de responder.\nAl registrar un gasto o borrador de reporte, valida los totales contra el libro y confirma el rango de fechas y la moneda.\nMantén las explicaciones claras sin duplicar tablas crudas.",
-);
 pub const NEEDS_NAME: Text = Text::new("Enter a name", "Escribe un nombre");
 pub const NEEDS_SKILL_PATH: Text = Text::new("Enter the skill path", "Escribe la ruta de la skill");
 pub const NEEDS_FULL_PATH: Text = Text::new(
@@ -645,27 +601,6 @@ pub const OVERRIDE_LOCAL_SETUP_ABOUT: Text = Text::new(
     "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.",
     "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores.",
 );
-
-pub const DELETE_AGENT_TITLE: Text = Text::new("Delete agent?", "¿Eliminar agente?");
-pub const DELETE_AGENT_CONFIRM: Text = Text::new("Delete agent", "Eliminar agente");
-pub const DELETE_AGENT_PENDING: Text = Text::new("Deleting...", "Eliminando...");
-pub const DEMO_AGENT_BUILDER_NAME: Text = Text::new("Builder", "Builder");
-pub const DEMO_AGENT_BUILDER: Text = Text::new(
-    "Implement code and ship verified changes in the assigned #folder.",
-    "Implementa código y entrega cambios verificados en el #folder asignado.",
-);
-pub const DEMO_AGENT_CONTADOR_NAME: Text = Text::new("Contador", "Contador");
-pub const DEMO_AGENT_CONTADOR: Text = Text::new(
-    "Tax and accounting specialist for #fiscal.",
-    "Especialista fiscal y contable para #fiscal.",
-);
-
-pub fn delete_agent_description(lang: Lang, name: &str) -> String {
-    match lang {
-        En => format!("Are you sure you want to delete {name}? This action cannot be undone."),
-        Es => format!("¿Seguro que quieres eliminar a {name}? Esta acción no se puede deshacer."),
-    }
-}
 
 pub fn registry_description(lang: Lang, id: &str, fallback: &str) -> String {
     if lang == Es {
