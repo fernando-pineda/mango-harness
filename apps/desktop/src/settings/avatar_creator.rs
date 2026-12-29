@@ -1,16 +1,12 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use std::rc::Rc;
 
-use mh_protocol::settings::{Avatar, Chief, Command, ProviderConfig};
+use mh_protocol::settings::Avatar;
 use rune::{
-    Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Live, Phase, Shadow, Side, TextEdit, Tx,
-    col, el, row,
+    Align, Color, Cursor, Drag, El, Key, KeyEvent, Live, Phase, Shadow, Side, TextEdit, Tx, col,
+    el, row,
 };
 
-use super::drafts::{self, Field};
-use super::parts::{
-    area, field, group, head, help, input, line, page, primary, select, toggle, two_columns,
-};
+use super::parts::line;
 use super::texts;
 use crate::app::{AppState, SettingsSection};
 use crate::avatar::{
@@ -18,8 +14,8 @@ use crate::avatar::{
     is_preset_hex, is_valid_hex, resolve_hex,
 };
 use crate::theme::Tokens;
-use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
-use crate::ui::{self, body_2_medium, body_2_regular, body_regular, field_label, mono, shadowed};
+use crate::ui::provider_picker;
+use crate::ui::{self, body_2_medium, body_2_regular, mono, shadowed};
 
 const ORBIT: f32 = 268.0;
 const ORBIT_RADIUS: f32 = 116.0;
@@ -34,8 +30,6 @@ const ARC_REACH: f32 = 2.25;
 const FRAME_SECS: f64 = 1.0 / 20.0;
 const ORBIT_DEG_PER_SEC: f32 = 10.0;
 
-const COLOR_WELL_KEY: &str = "chief-color-custom";
-const COLOR_PICKER_KEY: &str = "chief-color-picker";
 const AREA_W: f32 = 228.0;
 const AREA_H: f32 = 152.0;
 const SLIDER_H: f32 = 14.0;
@@ -218,69 +212,6 @@ pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     anim.live.set(clock);
     tx.wake_at(clock + FRAME_SECS);
     arc_moved
-}
-
-pub fn view(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
-    let chief = &s.client.state().settings.chief;
-    let save = primary(t, "chief-save", texts::SAVE.get(t.lang)).on_press(
-        |s: &mut AppState, tx: &mut Tx| {
-            drafts::save(s, drafts::CHIEF, texts::SAVED, tx);
-        },
-    );
-    page(
-        "settings-chief",
-        head(
-            t,
-            texts::CHIEF.get(t.lang),
-            texts::CHIEF_ABOUT.get(t.lang),
-            Some(save),
-        ),
-        row()
-            .items_start()
-            .gap(24.0)
-            .child(picker(s, t, chief))
-            .child(form(s, cx, t, chief)),
-    )
-}
-
-fn update(s: &mut AppState, change: impl FnOnce(&mut Chief)) {
-    let mut chief = s.client.state().settings.chief.clone();
-    change(&mut chief);
-    drafts::send(s, Command::SetChief(chief));
-}
-
-fn set_provider_config(s: &mut AppState, provider: &str, change: impl FnOnce(&mut ProviderConfig)) {
-    let mut config = s
-        .client
-        .state()
-        .settings
-        .providers
-        .iter()
-        .find(|p| p.id == provider)
-        .cloned()
-        .unwrap_or_else(|| ProviderConfig {
-            id: provider.to_owned(),
-            enabled: true,
-            ..ProviderConfig::default()
-        });
-    change(&mut config);
-    drafts::send(s, Command::SetProvider(config));
-}
-
-fn picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
-    let name = drafts::shown(s, Field::ChiefName, &chief.name);
-    let provider_id = ui::canonical_provider_id(&chief.provider);
-    let model = chosen_model(s, chief);
-    avatar_creator(
-        s,
-        t,
-        AvatarTarget::Chief,
-        &chief.avatar,
-        name,
-        provider_id,
-        model,
-        &chief.effort,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -804,212 +735,4 @@ fn marked(option: El, active: bool, t: &Tokens) -> El {
     } else {
         option.focus_ring(2.0, 2.0, t.board.border_focus_ring)
     }
-}
-
-fn provider_name(s: &AppState, id: &str) -> String {
-    if let Some(p) = s
-        .client
-        .state()
-        .providers
-        .providers
-        .iter()
-        .find(|p| p.id == id)
-        .filter(|p| !p.label.is_empty())
-    {
-        return ui::provider_label(&p.label);
-    }
-    ui::provider_label(id)
-}
-
-fn form(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
-    let name = input(
-        s,
-        t,
-        Field::ChiefName,
-        "chief-name",
-        texts::NAME.get(t.lang),
-        false,
-    );
-    let provider_id = ui::canonical_provider_id(&chief.provider);
-    let selected_model = chosen_model(s, chief);
-    let pid_model = provider_id.to_owned();
-    let pid_effort = provider_id.to_owned();
-    let provider = provider_picker::build(PickerSpec {
-        state: s.client.state(),
-        t,
-        labels: PickerLabels {
-            trigger_title: texts::PROVIDER_AND_EFFORT.get(t.lang),
-            provider: texts::PROVIDER.get(t.lang),
-            model: texts::MODEL.get(t.lang),
-            own_model: texts::OWN_MODEL.get(t.lang),
-            search_models: texts::SEARCH_MODELS.get(t.lang),
-            clear_search: texts::CLEAR_SEARCH.get(t.lang),
-            no_matching_models: texts::NO_MATCHING_MODELS.get(t.lang),
-        },
-        trigger_key: "chief-provider",
-        menu_key: "chief-provider-menu",
-        search_key: "chief-model-search",
-        item_prefix: "chief",
-        style: TriggerStyle::Field,
-        side: Side::Bottom,
-        align: Align::Start,
-        open: s.settings.open_popover.as_deref() == Some("chief-provider"),
-        provider_id,
-        selected_model,
-        selected_effort: &chief.effort,
-        query: &s.settings.model_query,
-        on_toggle: Rc::new(|s: &mut AppState| s.settings.toggle_popover("chief-provider")),
-        on_close: Rc::new(|s: &mut AppState| {
-            if s.settings.open_popover.as_deref() == Some("chief-provider") {
-                s.settings.open_popover = None;
-                s.settings.model_query = TextEdit::default();
-            }
-        }),
-        query_mut: Rc::new(|s: &mut AppState| &mut s.settings.model_query),
-        on_clear_query: Rc::new(|s: &mut AppState| s.settings.model_query = TextEdit::default()),
-        on_provider: Rc::new(|s: &mut AppState, id: String| {
-            s.settings.model_query = TextEdit::default();
-            update(s, |chief| chief.provider = id);
-        }),
-        on_model: Rc::new(move |s: &mut AppState, model: String| {
-            set_provider_config(s, &pid_model, |cfg| cfg.default_model = model);
-        }),
-        on_effort: Rc::new(move |s: &mut AppState, effort: String| {
-            update(s, |chief| chief.effort = effort.clone());
-            set_provider_config(s, &pid_effort, |cfg| cfg.default_effort = effort);
-        }),
-    });
-
-    let instructions = area(
-        s,
-        t,
-        Field::ChiefInstructions,
-        "chief-instructions",
-        texts::INSTRUCTIONS.get(t.lang),
-        body_regular(),
-        186.0,
-    );
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(14.0)
-        .child(two_columns(
-            field(t, texts::NAME.get(t.lang), name),
-            field(t, texts::DEFAULT_PROVIDER.get(t.lang), provider),
-            190.0,
-            12.0,
-        ))
-        .child(
-            field(t, texts::INSTRUCTIONS.get(t.lang), instructions)
-                .child(help(texts::INSTRUCTIONS_ABOUT.get(t.lang), t)),
-        )
-        .child(learning(s, cx, t, chief))
-}
-
-fn chosen_model<'a>(s: &'a AppState, chief: &Chief) -> &'a str {
-    let canonical = ui::canonical_provider_id(&chief.provider);
-    let mut providers = s.client.state().settings.providers.iter();
-    let provider = providers.find(|p| ui::canonical_provider_id(&p.id) == canonical);
-    provider.map_or("", |p| &p.default_model)
-}
-
-fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
-    let toggle_name = texts::LEARNING_TOGGLE.get(t.lang);
-    let learning = &chief.self_learning;
-    let off = !learning.enabled;
-    let learning_providers: Vec<(String, String)> = provider_ids(s)
-        .into_iter()
-        .filter(|id| !models_of(s, id).is_empty())
-        .map(|id| {
-            let label = provider_name(s, &id);
-            (id, label)
-        })
-        .collect();
-    let provider = select(
-        s,
-        cx,
-        "learning-provider",
-        texts::LEARNING_PROVIDER.get(t.lang),
-        &learning.provider,
-        learning_providers,
-        |s, id| {
-            let models = models_of(s, id);
-            update(s, |chief| {
-                let learning = &mut chief.self_learning;
-                learning.provider = id.into();
-                if !models.contains(&learning.model) {
-                    learning.model = models.into_iter().next().unwrap_or_default();
-                }
-            });
-        },
-    )
-    .leading_icon(|id, t| ui::provider_icon(t, id, 14.0))
-    .disabled(off)
-    .build(t);
-    let learning_info = s.client.state().providers.providers.iter().find(|p| {
-        ui::canonical_provider_id(&p.id) == ui::canonical_provider_id(&learning.provider)
-    });
-    let learning_models: Vec<(String, String)> = models_of(s, &learning.provider)
-        .into_iter()
-        .map(|id| {
-            let display = ui::model_display(learning_info, &id).inline_with_sub_provider();
-            (id, display)
-        })
-        .collect();
-    let model = select(
-        s,
-        cx,
-        "learning-model",
-        texts::LEARNING_MODEL.get(t.lang),
-        &learning.model,
-        learning_models,
-        |s, id| update(s, |chief| chief.self_learning.model = id.into()),
-    )
-    .menu_width(340.0)
-    .disabled(off)
-    .build(t);
-    let flip = toggle(t, "learning-toggle", toggle_name, !off, |s| {
-        update(s, |chief| {
-            chief.self_learning.enabled = !chief.self_learning.enabled
-        });
-    });
-    group(field_label(t, texts::LEARNING.get(t.lang)), flip)
-        .pt(16.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
-        .border_layout()
-        .child(two_columns(
-            field(t, texts::PROVIDER.get(t.lang), provider),
-            field(t, texts::MODEL.get(t.lang), model),
-            190.0,
-            12.0,
-        ))
-        .child(help(texts::LEARNING_ABOUT.get(t.lang), t).opacity(if off { 0.5 } else { 1.0 }))
-}
-
-fn provider_ids(s: &AppState) -> Vec<String> {
-    s.client
-        .state()
-        .settings
-        .providers
-        .iter()
-        .filter(|p| p.enabled)
-        .map(|p| p.id.clone())
-        .collect()
-}
-
-fn models_of(s: &AppState, provider: &str) -> Vec<String> {
-    let listed = s.client.state().providers.providers.iter();
-    let listed = listed
-        .filter(|p| p.id == provider)
-        .flat_map(|p| p.models.clone());
-    let models: Vec<String> = listed.collect();
-    if !models.is_empty() {
-        return models;
-    }
-    let settings = &s.client.state().settings;
-    let configured = settings.providers.iter().filter(|p| p.id == provider);
-    configured
-        .map(|p| p.default_model.clone())
-        .filter(|model| !model.is_empty())
-        .collect()
 }

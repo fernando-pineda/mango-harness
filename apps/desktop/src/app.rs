@@ -24,7 +24,6 @@ const AVATAR_FRAME_SECS: f64 = 1.0 / 20.0;
 pub enum SettingsSection {
     #[default]
     General,
-    Chief,
     Projects,
     Providers,
     Connectors,

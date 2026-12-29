@@ -16,7 +16,7 @@ use mh_protocol::{AgentId, GroupId};
 use rune::TextEdit;
 
 use crate::app::AppState;
-use crate::settings::chief;
+use crate::settings::avatar_creator;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PanelTab {
@@ -527,13 +527,13 @@ pub fn open_new_bot_modal(s: &mut AppState) {
         .bot_editor
         .open_new(&provider, &model, &effort, &folder);
     let av = s.panel.bots.bot_editor.avatar.clone();
-    chief::sync_avatar_state(s, &av);
+    avatar_creator::sync_avatar_state(s, &av);
 }
 
 pub fn open_edit_bot_modal(s: &mut AppState, bot: &Agent) {
     s.panel.bots.bot_editor.open_edit(bot);
     let av = s.panel.bots.bot_editor.avatar.clone();
-    chief::sync_avatar_state(s, &av);
+    avatar_creator::sync_avatar_state(s, &av);
 }
 
 pub fn open_new_group_modal(s: &mut AppState) {

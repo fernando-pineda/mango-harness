@@ -1,18 +1,21 @@
+use std::rc::Rc;
+
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::Command as WorkspaceCommand;
 use mh_protocol::providers::{
     Command as ProviderCommand, Provider, RegistryEntry, Usage, UsageWindow,
 };
-use mh_protocol::settings::{Command, General, Rules, Theme};
-use rune::{Cx, El, Tx, col, el, row};
+use mh_protocol::settings::{Chief, Command, General, ProviderConfig, Rules, Theme};
+use rune::{Align, Cx, El, Side, TextEdit, Tx, col, el, row};
 
-use super::parts::{head, help, item, line, list, page, value};
+use super::parts::{field, group, head, help, item, line, list, page, select, toggle, value};
 use super::{drafts, mobile, texts};
 use crate::app::AppState;
 use crate::theme::Tokens;
+use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, FieldSize, body_regular, canonical_provider_id, icons,
-    model_display_name, provider_icon, provider_label, sans, search_field, segment,
+    Button, ButtonKind, ButtonSize, FieldSize, body_regular, canonical_provider_id, field_label,
+    icons, model_display_name, provider_icon, provider_label, sans, search_field, segment,
     segmented_control, switch, usage_window_bar,
 };
 
@@ -26,6 +29,14 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
         .devices
         .iter()
         .map(|device| mobile::device(t, device, s.now_ms(cx)));
+    let phone_section = col()
+        .mt(16.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+        .border_layout()
+        .child(list(
+            t,
+            [mobile::connect(s, cx, t)].into_iter().chain(devices),
+        ));
     page(
         "settings-general",
         head(
@@ -34,58 +45,68 @@ pub fn general(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> El {
             texts::GENERAL_ABOUT.get(t.lang),
             None,
         ),
-        list(
-            t,
-            [
-                item(
-                    t,
-                    texts::THEME.get(t.lang),
-                    Some(texts::THEME_ABOUT.get(t.lang).into()),
-                    themes(s, t),
-                ),
-                item(
-                    t,
-                    texts::UPDATES.get(t.lang),
-                    Some(texts::UPDATES_ABOUT.get(t.lang).into()),
-                    active,
-                ),
-                item(
-                    t,
-                    texts::SYNC.get(t.lang),
-                    Some(texts::SYNC_ABOUT.get(t.lang).into()),
-                    value(t, texts::ONE_WORKSPACE.get(t.lang)),
-                ),
-                item(
-                    t,
-                    texts::LANGUAGE.get(t.lang),
-                    Some(texts::LANGUAGE_ABOUT.get(t.lang).into()),
-                    languages(t),
-                ),
-                item(
-                    t,
-                    texts::COMPACTION.get(t.lang),
-                    Some(texts::COMPACTION_ABOUT.get(t.lang).into()),
-                    switch(
+        col()
+            .child(list(
+                t,
+                [
+                    item(
                         t,
-                        "compact-toggle",
+                        texts::THEME.get(t.lang),
+                        Some(texts::THEME_ABOUT.get(t.lang).into()),
+                        themes(s, t),
+                    ),
+                    item(
+                        t,
+                        texts::UPDATES.get(t.lang),
+                        Some(texts::UPDATES_ABOUT.get(t.lang).into()),
+                        active,
+                    ),
+                    item(
+                        t,
+                        texts::SYNC.get(t.lang),
+                        Some(texts::SYNC_ABOUT.get(t.lang).into()),
+                        value(t, texts::ONE_WORKSPACE.get(t.lang)),
+                    ),
+                    item(
+                        t,
+                        texts::LANGUAGE.get(t.lang),
+                        Some(texts::LANGUAGE_ABOUT.get(t.lang).into()),
+                        languages(t),
+                    ),
+                    item(
+                        t,
                         texts::COMPACTION.get(t.lang),
-                        rules.auto_compact,
-                    )
-                    .on_press(|s: &mut AppState| {
-                        update_rules(s, |rules| rules.auto_compact = !rules.auto_compact);
-                    }),
-                ),
-                item(
-                    t,
-                    texts::CONTEXT_THRESHOLD.get(t.lang),
-                    None,
-                    thresholds(t, rules),
-                ),
-                mobile::connect(s, cx, t),
-            ]
-            .into_iter()
-            .chain(devices),
-        ),
+                        Some(texts::COMPACTION_ABOUT.get(t.lang).into()),
+                        switch(
+                            t,
+                            "compact-toggle",
+                            texts::COMPACTION.get(t.lang),
+                            rules.auto_compact,
+                        )
+                        .on_press(|s: &mut AppState| {
+                            update_rules(s, |rules| rules.auto_compact = !rules.auto_compact);
+                        }),
+                    ),
+                    item(
+                        t,
+                        texts::CONTEXT_THRESHOLD.get(t.lang),
+                        None,
+                        thresholds(t, rules),
+                    ),
+                    item(
+                        t,
+                        texts::DEFAULT_PROVIDER.get(t.lang),
+                        Some(texts::DEFAULT_PROVIDER_ABOUT.get(t.lang).into()),
+                        el().w(260.0).shrink().child(default_provider_picker(
+                            s,
+                            t,
+                            &settings.chief,
+                        )),
+                    ),
+                ],
+            ))
+            .child(learning(s, cx, t, &settings.chief))
+            .child(phone_section),
     )
 }
 
@@ -119,6 +140,269 @@ fn thresholds(t: &Tokens, rules: &Rules) -> El {
         current,
         segments.into(),
     )
+}
+
+fn update_chief(s: &mut AppState, change: impl FnOnce(&mut Chief)) {
+    let mut chief = s.client.state().settings.chief.clone();
+    change(&mut chief);
+    drafts::send(s, Command::SetChief(chief));
+}
+
+fn set_provider_config(s: &mut AppState, provider: &str, change: impl FnOnce(&mut ProviderConfig)) {
+    let canonical = canonical_provider_id(provider);
+    let mut config = s
+        .client
+        .state()
+        .settings
+        .providers
+        .iter()
+        .find(|p| canonical_provider_id(&p.id) == canonical)
+        .cloned()
+        .unwrap_or_else(|| ProviderConfig {
+            id: canonical.to_owned(),
+            enabled: true,
+            ..ProviderConfig::default()
+        });
+    change(&mut config);
+    drafts::send(s, Command::SetProvider(config));
+}
+
+fn chosen_model<'a>(s: &'a AppState, chief: &Chief) -> &'a str {
+    let canonical = canonical_provider_id(&chief.provider);
+    let mut providers = s.client.state().settings.providers.iter();
+    let provider = providers.find(|p| canonical_provider_id(&p.id) == canonical);
+    provider.map_or("", |p| &p.default_model)
+}
+
+fn default_provider_picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
+    let provider_id = canonical_provider_id(&chief.provider);
+    let selected_model = chosen_model(s, chief);
+    let pid_model = provider_id.to_owned();
+    let pid_effort = provider_id.to_owned();
+    provider_picker::build(PickerSpec {
+        state: s.client.state(),
+        t,
+        labels: PickerLabels {
+            trigger_title: texts::PROVIDER_AND_EFFORT.get(t.lang),
+            provider: texts::PROVIDER.get(t.lang),
+            model: texts::MODEL.get(t.lang),
+            own_model: texts::OWN_MODEL.get(t.lang),
+            search_models: texts::SEARCH_MODELS.get(t.lang),
+            clear_search: texts::CLEAR_SEARCH.get(t.lang),
+            no_matching_models: texts::NO_MATCHING_MODELS.get(t.lang),
+        },
+        trigger_key: "default-provider",
+        menu_key: "default-provider-menu",
+        search_key: "default-model-search",
+        item_prefix: "default",
+        style: TriggerStyle::Field,
+        side: Side::Bottom,
+        align: Align::End,
+        open: s.settings.open_popover.as_deref() == Some("default-provider"),
+        provider_id,
+        selected_model,
+        selected_effort: &chief.effort,
+        query: &s.settings.model_query,
+        on_toggle: Rc::new(|s: &mut AppState| s.settings.toggle_popover("default-provider")),
+        on_close: Rc::new(|s: &mut AppState| {
+            if s.settings.open_popover.as_deref() == Some("default-provider") {
+                s.settings.open_popover = None;
+                s.settings.model_query = TextEdit::default();
+            }
+        }),
+        query_mut: Rc::new(|s: &mut AppState| &mut s.settings.model_query),
+        on_clear_query: Rc::new(|s: &mut AppState| s.settings.model_query = TextEdit::default()),
+        on_provider: Rc::new(|s: &mut AppState, id: String| {
+            s.settings.model_query = TextEdit::default();
+            update_chief(s, |chief| chief.provider = id);
+        }),
+        on_model: Rc::new(move |s: &mut AppState, model: String| {
+            set_provider_config(s, &pid_model, |cfg| cfg.default_model = model);
+        }),
+        on_effort: Rc::new(move |s: &mut AppState, effort: String| {
+            update_chief(s, |chief| chief.effort = effort.clone());
+            set_provider_config(s, &pid_effort, |cfg| cfg.default_effort = effort);
+        }),
+    })
+}
+
+fn provider_name(s: &AppState, id: &str) -> String {
+    let canonical = canonical_provider_id(id);
+    if let Some(p) = s
+        .client
+        .state()
+        .providers
+        .providers
+        .iter()
+        .find(|p| canonical_provider_id(&p.id) == canonical)
+        .filter(|p| !p.label.is_empty())
+    {
+        return provider_label(&p.label);
+    }
+    provider_label(canonical)
+}
+
+fn provider_ids(s: &AppState) -> Vec<String> {
+    let state = s.client.state();
+    let mut ids: Vec<String> = Vec::new();
+    for p in state.settings.providers.iter().filter(|p| p.enabled) {
+        let id = canonical_provider_id(&p.id).to_owned();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        for p in &state.providers.providers {
+            let id = canonical_provider_id(&p.id).to_owned();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn models_of(s: &AppState, provider: &str) -> Vec<String> {
+    let canonical = canonical_provider_id(provider);
+    let listed = s.client.state().providers.providers.iter();
+    let listed = listed
+        .filter(|p| canonical_provider_id(&p.id) == canonical)
+        .flat_map(|p| p.models.clone());
+    let models: Vec<String> = listed.collect();
+    if !models.is_empty() {
+        return models;
+    }
+    let settings = &s.client.state().settings;
+    let configured = settings
+        .providers
+        .iter()
+        .filter(|p| canonical_provider_id(&p.id) == canonical);
+    configured
+        .map(|p| p.default_model.clone())
+        .filter(|model| !model.is_empty())
+        .collect()
+}
+
+fn learning(s: &AppState, cx: &Cx<AppState>, t: &Tokens, chief: &Chief) -> El {
+    let toggle_name = texts::LEARNING_TOGGLE.get(t.lang);
+    let learning = &chief.self_learning;
+    let learning_provider_id = canonical_provider_id(&learning.provider);
+    let off = !learning.enabled;
+    let learning_providers: Vec<(String, String)> = provider_ids(s)
+        .into_iter()
+        .filter(|id| !models_of(s, id).is_empty())
+        .map(|id| {
+            let label = provider_name(s, &id);
+            (id, label)
+        })
+        .collect();
+    let provider = select(
+        s,
+        cx,
+        "learning-provider",
+        texts::LEARNING_PROVIDER.get(t.lang),
+        learning_provider_id,
+        learning_providers,
+        |s, id| {
+            let canonical = canonical_provider_id(id).to_owned();
+            let models = models_of(s, &canonical);
+            update_chief(s, |chief| {
+                let learning = &mut chief.self_learning;
+                learning.provider = canonical;
+                if !models.contains(&learning.model) {
+                    learning.model = models.into_iter().next().unwrap_or_default();
+                }
+            });
+        },
+    )
+    .leading_icon(|id, t| provider_icon(t, id, 14.0))
+    .disabled(off)
+    .build(t);
+    let learning_info = s
+        .client
+        .state()
+        .providers
+        .providers
+        .iter()
+        .find(|p| canonical_provider_id(&p.id) == learning_provider_id);
+    let learning_models: Vec<(String, String)> = models_of(s, learning_provider_id)
+        .into_iter()
+        .map(|id| {
+            let display = model_display_name(learning_info, &id);
+            (id, display)
+        })
+        .collect();
+    let model = select(
+        s,
+        cx,
+        "learning-model",
+        texts::LEARNING_MODEL.get(t.lang),
+        &learning.model,
+        learning_models,
+        |s, id| update_chief(s, |chief| chief.self_learning.model = id.into()),
+    )
+    .disabled(off)
+    .build(t);
+    let flip = toggle(t, "learning-toggle", toggle_name, !off, |s| {
+        let next_on = !s.client.state().settings.chief.self_learning.enabled;
+        let valid_providers: Vec<String> = provider_ids(s)
+            .into_iter()
+            .filter(|id| !models_of(s, id).is_empty())
+            .collect();
+        let chosen_provider = if next_on {
+            let current =
+                canonical_provider_id(&s.client.state().settings.chief.self_learning.provider);
+            if current.trim().is_empty() || !valid_providers.iter().any(|p| p == current) {
+                valid_providers.first().cloned()
+            } else {
+                Some(current.to_owned())
+            }
+        } else {
+            None
+        };
+        let available_models = chosen_provider
+            .as_deref()
+            .map(|id| models_of(s, id))
+            .unwrap_or_default();
+        update_chief(s, |chief| {
+            chief.self_learning.enabled = next_on;
+            if next_on {
+                if let Some(p) = chosen_provider {
+                    chief.self_learning.provider = p;
+                }
+                if (chief.self_learning.model.trim().is_empty()
+                    || !available_models.contains(&chief.self_learning.model))
+                    && let Some(m) = available_models.into_iter().next()
+                {
+                    chief.self_learning.model = m;
+                }
+            }
+        });
+    });
+    let control = row()
+        .center_y()
+        .gap(8.0)
+        .child(help(toggle_name, t).shrink().a11y_hidden())
+        .child(flip);
+    let pickers = row()
+        .items_start()
+        .gap(12.0)
+        .child(
+            el().grow(1.0)
+                .min_w(120.0)
+                .child(field(t, texts::PROVIDER.get(t.lang), provider).w_full()),
+        )
+        .child(
+            el().grow(1.0)
+                .min_w(120.0)
+                .child(field(t, texts::MODEL.get(t.lang), model).w_full()),
+        );
+    group(field_label(t, texts::LEARNING.get(t.lang)), control)
+        .pt(16.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
+        .border_layout()
+        .child(pickers)
+        .child(help(texts::LEARNING_ABOUT.get(t.lang), t).opacity(if off { 0.5 } else { 1.0 }))
 }
 
 fn themes(s: &AppState, t: &Tokens) -> El {

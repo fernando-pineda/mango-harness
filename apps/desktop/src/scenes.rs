@@ -245,7 +245,6 @@ pub const SCENES: &[Scene] = scenes! {
     "journeys-list" => journeys::scenes::journeys_list,
     "journey-viewer" => journeys::scenes::journey_viewer,
     "settings-general" => settings::scenes::settings_general,
-    "settings-chief" => settings::scenes::settings_chief,
     "settings-projects" => settings::scenes::settings_projects,
     "settings-providers" => settings::scenes::settings_providers,
     "settings-connectors" => settings::scenes::settings_connectors,

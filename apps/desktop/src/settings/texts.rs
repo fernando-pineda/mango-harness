@@ -14,7 +14,6 @@ pub const NAME: Text = Text::new("Name", "Nombre");
 pub const RETRY: Text = Text::new("Try again", "Reintentar");
 
 pub const GENERAL: Text = Text::new("General", "General");
-pub const CHIEF: Text = Text::new("Main agent", "Agente principal");
 pub const PROJECTS: Text = Text::new("Projects", "Proyectos");
 pub const PROVIDERS: Text = Text::new("Providers", "Proveedores");
 pub const CONNECTORS: Text = Text::new("Connectors", "Conectores");
@@ -47,8 +46,8 @@ pub const DAEMON_RUNNING: Text = Text::new("Running", "En ejecución");
 pub const DAEMON_OFFLINE: Text = Text::new("Offline", "Sin conexión");
 
 pub const GENERAL_ABOUT: Text = Text::new(
-    "Appearance, updates, sync and auto-compaction for Mango Harness.",
-    "Apariencia, actualización, sincronización y auto-compactación de Mango Harness.",
+    "Appearance, defaults, learning, auto-compaction, updates and sync.",
+    "Apariencia, valores por defecto, aprendizaje, auto-compactación, actualizaciones y sincronización.",
 );
 pub const THEME: Text = Text::new("Theme", "Tema");
 pub const THEME_ABOUT: Text = Text::new(
@@ -105,23 +104,16 @@ pub fn paired(lang: Lang, ago: &str) -> String {
     }
 }
 
-pub const CHIEF_ABOUT: Text = Text::new(
-    "The Chief reads your messages, routes tasks and answers in the chat.",
-    "El Chief recibe tus mensajes, enruta tareas y responde en el chat.",
-);
-pub const AVATAR: Text = Text::new("Chief avatar picker", "Selector de avatar del Chief");
+pub const AVATAR: Text = Text::new("Avatar picker", "Selector de avatar");
 pub const AVATAR_SHAPE: Text = Text::new("Avatar shape", "Silueta del avatar");
 pub const AVATAR_COLOR: Text = Text::new("Avatar color", "Color del avatar");
 pub const DEFAULT_PROVIDER: Text = Text::new("Default provider", "Proveedor por defecto");
-pub const DEFAULT_EFFORT: Text = Text::new("Default effort", "Esfuerzo por defecto");
-pub const DEFAULT_MODEL: Text = Text::new("Model", "Modelo");
+pub const DEFAULT_PROVIDER_ABOUT: Text = Text::new(
+    "Starting provider, model and effort for new bots.",
+    "Proveedor, modelo y esfuerzo inicial para nuevos bots.",
+);
 pub const CUSTOM_COLOR: Text = Text::new("Custom color", "Color personalizado");
 pub const HEX_COLOR: Text = Text::new("Hex color", "Color hex");
-pub const INSTRUCTIONS: Text = Text::new("Global instructions", "Instrucciones globales");
-pub const INSTRUCTIONS_ABOUT: Text = Text::new(
-    "Plain text · applies to every conversation and agent.",
-    "Texto plano · se aplica a todas las conversaciones y agentes.",
-);
 pub const LEARNING: Text = Text::new("Self-learning", "Autoaprendizaje");
 pub const LEARNING_TOGGLE: Text = Text::new(
     "Self-learning for all bots",
@@ -142,22 +134,6 @@ pub const SEARCH_MODELS: Text = Text::new("Search models...", "Buscar modelos...
 pub const CLEAR_SEARCH: Text = Text::new("Clear search", "Limpiar búsqueda");
 pub const NO_MATCHING_MODELS: Text =
     Text::new("No matching models", "No hay modelos que coincidan");
-
-pub fn model_of(lang: Lang, provider: &str) -> String {
-    match lang {
-        En => format!("Model of {provider}"),
-        Es => format!("Modelo de {provider}"),
-    }
-}
-
-pub fn uses_model(lang: Lang, model: &str) -> String {
-    match (lang, model) {
-        (En, "") => "It uses the provider's default model. Change it in Providers.".into(),
-        (En, _) => format!("It uses the model {model}. Change it in Providers."),
-        (Es, "") => "Usa el modelo por defecto del proveedor. Se cambia en Proveedores.".into(),
-        (Es, _) => format!("Usa el modelo {model}. Se cambia en Proveedores."),
-    }
-}
 
 pub fn expression(lang: Lang, name: &str) -> String {
     match lang {
@@ -258,8 +234,8 @@ pub const PROVIDERS_ABOUT: Text = Text::new(
     "Los programas de IA instalados en la máquina del daemon con los que corren el Chief y los agentes.",
 );
 pub const PROVIDERS_HOW: Text = Text::new(
-    "Mango Harness detects installed providers and reads their quota automatically. Choose which provider, model and effort to use from the main chat or in Main agent.",
-    "Mango Harness detecta los proveedores instalados y lee su consumo automáticamente. El proveedor, modelo y esfuerzo se eligen desde el chat principal o en Agente principal.",
+    "Mango Harness detects installed providers and reads their quota automatically. Choose the default provider, model and effort in General or per bot.",
+    "Mango Harness detecta los proveedores instalados y lee su consumo automáticamente. El proveedor, modelo y esfuerzo por defecto se eligen en General o por bot.",
 );
 pub const AVAILABLE: Text = Text::new("Ready", "Disponible");
 pub const UNAVAILABLE: Text = Text::new("Not installed", "No instalado");

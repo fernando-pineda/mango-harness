@@ -31,7 +31,7 @@ use crate::panel::drawer::{self, ChatOptions};
 use crate::panel::texts as panel_texts;
 use crate::panel::time;
 use crate::settings;
-use crate::settings::chief::{self, AvatarTarget};
+use crate::settings::avatar_creator::{self, AvatarTarget};
 use crate::shell::group_chat::{self, GroupChatOptions};
 use crate::shell::texts as shell_texts;
 use crate::shell::working;
@@ -101,6 +101,7 @@ pub fn open_bot_modal(s: &mut AppState, bot_id: &str, section: BotModalSection) 
     s.panel.bots.learning_popover = None;
     s.panel.bots.group_tasks_modal = false;
     s.panel.bots.watcher_editor.close();
+    s.settings.avatar_anim.color_open = false;
     if section == BotModalSection::Rules {
         let rules = bot
             .bot
@@ -112,13 +113,14 @@ pub fn open_bot_modal(s: &mut AppState, bot_id: &str, section: BotModalSection) 
         s.panel.bots.bot_editor.open_edit(&bot);
         s.panel.bots.bot_editor.open = false;
         let av = s.panel.bots.bot_editor.avatar.clone();
-        chief::sync_avatar_state(s, &av);
+        avatar_creator::sync_avatar_state(s, &av);
     }
 }
 
 pub fn close_bot_modal(s: &mut AppState) {
     s.panel.bots.bot_modal = None;
     s.panel.bots.watcher_editor.close();
+    s.settings.avatar_anim.color_open = false;
     s.panel.bots.bot_editor.provider_open = false;
     s.panel.bots.bot_editor.folder_open = false;
     s.panel.bots.editing_memory = None;
@@ -4683,7 +4685,7 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     } else {
         ed.name.text.trim().to_owned()
     };
-    let avatar_creator = chief::avatar_creator(
+    let avatar_creator = avatar_creator::avatar_creator(
         s,
         t,
         AvatarTarget::Bot,

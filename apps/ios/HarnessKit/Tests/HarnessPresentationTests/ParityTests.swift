@@ -215,4 +215,53 @@ struct ParityTests {
         #expect(BotFormatting.memberSubtitle(role: "", folder: "sonata") == "#sonata")
         #expect(BotFormatting.memberSubtitle(role: nil, folder: "#shield") == "#shield")
     }
+
+    @Test func generalSettingsDefaultsFilterLearningProvidersAndAutofillOnEnable() throws {
+        let providers = try [
+            Wire.decoder().decode(
+                Providers.Provider.self,
+                from: Data(
+                    #"{"id":"google","label":"Google","available":true,"models":["gemini-3-flash","gemini-3-pro"]}"#
+                        .utf8)),
+            Wire.decoder().decode(
+                Providers.Provider.self,
+                from: Data(
+                    #"{"id":"openai","label":"OpenAI","available":true,"models":[]}"#.utf8)),
+            Wire.decoder().decode(
+                Providers.Provider.self,
+                from: Data(
+                    #"{"id":"opencode","label":"OpenCode","available":true,"models":["fireworks-ai/deepseek-v4-flash"]}"#
+                        .utf8)),
+        ]
+        let settings = try Wire.decoder().decode(
+            Settings.State.self,
+            from: Data(
+                """
+                {
+                  "providers": [
+                    {"id":"google","enabled":true,"default_model":"gemini-3-flash","default_effort":"high"},
+                    {"id":"openai","enabled":true,"default_model":"","default_effort":"high"},
+                    {"id":"opencode","enabled":true,"default_model":"fireworks-ai/deepseek-v4-flash","default_effort":"high"}
+                  ]
+                }
+                """.utf8))
+        #expect(
+            SettingsDefaults.learningProviderIds(providers: providers, settings: settings)
+                == ["google", "opencode"])
+
+        let chief = try Wire.decoder().decode(
+            Settings.Chief.self,
+            from: Data(
+                #"{"self_learning":{"enabled":false,"provider":"","model":"stale-model"}}"#.utf8))
+        let enabled = SettingsDefaults.togglingLearning(
+            chief, enabled: true, providers: providers, settings: settings)
+        #expect(enabled.selfLearning.enabled)
+        #expect(enabled.selfLearning.provider == "google")
+        #expect(enabled.selfLearning.model == "gemini-3-flash")
+
+        let switched = SettingsDefaults.selectingLearningProvider(
+            enabled, providerId: "opencode", providers: providers, settings: settings)
+        #expect(switched.selfLearning.provider == "opencode")
+        #expect(switched.selfLearning.model == "fireworks-ai/deepseek-v4-flash")
+    }
 }

@@ -87,21 +87,9 @@
             case "journey-viewer": pages = [.journeys, .journey("kinal-onboarding")]
             case _ where scene.hasPrefix("settings-"):
                 sheet = .settings
-                if scene == "settings-chief-learning" {
-                    settled {
-                        guard
-                            let page = self.shown(UIScrollView.self)
-                                .last(where: { $0.contentSize.height > $0.bounds.height + 300 })
-                        else { return }
-                        page.contentOffset.y =
-                            page.contentSize.height - page.bounds.height
-                            + page.adjustedContentInset.bottom
-                    }
-                }
                 settingsPath =
                     switch scene.dropFirst("settings-".count) {
                     case "general": [.general]
-                    case "chief", "chief-learning": [.chief]
                     case "projects": [.projects]
                     case "project-edit": [.projects, .project("kinal-web")]
                     case "providers": [.providers]

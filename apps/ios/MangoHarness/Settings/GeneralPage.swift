@@ -6,14 +6,46 @@ import SwiftUI
 struct GeneralPage: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var isProviderPickerOpen = false
 
     var body: some View {
-        let general = client.workspace.settings.general
-        let rules = client.workspace.settings.rules
+        let settings = client.workspace.settings
+        let general = settings.general
+        let rules = settings.rules
+        let chief = settings.chief
+        let providers = client.workspace.providers.deduplicated
+        let providerId = Providers.canonicalId(chief.provider.isEmpty ? "anthropic" : chief.provider)
+        let providerInfo = providers.first { Providers.canonicalId($0.id) == providerId }
+        let savedConfig = settings.providerConfig(for: providerId)
+        let configuredModel = savedConfig?.defaultModel ?? ""
+        let currentModel =
+            configuredModel.isEmpty ? (providerInfo?.models.first ?? "") : configuredModel
+        let modelDisplay =
+            currentModel.isEmpty
+            ? Providers.displayLabel(for: providerId)
+            : (providerInfo?.displayName(for: currentModel) ?? currentModel)
+        let currentEffort = chief.effort.isEmpty ? "high" : chief.effort
+
+        let learning = chief.selfLearning
+        let learningProviderId = Providers.canonicalId(learning.provider)
+        let learningProviders = SettingsDefaults.learningProviderIds(
+            providers: providers, settings: settings)
+        let learningProviderInfo = providers.first {
+            Providers.canonicalId($0.id) == learningProviderId
+        }
+        let learningModels = SettingsDefaults.models(
+            for: learningProviderId, providers: providers, settings: settings)
+        let learningPickerLayout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+
         SettingsScaffold(
-            title: Text("General"), subtitle: "Appearance, updates, sync and auto-compaction."
+            title: Text("General"),
+            subtitle: "Appearance, defaults, learning, auto-compaction, updates and sync."
         ) {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 InfoRow(title: Text("Theme"), note: Text("Dark, light or system.")) {
                     BoardSegmentedControl(
                         label: "Theme",
@@ -92,8 +124,123 @@ struct GeneralPage: View {
                     Hairline()
                 }
                 .accessibilityElement(children: .contain)
+
+                Hairline()
+                VStack(alignment: .leading, spacing: 8) {
+                    FieldLabel(text: "Default provider").accessibilityHidden(true)
+                    ProviderTriggerButton(
+                        providerId: providerId,
+                        modelName: modelDisplay,
+                        effort: currentEffort,
+                        style: .field,
+                        isOpen: isProviderPickerOpen,
+                        accessibilityTitle: "Default provider"
+                    ) {
+                        isProviderPickerOpen = true
+                    }
+                    Help(text: "Starting provider, model and effort for new bots.")
+                }
+                .padding(.vertical, 16)
+
+                Hairline()
+                VStack(alignment: .leading, spacing: 14) {
+                    ToggleRow(
+                        title: "Self-learning",
+                        isOn: Binding(
+                            get: { learning.enabled },
+                            set: { nextOn in
+                                let next = SettingsDefaults.togglingLearning(
+                                    chief, enabled: nextOn, providers: providers, settings: settings)
+                                app.perform(.settings(.setChief(next)))
+                            }
+                        )
+                    )
+                    learningPickerLayout {
+                        ChoiceField(
+                            label: "Provider",
+                            options: learningProviders,
+                            selection: Binding {
+                                learningProviderId
+                            } set: { id in
+                                let next = SettingsDefaults.selectingLearningProvider(
+                                    chief, providerId: id, providers: providers, settings: settings)
+                                app.perform(.settings(.setChief(next)))
+                            },
+                            displayName: { Providers.displayLabel(for: $0) }
+                        ) { id in
+                            ProviderBadge(providerId: id, size: 14)
+                        }
+                        ChoiceField(
+                            label: "Model",
+                            options: learningModels,
+                            selection: Binding {
+                                learning.model
+                            } set: { model in
+                                var next = chief
+                                next.selfLearning.model = model
+                                app.perform(.settings(.setChief(next)))
+                            },
+                            displayName: { learningProviderInfo?.displayName(for: $0) ?? $0 }
+                        )
+                    }
+                    .disabled(!learning.enabled)
+                    .opacity(learning.enabled ? 1 : 0.5)
+                    Help(
+                        text:
+                            "Reviews mistakes after each task and improves memories and wiki in the background."
+                    )
+                    .opacity(learning.enabled ? 1 : 0.5)
+                }
+                .padding(.vertical, 16)
+                Hairline()
             }
             .padding(.top, 12)
+        }
+        .sheet(isPresented: $isProviderPickerOpen) {
+            ProviderPickerSheet(
+                providers: providers,
+                selectedProvider: providerId,
+                selectedModel: currentModel,
+                selectedEffort: currentEffort,
+                onSelectProvider: { id in
+                    var next = client.workspace.settings.chief
+                    next.provider = id
+                    app.perform(.settings(.setChief(next)))
+                },
+                onSelectModel: { chosenProvider, model in
+                    let canonical = Providers.canonicalId(chosenProvider)
+                    let existing = client.workspace.settings.providerConfig(for: canonical)
+                    var cfg =
+                        existing
+                        ?? Settings.ProviderConfig(
+                            id: canonical, enabled: true, command: "",
+                            defaultModel: model, defaultEffort: currentEffort)
+                    cfg.defaultModel = model
+                    app.perform(.settings(.setProvider(cfg)))
+                    if Providers.canonicalId(client.workspace.settings.chief.provider) != canonical
+                    {
+                        var next = client.workspace.settings.chief
+                        next.provider = canonical
+                        app.perform(.settings(.setChief(next)))
+                    }
+                },
+                onSelectEffort: { effort in
+                    var next = client.workspace.settings.chief
+                    next.effort = effort
+                    app.perform(.settings(.setChief(next)))
+                    let activeProvider = Providers.canonicalId(
+                        next.provider.isEmpty ? "anthropic" : next.provider)
+                    let existing = client.workspace.settings.providerConfig(for: activeProvider)
+                    var cfg =
+                        existing
+                        ?? Settings.ProviderConfig(
+                            id: activeProvider, enabled: true, command: "",
+                            defaultModel: "", defaultEffort: effort)
+                    cfg.defaultEffort = effort
+                    app.perform(.settings(.setProvider(cfg)))
+                }
+            )
+            .preferredColorScheme(client.colorScheme)
         }
     }
 }
