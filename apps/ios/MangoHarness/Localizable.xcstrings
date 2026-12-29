@@ -1605,6 +1605,16 @@
         }
       }
     },
+    "Attachment": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivo adjunto"
+          }
+        }
+      }
+    },
     "Attention": {
       "localizations": {
         "es": {

@@ -758,6 +758,7 @@ private struct BotNextTaskLine: View {
                 Image(systemName: "clock")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.text3)
+                    .accessibilityHidden(true)
                 Text(verbatim: BotScheduleFormatter.nextTaskCompact(task, lang: lang, now: now))
                     .type(12)
                     .foregroundStyle(Theme.text3)
@@ -782,6 +783,8 @@ private struct BotRow: View {
 
     var body: some View {
         let pinned = bot.isBotPinned
+        let preview = MessagePreview.botPreview(
+            bot, attachmentHint: app.words("Attachment"))
 
         let avatarColumnWidth = max(
             46,
@@ -801,9 +804,13 @@ private struct BotRow: View {
                     .lineLimit(1)
                 if bot.isActive {
                     CompactBotWorkingLine(bot: bot, isSupervisor: false, extraCount: 0)
-                } else {
-                    BotNextTaskLine(botId: bot.id)
+                } else if !preview.isEmpty {
+                    Text(verbatim: preview)
+                        .type(13)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
                 }
+                BotNextTaskLine(botId: bot.id)
             }
             Spacer(minLength: 4)
             Button {
@@ -1017,6 +1024,8 @@ private struct NestedBotRow: View {
     var body: some View {
         let isSupervisor = group.matchesChief(bot)
         let pinned = bot.isBotPinned
+        let preview = MessagePreview.botPreview(
+            bot, attachmentHint: app.words("Attachment"))
 
         HStack(spacing: 10) {
             BotAvatarBadge(bot: bot, size: 26, ringColor: Theme.panel)
@@ -1035,9 +1044,13 @@ private struct NestedBotRow: View {
                 }
                 if bot.isActive {
                     CompactBotWorkingLine(bot: bot, isSupervisor: false, extraCount: 0)
-                } else {
-                    BotNextTaskLine(botId: bot.id)
+                } else if !preview.isEmpty {
+                    Text(verbatim: preview)
+                        .type(12.5)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
                 }
+                BotNextTaskLine(botId: bot.id)
             }
             Spacer(minLength: 4)
         }

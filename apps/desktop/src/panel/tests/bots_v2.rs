@@ -1673,3 +1673,278 @@ fn sidebar_bot_avatars_render_status_dots_without_spinner_ring_in_en_and_es() {
     rt.frame(1.0);
     assert_eq!(rt.state.avatar_live.clock(), clock_after);
 }
+
+#[test]
+fn format_message_preview_strips_markdown_and_handles_edge_cases() {
+    use crate::panel::bots::workspace::{bot_sidebar_preview, format_message_preview};
+    use mh_protocol::agents::{
+        Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, RunStatus,
+        ScheduledRunNotice, Status,
+    };
+    use mh_protocol::chat::{Attachment, AttachmentKind};
+
+    // Headings (preserving tags/issue numbers like #sonata and #162)
+    assert_eq!(
+        format_message_preview(
+            "## Daily Recap ###\n\nChecked #sonata and #162.",
+            "Attachment"
+        ),
+        "Daily Recap Checked #sonata and #162."
+    );
+
+    // Bold, italic, strikethrough while preserving intraword underscores & math
+    assert_eq!(
+        format_message_preview(
+            "Spent **$217.87** on *4 signups*, __note__ _here_, ***both***, ~~old~~, act_1852365662292955 and 2 * 3.",
+            "Attachment"
+        ),
+        "Spent $217.87 on 4 signups, note here, both, old, act_1852365662292955 and 2 * 3."
+    );
+
+    // Links (nested formatting, balanced parens in URL, non-link brackets preserved)
+    assert_eq!(
+        format_message_preview(
+            "See [**PR #482**](https://github.com/org/repo/pull/482) and [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) [NO_REPLY]",
+            "Attachment"
+        ),
+        "See PR #482 and Rust [NO_REPLY]"
+    );
+
+    // Images -> alt text or localized attachment hint
+    assert_eq!(
+        format_message_preview(
+            "Chart: ![CPA trend](https://cdn.example.com/cpa.png) and ![](https://cdn.example.com/raw.png)",
+            "Attachment"
+        ),
+        "Chart: CPA trend and Attachment"
+    );
+    assert_eq!(
+        format_message_preview("![](https://cdn.example.com/raw.png)", "Archivo adjunto"),
+        "Archivo adjunto"
+    );
+
+    // Inline code & fenced code blocks
+    assert_eq!(
+        format_message_preview(
+            "Run `cargo test` or ``a `b` c``:\n```rust\nlet total = a * b;\n```\n~~~sh\nnpm test\n~~~",
+            "Attachment"
+        ),
+        "Run cargo test or a `b` c: let total = a * b; npm test"
+    );
+
+    // Blockquotes, list markers, task checkboxes, newlines & repeated whitespace
+    assert_eq!(
+        format_message_preview(
+            "> **Note:**\r\n> - [x] First item\r\n> - [ ] Second item\n\n1. Step one\n2)   Step   two\t!",
+            "Attachment"
+        ),
+        "Note: First item Second item Step one Step two !"
+    );
+
+    // Raw file:// URLs -> basename (with fragment, query, percent-encoding, punctuation)
+    assert_eq!(
+        format_message_preview(
+            "Updated file:///Users/dev/app/src/workspace.rs#L10-L24. Opened file://localhost/tmp/Q4%20Report.pdf?v=2!",
+            "Attachment"
+        ),
+        "Updated workspace.rs. Opened Q4 Report.pdf!"
+    );
+
+    // Empty / whitespace-only / syntax-only messages -> empty string
+    assert_eq!(format_message_preview("", "Attachment"), "");
+    assert_eq!(format_message_preview("   \n\t\r\n  ", "Attachment"), "");
+    assert_eq!(format_message_preview("```\n\n```\n---", "Attachment"), "");
+
+    // Multi-byte UTF-8 words straddling byte 7 / byte 10 must never panic
+    assert_eq!(
+        format_message_preview(
+            "No faltará `enviará` ni `correrá`, fooba€, y file://localhosté/informe.pdf",
+            "Attachment"
+        ),
+        "No faltará enviará ni correrá, fooba€, y informe.pdf"
+    );
+
+    // Bounded output for huge & adversarial inputs (no trailing space at cap, O(1) bounded)
+    let huge = "word ".repeat(1_000);
+    let preview = format_message_preview(&huge, "Attachment");
+    assert!(preview.chars().count() <= 240);
+    assert!(!preview.is_empty());
+    assert!(!preview.ends_with(' '));
+
+    let many_brackets = "[".repeat(50_000);
+    let bracket_preview = format_message_preview(&many_brackets, "Attachment");
+    assert_eq!(bracket_preview.chars().count(), 240);
+
+    let many_ticks = "`".repeat(50_000);
+    assert_eq!(format_message_preview(&many_ticks, "Attachment"), "");
+
+    // Fallback chain: formatted last message -> attachment -> role -> folder
+    let make_bot = |messages: Vec<AgentMessage>, role: &str, folder: &str| Agent {
+        id: "bot-test".into(),
+        name: "Test".into(),
+        folder: folder.into(),
+        provider: "google".into(),
+        model: None,
+        effort: None,
+        task: String::new(),
+        status: Status::Done,
+        started_at: 0,
+        finished_at: None,
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: AgentAvatar {
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+        },
+        inspector: None,
+        profile_id: None,
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages,
+        total_messages: 0,
+        has_more_messages: false,
+        bot: Some(BotConfig {
+            role: role.into(),
+            ..BotConfig::default()
+        }),
+    };
+
+    // Skips trailing empty scheduled-run notice and formats prior message
+    let bot_with_md = make_bot(
+        vec![
+            AgentMessage {
+                id: "m1".into(),
+                sender: AgentMessageSender::Agent,
+                text: "## Recap\n**CPA** down 13%".into(),
+                at: 1,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+            },
+            AgentMessage {
+                id: "m2".into(),
+                sender: AgentMessageSender::Chief,
+                text: String::new(),
+                at: 2,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: Some(ScheduledRunNotice {
+                    task_id: "t1".into(),
+                    task_name: "Recap".into(),
+                    run_id: "r1".into(),
+                    at: 2,
+                    status: RunStatus::Running,
+                }),
+            },
+        ],
+        "Growth analyst",
+        "sonata",
+    );
+    assert_eq!(
+        bot_sidebar_preview(&bot_with_md, Lang::En),
+        "Recap CPA down 13%"
+    );
+
+    // Attachment-only message shows attachment filename or localized fallback
+    let bot_with_att = make_bot(
+        vec![AgentMessage {
+            id: "m1".into(),
+            sender: AgentMessageSender::Agent,
+            text: "   ".into(),
+            at: 1,
+            attachments: vec![Attachment {
+                id: "a1".into(),
+                kind: AttachmentKind::Image,
+                name: "funnel.png".into(),
+                mime: "image/png".into(),
+                size: 123,
+                path: "/v1/chat/attachments/a1".into(),
+            }],
+            error: None,
+            scheduled_run: None,
+        }],
+        "Growth analyst",
+        "sonata",
+    );
+    assert_eq!(bot_sidebar_preview(&bot_with_att, Lang::En), "funnel.png");
+
+    // Empty messages fall back to role, then folder
+    let bot_empty_msg = make_bot(
+        vec![AgentMessage {
+            id: "m1".into(),
+            sender: AgentMessageSender::Agent,
+            text: "   \n  ".into(),
+            at: 1,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }],
+        "Growth analyst",
+        "sonata",
+    );
+    assert_eq!(
+        bot_sidebar_preview(&bot_empty_msg, Lang::En),
+        "Growth analyst"
+    );
+
+    let bot_no_role = make_bot(Vec::new(), "   ", "sonata");
+    assert_eq!(bot_sidebar_preview(&bot_no_role, Lang::En), "sonata");
+}
+
+#[test]
+fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() {
+    use mh_protocol::agents::{AgentMessage, AgentMessageSender};
+
+    for lang in Lang::ALL {
+        let rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                // Unpin Sol so it renders as a sidebar_bot_row with rich Markdown + next task.
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    if let Some(cfg) = &mut sol.bot {
+                        cfg.pinned = false;
+                    }
+                    sol.messages.push(AgentMessage {
+                        id: "sol-md-preview".into(),
+                        sender: AgentMessageSender::Agent,
+                        text: "## Weekly Report\n- Spent **$217.87** on [Meta Ads](https://ads.example.com)\n- File: file:///tmp/cpa_report.csv#L4".into(),
+                        at: 100,
+                        attachments: Vec::new(),
+                        error: None,
+                        scheduled_run: None,
+                    });
+                }
+            });
+        });
+
+        assert!(shows(&rt, "bots-v2-row-bot-sol"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-row-preview-bot-sol"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-row-next-task-bot-sol"), "{lang:?}");
+        // Luma has a group scheduled task -> next task line appears
+        assert!(shows(&rt, "bots-v2-row-next-task-bot-luma"), "{lang:?}");
+        // Kira has no scheduled tasks -> next task line omitted
+        assert!(!shows(&rt, "bots-v2-row-next-task-bot-kira"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        let sol_preview = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-row-preview-bot-sol"))
+            .and_then(|e| e.text)
+            .expect("Sol preview element text");
+        assert_eq!(
+            sol_preview, "Weekly Report Spent $217.87 on Meta Ads File: cpa_report.csv",
+            "{lang:?}"
+        );
+        assert!(!sol_preview.contains("**"));
+        assert!(!sol_preview.contains("##"));
+        assert!(!sol_preview.contains("file://"));
+        assert!(!sol_preview.contains('\n'));
+    }
+}
