@@ -610,109 +610,6 @@ pub const CONNECTORS_SUBTITLE: Text = Text::new(
     "Global gateway shared by Chief and every deployed agent.",
     "Gateway global compartido por Chief y cada agente desplegado.",
 );
-pub const TAB_SERVERS: Text = Text::new("Servers", "Servidores");
-pub const TAB_WATCHERS: Text = Text::new("Watchers", "Watchers");
-pub const WATCHERS_ABOUT: Text = Text::new(
-    "Group incoming events with debounce and run a lightweight triage session before notifying Chief.",
-    "Agrupa eventos entrantes con debounce y corre una sesión ligera de triaje antes de avisar al Chief.",
-);
-pub const NEW_WATCHER: Text = Text::new("+ New watcher", "+ Nuevo watcher");
-pub const WATCHER_EVENTS: Text = Text::new("Events to listen", "Eventos a escuchar");
-pub const WATCHER_EVENTS_ALL_HINT: Text = Text::new(
-    "Leave empty to listen to all events.",
-    "Déjalo vacío para escuchar todos los eventos.",
-);
-pub const WATCHER_WEBHOOK_EVENTS_HINT: Text = Text::new(
-    "Optional · e.g. deploy.failed, payment.error",
-    "Opcional · ej. deploy.failed, payment.error",
-);
-pub const WATCHER_CHANNELS: Text = Text::new("Channels", "Canales");
-pub const WATCHER_CHANNELS_HINT: Text = Text::new(
-    "Optional · e.g. #general, #alerts",
-    "Opcional · ej. #general, #alerts",
-);
-pub const WATCHER_CHANNELS_ABOUT: Text = Text::new(
-    "Leave empty to monitor all accessible public and private channels, or enter channel names or IDs separated by commas. Includes your own messages; ignores bots.",
-    "Déjalo vacío para monitorear todos los canales públicos y privados accesibles, o escribe nombres o IDs separados por comas. Incluye tus mensajes; ignora bots.",
-);
-pub const WATCHER_NEEDS_EVENT: Text = Text::new(
-    "Select at least one event to listen to.",
-    "Selecciona al menos un evento a escuchar.",
-);
-pub const WATCHER_EVENT_SLACK_DM: Text = Text::new("DMs", "Mensajes directos");
-pub const WATCHER_EVENT_SLACK_MENTION: Text = Text::new("@mentions", "@menciones");
-pub const WATCHER_EVENT_SLACK_CHANNELS: Text = Text::new("Channel messages", "Mensajes en canales");
-pub const WATCHER_EVENT_GH_PR: Text = Text::new("Pull requests", "Pull requests");
-pub const WATCHER_EVENT_GH_ISSUES: Text = Text::new("Issues", "Issues");
-pub const WATCHER_EVENT_GH_CHECKS: Text = Text::new("CI checks", "Checks de CI");
-pub const WATCHER_EVENT_GH_PUSH: Text = Text::new("Pushes", "Pushes");
-pub const WATCHER_EVENT_GH_RELEASE: Text = Text::new("Releases", "Releases");
-pub const WATCHER_EVENT_SENTRY_ERROR: Text = Text::new("Errors", "Errores");
-pub const WATCHER_EVENT_SENTRY_ISSUE: Text = Text::new("Issues", "Issues");
-pub const WATCHER_EVENT_SENTRY_METRIC: Text = Text::new("Metric alerts", "Alertas de métricas");
-pub const WATCHER_EVENT_FILTER: Text = Text::new("Event filter", "Filtro de evento");
-pub const WATCHER_DEBOUNCE: Text = Text::new("Debounce", "Debounce");
-pub const WATCHER_POLL_INTERVAL: Text = Text::new("Poll interval", "Intervalo de sondeo");
-pub const WATCHER_POLL_OFF: Text = Text::new("Manual", "Manual");
-pub const WATCHER_CONNECTOR: Text = Text::new("Connector", "Conector");
-pub const WATCHER_CONNECTOR_HINT: Text =
-    Text::new("Connector id or MCP URL", "ID de conector o URL MCP");
-pub const WATCHER_MODEL_EFFORT: Text =
-    Text::new("Provider / Model / Effort", "Proveedor / Modelo / Esfuerzo");
-pub const WATCHER_ROUTING: Text = Text::new("Routing rule", "Regla de enrutamiento");
-pub const WATCHER_SOURCE: Text = Text::new("Source", "Origen");
-pub const WATCHER_SECRET: Text = Text::new("Webhook secret", "Secreto del webhook");
-pub const WATCHER_SECRET_HINT: Text = Text::new(
-    "Optional · blank keeps current",
-    "Opcional · vacío conserva actual",
-);
-pub const WATCHER_NAME_HINT: Text = Text::new("Production alerts", "Alertas de producción");
-pub const WATCHER_FILTER_HINT: Text = Text::new(
-    "level:fatal OR error.unhandled",
-    "level:fatal OR error.unhandled",
-);
-pub const WATCHER_SAVE: Text = Text::new("Save watcher", "Guardar watcher");
-pub const WATCHER_SAVED: Text = Text::new("Watcher saved", "Watcher guardado");
-pub const WATCHER_EMPTY: Text = Text::new(
-    "No watchers configured yet.",
-    "Aún no hay watchers configurados.",
-);
-pub const WATCHER_ACTIVE: Text = Text::new("Active", "Activo");
-pub const WATCHER_PAUSED: Text = Text::new("Paused", "Pausado");
-pub const WATCHER_DEBOUNCING: Text = Text::new("Grouping events", "Agrupando eventos");
-pub const WATCHER_EVALUATING: Text = Text::new("Evaluating", "Evaluando");
-pub const WATCHER_DISMISSED: Text = Text::new("Dismissed", "Descartado");
-pub const WATCHER_ESCALATED: Text = Text::new("Escalated", "Escalado");
-pub const WATCHER_UPDATED_AGENT: Text = Text::new("Updated agent", "Agente actualizado");
-pub const WATCHER_UPDATE_ACTIVE_AGENTS: Text =
-    Text::new("Update running agents", "Actualizar agentes activos");
-pub const WATCHER_UPDATE_ACTIVE_AGENTS_ABOUT: Text = Text::new(
-    "Send matching follow-ups as live notes to running agents instead of starting a new one.",
-    "Envía seguimientos relacionados como nota viva a agentes activos en vez de crear uno nuevo.",
-);
-pub const WATCHER_ERROR: Text = Text::new("Error", "Error");
-pub const WATCHER_TARGET_PROJECT: Text = Text::new("Target #folder", "#folder destino");
-pub const WATCHER_TARGET_HINT: Text = Text::new("Optional (e.g. shield)", "Opcional (ej. shield)");
-pub const WATCHER_INSTRUCTIONS: Text = Text::new("Instructions", "Instrucciones");
-pub const WATCHER_INSTRUCTIONS_ABOUT: Text = Text::new(
-    "Watchers also follow your global rules and can use Mango's global MCP tools (e.g. save drafts when nothing needs delegation).",
-    "Los watchers también siguen tus reglas globales y pueden usar las herramientas MCP globales de Mango (ej. dejar borradores si no hay nada que delegar).",
-);
-pub const WATCHER_SOURCE_WEBHOOK: Text = Text::new("Webhook", "Webhook");
-pub const WATCHER_SOURCE_GITHUB: Text = Text::new("GitHub", "GitHub");
-pub const WATCHER_SOURCE_SENTRY: Text = Text::new("Sentry", "Sentry");
-pub const WATCHER_SOURCE_SLACK: Text = Text::new("Slack", "Slack");
-pub const WATCHER_ROUTE_IF_ACTIONABLE: Text = Text::new(
-    "Notify Chief only if actionable",
-    "Avisar al Chief solo si es accionable",
-);
-pub const WATCHER_ROUTE_ALWAYS: Text = Text::new("Always notify Chief", "Avisar siempre al Chief");
-pub const WATCHER_ROUTE_DISPATCH: Text = Text::new(
-    "Dispatch to #folder project",
-    "Despachar al proyecto #folder",
-);
-pub const WATCHER_ROUTE_BOT: Text = Text::new("Notify bot directly", "Avisar directo al bot");
-pub const WATCHER_SECRET_SET: Text = Text::new("Secret configured", "Secreto configurado");
 
 pub const PROVIDERS_TAB_INSTALLED: Text = Text::new("Installed", "Instalados");
 pub const PROVIDER_REGISTRY: Text = Text::new("Provider Registry", "Registro de proveedores");
@@ -748,22 +645,6 @@ pub const OVERRIDE_LOCAL_SETUP_ABOUT: Text = Text::new(
     "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.",
     "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores.",
 );
-
-pub fn watcher_toggle(lang: Lang, name: &str) -> String {
-    match lang {
-        En => format!("Toggle {name}"),
-        Es => format!("Activar o pausar {name}"),
-    }
-}
-
-pub fn watcher_grouped(lang: Lang, count: u64) -> String {
-    match (lang, count) {
-        (En, 1) => "1 event".into(),
-        (En, _) => format!("{count} events"),
-        (Es, 1) => "1 evento".into(),
-        (Es, _) => format!("{count} eventos"),
-    }
-}
 
 pub const DELETE_AGENT_TITLE: Text = Text::new("Delete agent?", "¿Eliminar agente?");
 pub const DELETE_AGENT_CONFIRM: Text = Text::new("Delete agent", "Eliminar agente");

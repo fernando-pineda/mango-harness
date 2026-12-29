@@ -293,106 +293,6 @@
         }
       }
     },
-    "%lld active · %lld watchers": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$#@active@ · %2$#@watchers@"
-          },
-          "substitutions": {
-            "active": {
-              "argNum": 1,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg active"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg active"
-                    }
-                  }
-                }
-              }
-            },
-            "watchers": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg watcher"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg watchers"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$#@active@ · %2$#@watchers@"
-          },
-          "substitutions": {
-            "active": {
-              "argNum": 1,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg activo"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg activos"
-                    }
-                  }
-                }
-              }
-            },
-            "watchers": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg watcher"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg watchers"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld agents": {
       "localizations": {
         "en": {
@@ -1173,16 +1073,6 @@
         }
       }
     },
-    "+ New watcher": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "+ Nuevo watcher"
-          }
-        }
-      }
-    },
     "1 active subagent": {
       "localizations": {
         "es": {
@@ -1229,16 +1119,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ventana de 5 h"
-          }
-        }
-      }
-    },
-    "@mentions": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@menciones"
           }
         }
       }
@@ -1511,16 +1391,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permite el micrófono en Ajustes para grabar."
-          }
-        }
-      }
-    },
-    "Always notify Chief": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Avisar siempre al Chief"
           }
         }
       }
@@ -1955,16 +1825,6 @@
         }
       }
     },
-    "CI checks": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checks de CI"
-          }
-        }
-      }
-    },
     "CI green · %lld/%lld checks": {
       "localizations": {
         "es": {
@@ -2051,26 +1911,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cambios enviados a %@"
-          }
-        }
-      }
-    },
-    "Channel messages": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mensajes en canales"
-          }
-        }
-      }
-    },
-    "Channels": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Canales"
           }
         }
       }
@@ -2875,16 +2715,6 @@
         }
       }
     },
-    "DMs": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mensajes directos"
-          }
-        }
-      }
-    },
     "Daemon host": {
       "localizations": {
         "es": {
@@ -2991,56 +2821,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Días del mes"
-          }
-        }
-      }
-    },
-    "Debounce": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Debounce"
-          }
-        }
-      }
-    },
-    "Debouncing · %lld grouped": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Debouncing · %lld grouped"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Debouncing · %lld grouped"
-                }
-              }
-            }
-          }
-        },
-        "es": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Agrupando · %lld evento"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Agrupando · %lld eventos"
-                }
-              }
-            }
           }
         }
       }
@@ -3175,16 +2955,6 @@
         }
       }
     },
-    "Delete watcher": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eliminar watcher"
-          }
-        }
-      }
-    },
     "Deleting...": {
       "localizations": {
         "es": {
@@ -3285,32 +3055,12 @@
         }
       }
     },
-    "Dismissed": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Descartado"
-          }
-        }
-      }
-    },
     "Dispatch to #folder project": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Despachar al proyecto #folder"
-          }
-        }
-      }
-    },
-    "Dispatch to project": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Despachar al proyecto"
           }
         }
       }
@@ -3425,16 +3175,6 @@
         }
       }
     },
-    "Edit watcher": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Editar watcher"
-          }
-        }
-      }
-    },
     "Edited %@": {
       "localizations": {
         "es": {
@@ -3485,16 +3225,6 @@
         }
       }
     },
-    "Enable %@": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Activar %@"
-          }
-        }
-      }
-    },
     "Endpoint copied": {
       "localizations": {
         "es": {
@@ -3511,16 +3241,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ampliar captura, %@"
-          }
-        }
-      }
-    },
-    "Enter a watcher name.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escribe un nombre para el watcher."
           }
         }
       }
@@ -3565,42 +3285,12 @@
         }
       }
     },
-    "Errors": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Errores"
-          }
-        }
-      }
-    },
-    "Escalated": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escalado"
-          }
-        }
-      }
-    },
     "Escape": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Escape"
-          }
-        }
-      }
-    },
-    "Evaluating": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evaluando"
           }
         }
       }
@@ -3631,16 +3321,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Filtro de evento"
-          }
-        }
-      }
-    },
-    "Events to listen": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eventos a escuchar"
           }
         }
       }
@@ -3741,16 +3421,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Archivos"
-          }
-        }
-      }
-    },
-    "Filter": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filtro"
           }
         }
       }
@@ -4065,16 +3735,6 @@
         }
       }
     },
-    "Guides how the watcher triages incoming events.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guía cómo el watcher evalúa los eventos entrantes."
-          }
-        }
-      }
-    },
     "Happy": {
       "localizations": {
         "es": {
@@ -4245,16 +3905,6 @@
         }
       }
     },
-    "Issues": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Issues"
-          }
-        }
-      }
-    },
     "It is working again. Send this when it finishes.": {
       "localizations": {
         "es": {
@@ -4415,26 +4065,6 @@
         }
       }
     },
-    "Leave empty to listen to all events.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Déjalo vacío para escuchar todos los eventos."
-          }
-        }
-      }
-    },
-    "Leave empty to monitor all accessible public and private channels, or enter channel names or IDs separated by commas. Includes your own messages; ignores bots.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Déjalo vacío para monitorear todos los canales públicos y privados accesibles, o escribe nombres o IDs separados por comas. Incluye tus mensajes; ignora bots."
-          }
-        }
-      }
-    },
     "Leave it empty if there is none.": {
       "localizations": {
         "es": {
@@ -4481,16 +4111,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Líneas añadidas: %1$lld, eliminadas: %2$lld"
-          }
-        }
-      }
-    },
-    "Listen to external events, debounce bursts, and triage with a lightweight model.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escucha eventos externos, agrupa ráfagas y evalúa con un modelo ligero."
           }
         }
       }
@@ -4675,16 +4295,6 @@
         }
       }
     },
-    "Manual": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Manual"
-          }
-        }
-      }
-    },
     "Max": {
       "localizations": {
         "es": {
@@ -4791,16 +4401,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribe al grupo"
-          }
-        }
-      }
-    },
-    "Metric alerts": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alertas de métricas"
           }
         }
       }
@@ -5051,16 +4651,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nueva tarea"
-          }
-        }
-      }
-    },
-    "New watcher": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nuevo watcher"
           }
         }
       }
@@ -5325,16 +4915,6 @@
         }
       }
     },
-    "No watchers configured yet.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Todavía no hay watchers configurados."
-          }
-        }
-      }
-    },
     "No watchers running": {
       "localizations": {
         "es": {
@@ -5405,32 +4985,12 @@
         }
       }
     },
-    "Notify Chief if actionable": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notificar al Chief si requiere acción"
-          }
-        }
-      }
-    },
     "Notify Chief only if actionable": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Avisar al Chief solo si es accionable"
-          }
-        }
-      }
-    },
-    "Notify bot directly": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Avisar directo al bot"
           }
         }
       }
@@ -6045,16 +5605,6 @@
         }
       }
     },
-    "Poll interval": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Intervalo de sondeo"
-          }
-        }
-      }
-    },
     "Preview truncated for size.": {
       "localizations": {
         "es": {
@@ -6221,26 +5771,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Publicado"
-          }
-        }
-      }
-    },
-    "Pull requests": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pull requests"
-          }
-        }
-      }
-    },
-    "Pushes": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pushes"
           }
         }
       }
@@ -6421,16 +5951,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Soltar control"
-          }
-        }
-      }
-    },
-    "Releases": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Releases"
           }
         }
       }
@@ -6671,16 +6191,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enrutado"
-          }
-        }
-      }
-    },
-    "Routing": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enrutamiento"
           }
         }
       }
@@ -7145,16 +6655,6 @@
         }
       }
     },
-    "Select at least one event to listen to.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Selecciona al menos un evento a escuchar."
-          }
-        }
-      }
-    },
     "Self-learning": {
       "localizations": {
         "es": {
@@ -7201,16 +6701,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enviar comentario"
-          }
-        }
-      }
-    },
-    "Send matching follow-ups as live notes to running agents instead of starting a new one.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Envía seguimientos relacionados como nota viva a agentes activos en vez de crear uno nuevo."
           }
         }
       }
@@ -7695,16 +7185,6 @@
         }
       }
     },
-    "Target project": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proyecto destino"
-          }
-        }
-      }
-    },
     "Task saved": {
       "localizations": {
         "es": {
@@ -8145,26 +7625,6 @@
         }
       }
     },
-    "Update running agents": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actualizar agentes activos"
-          }
-        }
-      }
-    },
-    "Updated agent": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agente actualizado"
-          }
-        }
-      }
-    },
     "Updates the client and the daemon together · no notifications · no version mismatch": {
       "localizations": {
         "es": {
@@ -8335,26 +7795,6 @@
         }
       }
     },
-    "Watcher removed": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Watcher eliminado"
-          }
-        }
-      }
-    },
-    "Watcher saved": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Watcher guardado"
-          }
-        }
-      }
-    },
     "Watchers": {
       "localizations": {
         "es": {
@@ -8421,26 +7861,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Webhook"
-          }
-        }
-      }
-    },
-    "Webhook secret": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secreto del webhook"
-          }
-        }
-      }
-    },
-    "Webhook secret (saved)": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secreto del webhook (guardado)"
           }
         }
       }

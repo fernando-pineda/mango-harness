@@ -207,13 +207,14 @@ and the scopes are not secret: both are part of the login page's address.
 ## Watchers
 
 Event watchers live in `<data dir>/connectors/watchers.json` (mode 0600) with per-watcher polling
-cursors in `<data dir>/connectors/watcher-cursors.json` (mode 0600). Manage them from
-Settings > Connectors > Watchers (desktop and iOS) or with `mh watcher list|show|save|toggle|remove`.
+cursors in `<data dir>/connectors/watcher-cursors.json` (mode 0600). Per-bot watchers are managed
+from each bot's sidebar/options (desktop and iOS); existing global watchers and shared watcher
+configuration can be managed with `mh watcher list|show|save|toggle|remove`.
 
 ### Active-agent follow-up routing
 
-When `update_active_agents` is enabled (default `true`, configurable via `--update-active-agents` or
-Settings > Connectors > Watchers), triage also inspects currently running top-level deployed agents
+When `update_active_agents` is enabled (default `true`, configurable via `--update-active-agents`
+in `mh watcher save`), triage also inspects currently running top-level deployed agents
 (`Planning` or `Running`, excluding bots, subagents, archived agents, finished/failed agents, and
 agents waiting on an open approval gate). If the watcher configures `target_project`, candidates are
 scoped strictly to that project.
@@ -236,8 +237,7 @@ A Slack watcher (`--source slack --connector <slack-connector-id>`) polls its co
 over MCPJungle on `poll_secs` (default 30 s, `0` disables polling). It never sends or schedules
 Slack messages.
 
-Each watcher selects which events to listen to via `events` (Settings > Connectors > Watchers on
-desktop/iOS or `--events` in `mh watcher save`):
+Each watcher selects which events to listen to via `events` (`--events` in `mh watcher save`):
 
 | Source | Event IDs | Default when empty |
 |---|---|---|
