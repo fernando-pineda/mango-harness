@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use mh_protocol::Command as Workspace;
 use mh_protocol::agents::{
-    Agent, BotInput, BotListItem, Command as AgentCommand, Group, MemorySource, TaskTarget,
+    Agent, BotInput, BotListItem, Command as AgentCommand, Group, MemorySource, Status, TaskTarget,
 };
 use mh_protocol::browser::Controller;
 use mh_protocol::connectors::{
@@ -11,8 +11,8 @@ use mh_protocol::connectors::{
 use mh_protocol::learning::Category;
 use mh_protocol::{AgentId, UnixMs};
 use rune::{
-    Align, Color, Cursor, Cx, El, Icon, PointerPress, ScrollSpec, Side, TextEdit, Tx, col, el,
-    icon, row, spacer, text,
+    Align, Color, Cursor, Cx, El, Icon, LineCap, Path, PointerPress, ScrollSpec, Shape, Side,
+    TextEdit, Tx, canvas, col, el, icon, row, spacer, text,
 };
 
 use super::pane::task_row;
@@ -29,6 +29,8 @@ use crate::avatar;
 use crate::panel::actions;
 use crate::panel::drawer::{self, ChatOptions};
 use crate::panel::texts as panel_texts;
+use crate::panel::time;
+use crate::settings;
 use crate::settings::chief::{self, AvatarTarget};
 use crate::shell::group_chat::{self, GroupChatOptions};
 use crate::shell::texts as shell_texts;
@@ -124,8 +126,22 @@ pub fn close_bot_modal(s: &mut AppState) {
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.tokens();
-    let now = s.now_ms(cx);
     let target = active_selection(s);
+    let now = if s.panel.bots.floating_agents_open {
+        let parents: &[AgentId] = match &target {
+            Some(ActiveTarget::Bot(bot)) => std::slice::from_ref(&bot.id),
+            Some(ActiveTarget::Group(group)) => &group.members,
+            None => &[],
+        };
+        let agents = s.client.state().agents.agents.iter().filter(|a| {
+            a.is_active_in_panel()
+                && !a.is_bot()
+                && a.parent.as_ref().is_some_and(|pid| parents.contains(pid))
+        });
+        time::ticking_now(s, cx, agents)
+    } else {
+        s.now_ms(cx)
+    };
 
     let right_sidebar = if s.panel.bots.right_sidebar_open {
         match &target {
@@ -1811,11 +1827,11 @@ fn main_pane(
 
     let (header, body) = match target {
         ActiveTarget::Bot(bot) => (
-            minimal_bot_header(s, t, bot),
+            minimal_bot_header(s, t, bot, now),
             bot_chat_or_paused(s, t, bot, content_w, now),
         ),
         ActiveTarget::Group(group) => (
-            minimal_group_header(s, t, group),
+            minimal_group_header(s, t, group, now),
             el().w_full().grow(1.0).min_h(0.0).items_center().child(
                 col().w_full().max_w(CHAT_MAX_W).h_full().min_h(0.0).child(
                     group_chat::embedded_chat(
@@ -1842,12 +1858,10 @@ fn main_pane(
         .child(body)
 }
 
-fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
+fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
     let bot_id = bot.id.clone();
     let sidebar_open = s.panel.bots.right_sidebar_open;
-    let is_working = working::is_agent_working(bot);
-    let allow_animation = s.frozen_now.is_none() && !s.disconnected();
-    let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id));
+    let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id), now);
 
     let center_pill = row()
         .key("bots-v2-head-pill")
@@ -1924,8 +1938,8 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
         )
 }
 
-fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
-    let floating_pill = floating_deployed_agents(s, t, &group.members);
+fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) -> El {
+    let floating_pill = floating_deployed_agents(s, t, &group.members, now);
     let gid_edit = group.id.clone();
     let gid_edit_btn = group.id.clone();
     let gid_tasks = group.id.clone();
@@ -2022,8 +2036,252 @@ fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
         )
 }
 
-fn floating_deployed_agents(s: &AppState, t: &Tokens, parent_bots: &[AgentId]) -> Option<El> {
-    let active: Vec<&Agent> = s
+fn is_agent_stopped(agent: &Agent) -> bool {
+    if agent.status != Status::Failed {
+        return false;
+    }
+    let out = agent.output.trim();
+    out.eq_ignore_ascii_case("stopped") || out.eq_ignore_ascii_case("detenido")
+}
+
+fn floating_status_rank(agent: &Agent) -> u8 {
+    match agent.status {
+        Status::Running => 0,
+        Status::Planning => 1,
+        Status::Gate => 2,
+        Status::Done => 3,
+        Status::Failed => 4,
+    }
+}
+
+fn floating_agent_status_word(lang: mh_i18n::Lang, agent: &Agent) -> &'static str {
+    match agent.status {
+        Status::Done => texts::AGENT_STATUS_COMPLETED.get(lang),
+        Status::Running => texts::AGENT_STATUS_RUNNING.get(lang),
+        Status::Planning => texts::AGENT_STATUS_PLANNING.get(lang),
+        Status::Gate => texts::AGENT_STATUS_GATE.get(lang),
+        Status::Failed if is_agent_stopped(agent) => texts::AGENT_STATUS_STOPPED.get(lang),
+        Status::Failed => texts::AGENT_STATUS_FAILED.get(lang),
+    }
+}
+
+fn floating_pill_summary(lang: mh_i18n::Lang, agents: &[&Agent]) -> (&'static str, usize) {
+    let mut active = 0usize;
+    let mut gate = 0usize;
+    let mut done = 0usize;
+    let mut stopped = 0usize;
+    let mut failed = 0usize;
+    for agent in agents {
+        match agent.status {
+            Status::Running | Status::Planning => active += 1,
+            Status::Gate => gate += 1,
+            Status::Done => done += 1,
+            Status::Failed if is_agent_stopped(agent) => stopped += 1,
+            Status::Failed => failed += 1,
+        }
+    }
+    if active > 0 {
+        (texts::FLOATING_RUNNING.get(lang), active)
+    } else if gate > 0 {
+        (texts::FLOATING_NEEDS_REVIEW.get(lang), gate)
+    } else if done > 0 {
+        (texts::floating_completed_label(lang, done), done)
+    } else if stopped > 0 && failed == 0 {
+        (texts::floating_stopped_label(lang, stopped), stopped)
+    } else {
+        let total = failed + stopped;
+        (texts::floating_failed_label(lang, total), total)
+    }
+}
+
+pub fn has_floating_deployed_agents(s: &AppState) -> bool {
+    let Some(target) = active_selection(s) else {
+        return false;
+    };
+    let parents: &[AgentId] = match target {
+        ActiveTarget::Bot(bot) => std::slice::from_ref(&bot.id),
+        ActiveTarget::Group(group) => &group.members,
+    };
+    s.client.state().agents.agents.iter().any(|a| {
+        a.is_active_in_panel()
+            && !a.is_bot()
+            && a.parent.as_ref().is_some_and(|pid| parents.contains(pid))
+    })
+}
+
+fn opaque_over(fg: Color, bg: Color) -> Color {
+    let fg = fg.premul_srgb(1.0);
+    let bg = bg.premul_srgb(1.0);
+    let inv_a = 1.0 - fg[3];
+    let [r, g, b] =
+        std::array::from_fn(|i| ((fg[i] + bg[i] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8);
+    Color::srgb_u8(r, g, b)
+}
+
+fn deployed_fold_avatar<'a>(
+    agent: &Agent,
+    settings: &'a mh_protocol::settings::State,
+) -> std::borrow::Cow<'a, mh_protocol::settings::Avatar> {
+    if let Some(pid) = &agent.profile_id
+        && let Some(profile) = settings.agents.iter().find(|p| &p.id == pid)
+    {
+        return std::borrow::Cow::Borrowed(&profile.avatar);
+    }
+    if let Some(profile) = settings
+        .agents
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&agent.name))
+    {
+        return std::borrow::Cow::Borrowed(&profile.avatar);
+    }
+    let shape = if avatar::FoldShape::ALL
+        .iter()
+        .any(|s| s.id() == agent.avatar.shape)
+    {
+        agent.avatar.shape.clone()
+    } else {
+        "pocket".to_owned()
+    };
+    std::borrow::Cow::Owned(mh_protocol::settings::Avatar {
+        expression: "neutral".to_owned(),
+        shape,
+        color: agent.avatar.color.clone(),
+    })
+}
+
+fn draw_state_badge_glyph(
+    agent: &Agent,
+    t: &Tokens,
+    dark: bool,
+    size: f32,
+    cutout: Color,
+) -> Shape {
+    let inset = 1.4;
+    let inner = (size - inset * 2.0).max(4.0);
+    let glyph_ink = if dark {
+        Color::srgb(0x111113)
+    } else {
+        Color::WHITE
+    };
+    let mut shape = Shape::new().rounded_rect([0.0, 0.0, size, size], size * 0.5, cutout);
+    let circle_rect = [inset, inset, inner, inner];
+    match agent.status {
+        Status::Done => {
+            shape = shape
+                .rounded_rect(circle_rect, inner * 0.5, t.green_ring)
+                .stroke_path(
+                    &Path::new()
+                        .move_to([inset + inner * 0.27, inset + inner * 0.53])
+                        .line_to([inset + inner * 0.43, inset + inner * 0.69])
+                        .line_to([inset + inner * 0.74, inset + inner * 0.35]),
+                    (inner * 0.16).max(1.25),
+                    LineCap::Round,
+                    glyph_ink,
+                );
+        }
+        Status::Gate => {
+            shape = shape
+                .rounded_rect(circle_rect, inner * 0.5, t.amber)
+                .line(
+                    [size * 0.5, inset + inner * 0.26],
+                    [size * 0.5, inset + inner * 0.55],
+                    (inner * 0.16).max(1.2),
+                    LineCap::Round,
+                    glyph_ink,
+                )
+                .rounded_rect(
+                    [
+                        size * 0.5 - inner * 0.09,
+                        inset + inner * 0.67,
+                        inner * 0.18,
+                        inner * 0.18,
+                    ],
+                    inner * 0.09,
+                    glyph_ink,
+                );
+        }
+        Status::Failed if is_agent_stopped(agent) => {
+            let sq = inner * 0.36;
+            let sq_pos = (size - sq) * 0.5;
+            shape = shape
+                .rounded_rect(circle_rect, inner * 0.5, t.text_3)
+                .rounded_rect([sq_pos, sq_pos, sq, sq], 1.0, glyph_ink);
+        }
+        Status::Failed => {
+            let p0 = inset + inner * 0.31;
+            let p1 = inset + inner * 0.69;
+            let stroke = (inner * 0.15).max(1.2);
+            shape = shape
+                .rounded_rect(circle_rect, inner * 0.5, t.red)
+                .line([p0, p0], [p1, p1], stroke, LineCap::Round, Color::WHITE)
+                .line([p1, p0], [p0, p1], stroke, LineCap::Round, Color::WHITE);
+        }
+        Status::Running | Status::Planning => {}
+    }
+    shape
+}
+
+fn state_badge_icon(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    size: f32,
+    cutout: Color,
+    animated: bool,
+) -> El {
+    if matches!(agent.status, Status::Running | Status::Planning) {
+        let inset = 1.4;
+        let inner = (size - inset * 2.0).max(6.0);
+        let (rev, step) = s.shell.working.agent_spinner_live();
+        return el()
+            .size(size, size)
+            .radius(size * 0.5)
+            .fill(cutout)
+            .center()
+            .a11y_hidden()
+            .child(ui::spinner_ring_live(
+                t.orange_spinner,
+                inner,
+                1.6,
+                rev,
+                step,
+                animated,
+            ));
+    }
+    canvas(draw_state_badge_glyph(agent, t, s.dark(), size, cutout))
+        .size(size, size)
+        .shrink()
+        .a11y_hidden()
+}
+
+fn agent_avatar_with_badge(
+    s: &AppState,
+    t: &Tokens,
+    agent: &Agent,
+    avatar_size: f32,
+    badge_size: f32,
+    cutout: Color,
+    animated: bool,
+) -> El {
+    let slot = avatar_size + 2.0;
+    let face_animated = animated && working::is_agent_working(agent);
+    let fold_av = deployed_fold_avatar(agent, &s.client.state().settings);
+    let face = avatar::chief_live(&fold_av, avatar_size, &s.avatar_live, face_animated);
+    let badge = state_badge_icon(s, t, agent, badge_size, cutout, face_animated);
+    el().size(slot, slot)
+        .shrink()
+        .a11y_hidden()
+        .child(el().absolute(2.0, 0.0).child(face))
+        .child(el().absolute(0.0, slot - badge_size).child(badge))
+}
+
+fn floating_deployed_agents(
+    s: &AppState,
+    t: &Tokens,
+    parent_bots: &[AgentId],
+    now: UnixMs,
+) -> Option<El> {
+    let mut deployed: Vec<&Agent> = s
         .client
         .state()
         .agents
@@ -2032,116 +2290,285 @@ fn floating_deployed_agents(s: &AppState, t: &Tokens, parent_bots: &[AgentId]) -
         .filter(|a| {
             a.is_active_in_panel()
                 && !a.is_bot()
-                && working::is_agent_working(a)
                 && a.parent
                     .as_ref()
                     .is_some_and(|pid| parent_bots.contains(pid))
         })
         .collect();
-    if active.is_empty() {
+    if deployed.is_empty() {
         return None;
     }
+    deployed.sort_by_key(|a| {
+        (
+            floating_status_rank(a),
+            std::cmp::Reverse(a.finished_at.unwrap_or(a.started_at)),
+            a.id.as_str(),
+        )
+    });
 
     let animated = s.frozen_now.is_none() && !s.disconnected();
-    let count = active.len();
     let open = s.panel.bots.floating_agents_open;
+    let (pill_label, pill_count) = floating_pill_summary(t.lang, &deployed);
+    let pill_bg = if open {
+        opaque_over(t.board.background_primary_hover, t.canvas)
+    } else {
+        opaque_over(t.board.background_secondary_default, t.canvas)
+    };
 
-    let mut avatars = row().center_y();
-    for (idx, agent) in active.iter().take(3).enumerate() {
-        avatars = avatars.child(el().ml(if idx > 0 { -5.0 } else { 0.0 }).child(
-            avatar::deployed_live(
-                agent,
-                &s.client.state().settings,
-                18.0,
-                &s.avatar_live,
-                animated,
-            ),
+    let shown_avatars = deployed.len().min(3);
+    let avatar_size = 20.0;
+    let badge_size = 11.0;
+    let slot = avatar_size + 2.0;
+    let step_x = 15.0;
+    let stack_w = slot + step_x * (shown_avatars.saturating_sub(1) as f32);
+    let mut avatars = el().size(stack_w, slot).shrink().a11y_hidden();
+    for (idx, agent) in deployed.iter().take(shown_avatars).enumerate() {
+        avatars = avatars.child(el().absolute((idx as f32) * step_x, 0.0).child(
+            agent_avatar_with_badge(s, t, agent, avatar_size, badge_size, pill_bg, animated),
         ));
     }
 
     let trigger = row()
         .key("bots-v2-floating-agents")
         .role("button")
-        .label(texts::DEPLOYED_FLOATING.get(t.lang))
+        .label(texts::floating_agents_a11y(t.lang, pill_label, pill_count))
         .expanded(open)
-        .h(30.0)
-        .px(10.0)
-        .gap(7.0)
+        .h(32.0)
+        .pl(7.0)
+        .pr(12.0)
+        .gap(8.0)
         .center_y()
-        .radius(15.0)
-        .fill(if open { t.selected } else { t.chip })
-        .hover_fill(t.hover)
+        .radius(16.0)
+        .fill(pill_bg)
+        .border(
+            1.0,
+            if open {
+                t.board.border_button_hover
+            } else {
+                t.board.border_button_default
+            },
+        )
+        .border_layout()
+        .hover_fill(t.board.background_primary_hover)
+        .hover_border(t.board.border_button_hover)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.board.border_focus_ring)
         .child(avatars)
         .child(
-            text(texts::running_agents_count(t.lang, count))
-                .font(sans(12.0, 500.0, 15.0, -0.005))
-                .color(t.text_2),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(pill_label)
+                        .font(sans(13.0, 500.0, 17.0, -0.008))
+                        .color(t.text),
+                )
+                .child(
+                    text(pill_count.to_string())
+                        .font(sans(13.0, 400.0, 17.0, 0.0))
+                        .color(t.text_3),
+                ),
         )
         .on_press(|s: &mut AppState| {
             s.panel.bots.floating_agents_open = !s.panel.bots.floating_agents_open;
+            if !s.panel.bots.floating_agents_open {
+                s.panel.bots.floating_agents_hovered = None;
+                s.panel.bots.floating_agents_focused = None;
+            }
         });
 
     if !open {
         return Some(trigger);
     }
 
-    let mut list = col().w(276.0).gap(2.0);
-    for agent in active.iter().take(8) {
+    let popover_bg = t.board.background_primary_default;
+    let row_hover_opaque = opaque_over(t.board.dropdown_item_hover_background, popover_bg);
+    let total_deployed = deployed.len();
+    let mut list = col()
+        .w(356.0)
+        .max_h(312.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default());
+    for agent in &deployed {
         let aid = agent.id.clone();
-        let activity = agent
-            .activity
-            .as_ref()
-            .and_then(|act| act.target.as_deref())
-            .filter(|txt| !txt.is_empty())
-            .unwrap_or(&agent.folder);
-        list = list.child(
-            row()
-                .key(format!("bots-v2-floating-agent-{}", agent.id))
+        let aid_hover = agent.id.clone();
+        let aid_focus = agent.id.clone();
+        let aid_action = agent.id.clone();
+        let name_action = agent.name.clone();
+        let title = {
+            let trimmed = agent.task.trim();
+            if trimmed.is_empty() {
+                agent.name.as_str()
+            } else {
+                trimmed
+            }
+        };
+        let status_word = floating_agent_status_word(t.lang, agent);
+        let elapsed = time::elapsed(agent, now);
+        let is_running = working::is_agent_working(agent);
+        let is_hovered = s.panel.bots.floating_agents_hovered.as_deref() == Some(agent.id.as_str());
+        let is_focused = s.panel.bots.floating_agents_focused.as_deref() == Some(agent.id.as_str());
+        let show_action = is_hovered || is_focused;
+        let row_bg = if is_hovered {
+            row_hover_opaque
+        } else {
+            popover_bg
+        };
+
+        let main_btn = row()
+            .key(format!("bots-v2-floating-agent-{}", agent.id))
+            .role("button")
+            .label(texts::floating_agent_row_a11y(title, status_word, &elapsed))
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(11.0)
+            .items_start()
+            .radius(8.0)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+            .child(el().mt(1.0).child(agent_avatar_with_badge(
+                s, t, agent, 24.0, 12.0, row_bg, animated,
+            )))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(
+                        text(title.to_owned())
+                            .font(sans(13.5, 500.0, 18.0, -0.008))
+                            .color(t.text)
+                            .truncate(),
+                    )
+                    .child(
+                        row()
+                            .gap(10.0)
+                            .center_y()
+                            .child(
+                                text(status_word)
+                                    .font(sans(12.5, 400.0, 16.0, 0.0))
+                                    .color(t.text_3),
+                            )
+                            .child(
+                                text(elapsed)
+                                    .font(sans(12.5, 400.0, 16.0, 0.0))
+                                    .color(t.text_3),
+                            ),
+                    ),
+            )
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                s.panel.bots.floating_agents_open = false;
+                s.panel.bots.floating_agents_hovered = None;
+                s.panel.bots.floating_agents_focused = None;
+                actions::open_agent(s, aid.clone(), tx);
+            });
+
+        let row_action = if is_running {
+            el().key(format!("bots-v2-floating-agent-stop-{}", agent.id))
                 .role("button")
-                .label(agent.name.clone())
-                .w_full()
-                .px(8.0)
-                .py(7.0)
-                .gap(9.0)
-                .center_y()
-                .radius(8.0)
-                .hover_fill(t.hover)
+                .label(panel_texts::stop_agent(t.lang, &agent.name))
+                .help(panel_texts::STOP.get(t.lang))
+                .size(24.0, 24.0)
+                .mt(6.0)
+                .shrink()
+                .radius(6.0)
+                .center()
+                .hover_fill(t.selected)
                 .cursor(Cursor::Pointer)
                 .focusable(true)
                 .press_on_return()
-                .child(avatar::deployed_live(
-                    agent,
-                    &s.client.state().settings,
-                    22.0,
-                    &s.avatar_live,
-                    animated,
-                ))
+                .focus_ring(2.0, 0.0, t.board.border_focus_ring)
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(agent.name.clone())
-                                .font(sans(12.5, 500.0, 16.0, -0.005))
-                                .color(t.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(activity.to_owned())
-                                .font(sans(11.0, 400.0, 14.0, 0.0))
-                                .color(t.text_3)
-                                .truncate(),
-                        ),
+                    icon(&icons::STOP, 11.0)
+                        .color(t.text_2)
+                        .opacity(if show_action { 1.0 } else { 0.0 })
+                        .a11y_hidden(),
                 )
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    s.panel.bots.floating_agents_open = false;
-                    actions::open_agent(s, aid.clone(), tx);
-                }),
+                    actions::stop(s, aid_action.clone(), tx);
+                })
+        } else {
+            el().key(format!("bots-v2-floating-agent-close-{}", agent.id))
+                .role("button")
+                .label(panel_texts::close_agent(t.lang, &agent.name))
+                .help(panel_texts::CLOSE.get(t.lang))
+                .size(24.0, 24.0)
+                .mt(6.0)
+                .shrink()
+                .radius(6.0)
+                .center()
+                .hover_fill(t.selected)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 0.0, t.board.border_focus_ring)
+                .child(
+                    icon(&icons::CLOSE, 13.0)
+                        .color(t.text_3)
+                        .opacity(if show_action { 1.0 } else { 0.0 })
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.client.send(Workspace::Agents(AgentCommand::Dismiss {
+                        agent: aid_action.clone(),
+                    }));
+                    if matches!(
+                        &s.nav.drawer,
+                        Some(crate::app::Drawer::Inspector(cur)) if cur == &aid_action
+                    ) {
+                        actions::close_drawer(s, tx);
+                    }
+                    if total_deployed <= 1 {
+                        s.panel.bots.floating_agents_open = false;
+                        s.panel.bots.floating_agents_hovered = None;
+                        s.panel.bots.floating_agents_focused = None;
+                    }
+                    if s.disconnected() {
+                        s.notify(panel_texts::OFFLINE.get(s.lang()), tx);
+                    } else {
+                        s.notify(panel_texts::removing(s.lang(), &name_action), tx);
+                    }
+                })
+        };
+
+        list = list.child(
+            row()
+                .key(format!("bots-v2-floating-agent-row-{}", agent.id))
+                .w_full()
+                .px(10.0)
+                .py(9.0)
+                .gap(6.0)
+                .items_start()
+                .radius(10.0)
+                .fill(if is_hovered {
+                    t.board.dropdown_item_hover_background
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_hover_change(move |s: &mut AppState, inside, _| {
+                    if inside {
+                        s.panel.bots.floating_agents_hovered = Some(aid_hover.clone());
+                    } else if s.panel.bots.floating_agents_hovered.as_deref()
+                        == Some(aid_hover.as_str())
+                    {
+                        s.panel.bots.floating_agents_hovered = None;
+                    }
+                })
+                .on_focus_within_change(move |s: &mut AppState, inside, _| {
+                    if inside {
+                        s.panel.bots.floating_agents_focused = Some(aid_focus.clone());
+                    } else if s.panel.bots.floating_agents_focused.as_deref()
+                        == Some(aid_focus.as_str())
+                    {
+                        s.panel.bots.floating_agents_focused = None;
+                    }
+                })
+                .child(main_btn)
+                .child(row_action),
         );
     }
 
@@ -2150,16 +2577,15 @@ fn floating_deployed_agents(s: &AppState, t: &Tokens, parent_bots: &[AgentId]) -
         "bots-v2-floating-agents-popover",
         texts::DEPLOYED_FLOATING.get(t.lang),
     )
-    .gap(6.0)
-    .child(
-        text(texts::DEPLOYED_FLOATING.get(t.lang))
-            .font(sans(11.5, 600.0, 15.0, 0.0))
-            .color(t.text_3),
-    )
+    .radius(16.0)
+    .padding(8.0)
+    .gap(2.0)
     .child(list);
     let anchored = ui::attach(
         ui::dismissable(popup, "bots-v2-floating-agents", |s: &mut AppState, _| {
             s.panel.bots.floating_agents_open = false;
+            s.panel.bots.floating_agents_hovered = None;
+            s.panel.bots.floating_agents_focused = None;
         }),
         "bots-v2-floating-agents",
         Side::Bottom,

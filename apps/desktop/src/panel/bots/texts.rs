@@ -824,11 +824,55 @@ pub const OVERRIDDEN_PATHS: Text =
 pub const OVERRIDE_ON: Text = Text::new("Override on", "Activo");
 pub const OVERRIDE_OFF: Text = Text::new("Override off", "Inactivo");
 
-pub fn running_agents_count(lang: Lang, n: usize) -> String {
-    match lang {
-        En => format!("{n} running"),
-        Es => format!("{n} en curso"),
+pub const FLOATING_RUNNING: Text = Text::new("Running", "Corriendo");
+pub const FLOATING_COMPLETED_ONE: Text = Text::new("Completed", "Completado");
+pub const FLOATING_COMPLETED: Text = Text::new("Completed", "Completados");
+pub const FLOATING_NEEDS_REVIEW: Text = Text::new("Needs review", "Por revisar");
+pub const FLOATING_FAILED_ONE: Text = Text::new("Failed", "Fallido");
+pub const FLOATING_FAILED: Text = Text::new("Failed", "Fallidos");
+pub const FLOATING_STOPPED_ONE: Text = Text::new("Stopped", "Detenido");
+pub const FLOATING_STOPPED: Text = Text::new("Stopped", "Detenidos");
+
+pub const AGENT_STATUS_COMPLETED: Text = Text::new("Completed", "Completado");
+pub const AGENT_STATUS_RUNNING: Text = Text::new("Running", "Corriendo");
+pub const AGENT_STATUS_PLANNING: Text = Text::new("Planning", "Planeando");
+pub const AGENT_STATUS_GATE: Text = Text::new("Needs review", "Por revisar");
+pub const AGENT_STATUS_FAILED: Text = Text::new("Failed", "Falló");
+pub const AGENT_STATUS_STOPPED: Text = Text::new("Stopped", "Detenido");
+
+pub fn floating_completed_label(lang: Lang, count: usize) -> &'static str {
+    if count == 1 {
+        FLOATING_COMPLETED_ONE.get(lang)
+    } else {
+        FLOATING_COMPLETED.get(lang)
     }
+}
+
+pub fn floating_failed_label(lang: Lang, count: usize) -> &'static str {
+    if count == 1 {
+        FLOATING_FAILED_ONE.get(lang)
+    } else {
+        FLOATING_FAILED.get(lang)
+    }
+}
+
+pub fn floating_stopped_label(lang: Lang, count: usize) -> &'static str {
+    if count == 1 {
+        FLOATING_STOPPED_ONE.get(lang)
+    } else {
+        FLOATING_STOPPED.get(lang)
+    }
+}
+
+pub fn floating_agents_a11y(lang: Lang, label: &str, count: usize) -> String {
+    match lang {
+        En => format!("Deployed agents, {label} {count}"),
+        Es => format!("Agentes desplegados, {label} {count}"),
+    }
+}
+
+pub fn floating_agent_row_a11y(title: &str, status: &str, elapsed: &str) -> String {
+    format!("{title}, {status}, {elapsed}")
 }
 
 pub fn watcher_counts(lang: Lang, passed: u64, filtered: u64) -> String {

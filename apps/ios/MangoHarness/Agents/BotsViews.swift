@@ -1212,43 +1212,8 @@ struct BotDetailView: View {
     var body: some View {
         let state = client.workspace.agents
         if let bot = state.bots.first(where: { $0.id == id }) {
-            let activeDeployed = state.agents.filter {
-                $0.isActiveInPanel && !$0.isBot && $0.isActive && $0.parent == bot.id
-            }
             VStack(spacing: 0) {
                 botHeader(bot)
-                if !activeDeployed.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(activeDeployed.prefix(4)) { deployed in
-                                Button {
-                                    app.agentPath = [.agent(deployed.id)]
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        AgentAvatar(
-                                            shape: deployed.avatar.shape,
-                                            size: 18
-                                        )
-                                        Text(verbatim: deployed.name)
-                                            .type(12, .medium)
-                                            .foregroundStyle(Theme.text)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Theme.panel, in: .rect(cornerRadius: 10))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                    }
-                    .scrollIndicators(.hidden)
-                }
 
                 if bot.isBotPaused && bot.messages.isEmpty {
                     VStack(spacing: 12) {
@@ -1375,17 +1340,20 @@ struct BotDetailView: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                isOptionsOpen = true
-            } label: {
-                Image(systemName: "sidebar.right")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.text2)
-                    .frame(width: 34, height: 34)
-                    .contentShape(.rect.inset(by: -5))
+            HStack(spacing: 8) {
+                DeployedAgentsPill(parentBotIds: [bot.id])
+                Button {
+                    isOptionsOpen = true
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Theme.text2)
+                        .frame(width: 34, height: 34)
+                        .contentShape(.rect.inset(by: -5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Bot options")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Bot options")
         }
         .padding(.horizontal, 14)
         .padding(.top, 12)
@@ -2122,6 +2090,7 @@ struct BotGroupDetailView: View {
                 }
             }
             Spacer(minLength: 4)
+            DeployedAgentsPill(parentBotIds: group.members)
             Button {
                 app.perform(
                     .agents(
