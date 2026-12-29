@@ -5895,16 +5895,6 @@
         }
       }
     },
-    "Pin to top 3": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fijar en el top 3"
-          }
-        }
-      }
-    },
     "Plain text · applies to every agent of the project.": {
       "localizations": {
         "es": {

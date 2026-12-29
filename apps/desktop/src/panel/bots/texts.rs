@@ -823,11 +823,6 @@ pub const OVERRIDDEN_PATHS: Text =
     Text::new("Overridden local files", "Archivos locales sobrescritos");
 pub const OVERRIDE_ON: Text = Text::new("Override on", "Activo");
 pub const OVERRIDE_OFF: Text = Text::new("Override off", "Inactivo");
-pub const PIN_TOP_3: Text = Text::new("Pin to top 3", "Fijar en el top 3");
-pub const PIN_TOP_3_SUB: Text = Text::new(
-    "Show this bot in the pinned mascot grid at the top of the sidebar.",
-    "Muestra este bot en la cuadrícula fijada arriba del sidebar.",
-);
 
 pub fn running_agents_count(lang: Lang, n: usize) -> String {
     match lang {

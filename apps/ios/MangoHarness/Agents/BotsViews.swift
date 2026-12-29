@@ -1545,12 +1545,6 @@ private struct BotOptionsSheet: View {
 
         Hairline()
 
-        HStack(spacing: 10) {
-            Button(bot.isBotPinned ? "Unpin" : "Pin to top 3") {
-                app.perform(.agents(.setBotPinned(id: bot.id, pinned: !bot.isBotPinned)))
-            }
-            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
-        }
     }
 
     private func optionButton(

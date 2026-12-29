@@ -37,9 +37,9 @@ use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, CloseSize, ContextEntry, FieldSize, MODAL_RADIUS,
-    MenuItem, Select, body_medium, body_regular, close_button, context_menu, icons, menu, modal,
-    modal_backdrop, modal_rail, rail_item, sans, search_field, segment, segmented_control,
-    switch, text_area, text_field,
+    MenuItem, Select, body_regular, close_button, context_menu, icons, menu, modal, modal_backdrop,
+    modal_rail, rail_item, sans, search_field, segment, segmented_control, switch, text_area,
+    text_field,
 };
 
 const SIDEBAR_W: f32 = 304.0;
@@ -3226,8 +3226,6 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     .menu_width(220.0)
     .build(t);
 
-    let pinned = bot.is_bot_pinned();
-    let pin_id = bot.id.clone();
     let del_id = bot.id.clone();
     let bot_id_save = bot.id.clone();
 
@@ -3342,40 +3340,6 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
                 |s: &mut AppState| &mut s.panel.bots.bot_editor.instructions,
             ),
         ))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(texts::PIN_TOP_3.get(t.lang))
-                                .font(body_medium())
-                                .color(t.text),
-                        )
-                        .child(
-                            text(texts::PIN_TOP_3_SUB.get(t.lang))
-                                .font(sans(11.5, 400.0, 15.0, 0.0))
-                                .color(t.text_3)
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    switch(t, "bot-modal-id-pin", texts::PIN_TOP_3.get(t.lang), pinned).on_press(
-                        move |s: &mut AppState| {
-                            s.client.send(Workspace::Agents(AgentCommand::SetBotPinned {
-                                id: pin_id.clone(),
-                                pinned: !pinned,
-                            }));
-                        },
-                    ),
-                ),
-        )
         .child({
             let confirming = s.panel.bots.confirm_delete_bot.as_deref() == Some(bot.id.as_str());
             let arm_id = del_id.clone();
