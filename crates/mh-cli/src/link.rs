@@ -8,12 +8,14 @@ use mh_protocol::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, WorkspaceStat
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
 use crate::retry::{Budget, is_transient_ws};
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 const REPLY_LIMIT: Duration = Duration::from_secs(120);
+const MAX_INCOMING: usize = 256 << 20;
 
 pub struct Link {
     config: Config,
@@ -194,7 +196,10 @@ async fn connect_once(
     RecvError,
 > {
     let url = &config.endpoint.url;
-    let connect = connect_async(config.endpoint.ws("/v1/ws"));
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(MAX_INCOMING))
+        .max_frame_size(Some(MAX_INCOMING));
+    let connect = connect_async_with_config(config.endpoint.ws("/v1/ws"), Some(limits), false);
     let (mut socket, _) = timeout(CONNECT_LIMIT, connect)
         .await
         .map_err(|_| RecvError::Transient(anyhow!("{url} did not answer")))?
@@ -399,5 +404,39 @@ mod tests {
         server.await.unwrap();
         assert!(err.to_string().contains("9.9.9"), "{err}");
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn link_opens_a_snapshot_larger_than_the_websocket_default() {
+        const LARGE: usize = 17 << 20;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let _ = ws.next().await;
+            let mut snapshot = serde_json::to_string(&ServerMsg::Snapshot {
+                seq: 7,
+                state: Box::new(WorkspaceState::default()),
+            })
+            .unwrap();
+            snapshot.push_str(&" ".repeat(LARGE));
+            let _ = ws.send(Message::text(snapshot)).await;
+        });
+
+        let config = Config {
+            endpoint: Endpoint {
+                url: format!("http://{addr}"),
+                token: "tok".into(),
+            },
+            kind: ClientKind::Cli,
+            build: "0.0.13".into(),
+            updater: None,
+            outbox: None,
+        };
+        let link = Link::open_with_config(config).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(link.last_seq, Some(7));
     }
 }
