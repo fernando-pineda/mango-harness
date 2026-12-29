@@ -67,13 +67,6 @@ struct WatchersPopover: View {
                     .boardFont(.headlineMedium)
                     .foregroundStyle(Board.textPrimary)
                 Spacer(minLength: 0)
-                Button("Manage") {
-                    app.chat.isWatchersOpen = false
-                    app.connectorsTab = 1
-                    app.settingsPath = [.connectors]
-                    app.sheet = .settings
-                }
-                .buttonStyle(BoardLinkButtonStyle(kind: .primary, size: .small))
                 BoardCloseButton(size: .xs, label: "Close watchers") {
                     app.chat.isWatchersOpen = false
                 }

@@ -1948,166 +1948,44 @@ fn settings_agents_hides_saved_agents_row_and_confirms_before_delete() {
 }
 
 #[test]
-fn settings_watchers_tab_expands_inline_editor_and_toggles_enabled() {
-    let mut rt = at(SettingsSection::Connectors);
-    click(&mut rt, "connectors-tab-watchers");
-    assert!(shows(&rt, "Sentry"));
-    assert!(shows(&rt, "GitHub"));
-    assert!(shows(&rt, "Slack"));
-    assert!(shows(&rt, "Webhook"));
-    let row_texts = |rt: &Runtime<AppState>, key: &str| -> Vec<String> {
-        rt.elements()
-            .into_iter()
-            .filter(|e| e.path.contains(&format!("/{key}/")))
-            .filter_map(|e| e.text)
-            .collect()
-    };
-    let slack_row = row_texts(&rt, "watcher-row-slack-alerts");
-    assert!(slack_row.iter().any(|t| t == "Slack"), "{slack_row:?}");
-    assert!(
-        !slack_row.iter().any(|t| t == "60s" || t == "30s"),
-        "debounce chip should not show on collapsed row: {slack_row:?}"
-    );
-    assert!(
-        !slack_row.iter().any(|t| t.contains("Notify Chief")),
-        "routing rule should not show on collapsed row: {slack_row:?}"
-    );
-    assert!(
-        !slack_row.iter().any(|t| t.contains("mention:")),
-        "event filter should not show on collapsed row: {slack_row:?}"
-    );
+fn connectors_has_no_global_watchers_tab_or_editor() {
+    for lang in Lang::ALL {
+        let mut state = AppState::demo_in(lang);
+        open(&mut state, SettingsSection::Connectors);
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
 
-    // Expanding Sentry reveals the inline editor fields and Instructions textarea.
-    click(&mut rt, "watcher-row-sentry-prod");
-    assert!(shows(&rt, "Event filter"));
-    assert!(shows(&rt, "Debounce"));
-    assert!(shows(&rt, "Poll interval"));
-    assert!(shows(&rt, "Connector"));
-    assert!(shows(&rt, "Provider / Model / Effort"));
-    assert!(shows(&rt, "Routing rule"));
-    assert!(shows(&rt, "Instructions"));
-
-    // Saving preserves/sends watcher instructions and poll_secs in UpsertWatcher.
-    rt.update(|_, tx| tx.scroll_into_view("watcher-save-sentry-prod"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-save-sentry-prod");
-    assert!(sent(&rt).iter().any(|cmd| matches!(
-        cmd,
-        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
-            if cfg.id == "sentry-prod"
-                && cfg.poll_secs == Some(30)
-                && cfg
-                    .instructions
-                    .as_deref()
-                    .is_some_and(|text| text.contains("global MCP"))
-    )));
-
-    // Toggling the switch sends SetWatcherEnabled.
-    rt.update(|_, tx| tx.scroll_into_view("watcher-toggle-sentry-prod"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-toggle-sentry-prod");
-    assert!(sent(&rt).iter().any(|cmd| matches!(
-        cmd,
-        Command::Connectors(connectors::Command::SetWatcherEnabled { id, enabled: false })
-            if id == "sentry-prod"
-    )));
-
-    // New watcher form exposes Connector and Poll interval matching iOS parity.
-    rt.update(|_, tx| tx.scroll_into_view("watcher-add"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-add");
-    assert!(shows(&rt, "Connector"));
-    assert!(shows(&rt, "Poll interval"));
-    assert!(shows(&rt, "Events to listen"));
-
-    // Expanding Slack watcher shows selectable Slack events + Channels input and persists toggles.
-    rt.update(|_, tx| tx.scroll_into_view("watcher-new-cancel"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-new-cancel");
-    click(&mut rt, "watcher-row-slack-alerts");
-    assert!(shows(&rt, "Events to listen"));
-    assert!(shows(&rt, "DMs"));
-    assert!(shows(&rt, "@mentions"));
-    assert!(shows(&rt, "Channel messages"));
-    assert!(shows(&rt, "Channels"));
-
-    click(&mut rt, "watcher-slack-alerts-event-dm");
-    rt.update(|_, tx| tx.scroll_into_view("watcher-save-slack-alerts"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-save-slack-alerts");
-    assert!(sent(&rt).iter().any(|cmd| matches!(
-        cmd,
-        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
-            if cfg.id == "slack-alerts"
-                && cfg.events.as_deref() == Some(&["mention".to_owned(), "channel_messages".to_owned()][..])
-                && cfg.channels.as_deref() == Some(&["#alerts".to_owned()][..])
-    )));
-
-    // Clearing channels while `channel_messages` is enabled saves cleanly (all accessible channels).
-    click(&mut rt, "watcher-row-slack-alerts");
-    assert!(shows(&rt, texts::WATCHER_CHANNELS_ABOUT.get(Lang::En)));
-    rt.state.settings.watchers.draft_channels = TextEdit::default();
-    rt.invalidate();
-    rt.frame(STEP.into());
-    rt.update(|_, tx| tx.scroll_into_view("watcher-save-slack-alerts"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-save-slack-alerts");
-    assert!(sent(&rt).iter().any(|cmd| matches!(
-        cmd,
-        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
-            if cfg.id == "slack-alerts"
-                && cfg.events.as_deref().is_some_and(|e| e.iter().any(|x| x == "channel_messages"))
-                && cfg.channels.as_deref() == Some(&[][..])
-    )));
-}
-
-#[test]
-fn settings_watchers_update_active_agents_toggle_and_routed_agent_status_en_es() {
-    let mut rt = at(SettingsSection::Connectors);
-    // Simulate a watcher that routed a live update to an active running agent.
-    let agent_id = rt.state.client.state().agents.agents[0].id.clone();
-    let agent_name = rt.state.client.state().agents.agents[0].name.clone();
-    let aid_for_state = agent_id.clone();
-    rt.state.edit_offline(|state| {
-        if let Some(w) = state
-            .connectors
-            .watchers
-            .iter_mut()
-            .find(|w| w.id == "slack-alerts")
-        {
-            w.status = connectors::WatcherStatus::Escalated;
-            w.escalated_to = Some("medstone".into());
-            w.routed_agent = Some(aid_for_state);
-            w.update_active_agents = true;
-        }
-    });
-    rt.invalidate();
-    rt.frame(STEP.into());
-    click(&mut rt, "connectors-tab-watchers");
-    assert!(shows(&rt, &format!("Updated agent · {agent_name}")));
-
-    // Toggle "Update running agents" off inside the expanded editor and verify UpsertWatcher payload.
-    click(&mut rt, "watcher-row-slack-alerts");
-    assert!(shows(&rt, "Update running agents"));
-    rt.update(|_, tx| tx.scroll_into_view("watcher-update-active-agents-slack-alerts"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-update-active-agents-slack-alerts");
-    rt.update(|_, tx| tx.scroll_into_view("watcher-save-slack-alerts"));
-    rt.frame(STEP.into());
-    click(&mut rt, "watcher-save-slack-alerts");
-    assert!(sent(&rt).iter().any(|cmd| matches!(
-        cmd,
-        Command::Connectors(connectors::Command::UpsertWatcher(cfg))
-            if cfg.id == "slack-alerts" && cfg.update_active_agents == Some(false)
-    )));
-
-    // Spanish localization displays "Agente actualizado · <name>" and "Actualizar agentes activos".
-    rt.state.edit_offline(|state| {
-        state.settings.general.language = "es".into();
-    });
-    rt.invalidate();
-    rt.frame(STEP.into());
-    assert!(shows(&rt, &format!("Agente actualizado · {agent_name}")));
-    click(&mut rt, "watcher-row-slack-alerts");
-    assert!(shows(&rt, "Actualizar agentes activos"));
+        assert!(
+            rt.find("connectors-domain-tabs").is_none(),
+            "global Connectors domain tabs should not render ({lang:?})"
+        );
+        assert!(
+            rt.find("connectors-tab-watchers").is_none(),
+            "global Watchers tab should not render ({lang:?})"
+        );
+        assert!(
+            rt.find("watcher-add").is_none(),
+            "global Watchers add button should not render ({lang:?})"
+        );
+        assert!(
+            rt.find("watcher-row-sentry-prod").is_none(),
+            "global watcher rows should not render in Settings > Connectors ({lang:?})"
+        );
+        assert!(
+            !shows(&rt, "Watchers"),
+            "Watchers label should not appear in Settings > Connectors ({lang:?})"
+        );
+        assert!(
+            rt.find("connector-search").is_some(),
+            "Servers search should render directly in Settings > Connectors ({lang:?})"
+        );
+        assert!(
+            rt.find("connector-add").is_some(),
+            "Add server button should render in Settings > Connectors ({lang:?})"
+        );
+        assert!(
+            !rt.state.client.state().connectors.watchers.is_empty(),
+            "Underlying watchers state stays intact in workspace state ({lang:?})"
+        );
+    }
 }

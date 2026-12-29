@@ -183,7 +183,6 @@ struct SettingsHome: View {
     var body: some View {
         let settings = client.workspace.settings
         let connected = client.workspace.connectors.servers.count(where: \.connected)
-        let watchers = client.workspace.connectors.watchers.count
         VStack(spacing: 0) {
             HStack {
                 Text("Settings").type(26, .bold).foregroundStyle(Theme.text)
@@ -235,9 +234,7 @@ struct SettingsHome: View {
                         Text(verbatim: "\(client.workspace.providers.deduplicated.count)"))
                     row(
                         .connectors, "connectors", "Connectors",
-                        watchers > 0
-                            ? Text("\(connected) active · \(watchers) watchers")
-                            : Text("\(connected) active"))
+                        Text("\(connected) active"))
                     row(
                         .browser, "browser", "Browser session",
                         Text(settings.browser.sharedProfile ? "Shared" : "Separate"))

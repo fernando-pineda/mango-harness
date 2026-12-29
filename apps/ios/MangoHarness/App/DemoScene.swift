@@ -98,7 +98,6 @@
                             + page.adjustedContentInset.bottom
                     }
                 }
-                if scene == "settings-watchers" { connectorsTab = 1 }
                 settingsPath =
                     switch scene.dropFirst("settings-".count) {
                     case "general": [.general]
@@ -109,7 +108,7 @@
                     case "rules-skill": [.rules]
                     case "providers": [.providers]
                     case "browser": [.browser]
-                    case "connectors", "watchers": [.connectors]
+                    case "connectors": [.connectors]
                     case "connector-tools": [.connectors, .connector("slack")]
                     case "machines": [.machines]
                     default: []

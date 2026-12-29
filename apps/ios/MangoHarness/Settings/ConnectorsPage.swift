@@ -30,36 +30,25 @@ struct ConnectorsPage: View {
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 Endpoint(url: connectors.gatewayUrl).padding(.top, 14)
-                BoardTabList(
-                    options: [0, 1],
-                    selection: app.connectorsTab,
-                    title: { $0 == 0 ? "Servers" : "Watchers" }
-                ) { app.connectorsTab = $0 }
-                .padding(.top, 8)
-
-                if app.connectorsTab == 1 {
-                    WatchersTabContent()
-                } else {
-                    SearchField(prompt: "Search servers or tools...", text: $query)
-                        .padding(.top, 10)
-                    HStack(spacing: 8) {
-                        BoardTabList(
-                            options: [true, false],
-                            selection: onlyActive,
-                            showsDivider: false,
-                            title: { $0 ? "Active servers" : "All servers" }
-                        ) { onlyActive = $0 }
-                        Button("+ Add server") { form = .add }
-                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
-                    }
-                    .overlay(alignment: .bottom) { BoardHairline() }
-                    .padding(.top, 4)
-                    .padding(.bottom, 4)
-                    ForEach(shown(connectors.servers)) { server in
-                        ServerRow(server: server) {
-                            if form == nil {
-                                form = server.isCustom ? .add : .credentials(server.id)
-                            }
+                SearchField(prompt: "Search servers or tools...", text: $query)
+                    .padding(.top, 12)
+                HStack(spacing: 8) {
+                    BoardTabList(
+                        options: [true, false],
+                        selection: onlyActive,
+                        showsDivider: false,
+                        title: { $0 ? "Active servers" : "All servers" }
+                    ) { onlyActive = $0 }
+                    Button("+ Add server") { form = .add }
+                        .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+                }
+                .overlay(alignment: .bottom) { BoardHairline() }
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+                ForEach(shown(connectors.servers)) { server in
+                    ServerRow(server: server) {
+                        if form == nil {
+                            form = server.isCustom ? .add : .credentials(server.id)
                         }
                     }
                 }

@@ -23,7 +23,6 @@ mod servers;
 #[cfg(test)]
 mod tests;
 mod texts;
-mod watchers;
 
 pub use texts::NO_BROWSER;
 
@@ -109,9 +108,7 @@ pub struct SettingsState {
     pub(super) agent_editor: agents::AgentEditor,
     pub(super) machines: machines::MachinesState,
     pub(super) folder_browser: projects::FolderBrowser,
-    pub(super) connectors_tab: usize,
     pub(super) providers_tab: usize,
-    pub(super) watchers: watchers::WatchersUiState,
     pub(super) confirm_delete_agent: Option<String>,
     pub(super) deleting_agent: bool,
     pub(super) registry_query: TextEdit,
@@ -140,7 +137,6 @@ pub fn open(s: &mut AppState, section: SettingsSection) {
     s.settings.tools_of = None;
     s.settings.avatar_anim.color_open = false;
     s.settings.folder_browser.close();
-    s.settings.watchers.close_popovers();
     s.settings.confirm_delete_agent = None;
     s.settings.deleting_agent = false;
     servers::close_form(s);
@@ -285,32 +281,6 @@ pub mod scenes {
 
     pub fn settings_connectors(s: &mut AppState) {
         open(s, SettingsSection::Connectors);
-        s.settings.connectors_tab = 0;
-    }
-
-    pub fn settings_watchers(s: &mut AppState) {
-        open(s, SettingsSection::Connectors);
-        s.settings.connectors_tab = 1;
-        super::watchers::expand(s, "sentry-prod");
-    }
-
-    pub fn settings_watchers_slack(s: &mut AppState) {
-        open(s, SettingsSection::Connectors);
-        s.settings.connectors_tab = 1;
-        s.edit_offline(|state| {
-            let agent_id = state.agents.agents.first().map(|a| a.id.clone());
-            if let Some(w) = state
-                .connectors
-                .watchers
-                .iter_mut()
-                .find(|w| w.id == "slack-alerts")
-            {
-                w.status = mh_protocol::connectors::WatcherStatus::Escalated;
-                w.escalated_to = Some("shield".into());
-                w.routed_agent = agent_id;
-            }
-        });
-        super::watchers::expand(s, "slack-alerts");
     }
 
     pub fn settings_agents(s: &mut AppState) {

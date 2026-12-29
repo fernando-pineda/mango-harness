@@ -42,7 +42,6 @@ final class AppModel {
     var browser: String?
     var agentFilter = AgentFilter()
     var isFilterOpen = false
-    var connectorsTab: Int = 0
     var viewingFile: FileTarget?
     var pushToken: String?
     let chat = ChatModel()
