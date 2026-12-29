@@ -23,13 +23,11 @@ public final class SyncClient {
         var grace: Duration = .seconds(3)
         var firstRetry: Duration = .milliseconds(250)
         var lastRetry: Duration = .seconds(10)
-        var resync: Duration = .seconds(1)
-        var save: Duration = .seconds(2)
+        var save: Duration = .seconds(15)
     }
 
     private enum Ending: Error {
         case incompatible
-        case outdatedState
     }
 
     public let workspace = Workspace()
@@ -53,6 +51,10 @@ public final class SyncClient {
     @ObservationIgnored private var pause: Task<Void, any Error>?
     @ObservationIgnored private var grace: Task<Void, any Error>?
     @ObservationIgnored private var saving: Task<Void, any Error>?
+    @ObservationIgnored private var activeSave: Task<Void, any Error>?
+    @ObservationIgnored private var saveGeneration: UInt64 = 0
+    @ObservationIgnored private var dirtyVersion: UInt64 = 0
+    @ObservationIgnored private var savedVersion: UInt64 = 0
     @ObservationIgnored private var retry: Duration
     @ObservationIgnored private var isActive = true
 
@@ -92,8 +94,10 @@ public final class SyncClient {
     }
 
     public func stop() {
-        for task in [pause, grace, saving] { task?.cancel() }
+        saveGeneration &+= 1
+        for task in [pause, grace, saving, activeSave] { task?.cancel() }
         saving = nil
+        activeSave = nil
         loop?.cancel()
         loop = nil
         connection?.close()
@@ -231,7 +235,7 @@ public final class SyncClient {
             let ending = await ending()
             guard !Task.isCancelled else { return }
             disconnected()
-            var delay = retry
+            let delay = retry
             switch ending {
             case TransportError.unauthorized:
                 end(as: .unauthorized)
@@ -239,9 +243,6 @@ public final class SyncClient {
             case Ending.incompatible:
                 end(as: .incompatible)
                 return
-            case Ending.outdatedState:
-                lastSeq = nil
-                delay = timing.resync
             default:
                 retry = min(retry * 2, timing.lastRetry)
             }
@@ -323,8 +324,10 @@ public final class SyncClient {
             if case .agents(.agentRemoved) = event {
                 try requests.keep(only: workspace.agents.agents)
             }
-        case .unknownEvent:
-            throw Ending.outdatedState
+        case .unknownEvent(let seq):
+            guard let lastSeq, seq > lastSeq else { return }
+            self.lastSeq = seq
+            saveSoon()
         case .reply(let id, let error):
             try settle(id, rejection: error)
         case .unknown:
@@ -409,17 +412,43 @@ public final class SyncClient {
     }
 
     private func saveSoon() {
-        guard saving == nil else { return }
+        dirtyVersion &+= 1
+        guard saving == nil, activeSave == nil else { return }
+        let generation = saveGeneration
         saving = Task {
             try await clock.sleep(for: timing.save)
-            try await saveNow()
+            try Task.checkCancellation()
+            guard saveGeneration == generation else { return }
+            saving = nil
+            try await saveNow(immediate: false)
         }
     }
 
-    private func saveNow() async throws {
+    private func saveNow(immediate: Bool = true) async throws {
+        saving?.cancel()
         saving = nil
-        guard let lastSeq else { return }
-        try await store.save(
-            SavedWorkspace(clientID: journal.clientID, seq: lastSeq, state: workspace.state))
+        while let current = activeSave {
+            try await current.value
+            try Task.checkCancellation()
+        }
+        guard let seq = lastSeq, dirtyVersion != savedVersion else { return }
+        let targetVersion = dirtyVersion
+        let generation = saveGeneration
+        let snapshot = SavedWorkspace(clientID: journal.clientID, seq: seq, state: workspace.state)
+        let work = Task { try await store.save(snapshot) }
+        activeSave = work
+        defer {
+            if saveGeneration == generation { activeSave = nil }
+        }
+        try await work.value
+        guard saveGeneration == generation else { return }
+        savedVersion = targetVersion
+        if dirtyVersion != savedVersion {
+            if immediate {
+                try await saveNow(immediate: true)
+            } else {
+                saveSoon()
+            }
+        }
     }
 }

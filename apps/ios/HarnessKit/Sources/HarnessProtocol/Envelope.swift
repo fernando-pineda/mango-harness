@@ -101,7 +101,7 @@ public enum ServerMessage: Decodable, Sendable {
     case updateRequired
     case snapshot(seq: UInt64, WorkspaceState)
     case event(seq: UInt64, Event)
-    case unknownEvent
+    case unknownEvent(seq: UInt64)
     case reply(id: UInt64, error: String?)
     case unknown
 
@@ -119,12 +119,13 @@ public enum ServerMessage: Decodable, Sendable {
                 seq: try container.decode(UInt64.self, forKey: .seq),
                 try container.decode(WorkspaceState.self, forKey: .state))
         case "event":
+            let seq = try container.decode(UInt64.self, forKey: .seq)
             do {
                 self = .event(
-                    seq: try container.decode(UInt64.self, forKey: .seq),
+                    seq: seq,
                     try container.decode(Event.self, forKey: .event))
             } catch is UnknownVariant {
-                self = .unknownEvent
+                self = .unknownEvent(seq: seq)
             }
         case "reply":
             self = .reply(

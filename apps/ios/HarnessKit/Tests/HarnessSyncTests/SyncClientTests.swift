@@ -353,15 +353,75 @@ final class SyncClientTests {
         client.stop()
     }
 
-    @Test func anUnknownEventAsksForAFreshSnapshot() async throws {
+    @Test func anUnknownEventBeforeSnapshotIsIgnored() async throws {
+        let client = try launch()
+        let link = await daemon.accept()
+        _ = await link.hello()
+        link.welcome()
+        await until { client.link == .online }
+        link.say(#"{"type":"event","seq":3,"event":{"domain":"calendar","event":{"type":"x"}}}"#)
+        try client.say(.text("ping"))
+        _ = await link.command()
+        link.reply(1)
+        await until { client.outbox.isEmpty }
+        #expect(client.link == .online)
+        link.drop()
+        let (_, resumed) = await reconnect(client)
+        #expect(resumed?.lastSeq == nil)
+        client.stop()
+    }
+
+    @Test func anUnknownEventAdvancesSequenceAndStaysOnline() async throws {
         let (client, link) = try await online(seq: 5)
         link.say(#"{"type":"event","seq":6,"event":{"domain":"calendar","event":{"type":"x"}}}"#)
-        await clock.advance(by: .seconds(1))
-        let next = await daemon.accept()
-        #expect(await next.hello()?.lastSeq == nil)
-        next.welcome()
-        next.snapshot(6, busy: true)
+        link.say(
+            #"{"type":"event","seq":7,"event":{"domain":"agents","event":{"type":"future_tool_call","data":{"agent":"a1"}}}}"#
+        )
+        link.busy(8)
         await until { client.workspace.chat.chiefBusy }
+        #expect(client.link == .online)
+        link.say(
+            #"{"type":"event","seq":9,"event":{"domain":"agents","event":{"type":"future_tool_call","data":{"agent":"a2"}}}}"#
+        )
+        link.say(#"{"type":"event","seq":4,"event":{"domain":"calendar","event":{"type":"old"}}}"#)
+        try client.say(.text("barrier"))
+        _ = await link.command()
+        link.reply(1)
+        await until { client.outbox.isEmpty }
+        try await client.enterBackground()
+        let saved = try #require(try LocalStore(directory: directory).loadWorkspace())
+        #expect(saved.seq == 9)
+        link.drop()
+        let (_, resumed) = await reconnect(client)
+        #expect(resumed?.lastSeq == 9)
+        client.stop()
+    }
+
+    @Test func rapidEventsCoalesceWorkspaceSavesAndFlushOnBackground() async throws {
+        let (client, link) = try await online(seq: 5)
+        let store = try LocalStore(directory: directory)
+        await clock.advance(by: .seconds(15))
+        for _ in 0..<200 where store.loadWorkspace()?.seq != 5 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.loadWorkspace()?.seq == 5)
+        link.busy(6, true)
+        link.busy(7, false)
+        link.agent(8, "nori")
+        await until { !client.workspace.agents.agents.isEmpty }
+        #expect(clock.isSleeping(for: .seconds(15)))
+        #expect(store.loadWorkspace()?.seq == 5)
+        await clock.advance(by: .seconds(15))
+        for _ in 0..<200 where store.loadWorkspace()?.seq != 8 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.loadWorkspace()?.seq == 8)
+        link.busy(9, true)
+        await until { client.workspace.chat.chiefBusy }
+        try await client.enterBackground()
+        let saved = try #require(store.loadWorkspace())
+        #expect(saved.seq == 9)
+        #expect(saved.state.chat.chiefBusy)
         client.stop()
     }
 

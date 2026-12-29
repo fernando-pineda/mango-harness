@@ -12,6 +12,7 @@ use tokio::process::Command;
 const FETCH_LIMIT: Duration = Duration::from_secs(20);
 const COMMAND_LIMIT: Duration = Duration::from_secs(60);
 const MAX_LINES_PER_FILE: usize = 400;
+const MAX_TOTAL_LINES: usize = 4_000;
 const CHECKS_APPEAR_MS: i64 = 10 * 60 * 1000;
 const DIFF: [&str; 5] = [
     "-c",
@@ -223,6 +224,7 @@ fn unless_missing(done: std::io::Result<()>) -> Result<(), String> {
 
 pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
+    let mut total_lines = 0;
     let (mut old, mut new) = (0, 0);
     let mut in_hunk = false;
     for line in text.lines() {
@@ -243,7 +245,7 @@ pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {
         if let Some(starts) = hunk(line) {
             (old, new) = starts;
             in_hunk = true;
-            push(file, LineKind::Hunk, None, None, line);
+            push(file, &mut total_lines, LineKind::Hunk, None, None, line);
             continue;
         }
         if !in_hunk {
@@ -264,19 +266,27 @@ pub(crate) fn parse_diff(text: &str) -> Vec<FileDiff> {
         new += u32::from(new_no.is_some());
         file.additions += u32::from(kind == LineKind::Add);
         file.deletions += u32::from(kind == LineKind::Del);
-        push(file, kind, old_no, new_no, rest);
+        push(file, &mut total_lines, kind, old_no, new_no, rest);
     }
     files
 }
 
-fn push(file: &mut FileDiff, kind: LineKind, old: Option<u32>, new: Option<u32>, text: &str) {
-    if file.lines.len() < MAX_LINES_PER_FILE {
+fn push(
+    file: &mut FileDiff,
+    total_lines: &mut usize,
+    kind: LineKind,
+    old: Option<u32>,
+    new: Option<u32>,
+    text: &str,
+) {
+    if file.lines.len() < MAX_LINES_PER_FILE && *total_lines < MAX_TOTAL_LINES {
         file.lines.push(DiffLine {
             kind,
             old_no: old,
             new_no: new,
             text: text.to_owned(),
         });
+        *total_lines += 1;
     }
 }
 
@@ -433,6 +443,35 @@ Binary files a/logo.png and b/logo.png differ
             ]
         );
         assert_eq!(lines[6], (LineKind::Del, Some(90), None, "gone"));
+    }
+
+    #[test]
+    fn a_large_diff_caps_total_stored_lines_while_keeping_all_file_counts() {
+        let mut raw = String::new();
+        for idx in 0..30 {
+            raw.push_str(&format!(
+                "diff --git a/f{idx}.txt b/f{idx}.txt\n--- a/f{idx}.txt\n+++ b/f{idx}.txt\n@@ -1,50 +1,150 @@\n"
+            ));
+            for line in 0..50 {
+                raw.push_str(&format!("-old {idx}-{line}\n"));
+            }
+            for line in 0..150 {
+                raw.push_str(&format!("+new {idx}-{line}\n"));
+            }
+        }
+        let files = parse_diff(&raw);
+        assert_eq!(files.len(), 30);
+        assert!(
+            files
+                .iter()
+                .all(|f| f.additions == 150 && f.deletions == 50)
+        );
+        let stored_lines: usize = files.iter().map(|f| f.lines.len()).sum();
+        assert_eq!(stored_lines, MAX_TOTAL_LINES);
+        assert_eq!(files[0].lines.len(), 201);
+        assert_eq!(files[19].lines.len(), 181);
+        assert!(files[20].lines.is_empty());
+        assert!(files.last().unwrap().lines.is_empty());
     }
 
     fn pr(checks: &str, now: UnixMs) -> (PullRequest, bool) {

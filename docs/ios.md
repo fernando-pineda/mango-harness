@@ -97,7 +97,8 @@ An app and a daemon of different builds talk to each other, so the wire has thes
 
 - A new field needs `#[serde(default)]` in Rust and `@Default` or an optional in Swift. Swift ignores
   fields it does not know.
-- A new event is fine: an app that does not know it asks for a whole snapshot.
+- A new event is fine: an app that does not know it advances its sequence and ignores it, staying
+  connected without triggering a full-snapshot resync loop.
 - A new server message is fine: an app that does not know it ignores it.
 - `set_general`, `set_chief`, `set_rules` and `upsert_project` replace the whole struct, but the daemon
   keeps the stored value of any field the app did not send. An older app never resets a field it does
