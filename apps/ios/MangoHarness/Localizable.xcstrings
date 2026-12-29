@@ -8255,6 +8255,16 @@
         }
       }
     },
+    "Watcher": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watcher"
+          }
+        }
+      }
+    },
     "Watchers": {
       "localizations": {
         "es": {

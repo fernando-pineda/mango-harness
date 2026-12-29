@@ -1539,7 +1539,7 @@ private struct BotOptionsSheet: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Delete")
                         BoardSwitch(
-                            label: w.name,
+                            label: "Watcher",
                             isOn: Binding(
                                 get: { w.enabled },
                                 set: { next in
