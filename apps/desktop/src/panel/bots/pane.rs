@@ -22,8 +22,8 @@ use crate::shell::working;
 use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
-    self, Button, ButtonKind, ButtonSize, MenuItem, body_regular, icons, menu, menu_divider, mono,
-    sans, switch, text_area, text_field,
+    self, Button, ButtonKind, ButtonSize, MenuItem, body_regular, icons, menu, menu_divider, sans,
+    switch, text_area, text_field,
 };
 
 const JOINED_RADIUS: f32 = 18.0;
@@ -84,7 +84,7 @@ fn tab_bar_item(t: &Tokens, key: &str, label: &str, count: Option<usize>, active
     if let Some(n) = count {
         r = r.child(
             text(n.to_string())
-                .font(mono(10.5, 400.0, 14.0, -0.02))
+                .font(sans(10.5, 400.0, 14.0, 0.0))
                 .color(if active { t.text_2 } else { t.text_3 })
                 .a11y_hidden(),
         );
@@ -134,7 +134,7 @@ pub(crate) fn run_notice_pill(
             .child(separator(t, 11.0, 0.7))
             .child(
                 text(time_str)
-                    .font(mono(11.0, 400.0, 15.0, -0.02))
+                    .font(sans(11.0, 400.0, 15.0, 0.0))
                     .color(t.text_2),
             )
             .child(separator(t, 11.0, 0.7))
@@ -1412,7 +1412,7 @@ fn group_header(s: &AppState, t: &Tokens, group: &Group) -> El {
             }))
             .children((extra > 0).then(|| {
                 text(format!("+{extra}"))
-                    .font(mono(10.0, 500.0, 14.0, -0.02))
+                    .font(sans(10.0, 500.0, 14.0, 0.0))
                     .color(t.text_3)
             }))
     } else {

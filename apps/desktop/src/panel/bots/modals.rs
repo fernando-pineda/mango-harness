@@ -19,8 +19,8 @@ use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, CloseSize, DateCalendar, FieldSize, Select, body_medium,
-    body_regular, close_button, icons, modal, modal_backdrop, mono, sans, search_field,
-    shift_month, switch, text_area, text_field,
+    body_regular, close_button, icons, modal, modal_backdrop, sans, search_field, shift_month,
+    switch, text_area, text_field,
 };
 
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> El {
@@ -1794,7 +1794,7 @@ fn task_history_modal(s: &AppState, cx: &Cx<AppState>, t: &Tokens) -> Option<El>
                     )
                     .child(
                         text(dur)
-                            .font(mono(11.0, 400.0, 16.0, -0.02))
+                            .font(sans(11.0, 400.0, 16.0, 0.0))
                             .color(t.text_3)
                             .shrink(),
                     );
@@ -2215,7 +2215,7 @@ fn overview_row(s: &AppState, t: &Tokens, task: &ScheduledTask, divider: bool) -
         .child(
             el().w(48.0).shrink().child(
                 text(time_str)
-                    .font(mono(11.5, 400.0, 15.0, -0.02))
+                    .font(sans(11.5, 400.0, 15.0, 0.0))
                     .color(t.text_2),
             ),
         )
