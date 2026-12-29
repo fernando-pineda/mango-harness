@@ -34,7 +34,7 @@ use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, Button, ButtonKind, ButtonSize, CloseSize, FieldSize, MODAL_RADIUS, MenuItem, Select,
-    body_medium, body_regular, close_button, icons, menu, modal, modal_backdrop, modal_rail, mono,
+    body_medium, body_regular, close_button, icons, menu, modal, modal_backdrop, modal_rail,
     rail_item, sans, search_field, segment, segmented_control, switch, text_area, text_field,
 };
 
@@ -991,7 +991,7 @@ fn floating_deployed_agents(s: &AppState, t: &Tokens, parent_bots: &[AgentId]) -
                         )
                         .child(
                             text(activity.to_owned())
-                                .font(mono(11.0, 400.0, 14.0, -0.02))
+                                .font(sans(11.0, 400.0, 14.0, 0.0))
                                 .color(t.text_3)
                                 .truncate(),
                         ),
@@ -1312,7 +1312,7 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
                 .child(icon(&icons::GLOBE, 12.0).color(t.text_3).a11y_hidden())
                 .child(
                     text(browser_url)
-                        .font(mono(11.0, 400.0, 14.0, -0.02))
+                        .font(sans(11.0, 400.0, 14.0, 0.0))
                         .color(t.text_2)
                         .truncate(),
                 ),
@@ -1372,7 +1372,7 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
                 )
                 .child(
                     text(meta)
-                        .font(mono(11.0, 400.0, 14.0, -0.02))
+                        .font(sans(11.0, 400.0, 14.0, 0.0))
                         .color(t.text_3)
                         .max_w(90.0)
                         .truncate(),
@@ -1755,7 +1755,7 @@ fn modal_watchers_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
                             .center_y()
                             .child(
                                 text(badge_txt)
-                                    .font(mono(10.5, 500.0, 14.0, -0.01))
+                                    .font(sans(10.5, 500.0, 14.0, 0.0))
                                     .color(badge_color),
                             )
                             .child(
@@ -2246,7 +2246,7 @@ fn modal_learning_page(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El
                                         .center_y()
                                         .child(
                                             text(texts::category_label(t.lang, m.category))
-                                                .font(mono(10.5, 500.0, 14.0, -0.01))
+                                                .font(sans(10.5, 500.0, 14.0, 0.0))
                                                 .color(t.text_2),
                                         )
                                         .child(
@@ -2566,7 +2566,7 @@ fn modal_rules_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
             .py(4.0)
             .radius(6.0)
             .fill(t.chip)
-            .child(text(p).font(mono(11.0, 400.0, 14.0, -0.02)).color(t.text_3))
+            .child(text(p).font(sans(11.0, 400.0, 14.0, 0.0)).color(t.text_3))
     }));
 
     col()
@@ -2668,7 +2668,7 @@ fn modal_rules_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
                     "bot-modal-rules-text",
                     draft,
                     texts::BOT_RULES_TITLE.get(t.lang),
-                    mono(12.5, 400.0, 19.0, -0.01),
+                    body_regular(),
                     210.0,
                     move |s: &mut AppState| {
                         let needs_init = !matches!(

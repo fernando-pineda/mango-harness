@@ -15,9 +15,7 @@ use crate::avatar;
 use crate::panel::list::joined_rail_width;
 use crate::shell::working;
 use crate::theme::Tokens;
-use crate::ui::{
-    self, ContextEntry, MenuItem, caption_1_regular, context_menu, icons, menu, mono, sans,
-};
+use crate::ui::{self, ContextEntry, MenuItem, caption_1_regular, context_menu, icons, menu, sans};
 
 const BRIDGE_R: f32 = 14.0;
 
@@ -170,7 +168,7 @@ pub fn segmented_switch(s: &AppState, t: &Tokens, is_joined: bool) -> El {
             )
             .child(
                 text(count.to_string())
-                    .font(mono(10.5, 400.0, 14.0, -0.02))
+                    .font(sans(10.5, 400.0, 14.0, 0.0))
                     .color(if active { t.text_2 } else { t.text_3 })
                     .a11y_hidden(),
             )
@@ -1097,7 +1095,7 @@ fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined:
             }))
             .children((extra > 0).then(|| {
                 text(format!("+{extra}"))
-                    .font(mono(10.0, 500.0, 14.0, -0.02))
+                    .font(sans(10.0, 500.0, 14.0, 0.0))
                     .color(t.text_3)
             }))
     });

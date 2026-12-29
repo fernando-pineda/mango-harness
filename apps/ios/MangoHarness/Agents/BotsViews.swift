@@ -767,7 +767,8 @@ private struct BotGroupRow: View {
                                     .font(.system(size: 10, weight: .semibold))
                                     .rotationEffect(.degrees(expanded ? 90 : 0))
                                 Text(verbatim: "\(members.count)")
-                                    .mono(11.5)
+                                    .type(11.5)
+                                    .monospacedDigit()
                             }
                             .foregroundStyle(Theme.muted)
                             .fixedSize()
@@ -948,7 +949,8 @@ private struct CompactBotWorkingLine: View {
             }
             if extraCount > 0 {
                 Text(verbatim: "+\(extraCount)")
-                    .mono(10.5)
+                    .type(10.5, .medium)
+                    .monospacedDigit()
                     .foregroundStyle(Theme.text3)
                     .fixedSize()
             }
@@ -1292,7 +1294,7 @@ private struct BotOptionsSheet: View {
                 .foregroundStyle(Theme.text3)
             if let sess = browserSession {
                 Text(verbatim: sess.url.isEmpty ? "about:blank" : sess.url)
-                    .mono(12)
+                    .type(12)
                     .foregroundStyle(Theme.text2)
                     .lineLimit(1)
                 HStack(spacing: 10) {
@@ -1364,7 +1366,8 @@ private struct BotOptionsSheet: View {
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Text(verbatim: meta)
-                    .mono(12)
+                    .type(12)
+                    .monospacedDigit()
                     .foregroundStyle(Theme.text3)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
@@ -1504,7 +1507,8 @@ private struct BotOptionsSheet: View {
                                 .type(15, .semibold)
                                 .foregroundStyle(Theme.text)
                             Text("\(Int(w.passedCount)) passed · \(Int(w.filteredCount)) filtered")
-                                .mono(11.5)
+                                .type(11.5)
+                                .monospacedDigit()
                                 .foregroundStyle(Theme.text3)
                         }
                         Spacer()
@@ -1548,7 +1552,7 @@ private struct BotOptionsSheet: View {
                     ForEach(w.recentDecisions.prefix(3)) { dec in
                         HStack(spacing: 8) {
                             Text(dec.passed ? "Passed" : "Filtered")
-                                .mono(11)
+                                .type(11, .medium)
                                 .foregroundStyle(dec.passed ? Theme.green : Theme.text3)
                             Text(verbatim: dec.summary)
                                 .type(12.5)
@@ -1798,7 +1802,7 @@ private struct BotOptionsSheet: View {
             .type(12.5)
             .foregroundStyle(Theme.text3)
 
-        AreaField(label: "Bot rules", text: binding, isCode: true)
+        AreaField(label: "Bot rules", text: binding)
 
         Button("Save changes") {
             app.perform(
@@ -3109,7 +3113,8 @@ struct TaskHistorySheet: View {
                                     Spacer()
                                     if let ms = run.durationMs {
                                         Text(BotScheduleFormatter.duration(ms))
-                                            .mono(11.5)
+                                            .type(11.5)
+                                            .monospacedDigit()
                                             .foregroundStyle(Theme.text3)
                                     }
                                 }

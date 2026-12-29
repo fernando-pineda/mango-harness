@@ -396,3 +396,42 @@ fn per_bot_scoping_and_v2_ux_safeguards_work() {
         Command::Agents(AgentCommand::RemoveBot { id }) if id == "bot-vera"
     )));
 }
+
+#[test]
+fn bot_sidebar_and_options_use_geist_sans_only() {
+    let desktop_sources = [
+        ("mod.rs", include_str!("../bots/mod.rs")),
+        ("texts.rs", include_str!("../bots/texts.rs")),
+        ("workspace.rs", include_str!("../bots/workspace.rs")),
+        ("panel.rs", include_str!("../bots/panel.rs")),
+        ("pane.rs", include_str!("../bots/pane.rs")),
+        ("modals.rs", include_str!("../bots/modals.rs")),
+    ];
+    for (name, src) in desktop_sources {
+        assert!(
+            !src.contains("mono(") && !src.contains(".mono()"),
+            "{name} must use Geist sans only without monospace font calls"
+        );
+    }
+
+    assert!(
+        desktop_sources[2].1.contains("fn right_bot_sidebar("),
+        "right_bot_sidebar must remain covered by Geist-only check"
+    );
+
+    let ios_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ios/MangoHarness/Agents/BotsViews.swift");
+    let ios_src = std::fs::read_to_string(&ios_path).expect("read iOS BotsViews.swift");
+    for forbidden in [
+        ".mono(",
+        "Font.mono(",
+        "isCode: true",
+        "isMono: true",
+        "mono: true",
+    ] {
+        assert!(
+            !ios_src.contains(forbidden),
+            "BotsViews.swift must use Geist sans helpers without {forbidden}"
+        );
+    }
+}
