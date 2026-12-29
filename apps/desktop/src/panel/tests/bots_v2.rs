@@ -41,9 +41,21 @@ fn bots_v2_is_default_layout_with_pinned_grid_minimal_header_and_native_chat() {
     assert!(shows(&rt, "bots-v2-sidebar-toggle"));
     assert!(shows(&rt, "agent-chat-composer"));
     assert!(shows(&rt, "agent-composer-provider"));
+    assert!(shows(&rt, "topbar-settings"));
+    assert!(!shows(&rt, "bots-v2-profile-footer"));
+    assert!(!shows(&rt, "bots-v2-footer-settings"));
+    assert!(!shows(&rt, "command-palette-trigger"));
     assert!(!shows(&rt, "bots-v2-right-sidebar"));
     assert!(!shows(&rt, "keep-awake-dot"));
     assert!(rt.duplicate_keys().is_empty());
+
+    // Global Settings remains accessible from the topbar without the sidebar footer.
+    rt.click("topbar-settings");
+    rt.frame(1.0);
+    assert!(rt.state.nav.settings.is_some());
+    rt.click("topbar-settings");
+    rt.frame(1.0);
+    assert!(rt.state.nav.settings.is_none());
 
     // Search filters bots in sidebar
     rt.click("bots-v2-search-btn");
@@ -260,6 +272,57 @@ fn paused_empty_bot_and_empty_workspace_states_render_cleanly() {
     });
     assert!(shows(&empty, "bots-v2-empty"));
     assert!(shows(&empty, "bots-v2-empty-new"));
+    assert!(!shows(&empty, "bots-v2-profile-footer"));
+    assert!(!shows(&empty, "bots-v2-footer-settings"));
+}
+
+#[test]
+fn left_sidebar_list_fills_full_height_without_footer_in_en_and_es() {
+    for lang in Lang::ALL {
+        let rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                if let Some(template) = w.agents.agents.iter().find(|a| a.is_bot()).cloned() {
+                    for i in 0..14 {
+                        let mut extra = template.clone();
+                        extra.id = format!("bot-overflow-{i}");
+                        extra.name = format!(
+                            "Extra Bot {i} With A Long Realistic Name For Truncation Check"
+                        );
+                        if let Some(cfg) = &mut extra.bot {
+                            cfg.pinned = false;
+                        }
+                        w.agents.agents.push(extra);
+                    }
+                }
+            });
+        });
+
+        assert!(shows(&rt, "bots-v2-sidebar"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-list"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-profile-footer"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-footer-settings"), "{lang:?}");
+        assert!(!shows(&rt, "command-palette-trigger"), "{lang:?}");
+        assert!(shows(&rt, "topbar-settings"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        let sidebar = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-sidebar"))
+            .expect("bots-v2-sidebar present");
+        let list = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-list"))
+            .expect("bots-v2-list present");
+        let sidebar_bottom = sidebar.rect[1] + sidebar.rect[3];
+        let list_bottom = list.rect[1] + list.rect[3];
+        assert!(
+            (sidebar_bottom - list_bottom).abs() <= 1.0,
+            "expected list to reach sidebar bottom without footer gap in {lang:?}: sidebar_bottom={sidebar_bottom}, list_bottom={list_bottom}"
+        );
+    }
 }
 
 #[test]

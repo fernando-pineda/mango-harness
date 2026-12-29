@@ -745,7 +745,6 @@ pub const OPT_RULES_SHORT: Text = Text::new("Rules", "Reglas");
 pub const OPT_IDENTITY: Text = Text::new("Identity & model", "Identidad y modelo");
 pub const OPT_IDENTITY_SHORT: Text = Text::new("Identity", "Identidad");
 pub const DEPLOYED_FLOATING: Text = Text::new("Deployed agents", "Agentes desplegados");
-pub const SETTINGS_BTN: Text = Text::new("Settings", "Configuración");
 pub const PAUSED_SUB: Text = Text::new(
     "This bot is paused. Scheduled tasks and watchers wait until you resume it.",
     "Este bot está pausado. Las tareas programadas y watchers esperan hasta que lo reanudes.",
