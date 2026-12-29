@@ -1169,7 +1169,7 @@ pub fn view(s: &AppState, t: &Tokens, picker: &Picker) -> El {
     view_for(s, t, picker, COMPOSER_BOX)
 }
 
-pub fn view_for(s: &AppState, t: &Tokens, picker: &Picker, anchor_box: &'static str) -> El {
+pub fn view_for(s: &AppState, t: &Tokens, picker: &Picker, anchor_box: &str) -> El {
     let title = match picker.kind {
         PickerKind::Project => texts::ASSIGN_PROJECT.get(t.lang),
         PickerKind::Mention => texts::MENTION_AGENT.get(t.lang),

@@ -655,6 +655,8 @@ fn deployed_agent_chat_hides_tool_calls_and_shows_load_older_when_paginated() {
 fn subagents_pill_renders_left_of_steps_left_and_opens_mutually_exclusive_popover() {
     use mh_protocol::agents::{PlanStep, PlanStepStatus};
 
+    let sub_key = crate::panel::drawer::subagents_trigger_key("milo");
+    let prog_key = crate::panel::drawer::progress_trigger_key("milo");
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let milo = agent(&mut state.agents, "milo");
@@ -671,32 +673,205 @@ fn subagents_pill_renders_left_of_steps_left_and_opens_mutually_exclusive_popove
         });
     });
     ui.click(&list::row_key("milo"));
-    assert!(ui.shows("agent-composer-subagents"));
-    assert!(ui.shows("agent-composer-progress"));
+    assert!(ui.shows(&sub_key));
+    assert!(ui.shows(&prog_key));
 
-    let sub_rect = rect(&ui, "agent-composer-subagents");
-    let prog_rect = rect(&ui, "agent-composer-progress");
+    let drawer_rect = rect(&ui, "drawer");
+    let sub_rect = rect(&ui, &sub_key);
+    let prog_rect = rect(&ui, &prog_key);
     assert!(
         sub_rect[0] + sub_rect[2] <= prog_rect[0] + 1.0,
         "subagents pill ({sub_rect:?}) must sit to the left of progress pill ({prog_rect:?})"
     );
 
-    // Clicking subagents pill opens popover with active + finished subagents
-    ui.click("agent-composer-subagents");
+    // Clicking subagents pill opens popover right-aligned directly above its trigger pill
+    ui.click(&sub_key);
     assert!(ui.shows("agent-subagents-popover"));
+    let sub_pop = rect(&ui, "agent-subagents-popover");
+    assert!(
+        ((sub_pop[0] + sub_pop[2]) - (sub_rect[0] + sub_rect[2])).abs() <= 1.5,
+        "subagents popover ({sub_pop:?}) must right-align to pill ({sub_rect:?})"
+    );
+    assert!(
+        (sub_rect[1] - (sub_pop[1] + sub_pop[3]) - 10.0).abs() <= 1.5,
+        "subagents popover ({sub_pop:?}) must sit 10pt above pill ({sub_rect:?})"
+    );
+    assert!(
+        sub_pop[0] >= drawer_rect[0] - 0.5,
+        "subagents popover ({sub_pop:?}) must not overflow left of drawer ({drawer_rect:?})"
+    );
     let text = drawn_text(&ui);
     assert!(text.contains("Duna"), "{text}");
     assert!(text.contains("Rolo"), "{text}");
 
-    // Clicking progress pill closes subagents popover and opens progress popover
-    ui.click("agent-composer-progress");
+    // Clicking progress pill closes subagents popover and opens progress popover right-aligned
+    ui.click(&prog_key);
     assert!(!ui.shows("agent-subagents-popover"));
     assert!(ui.shows("agent-progress-popover"));
+    let prog_pop = rect(&ui, "agent-progress-popover");
+    assert!(
+        ((prog_pop[0] + prog_pop[2]) - (prog_rect[0] + prog_rect[2])).abs() <= 1.5,
+        "progress popover ({prog_pop:?}) must right-align to pill ({prog_rect:?})"
+    );
+    assert!(
+        (prog_rect[1] - (prog_pop[1] + prog_pop[3]) - 10.0).abs() <= 1.5,
+        "progress popover ({prog_pop:?}) must sit 10pt above pill ({prog_rect:?})"
+    );
+    assert!(
+        prog_pop[0] >= drawer_rect[0] - 0.5,
+        "progress popover ({prog_pop:?}) must not overflow left of drawer ({drawer_rect:?})"
+    );
 
     // Clicking subagents pill again closes progress popover
-    ui.click("agent-composer-subagents");
+    ui.click(&sub_key);
     assert!(ui.shows("agent-subagents-popover"));
     assert!(!ui.shows("agent-progress-popover"));
+}
+
+#[test]
+fn deployed_agent_popovers_align_above_drawer_pills_when_background_bot_also_has_pills() {
+    use crate::app::{self, AppState, Drawer};
+    use mh_protocol::agents::{PlanStep, PlanStepStatus};
+    use rune::{Env, Runtime};
+
+    let mut state = AppState::demo();
+    state.nav.bots_v2 = true;
+    state.panel.bots.right_sidebar_open = false;
+    state.edit_offline(|w| {
+        if let Some(bot) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+            bot.status = Status::Running;
+            bot.plan = vec![
+                PlanStep {
+                    title: "Bot background step 1".into(),
+                    status: PlanStepStatus::Completed,
+                },
+                PlanStep {
+                    title: "Bot background step 2".into(),
+                    status: PlanStepStatus::InProgress,
+                },
+            ];
+        }
+        // Attach a subagent to the background bot too so both subagents & progress pills exist
+        let mut bot_sub = agent(&mut w.agents, "duna").clone();
+        bot_sub.id = "bot-sol-sub-1".into();
+        bot_sub.name = "BotSub".into();
+        bot_sub.parent = Some("bot-sol".into());
+        w.agents.agents.push(bot_sub);
+
+        let milo = agent(&mut w.agents, "milo");
+        milo.status = Status::Running;
+        milo.plan = vec![
+            PlanStep {
+                title: "Check out branch".into(),
+                status: PlanStepStatus::Completed,
+            },
+            PlanStep {
+                title: "Run Daytona checks".into(),
+                status: PlanStepStatus::InProgress,
+            },
+            PlanStep {
+                title: "Open PR".into(),
+                status: PlanStepStatus::Pending,
+            },
+        ];
+    });
+    state.nav.drawer = Some(Drawer::Inspector("milo".into()));
+
+    let mut rt = Runtime::new(state, app::view, (1728.0, 1080.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+
+    let find_rect = |rt: &Runtime<AppState>, key: &str| -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+
+    let drawer_rect = find_rect(&rt, "drawer");
+    let bot_prog_key = crate::panel::drawer::progress_trigger_key("bot-sol");
+    let milo_prog_key = crate::panel::drawer::progress_trigger_key("milo");
+    let milo_sub_key = crate::panel::drawer::subagents_trigger_key("milo");
+
+    let bot_prog_rect = find_rect(&rt, &bot_prog_key);
+    let milo_prog_rect = find_rect(&rt, &milo_prog_key);
+    let milo_sub_rect = find_rect(&rt, &milo_sub_key);
+
+    // Sanity: background bot pill sits noticeably to the left of the drawer's pill
+    assert!(
+        bot_prog_rect[0] + bot_prog_rect[2] + 100.0 < milo_prog_rect[0] + milo_prog_rect[2],
+        "expected bot pill ({bot_prog_rect:?}) far left of drawer pill ({milo_prog_rect:?})"
+    );
+
+    // Open "N steps left" popover in the deployed agent drawer
+    rt.click(&milo_prog_key);
+    rt.frame(1.0);
+    let prog_pop = find_rect(&rt, "agent-progress-popover");
+    let prog_pop_right = prog_pop[0] + prog_pop[2];
+    let milo_prog_right = milo_prog_rect[0] + milo_prog_rect[2];
+    assert!(
+        (prog_pop_right - milo_prog_right).abs() <= 1.5,
+        "progress popover right ({prog_pop_right}) must align to drawer pill right ({milo_prog_right}); pop={prog_pop:?}, bot_pill={bot_prog_rect:?}"
+    );
+    assert!(
+        (milo_prog_rect[1] - (prog_pop[1] + prog_pop[3]) - 10.0).abs() <= 1.5,
+        "progress popover ({prog_pop:?}) must sit 10pt above drawer pill ({milo_prog_rect:?})"
+    );
+    assert!(
+        prog_pop[0] >= drawer_rect[0] + 7.5,
+        "progress popover ({prog_pop:?}) must not overflow left of drawer ({drawer_rect:?})"
+    );
+
+    // Open "N subagents" popover in the deployed agent drawer
+    rt.click(&milo_sub_key);
+    rt.frame(1.0);
+    let sub_pop = find_rect(&rt, "agent-subagents-popover");
+    let sub_pop_right = sub_pop[0] + sub_pop[2];
+    let milo_sub_right = milo_sub_rect[0] + milo_sub_rect[2];
+    assert!(
+        (sub_pop_right - milo_sub_right).abs() <= 1.5,
+        "subagents popover right ({sub_pop_right}) must align to drawer pill right ({milo_sub_right}); pop={sub_pop:?}"
+    );
+    assert!(
+        (milo_sub_rect[1] - (sub_pop[1] + sub_pop[3]) - 10.0).abs() <= 1.5,
+        "subagents popover ({sub_pop:?}) must sit 10pt above drawer pill ({milo_sub_rect:?})"
+    );
+    assert!(
+        sub_pop[0] >= drawer_rect[0] + 7.5,
+        "subagents popover ({sub_pop:?}) must not overflow left of drawer ({drawer_rect:?})"
+    );
+
+    // Narrow window: drawer boundary keeps popover clamped inside the drawer column
+    let mut narrow_state = AppState::demo();
+    narrow_state.nav.bots_v2 = false;
+    narrow_state.nav.panel_open = true;
+    narrow_state.edit_offline(|w| {
+        let milo = agent(&mut w.agents, "milo");
+        milo.plan = vec![
+            PlanStep {
+                title: "Long step label that stays clamped cleanly inside a narrow drawer".into(),
+                status: PlanStepStatus::InProgress,
+            },
+            PlanStep {
+                title: "Second step".into(),
+                status: PlanStepStatus::Pending,
+            },
+        ];
+    });
+    narrow_state.nav.drawer = Some(Drawer::Inspector("milo".into()));
+    narrow_state.panel.progress_popover =
+        Some(crate::panel::ProgressPopover::Drawer("milo".into()));
+    let mut narrow = Runtime::new(narrow_state, app::view, (900.0, 620.0), Env::new(true, 1.0));
+    narrow.frame(0.0);
+    narrow.frame(1.0);
+    let narrow_drawer = find_rect(&narrow, "drawer");
+    let narrow_pop = find_rect(&narrow, "agent-progress-popover");
+    assert!(
+        narrow_pop[0] >= narrow_drawer[0] - 0.5
+            && narrow_pop[0] + narrow_pop[2] <= narrow_drawer[0] + narrow_drawer[2] + 0.5,
+        "narrow drawer popover ({narrow_pop:?}) must stay inside drawer ({narrow_drawer:?})"
+    );
 }
 
 #[test]

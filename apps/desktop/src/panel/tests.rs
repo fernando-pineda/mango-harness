@@ -659,9 +659,10 @@ fn a_new_language_applies_at_once() {
 #[test]
 fn seamless_agent_chat_hides_header_effort_and_floats_progress_popover() {
     let mut ui = Harness::new(scenes::seamless_agent_chat);
+    let progress_key = drawer::progress_trigger_key("nori");
     assert!(!ui.shows("drawer-effort"));
     assert!(ui.shows("agent-composer-provider"));
-    assert!(ui.shows("agent-composer-progress"));
+    assert!(ui.shows(&progress_key));
     assert!(!ui.shows("agent-progress-popover"));
     let messages_before =
         ui.0.elements()
@@ -670,7 +671,7 @@ fn seamless_agent_chat_hides_header_effort_and_floats_progress_popover() {
             .unwrap()
             .rect;
 
-    ui.click("agent-composer-progress");
+    ui.click(&progress_key);
     assert!(ui.shows("agent-progress-popover"));
     let messages_after =
         ui.0.elements()

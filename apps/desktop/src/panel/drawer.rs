@@ -43,6 +43,14 @@ const AGENT_SUBAGENTS_KEY: &str = "agent-composer-subagents";
 const AGENT_SUBAGENTS_POPOVER_KEY: &str = "agent-subagents-popover";
 const JOINED_RADIUS: f32 = 18.0;
 
+pub(crate) fn progress_trigger_key(agent_id: &str) -> String {
+    format!("{AGENT_PROGRESS_KEY}-{agent_id}")
+}
+
+pub(crate) fn subagents_trigger_key(agent_id: &str) -> String {
+    format!("{AGENT_SUBAGENTS_KEY}-{agent_id}")
+}
+
 pub(crate) struct ChatOptions {
     pub show_provider_picker: bool,
     pub show_cards: bool,
@@ -50,6 +58,7 @@ pub(crate) struct ChatOptions {
     pub show_status_pills: bool,
     pub padding_x: f32,
     pub top_notice: Option<El>,
+    pub popover_boundary: Option<&'static str>,
 }
 
 impl ChatOptions {
@@ -61,6 +70,7 @@ impl ChatOptions {
             show_status_pills: true,
             padding_x: BODY_PX,
             top_notice: None,
+            popover_boundary: Some("drawer"),
         }
     }
 
@@ -72,6 +82,7 @@ impl ChatOptions {
             show_status_pills: false,
             padding_x: 22.0,
             top_notice,
+            popover_boundary: None,
         }
     }
 
@@ -83,6 +94,7 @@ impl ChatOptions {
             show_status_pills: false,
             padding_x: 36.0,
             top_notice,
+            popover_boundary: None,
         }
     }
 }
@@ -1122,6 +1134,7 @@ fn status_progress_row(
     is_working: bool,
     now: UnixMs,
     show_status_pills: bool,
+    popover_boundary: Option<&'static str>,
 ) -> Option<El> {
     let show_pills = show_status_pills && !agent.is_bot();
     let model = show_pills
@@ -1148,9 +1161,10 @@ fn status_progress_row(
             Some(SubagentsPopover::Drawer(id)) if id == &agent.id
         );
         let aid = agent.id.clone();
+        let trigger_key = subagents_trigger_key(&agent.id);
         let mut pill = ui::subagents_pill(
             t,
-            AGENT_SUBAGENTS_KEY,
+            trigger_key.clone(),
             sub.label.clone(),
             sub.active_count,
             sub.any_failed,
@@ -1182,8 +1196,11 @@ fn status_progress_row(
                 animated,
                 |s: &mut AppState| s.panel.subagents_popover = None,
             );
-            let panel = ui::attach(panel, AGENT_SUBAGENTS_KEY, Side::Top, Align::End, 10.0);
-            let panel = ui::dismissable(panel, AGENT_SUBAGENTS_KEY, |s: &mut AppState, _| {
+            let mut panel = ui::attach(panel, &trigger_key, Side::Top, Align::End, 10.0);
+            if let Some(boundary) = popover_boundary {
+                panel = panel.anchored_in(boundary);
+            }
+            let panel = ui::dismissable(panel, &trigger_key, |s: &mut AppState, _| {
                 s.panel.subagents_popover = None;
             });
             pill = pill.portal(ui::POPOVERS, panel);
@@ -1196,9 +1213,10 @@ fn status_progress_row(
             Some(ProgressPopover::Drawer(id)) if id == &agent.id
         );
         let aid = agent.id.clone();
+        let trigger_key = progress_trigger_key(&agent.id);
         let mut pill = ui::progress_pill(
             t,
-            AGENT_PROGRESS_KEY,
+            trigger_key.clone(),
             m.label.clone(),
             m.pct,
             m.done,
@@ -1225,8 +1243,11 @@ fn status_progress_row(
                 },
                 |s: &mut AppState| s.panel.progress_popover = None,
             );
-            let panel = ui::attach(panel, AGENT_PROGRESS_KEY, Side::Top, Align::End, 10.0);
-            let panel = ui::dismissable(panel, AGENT_PROGRESS_KEY, |s: &mut AppState, _| {
+            let mut panel = ui::attach(panel, &trigger_key, Side::Top, Align::End, 10.0);
+            if let Some(boundary) = popover_boundary {
+                panel = panel.anchored_in(boundary);
+            }
+            let panel = ui::dismissable(panel, &trigger_key, |s: &mut AppState, _| {
                 s.panel.progress_popover = None;
             });
             pill = pill.portal(ui::POPOVERS, panel);
@@ -1269,6 +1290,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatO
         show_status_pills,
         top_notice,
         padding_x,
+        popover_boundary,
         ..
     } = options;
     let b = t.board;
@@ -1292,8 +1314,9 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatO
     let p_caret = picker_target.clone();
     let p_key = picker_target.clone();
     let p_focus = picker_target.clone();
+    let card_key = format!("agent-composer-card-{}", agent.id);
     let mut card = if let Some(active) = recording::active_for(s, &rec_target) {
-        ui::composer_card(t).key("agent-composer-card").child(
+        ui::composer_card(t).key(card_key.clone()).child(
             col()
                 .pt(2.0)
                 .gap(16.0)
@@ -1333,7 +1356,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatO
         })
         .on_submit(move |s: &mut AppState, tx: &mut Tx| send_agent_chat(s, aid_submit.clone(), tx));
         let prompt = ui::with_tokens(t, prompt, edit_state);
-        ui::composer_card(t).key("agent-composer-card").child(
+        ui::composer_card(t).key(card_key.clone()).child(
             col()
                 .pt(2.0)
                 .gap(16.0)
@@ -1418,10 +1441,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatO
         .as_ref()
         .filter(|p| p.target == picker_target)
     {
-        card = card.portal(
-            ui::POPOVERS,
-            picker::view_for(s, t, open, "agent-composer-card"),
-        );
+        card = card.portal(ui::POPOVERS, picker::view_for(s, t, open, &card_key));
     }
 
     col()
@@ -1444,6 +1464,7 @@ fn composer(s: &AppState, t: &Tokens, agent: &Agent, now: UnixMs, options: ChatO
             is_working,
             now,
             show_status_pills,
+            popover_boundary,
         ))
         .child(card)
 }
