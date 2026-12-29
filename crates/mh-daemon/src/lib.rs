@@ -266,6 +266,7 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .route("/v1/history/agents/{id}", get(history::agent))
         .route("/v1/history/groups/{id}", get(history::group))
         .route("/v1/agents/{id}/diff", get(history::agent_diff))
+        .route("/v1/agents/{id}/activity", get(history::agent_activity))
         .route("/v1/machines", get(info::machines))
         .route("/v1/fs/list", get(info::fs_list))
         .route("/v1/fs/read", get(fs_read::read_file))

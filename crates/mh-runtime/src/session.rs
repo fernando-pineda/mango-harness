@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use mh_protocol::agents::{PlanStep, PlanStepStatus};
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
+use mh_protocol::history::{MAX_TOOL_OUTPUT_CHARS, ToolCallStatus};
 use mh_protocol::providers::ProviderCommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -718,6 +719,18 @@ pub(crate) enum End {
     Detached { prompt_pending: bool },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ToolCallDraft {
+    pub id: String,
+    pub kind: ActivityKind,
+    pub title: String,
+    pub target: Option<String>,
+    pub targets: Vec<String>,
+    pub detail: Option<String>,
+    pub output: Option<String>,
+    pub status: ToolCallStatus,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Step<'a> {
     Text {
@@ -725,14 +738,18 @@ pub(crate) enum Step<'a> {
         text: &'a str,
         notice: bool,
     },
-    Thinking,
+    Thinking {
+        text: &'a str,
+    },
     Acted,
     Tool {
         kind: &'a str,
         activity: Option<ChiefActivity>,
+        call: Option<ToolCallDraft>,
     },
     ToolFailed {
         text: String,
+        call: Option<ToolCallDraft>,
     },
     Rejected {
         tool: String,
@@ -764,15 +781,35 @@ impl Step<'_> {
     fn is_own_work(&self) -> bool {
         match self {
             Self::Text { .. } => true,
-            Self::Tool { kind, activity } => !kind.is_empty() || activity.is_some(),
+            Self::Tool {
+                kind,
+                activity,
+                call,
+            } => {
+                !kind.is_empty()
+                    || activity.is_some()
+                    || call
+                        .as_ref()
+                        .is_some_and(|c| c.status == ToolCallStatus::Running)
+            }
             _ => false,
         }
     }
 
     fn is_spontaneous_work(&self) -> bool {
         match self {
-            Self::Text { .. } | Self::Thinking | Self::Plan { .. } => true,
-            Self::Tool { kind, activity } => !kind.is_empty() || activity.is_some(),
+            Self::Text { .. } | Self::Thinking { .. } | Self::Plan { .. } => true,
+            Self::Tool {
+                kind,
+                activity,
+                call,
+            } => {
+                !kind.is_empty()
+                    || activity.is_some()
+                    || call
+                        .as_ref()
+                        .is_some_and(|c| c.status == ToolCallStatus::Running)
+            }
             _ => false,
         }
     }
@@ -1646,35 +1683,60 @@ fn step<'a>(root: &str, params: &'a Value) -> Option<Step<'a>> {
             notice: update["messageId"].is_null()
                 && update["content"]["text"].as_str()?.starts_with(NOTICE),
         }),
-        "agent_thought_chunk" => Some(Step::Thinking),
-        "tool_call_update" if update["status"] == "failed" => Some(Step::ToolFailed {
-            text: failure(update),
+        "agent_thought_chunk" => Some(Step::Thinking {
+            text: update["content"]["text"].as_str().unwrap_or(""),
         }),
+        "tool_call_update" if update["status"] == "failed" => {
+            let text = failure(update);
+            let call = describe_tool_call(update, ToolCallStatus::Failed, Some(text.clone()));
+            Some(Step::ToolFailed { text, call })
+        }
         "tool_call" => {
             if let Some(plan) = parse_plan_tool(update) {
                 return Some(plan);
             }
+            let status = match update["status"].as_str() {
+                Some("completed") => ToolCallStatus::Done,
+                Some("failed" | "cancelled" | "error") => ToolCallStatus::Failed,
+                _ => ToolCallStatus::Running,
+            };
+            let activity = describe_tool(update);
+            let call = describe_tool_call(update, status, None);
             Some(Step::Tool {
                 kind: update["kind"].as_str().unwrap_or("other"),
-                activity: describe_tool(update),
+                activity,
+                call,
             })
         }
         "tool_call_update" => {
             if let Some(plan) = parse_plan_tool(update) {
                 return Some(plan);
             }
+            if matches!(update["status"].as_str(), Some("completed")) {
+                let call = describe_tool_call(update, ToolCallStatus::Done, None)?;
+                return Some(Step::Tool {
+                    kind: "",
+                    activity: None,
+                    call: Some(call),
+                });
+            }
             if matches!(
                 update["status"].as_str(),
                 Some("failed" | "cancelled" | "error")
             ) {
-                return Some(Step::ToolFailed {
-                    text: failure(update),
-                });
+                let text = failure(update);
+                let call = describe_tool_call(update, ToolCallStatus::Failed, Some(text.clone()));
+                return Some(Step::ToolFailed { text, call });
             }
-            let activity = describe_tool(update)?;
+            let activity = describe_tool(update);
+            let call = describe_tool_call(update, ToolCallStatus::Running, None);
+            if activity.is_none() && call.is_none() {
+                return None;
+            }
             Some(Step::Tool {
                 kind: update["kind"].as_str().unwrap_or(""),
-                activity: Some(activity),
+                activity,
+                call,
             })
         }
         "plan" => build_plan_step(update["entries"].as_array()?),
@@ -1817,6 +1879,210 @@ fn failure(update: &Value) -> String {
     };
     let tool = tool_name(update).unwrap_or_else(|| "tool".to_owned());
     truncate(&format!("{tool}: {}", output.trim()), FAILURE_CHARS)
+}
+
+pub(crate) fn sanitize_preserving_whitespace(raw: &str, max_chars: usize) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let replaced = if lower.contains("acp") {
+        let mut out = String::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if lower.as_bytes()[i..].starts_with(b"acp:") {
+                i += 4;
+                while i < bytes.len() && bytes[i] == b' ' {
+                    i += 1;
+                }
+            } else if lower.as_bytes()[i..].starts_with(b"acpx") {
+                out.push_str("provider");
+                i += 4;
+            } else if lower.as_bytes()[i..].starts_with(b"acps") {
+                out.push_str("providers");
+                i += 4;
+            } else if lower.as_bytes()[i..].starts_with(b"acp") {
+                out.push_str("provider");
+                i += 3;
+            } else if let Some(ch) = raw[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        out
+    } else {
+        raw.to_owned()
+    };
+    truncate(&replaced, max_chars)
+}
+
+pub(crate) fn sanitize_visible_text(raw: &str, max_chars: usize) -> String {
+    sanitize_preserving_whitespace(raw.trim(), max_chars)
+}
+
+fn sanitize_tool_text(raw: &str, max_chars: usize) -> String {
+    let cleaned = sanitize_visible_text(raw, max_chars);
+    short_target(&cleaned, max_chars).unwrap_or_default()
+}
+
+fn sanitize_tool_label(raw: &str) -> String {
+    sanitize_tool_text(raw, 60)
+}
+
+fn extract_targets(update: &Value, raw: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |item: String| {
+        if out.len() < 8 && !out.iter().any(|seen| seen == &item) {
+            out.push(item);
+        }
+    };
+    for key in [
+        "path",
+        "file_path",
+        "filePath",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "file",
+    ] {
+        if let Some(name) = raw[key].as_str().and_then(file_basename) {
+            push(name);
+        }
+    }
+    if let Some(paths) = raw["paths"].as_array() {
+        for p in paths {
+            if let Some(name) = p.as_str().and_then(file_basename) {
+                push(name);
+            }
+        }
+    }
+    if let Some(locations) = update["locations"].as_array() {
+        for loc in locations {
+            if let Some(name) = loc["path"].as_str().and_then(file_basename) {
+                push(name);
+            }
+        }
+    }
+    out
+}
+
+fn extract_tool_output(update: &Value) -> Option<String> {
+    let from_parts = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| {
+            part["content"]["text"]
+                .as_str()
+                .or_else(|| part["text"].as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let raw = if !from_parts.is_empty() {
+        from_parts
+    } else if let Some(s) = update["rawOutput"].as_str() {
+        s.trim().to_owned()
+    } else if let Some(s) = update["rawOutput"]["stdout"].as_str() {
+        s.trim().to_owned()
+    } else {
+        update["rawOutput"]["output"].as_str()?.trim().to_owned()
+    };
+    let clean = sanitize_visible_text(&raw, MAX_TOOL_OUTPUT_CHARS);
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn describe_tool_call(
+    update: &Value,
+    status: ToolCallStatus,
+    failure_text: Option<String>,
+) -> Option<ToolCallDraft> {
+    let id = update["toolCallId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let raw = &update["rawInput"];
+    let activity = describe_tool(update);
+    let kind = activity.as_ref().map(|a| a.kind).unwrap_or_else(|| {
+        match update["kind"].as_str().unwrap_or("") {
+            "edit" | "delete" | "move" => ActivityKind::Editing,
+            "read" => ActivityKind::Reading,
+            "search" => ActivityKind::Searching,
+            "fetch" => ActivityKind::Browsing,
+            "think" => ActivityKind::Thinking,
+            _ => ActivityKind::Running,
+        }
+    });
+    let raw_name = tool_name(update)
+        .or_else(|| update["title"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let title = sanitize_tool_label(&raw_name);
+    let target = activity
+        .and_then(|a| a.target)
+        .map(|t| sanitize_tool_text(&t, 120))
+        .filter(|t| !t.is_empty());
+    let targets: Vec<String> = extract_targets(update, raw)
+        .into_iter()
+        .map(|t| sanitize_tool_text(&t, 80))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let detail = if let Some(err) = &failure_text {
+        let clean = sanitize_tool_text(err, 220);
+        (!clean.is_empty()).then_some(clean)
+    } else if let Some(cmd) = ["command", "CommandLine", "Input"]
+        .iter()
+        .find_map(|key| raw[key].as_str())
+        .and_then(|s| collapse_short(s, 180))
+    {
+        let clean = sanitize_tool_text(&cmd, 180);
+        (!clean.is_empty()).then_some(clean)
+    } else if let Some(query) = ["pattern", "query", "Query", "Pattern", "glob"]
+        .iter()
+        .find_map(|key| raw[key].as_str())
+        .and_then(|s| collapse_short(s, 180))
+    {
+        let clean = sanitize_tool_text(&query, 180);
+        (!clean.is_empty()).then_some(clean)
+    } else if let Some(url) = ["url", "Url"]
+        .iter()
+        .find_map(|key| raw[key].as_str())
+        .and_then(|s| collapse_short(s, 180))
+    {
+        let clean = sanitize_tool_text(&url, 180);
+        (!clean.is_empty()).then_some(clean)
+    } else {
+        update["title"]
+            .as_str()
+            .and_then(|s| collapse_short(s, 180))
+            .map(|t| sanitize_tool_text(&t, 180))
+            .filter(|t| {
+                !t.is_empty()
+                    && !t.eq_ignore_ascii_case(&title)
+                    && target.as_deref() != Some(t.as_str())
+            })
+    };
+    let output = if status != ToolCallStatus::Running {
+        extract_tool_output(update).or_else(|| {
+            failure_text
+                .as_deref()
+                .map(|err| sanitize_visible_text(err, MAX_TOOL_OUTPUT_CHARS))
+                .filter(|s| !s.is_empty())
+        })
+    } else {
+        None
+    };
+    Some(ToolCallDraft {
+        id,
+        kind,
+        title,
+        target,
+        targets,
+        detail,
+        output,
+        status,
+    })
 }
 
 fn describe_tool(update: &Value) -> Option<ChiefActivity> {
@@ -3046,6 +3312,7 @@ mod tests {
             step("r", &update("r", failed)),
             Some(Step::ToolFailed {
                 text: "Bash: exit 1".to_owned(),
+                call: None,
             })
         );
     }
@@ -3255,7 +3522,7 @@ mod tests {
             let params = json!({ "sessionId": "s1", "update": update });
             match step("s1", &params) {
                 Some(Step::Tool { activity, .. }) => activity,
-                Some(Step::Thinking) => Some(ChiefActivity {
+                Some(Step::Thinking { .. }) => Some(ChiefActivity {
                     kind: ActivityKind::Thinking,
                     target: None,
                 }),
@@ -4148,6 +4415,63 @@ mod tests {
                 ),
                 ("ses_first".to_owned(), None, SubagentState::Done),
             ]
+        );
+    }
+
+    #[test]
+    fn tool_call_draft_sanitizes_protocol_terms_and_extracts_output() {
+        let started = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-1",
+            "name": "acp:read_file",
+            "kind": "read",
+            "rawInput": { "path": "/repo/src/acpx_client.rs" }
+        });
+        let Some(Step::Tool {
+            call: Some(draft), ..
+        }) = step("s1", &json!({ "sessionId": "s1", "update": started }))
+        else {
+            panic!("expected tool call draft");
+        };
+        assert_eq!(draft.id, "tc-1");
+        assert_eq!(draft.status, ToolCallStatus::Running);
+        assert!(!draft.title.to_ascii_lowercase().contains("acp"));
+        assert!(
+            !draft
+                .target
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("acp")
+        );
+
+        let done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-1",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "ACP check ok" } }]
+        });
+        let Some(Step::Tool {
+            call: Some(finished),
+            ..
+        }) = step("s1", &json!({ "sessionId": "s1", "update": done }))
+        else {
+            panic!("expected completed tool call draft");
+        };
+        assert_eq!(finished.status, ToolCallStatus::Done);
+        let out = finished.output.expect("tool output extracted");
+        assert!(!out.to_ascii_lowercase().contains("acp"), "{out}");
+        assert!(out.contains("provider"), "{out}");
+
+        let thought = json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "text": "Checking diff size" }
+        });
+        assert_eq!(
+            step("s1", &json!({ "sessionId": "s1", "update": thought })),
+            Some(Step::Thinking {
+                text: "Checking diff size",
+            })
         );
     }
 }

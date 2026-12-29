@@ -703,7 +703,7 @@ impl Runtime {
                 });
                 self.write(epoch, text);
             }
-            Step::Thinking => set_activity(ChiefActivity {
+            Step::Thinking { .. } => set_activity(ChiefActivity {
                 kind: ActivityKind::Thinking,
                 target: None,
             }),
@@ -834,7 +834,7 @@ impl Runtime {
                 }
                 self.write(epoch, text);
             }
-            Step::Thinking => set_activity(ChiefActivity {
+            Step::Thinking { .. } => set_activity(ChiefActivity {
                 kind: ActivityKind::Thinking,
                 target: None,
             }),

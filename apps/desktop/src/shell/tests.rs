@@ -1134,6 +1134,9 @@ fn a_route_chip_opens_its_agent() {
                 has_more_messages: false,
                 archived: false,
                 recovered: false,
+                tool_count: 0,
+                thinking_count: 0,
+                activity_rev: 0,
                 bot: None,
             }];
         });

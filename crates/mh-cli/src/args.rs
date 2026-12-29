@@ -61,6 +61,8 @@ pub enum Verb {
     },
     /// Read the full PR or gate diff for a deployed agent on demand
     Diff { agent: String },
+    /// Inspect on-demand tool calls, thinking traces, and subagents count for a deployed agent
+    Activity { agent: String },
     /// Deploy an agent in a folder
     Dispatch {
         /// The folder, for example '#kinal-web'

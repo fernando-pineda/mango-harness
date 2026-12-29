@@ -12,8 +12,8 @@ use clap::Parser;
 use args::{Cli, Verb};
 use link::Link;
 use plan::{
-    Plan, added_connector, deployed, format_agent_diff, format_agent_history, format_chat_history,
-    format_connector, format_group_history, plan,
+    Plan, added_connector, deployed, format_agent_activity, format_agent_diff,
+    format_agent_history, format_chat_history, format_connector, format_group_history, plan,
 };
 
 fn fetch_all_pages<T>(
@@ -132,6 +132,10 @@ async fn main() -> anyhow::Result<()> {
                 Plan::FetchAgentDiff { agent_id, name } => {
                     let diff = mh_client::fetch_agent_diff(link.endpoint(), &agent_id)?;
                     println!("{}", format_agent_diff(&name, &diff));
+                }
+                Plan::FetchAgentActivity { agent_id, name } => {
+                    let activity = mh_client::fetch_agent_activity(link.endpoint(), &agent_id)?;
+                    println!("{}", format_agent_activity(&name, &activity, now));
                 }
                 Plan::Publish { id, file } => println!("{}", journey::publish(&id, &file)?),
                 Plan::Send { command, done } => {

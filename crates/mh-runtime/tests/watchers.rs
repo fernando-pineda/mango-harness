@@ -3805,7 +3805,11 @@ async fn watcher_refuses_gated_agent_race_and_respects_update_active_agents_togg
         })))
         .await
         .unwrap();
-    world.idle().await;
+    world
+        .until("chief settled before pause test", |state| {
+            (!state.chat.chief_busy).then_some(())
+        })
+        .await;
     let chief_before_pause = world.state().chat.messages.len();
     watchers.ingest(
         "slack-ops",

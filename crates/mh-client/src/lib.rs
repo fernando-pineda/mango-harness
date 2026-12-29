@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
-use mh_protocol::history::{AgentDiffResponse, HistoryPage};
+use mh_protocol::history::{AgentActivityResponse, AgentDiffResponse, HistoryPage};
 use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState, agents, chat};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -165,6 +165,14 @@ pub fn fetch_group_history(
 pub fn fetch_agent_diff(endpoint: &Endpoint, agent_id: &str) -> anyhow::Result<AgentDiffResponse> {
     let id = percent_encode_query(agent_id);
     get_json(endpoint, &format!("/v1/agents/{id}/diff"))
+}
+
+pub fn fetch_agent_activity(
+    endpoint: &Endpoint,
+    agent_id: &str,
+) -> anyhow::Result<AgentActivityResponse> {
+    let id = percent_encode_query(agent_id);
+    get_json(endpoint, &format!("/v1/agents/{id}/activity"))
 }
 
 const MAX_REMOTE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -565,6 +573,18 @@ impl Client {
         move || {
             let endpoint = endpoint.context("no daemon to load group history from")?;
             fetch_group_history(&endpoint, &group_id, before.as_deref(), limit)
+        }
+    }
+
+    pub fn agent_activity_reader(
+        &self,
+        agent_id: &str,
+    ) -> impl FnOnce() -> anyhow::Result<AgentActivityResponse> + Send + 'static {
+        let endpoint = self.endpoint().cloned();
+        let agent_id = agent_id.to_owned();
+        move || {
+            let endpoint = endpoint.context("no daemon to load agent activity from")?;
+            fetch_agent_activity(&endpoint, &agent_id)
         }
     }
 

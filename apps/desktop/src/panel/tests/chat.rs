@@ -632,24 +632,178 @@ fn agent_drawer_renders_inline_file_media_without_raw_file_urls() {
 }
 
 #[test]
-fn deployed_agent_chat_hides_tool_calls_and_shows_load_older_when_paginated() {
+fn deployed_agent_chat_renders_collapsible_thinking_tools_and_load_older_but_bots_stay_clean() {
+    use mh_protocol::chat::ActivityKind;
+    use mh_protocol::history::{
+        AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+    };
+
     let mut ui = Harness::new(|s| {
         s.edit_offline(|state| {
             let milo = agent(&mut state.agents, "milo");
             milo.has_more_messages = true;
             milo.total_messages = 140;
+            milo.tool_count = 3;
+            milo.thinking_count = 2;
+            milo.activity_rev = 5;
         });
+        s.panel.activity.seed(
+            "milo",
+            AgentActivityResponse {
+                agent_id: "milo".into(),
+                thinking: vec![
+                    AgentThinkingSegment {
+                        id: "th-done".into(),
+                        text: "Checked Gradle signing configuration and keystore env vars.".into(),
+                        started_at: mh_fixtures::NOW_MS - 9_000,
+                        finished_at: Some(mh_fixtures::NOW_MS - 6_600),
+                        active: false,
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentThinkingSegment {
+                        id: "th-active".into(),
+                        text: "Verifying APK v2 signature block.".into(),
+                        started_at: mh_fixtures::NOW_MS - 1_500,
+                        finished_at: None,
+                        active: true,
+                        after_message: Some("milo-2".into()),
+                    },
+                ],
+                tool_calls: vec![
+                    AgentToolCall {
+                        id: "tc-read".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read_file".into(),
+                        target: Some("build.gradle.kts".into()),
+                        targets: vec!["build.gradle.kts".into(), "signing.properties".into()],
+                        detail: Some("Inspect release signingConfig".into()),
+                        output: Some("signingConfig release ok".into()),
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 6_500,
+                        finished_at: Some(mh_fixtures::NOW_MS - 5_900),
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-run".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some("gradle assembleRelease".into()),
+                        targets: Vec::new(),
+                        detail: Some("./gradlew :app:assembleRelease".into()),
+                        output: None,
+                        status: ToolCallStatus::Running,
+                        started_at: mh_fixtures::NOW_MS - 2_000,
+                        finished_at: None,
+                        after_message: Some("milo-2".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-fail".into(),
+                        kind: ActivityKind::Running,
+                        title: "apksigner".into(),
+                        target: Some("app-release.apk".into()),
+                        targets: Vec::new(),
+                        detail: Some("apksigner verify app-release.apk".into()),
+                        output: Some("DOES NOT VERIFY: missing v3 block".into()),
+                        status: ToolCallStatus::Failed,
+                        started_at: mh_fixtures::NOW_MS - 5_500,
+                        finished_at: Some(mh_fixtures::NOW_MS - 5_100),
+                        after_message: Some("milo-1".into()),
+                    },
+                ],
+                subagents_count: 2,
+                revision: 5,
+            },
+        );
     });
     ui.click(&list::row_key("milo"));
     assert!(ui.shows("load-older-agent-milo"));
-    assert!(!ui.0.elements().iter().any(|e| {
-        e.key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("agent-tool-"))
-    }));
+    assert!(ui.shows("agent-thinking-th-done"));
+    assert!(ui.shows("agent-thinking-th-active"));
+    assert!(ui.shows("agent-tool-tc-read"));
+    assert!(ui.shows("agent-tool-tc-run"));
+    assert!(ui.shows("agent-tool-tc-fail"));
+    assert!(ui.shows("agent-composer-subagents"));
+
+    // Collapsed by default: reasoning text and tool details stay hidden until clicked
+    assert!(!ui.shows("agent-thinking-th-done-body"));
+    assert!(!ui.shows("agent-tool-tc-read-details"));
+    assert!(!ui.shows("agent-tool-tc-fail-details"));
+
     let text = drawn_text(&ui);
     assert!(text.contains("Load older messages"), "{text}");
+    assert!(text.contains("Thought for 2.4s"), "{text}");
+    assert!(text.contains("Thinking"), "{text}");
+    assert!(text.contains("build.gradle.kts"), "{text}");
     assert!(!text.contains("ACP") && !text.contains("acp:"), "{text}");
+
+    // Clicking thinking row expands reasoning text and clicking again collapses it
+    ui.click("agent-thinking-th-done");
+    assert!(ui.shows("agent-thinking-th-done-body"));
+    assert!(drawn_text(&ui).contains("Checked Gradle signing configuration"));
+    ui.click("agent-thinking-th-done");
+    assert!(!ui.shows("agent-thinking-th-done-body"));
+
+    // Clicking tool rows expands targets, detail, and output/error cleanly
+    ui.click("agent-tool-tc-read");
+    assert!(ui.shows("agent-tool-tc-read-details"));
+    let read_text = drawn_text(&ui);
+    assert!(read_text.contains("signing.properties"), "{read_text}");
+    assert!(
+        read_text.contains("signingConfig release ok"),
+        "{read_text}"
+    );
+
+    ui.click("agent-tool-tc-fail");
+    assert!(ui.shows("agent-tool-tc-fail-details"));
+    assert!(drawn_text(&ui).contains("missing v3 block"));
+
+    // Spanish localization updates thinking labels cleanly
+    ui.update(|s| {
+        s.edit_offline(|state| state.settings.general.language = "es".into());
+    });
+    let es_text = drawn_text(&ui);
+    assert!(es_text.contains("Pensó durante 2.4s"), "{es_text}");
+    assert!(es_text.contains("Pensando"), "{es_text}");
+
+    // Bot chats stay clean: no tool calls, no thinking rows, no subagents/steps pills
+    let mut bot_ui = Harness::new(|s| {
+        s.panel.bots.tab = super::super::bots::PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+        s.panel.activity.seed(
+            "bot-sol",
+            AgentActivityResponse {
+                agent_id: "bot-sol".into(),
+                thinking: vec![AgentThinkingSegment {
+                    id: "bot-th".into(),
+                    text: "Should never show".into(),
+                    started_at: mh_fixtures::NOW_MS - 3_000,
+                    finished_at: Some(mh_fixtures::NOW_MS - 1_000),
+                    active: false,
+                    after_message: None,
+                }],
+                tool_calls: vec![AgentToolCall {
+                    id: "bot-tc".into(),
+                    kind: ActivityKind::Running,
+                    title: "bash".into(),
+                    target: Some("ls".into()),
+                    targets: Vec::new(),
+                    detail: None,
+                    output: None,
+                    status: ToolCallStatus::Done,
+                    started_at: mh_fixtures::NOW_MS - 2_000,
+                    finished_at: Some(mh_fixtures::NOW_MS - 1_000),
+                    after_message: None,
+                }],
+                subagents_count: 1,
+                revision: 1,
+            },
+        );
+    });
+    assert!(!bot_ui.shows("agent-thinking-bot-th"));
+    assert!(!bot_ui.shows("agent-tool-bot-tc"));
+    assert!(!bot_ui.shows("agent-composer-subagents"));
+    assert!(!bot_ui.shows("agent-composer-progress"));
+    let _ = &mut bot_ui;
 }
 
 #[test]

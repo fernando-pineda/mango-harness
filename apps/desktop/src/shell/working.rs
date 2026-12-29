@@ -64,6 +64,14 @@ impl Working {
     pub(crate) fn agent_spinner_live(&self) -> (&LiveRev, &Rc<Cell<u64>>) {
         (&self.agent_dots_rev, &self.agent_step_live)
     }
+
+    pub(crate) fn agent_shimmer_live(&self) -> &Live<Color> {
+        &self.agent_color
+    }
+
+    pub(crate) fn agent_timer_live(&self) -> &LiveText {
+        &self.agent_timer
+    }
 }
 
 pub fn is_agent_working(agent: &Agent) -> bool {

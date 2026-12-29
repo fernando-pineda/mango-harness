@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{Agent, DiffLine, FileDiff, Gate, Group, Inspector, PullRequest};
-use crate::{Event, WorkspaceState};
+use crate::chat::ActivityKind;
+use crate::{AgentId, Event, MessageId, UnixMs, WorkspaceState};
 
 pub const SNAPSHOT_CHAT_MESSAGES: usize = 100;
 pub const SNAPSHOT_CHAT_BYTES: usize = 512 * 1024;
@@ -24,6 +25,150 @@ pub const SNAPSHOT_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 pub const HISTORY_DEFAULT_LIMIT: usize = 50;
 pub const HISTORY_MAX_LIMIT: usize = 200;
 pub const HISTORY_PAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+pub const MAX_AGENT_TOOL_CALLS: usize = 120;
+pub const MAX_AGENT_THINKING_SEGMENTS: usize = 40;
+pub const MAX_THINKING_CHARS: usize = 12_000;
+pub const MAX_TOOL_OUTPUT_CHARS: usize = 2_000;
+pub const MAX_ACTIVITY_TOTAL_BYTES: usize = 512 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    #[default]
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentToolCall {
+    pub id: String,
+    pub kind: ActivityKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    pub status: ToolCallStatus,
+    pub started_at: UnixMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<UnixMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_message: Option<MessageId>,
+}
+
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentThinkingSegment {
+    pub id: String,
+    pub text: String,
+    pub started_at: UnixMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<UnixMs>,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_message: Option<MessageId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentActivityResponse {
+    pub agent_id: AgentId,
+    #[serde(default)]
+    pub tool_calls: Vec<AgentToolCall>,
+    #[serde(default)]
+    pub thinking: Vec<AgentThinkingSegment>,
+    #[serde(default)]
+    pub subagents_count: u32,
+    #[serde(default)]
+    pub revision: u64,
+}
+
+fn truncate_chars_in_place(text: &mut String, max_chars: usize) {
+    if let Some((idx, _)) = text.char_indices().nth(max_chars) {
+        text.truncate(idx);
+        text.push('…');
+    }
+}
+
+fn tool_call_bytes(tc: &AgentToolCall) -> usize {
+    tc.id.len()
+        + tc.title.len()
+        + tc.target.as_deref().map_or(0, str::len)
+        + tc.targets.iter().map(String::len).sum::<usize>()
+        + tc.detail.as_deref().map_or(0, str::len)
+        + tc.output.as_deref().map_or(0, str::len)
+        + tc.after_message.as_deref().map_or(0, str::len)
+        + 96
+}
+
+fn thinking_segment_bytes(seg: &AgentThinkingSegment) -> usize {
+    seg.id.len() + seg.text.len() + seg.after_message.as_deref().map_or(0, str::len) + 64
+}
+
+pub fn bound_activity(activity: &mut AgentActivityResponse) {
+    if activity.tool_calls.len() > MAX_AGENT_TOOL_CALLS {
+        let drop_n = activity.tool_calls.len() - MAX_AGENT_TOOL_CALLS;
+        activity.tool_calls.drain(..drop_n);
+    }
+    if activity.thinking.len() > MAX_AGENT_THINKING_SEGMENTS {
+        let drop_n = activity.thinking.len() - MAX_AGENT_THINKING_SEGMENTS;
+        activity.thinking.drain(..drop_n);
+    }
+    for tc in &mut activity.tool_calls {
+        if tc.targets.len() > 8 {
+            tc.targets.truncate(8);
+        }
+        if let Some(detail) = &mut tc.detail {
+            truncate_chars_in_place(detail, 240);
+        }
+        if let Some(output) = &mut tc.output {
+            truncate_chars_in_place(output, MAX_TOOL_OUTPUT_CHARS);
+        }
+    }
+    for seg in &mut activity.thinking {
+        truncate_chars_in_place(&mut seg.text, MAX_THINKING_CHARS);
+    }
+    loop {
+        let total: usize = activity
+            .tool_calls
+            .iter()
+            .map(tool_call_bytes)
+            .sum::<usize>()
+            + activity
+                .thinking
+                .iter()
+                .map(thinking_segment_bytes)
+                .sum::<usize>();
+        if total <= MAX_ACTIVITY_TOTAL_BYTES {
+            break;
+        }
+        let drop_tool = match (activity.tool_calls.first(), activity.thinking.first()) {
+            (Some(t), Some(th)) if activity.tool_calls.len() > 1 && activity.thinking.len() > 1 => {
+                t.started_at <= th.started_at
+            }
+            (Some(_), _) if activity.tool_calls.len() > 1 => true,
+            (_, Some(_)) if activity.thinking.len() > 1 => false,
+            _ => break,
+        };
+        if drop_tool {
+            activity.tool_calls.remove(0);
+        } else {
+            activity.thinking.remove(0);
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryPage<T> {
@@ -522,6 +667,9 @@ mod tests {
             messages,
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: None,
         }
     }
@@ -686,6 +834,58 @@ mod tests {
                 .agents
                 .iter()
                 .all(|a| !a.messages.is_empty() && a.has_more_messages)
+        );
+    }
+
+    #[test]
+    fn bound_activity_caps_counts_text_lengths_and_total_bytes() {
+        let mut resp = AgentActivityResponse {
+            agent_id: "milo".into(),
+            tool_calls: (0..180)
+                .map(|i| AgentToolCall {
+                    id: format!("tc-{i}"),
+                    kind: ActivityKind::Running,
+                    title: "run_command".into(),
+                    target: Some("cargo test".into()),
+                    targets: (0..12).map(|k| format!("file_{k}.rs")).collect(),
+                    detail: Some("d".repeat(400)),
+                    output: Some("o".repeat(5_000)),
+                    status: ToolCallStatus::Done,
+                    started_at: i as i64 * 100,
+                    finished_at: Some(i as i64 * 100 + 50),
+                    after_message: Some("m1".into()),
+                })
+                .collect(),
+            thinking: (0..60)
+                .map(|i| AgentThinkingSegment {
+                    id: format!("th-{i}"),
+                    text: "t".repeat(20_000),
+                    started_at: i as i64 * 100,
+                    finished_at: Some(i as i64 * 100 + 80),
+                    active: false,
+                    after_message: Some("m1".into()),
+                })
+                .collect(),
+            subagents_count: 2,
+            revision: 7,
+        };
+        bound_activity(&mut resp);
+        assert!(resp.tool_calls.len() <= MAX_AGENT_TOOL_CALLS);
+        assert!(resp.thinking.len() <= MAX_AGENT_THINKING_SEGMENTS);
+        assert_eq!(resp.tool_calls.last().unwrap().id, "tc-179");
+        assert_eq!(resp.thinking.last().unwrap().id, "th-59");
+        for tc in &resp.tool_calls {
+            assert!(tc.targets.len() <= 8);
+            assert!(tc.output.as_ref().unwrap().chars().count() <= MAX_TOOL_OUTPUT_CHARS + 1);
+        }
+        for seg in &resp.thinking {
+            assert!(seg.text.chars().count() <= MAX_THINKING_CHARS + 1);
+        }
+        let encoded = serde_json::to_vec(&resp).unwrap();
+        assert!(
+            encoded.len() <= MAX_ACTIVITY_TOTAL_BYTES + 64 * 1024,
+            "activity payload too large: {} bytes",
+            encoded.len()
         );
     }
 }
