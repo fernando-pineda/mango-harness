@@ -410,10 +410,11 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
     shell::restore(s, failure.command);
 }
 
-fn needs_live_animation(s: &AppState) -> bool {
+fn needs_workspace_live_animation(s: &AppState) -> bool {
     if s.frozen_now.is_some()
         || !s.visible
         || !s.ready
+        || s.nav.journeys.is_some()
         || s.nav.settings.is_some()
         || s.disconnected()
     {
@@ -423,7 +424,14 @@ fn needs_live_animation(s: &AppState) -> bool {
     if state.chat.chief_busy || !state.learning.active_tasks.is_empty() {
         return true;
     }
+    if shell::working::has_visible_running_watcher(s) {
+        return true;
+    }
     shell::working::has_visible_working_agent(s)
+}
+
+fn needs_live_animation(s: &AppState) -> bool {
+    settings::chief::is_avatar_creator_visible(s) || needs_workspace_live_animation(s)
 }
 
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
@@ -442,7 +450,7 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.keep_awake.poll();
     tell_use(s);
     changed |= s.toasts.poll(clock, tx);
-    if needs_live_animation(s) {
+    if needs_workspace_live_animation(s) {
         s.avatar_live.set(clock);
         tx.wake_at(clock + AVATAR_FRAME_SECS);
     }
@@ -974,6 +982,303 @@ mod tests {
         assert!(needs_live_animation(&rt.state));
         rt.frame(0.1);
         assert!(rt.state.avatar_live.clock() > clock_after_panel);
+    }
+
+    fn idle_bots_v2_runtime() -> Runtime<AppState> {
+        let mut state = AppState::demo();
+        state.frozen_now = None;
+        state.nav.bots_v2 = true;
+        state.nav.panel_open = false;
+        state.nav.drawer = None;
+        state.nav.settings = None;
+        state.panel.bots.bot_modal = None;
+        state.panel.bots.bot_editor.open = false;
+        state.edit_offline(|w| {
+            w.chat.chief_busy = false;
+            w.chat.chief_subagents.clear();
+            w.learning.active_tasks.clear();
+            for agent in &mut w.agents.agents {
+                agent.status = mh_protocol::agents::Status::Done;
+                if !agent.is_bot() {
+                    agent.archived = true;
+                }
+            }
+            for watcher in &mut w.connectors.watchers {
+                watcher.status = mh_protocol::connectors::WatcherStatus::Idle;
+            }
+        });
+        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn bots_v2_idle_schedules_no_avatar_animation_ticks() {
+        let mut rt = idle_bots_v2_runtime();
+        assert!(!needs_live_animation(&rt.state));
+        assert!(!shell::working::has_visible_working_agent(&rt.state));
+        let workspace_clock = rt.state.avatar_live.clock();
+        let creator_clock = settings::chief::creator_live_clock(&rt.state);
+        let orbit_deg = settings::chief::creator_orbit_deg(&rt.state);
+        rt.frame(1.0);
+        assert_eq!(rt.state.avatar_live.clock(), workspace_clock);
+        assert_eq!(
+            settings::chief::creator_live_clock(&rt.state),
+            creator_clock
+        );
+        assert_eq!(settings::chief::creator_orbit_deg(&rt.state), orbit_deg);
+    }
+
+    #[test]
+    fn bots_v2_working_bot_and_subagent_animate_without_legacy_panel() {
+        let mut rt = idle_bots_v2_runtime();
+        let bot_id = rt
+            .state
+            .client
+            .state()
+            .agents
+            .bots()
+            .next()
+            .expect("demo workspace should contain a bot")
+            .id
+            .clone();
+
+        rt.state.edit_offline(|w| {
+            let bot = w.agents.agents.iter_mut().find(|a| a.id == bot_id).unwrap();
+            bot.status = mh_protocol::agents::Status::Running;
+        });
+        assert!(!rt.state.nav.panel_open);
+        assert!(shell::working::has_visible_working_agent(&rt.state));
+        assert!(needs_live_animation(&rt.state));
+        let before = rt.state.avatar_live.clock();
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > before);
+
+        // Mark all bots idle, then attach an active deployed subagent to the selected bot.
+        rt.state.panel.bots.joined = Some(panel::bots::JoinedSelection::Bot(bot_id.clone()));
+        rt.state.edit_offline(|w| {
+            for agent in &mut w.agents.agents {
+                agent.status = mh_protocol::agents::Status::Done;
+            }
+            w.agents.agents.push(mh_protocol::agents::Agent {
+                id: "sub-v2".into(),
+                name: "Builder".into(),
+                folder: "mango-harness".into(),
+                provider: "google".into(),
+                model: None,
+                effort: None,
+                task: "Verify animations".into(),
+                status: mh_protocol::agents::Status::Running,
+                started_at: 0,
+                finished_at: None,
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: Some(bot_id.clone()),
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "star".into(),
+                    color: "#b494f0".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: None,
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                total_messages: 0,
+                has_more_messages: false,
+                bot: None,
+            });
+        });
+        assert!(shell::working::has_visible_working_agent(&rt.state));
+        assert!(needs_live_animation(&rt.state));
+        let before_sub = rt.state.avatar_live.clock();
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > before_sub);
+
+        // Archiving the subagent returns the workspace to idle.
+        rt.state.edit_offline(|w| {
+            if let Some(sub) = w.agents.agents.iter_mut().find(|a| a.id == "sub-v2") {
+                sub.archived = true;
+            }
+        });
+        assert!(!shell::working::has_visible_working_agent(&rt.state));
+        assert!(!needs_live_animation(&rt.state));
+    }
+
+    #[test]
+    fn identity_modal_animates_avatar_preview_and_stops_when_closed() {
+        let mut rt = idle_bots_v2_runtime();
+        let bot_id = rt
+            .state
+            .client
+            .state()
+            .agents
+            .bots()
+            .next()
+            .expect("demo workspace should contain a bot")
+            .id
+            .clone();
+
+        panel::bots::workspace::open_bot_modal(
+            &mut rt.state,
+            &bot_id,
+            panel::bots::BotModalSection::Identity,
+        );
+        assert!(!rt.state.panel.bots.bot_editor.open);
+        assert_eq!(
+            rt.state.panel.bots.bot_modal,
+            Some(panel::bots::BotModalSection::Identity)
+        );
+        assert!(needs_live_animation(&rt.state));
+
+        let clock0 = settings::chief::creator_live_clock(&rt.state);
+        let orbit0 = settings::chief::creator_orbit_deg(&rt.state);
+        rt.frame(0.05);
+        rt.frame(0.05);
+        let clock1 = settings::chief::creator_live_clock(&rt.state);
+        let orbit1 = settings::chief::creator_orbit_deg(&rt.state);
+        assert!(clock1 > clock0, "Identity modal avatar preview must tick");
+        assert!(
+            orbit1 > orbit0,
+            "Identity modal expression orbit must rotate"
+        );
+
+        // Hovering pauses orbit rotation, but the center avatar preview keeps animating.
+        settings::chief::set_creator_orbit_hovered(&mut rt.state, true);
+        rt.frame(0.1);
+        assert_eq!(
+            settings::chief::creator_orbit_deg(&rt.state),
+            orbit1,
+            "hovered orbit must stay stationary for easy selection"
+        );
+        assert!(
+            settings::chief::creator_live_clock(&rt.state) > clock1,
+            "hovered center avatar preview must stay alive"
+        );
+
+        // Switching to a non-identity bot modal section stops avatar animation ticks.
+        panel::bots::workspace::open_bot_modal(
+            &mut rt.state,
+            &bot_id,
+            panel::bots::BotModalSection::Tasks,
+        );
+        assert!(!needs_live_animation(&rt.state));
+        let clock_tasks = settings::chief::creator_live_clock(&rt.state);
+        rt.frame(0.2);
+        assert_eq!(settings::chief::creator_live_clock(&rt.state), clock_tasks);
+
+        panel::bots::workspace::close_bot_modal(&mut rt.state);
+        assert!(!needs_live_animation(&rt.state));
+    }
+
+    #[test]
+    fn settings_animates_only_on_avatar_picker_pages() {
+        let mut rt = idle_bots_v2_runtime();
+
+        // Settings > Chief opens the avatar creator and ticks its preview.
+        settings::open(&mut rt.state, SettingsSection::Chief);
+        assert!(needs_live_animation(&rt.state));
+        let ws_before = rt.state.avatar_live.clock();
+        let creator_before = settings::chief::creator_live_clock(&rt.state);
+        rt.frame(0.05);
+        rt.frame(0.05);
+        assert!(settings::chief::creator_live_clock(&rt.state) > creator_before);
+        assert_eq!(
+            rt.state.avatar_live.clock(),
+            ws_before,
+            "covered workspace avatars should not tick while Settings is open"
+        );
+
+        // Non-avatar Settings pages stop all animation ticks, even if a bot is working
+        // or the Identity modal was open underneath.
+        let bot_id = rt
+            .state
+            .client
+            .state()
+            .agents
+            .bots()
+            .next()
+            .unwrap()
+            .id
+            .clone();
+        panel::bots::workspace::open_bot_modal(
+            &mut rt.state,
+            &bot_id,
+            panel::bots::BotModalSection::Identity,
+        );
+        rt.state.edit_offline(|w| {
+            if let Some(bot) = w.agents.agents.iter_mut().find(|a| a.is_bot()) {
+                bot.status = mh_protocol::agents::Status::Running;
+            }
+        });
+        settings::open(&mut rt.state, SettingsSection::General);
+        assert!(!needs_live_animation(&rt.state));
+        let creator_general = settings::chief::creator_live_clock(&rt.state);
+        rt.frame(0.2);
+        assert_eq!(
+            settings::chief::creator_live_clock(&rt.state),
+            creator_general
+        );
+        assert_eq!(rt.state.avatar_live.clock(), ws_before);
+
+        // Fullscreen Journeys or frozen snapshots suppress all animation ticks.
+        settings::close(&mut rt.state);
+        assert!(needs_live_animation(&rt.state));
+        rt.state.nav.journeys = Some(JourneysView::List);
+        assert!(!needs_live_animation(&rt.state));
+        rt.state.nav.journeys = None;
+        rt.state.frozen_now = Some(mh_fixtures::NOW_MS);
+        assert!(!needs_live_animation(&rt.state));
+        rt.state.frozen_now = None;
+        panel::bots::workspace::close_bot_modal(&mut rt.state);
+
+        // Standalone new-bot modal also animates the shared avatar creator.
+        rt.state.edit_offline(|w| {
+            for agent in &mut w.agents.agents {
+                agent.status = mh_protocol::agents::Status::Done;
+            }
+        });
+        assert!(!needs_live_animation(&rt.state));
+        panel::bots::open_new_bot_modal(&mut rt.state);
+        assert!(needs_live_animation(&rt.state));
+        rt.state.panel.bots.bot_editor.close();
+        assert!(!needs_live_animation(&rt.state));
+
+        // Settings > Agents animates only while the agent editor avatar picker is open.
+        settings::open(&mut rt.state, SettingsSection::Agents);
+        assert!(!needs_live_animation(&rt.state));
+        settings::open_add_agent(&mut rt.state);
+        assert!(needs_live_animation(&rt.state));
+        let creator_agent = settings::chief::creator_live_clock(&rt.state);
+        rt.frame(0.05);
+        assert!(settings::chief::creator_live_clock(&rt.state) > creator_agent);
+    }
+
+    #[test]
+    fn running_watchers_animate_only_when_popover_is_open() {
+        let mut rt = idle_bots_v2_runtime();
+        rt.state.edit_offline(|w| {
+            if let Some(watcher) = w.connectors.watchers.first_mut() {
+                watcher.enabled = true;
+                watcher.status = mh_protocol::connectors::WatcherStatus::Evaluating;
+            }
+        });
+        // Watchers popover is legacy-only, so bots_v2 stays idle even if flagged open.
+        shell::working::set_watchers_open(&mut rt.state, true);
+        assert!(!needs_live_animation(&rt.state));
+
+        rt.state.nav.bots_v2 = false;
+        assert!(needs_live_animation(&rt.state));
+        let before = rt.state.avatar_live.clock();
+        rt.frame(0.1);
+        assert!(rt.state.avatar_live.clock() > before);
+
+        shell::working::set_watchers_open(&mut rt.state, false);
+        assert!(!needs_live_animation(&rt.state));
     }
 
     #[test]

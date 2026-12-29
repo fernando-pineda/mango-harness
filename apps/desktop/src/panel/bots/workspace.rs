@@ -122,6 +122,7 @@ pub fn close_bot_modal(s: &mut AppState) {
     s.panel.bots.editing_memory = None;
     s.panel.bots.editing_wiki_id = None;
     s.panel.bots.confirm_delete_bot = None;
+    chief::reset_creator_interaction(s);
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -390,8 +391,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                     )
                     .on_press(move |s: &mut AppState| {
                         s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
-                        s.panel.bots.joined_source_group = None;
-                        s.panel.bots.bot_modal = None;
+                        close_bot_modal(s);
                     })
                     .on_secondary_press(move |s: &mut AppState, press, tx| {
                         open_bot_context_menu(s, press, tx, &ctx_bid, None);
@@ -1258,8 +1258,7 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, now: U
         )
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
-            s.panel.bots.joined_source_group = None;
-            s.panel.bots.bot_modal = None;
+            close_bot_modal(s);
         })
         .on_secondary_press(move |s: &mut AppState, press, tx| {
             open_bot_context_menu(s, press, tx, &ctx_bid, None);
@@ -1584,8 +1583,7 @@ fn sidebar_group_row(
         .children(show_toggle.then(|| sidebar_group_toggle(t, group, expanded)))
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::BotGroup(gid.clone()));
-            s.panel.bots.joined_source_group = None;
-            s.panel.bots.bot_modal = None;
+            close_bot_modal(s);
         })
 }
 

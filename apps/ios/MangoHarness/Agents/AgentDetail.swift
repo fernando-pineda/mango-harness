@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct AgentDetail: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
     let id: String
 
     var body: some View {
@@ -45,7 +46,7 @@ struct AgentDetail: View {
             if let agent {
                 DeployedAvatar(
                     agent: agent, profiles: client.workspace.settings.agents, size: 30,
-                    isAnimated: isWorking)
+                    isAnimated: isWorking && frozenNow == nil)
                 Text(agent.name).type(17, .bold).foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
@@ -797,6 +798,7 @@ private struct AgentChatLine: Identifiable {
 
 private struct AgentMessageRow: View {
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
     let line: AgentChatLine
     let agent: Agents.Agent
     let isArriving: Bool
@@ -827,14 +829,16 @@ private struct AgentMessageRow: View {
                                 .type(13.5, .semibold)
                                 .foregroundStyle(Theme.text2)
                         } else if agent.isBot {
-                            ChiefAvatar(avatar: agent.botAvatar, size: 20)
+                            ChiefAvatar(
+                                avatar: agent.botAvatar, size: 20,
+                                isAnimated: isArriving && frozenNow == nil)
                             Text(agent.name)
                                 .type(13.5, .semibold)
                                 .foregroundStyle(Theme.text2)
                         } else {
                             DeployedAvatar(
                                 agent: agent, profiles: client.workspace.settings.agents, size: 20,
-                                isAnimated: isArriving)
+                                isAnimated: isArriving && frozenNow == nil)
                             Text(agent.name)
                                 .type(13.5, .semibold)
                                 .foregroundStyle(Theme.text2)

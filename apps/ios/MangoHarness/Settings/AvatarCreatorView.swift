@@ -15,6 +15,7 @@ struct AvatarCreatorView: View {
 }
 
 private struct ExpressionOrbit: View {
+    @Environment(\.frozenNow) private var frozenNow
     @Binding var avatar: Settings.Avatar
 
     var body: some View {
@@ -23,7 +24,7 @@ private struct ExpressionOrbit: View {
         let fill = ChiefArt.color(fromHex: hex)
         let all = FoldEyes.allCases
         ZStack {
-            ChiefAvatar(avatar: avatar, size: 148, isAnimated: true)
+            ChiefAvatar(avatar: avatar, size: 148, isAnimated: frozenNow == nil)
             ForEach(all.indices, id: \.self) { index in
                 let expression = all[index]
                 let isOn = currentEyes == expression

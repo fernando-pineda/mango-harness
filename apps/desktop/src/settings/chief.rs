@@ -139,8 +139,33 @@ pub fn sync_avatar_state(s: &mut AppState, avatar: &Avatar) {
     anim.hsb = hex_to_hsb(&hex);
     anim.hex_input = TextEdit::new(hex.to_uppercase());
     anim.color_open = false;
+    anim.orbit_hovered = false;
+    anim.orbit_dragging = false;
     anim.last_tick = None;
     anim.sync_chip_offsets();
+}
+
+pub fn reset_creator_interaction(s: &mut AppState) {
+    let anim = &mut s.settings.avatar_anim;
+    anim.color_open = false;
+    anim.orbit_hovered = false;
+    anim.orbit_dragging = false;
+    anim.last_tick = None;
+}
+
+#[cfg(test)]
+pub(crate) fn creator_live_clock(s: &AppState) -> f64 {
+    s.settings.avatar_anim.live.clock()
+}
+
+#[cfg(test)]
+pub(crate) fn creator_orbit_deg(s: &AppState) -> f32 {
+    s.settings.avatar_anim.orbit_deg
+}
+
+#[cfg(test)]
+pub(crate) fn set_creator_orbit_hovered(s: &mut AppState, hovered: bool) {
+    s.settings.avatar_anim.orbit_hovered = hovered;
 }
 
 pub fn sync_state(s: &mut AppState) {
@@ -148,11 +173,27 @@ pub fn sync_state(s: &mut AppState) {
     sync_avatar_state(s, &avatar);
 }
 
+pub fn is_avatar_creator_visible(s: &AppState) -> bool {
+    if !s.visible || !s.ready || s.frozen_now.is_some() || s.nav.journeys.is_some() {
+        return false;
+    }
+    match s.nav.settings {
+        Some(SettingsSection::Chief) => true,
+        Some(SettingsSection::Agents) => s.settings.agent_editor.editing,
+        Some(_) => false,
+        None => {
+            s.panel.bots.bot_editor.open
+                || (s.panel.bots.bot_modal == Some(crate::panel::bots::BotModalSection::Identity)
+                    && matches!(
+                        crate::panel::bots::workspace::active_selection(s),
+                        Some(crate::panel::bots::workspace::ActiveTarget::Bot(_))
+                    ))
+        }
+    }
+}
+
 pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let active = s.nav.settings == Some(SettingsSection::Chief)
-        || (s.nav.settings == Some(SettingsSection::Agents) && s.settings.agent_editor.editing)
-        || s.panel.bots.bot_editor.open;
-    if !active || !s.visible || s.frozen_now.is_some() {
+    if !is_avatar_creator_visible(s) {
         s.settings.avatar_anim.last_tick = None;
         return false;
     }
@@ -178,12 +219,8 @@ pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     } else {
         false
     };
-    if orbiting || arc_moved {
-        anim.live.set(clock);
-        tx.wake_at(clock + FRAME_SECS);
-    } else {
-        anim.last_tick = None;
-    }
+    anim.live.set(clock);
+    tx.wake_at(clock + FRAME_SECS);
     arc_moved
 }
 

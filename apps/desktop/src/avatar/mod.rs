@@ -167,7 +167,7 @@ fn deployed_profile_avatar(
     {
         return Some(profile.avatar.clone());
     }
-    if FoldShape::ALL.iter().any(|s| s.id() == agent.avatar.shape) {
+    if FoldShape::match_id(&agent.avatar.shape).is_some() {
         return Some(Avatar {
             expression: "neutral".into(),
             shape: agent.avatar.shape.clone(),

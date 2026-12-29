@@ -58,6 +58,7 @@ private enum BotDragPayload: Codable {
 struct BotsPanelList: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
 
     @State private var query = ""
     @State private var botEditor: BotEditorPresentation?
@@ -1202,6 +1203,7 @@ private struct BotAvatarBadge: View {
 struct BotDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.frozenNow) private var frozenNow
     let id: String
 
     @State private var isOptionsOpen = false
