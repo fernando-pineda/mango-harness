@@ -1347,10 +1347,6 @@ private struct BotOptionsSheet: View {
         Hairline()
 
         HStack(spacing: 10) {
-            Button(bot.isBotPaused ? "Resume bot" : "Pause bot") {
-                app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
-            }
-            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
             Button(bot.isBotPinned ? "Unpin" : "Pin to top 3") {
                 app.perform(.agents(.setBotPinned(id: bot.id, pinned: !bot.isBotPinned)))
             }

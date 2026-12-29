@@ -1489,41 +1489,6 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
             BotModalSection::Identity,
         ));
 
-    let paused = bot.is_bot_paused();
-    let pause_id = bot.id.clone();
-    let bot_footer = row()
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.board.separator_border)
-        .border_layout()
-        .child(
-            Button::new(
-                "bots-v2-sidebar-pause",
-                if paused {
-                    texts::RESUME_BOT.get(t.lang)
-                } else {
-                    texts::PAUSE_BOT.get(t.lang)
-                },
-            )
-            .kind(ButtonKind::Secondary)
-            .size(ButtonSize::Xs)
-            .leading_icon(if paused {
-                &icons::PLAY_FILL
-            } else {
-                &icons::PAUSE_FILL
-            })
-            .build(t)
-            .on_press(move |s: &mut AppState| {
-                s.client.send(Workspace::Agents(AgentCommand::SetBotPaused {
-                    id: pause_id.clone(),
-                    paused: !paused,
-                }));
-            }),
-        );
-
     col()
         .key("bots-v2-right-sidebar")
         .role("complementary")
@@ -1538,7 +1503,6 @@ fn right_bot_sidebar(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens, bot: &Agen
         .child(browser_section)
         .child(el().w_full().h(1.0).fill(t.board.separator_border))
         .child(options_section)
-        .child(bot_footer)
 }
 
 /* ============================================================
