@@ -1,7 +1,7 @@
 mod review;
 mod texts;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,9 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mh_core::{BoxFuture, Ctx, Domain, DomainError, Sender};
 use mh_i18n::Lang;
-use mh_protocol::agents::{Agent, Event as AgentEvent, Status, find_project};
+use mh_protocol::agents::{
+    Agent, AgentMessage, AgentMessageSender, Event as AgentEvent, Status, find_project,
+};
 use mh_protocol::chat::{Event as ChatEvent, Message, Role};
-use mh_protocol::learning::{Category, Command, Entry, EntryStatus, Event, Store};
+use mh_protocol::learning::{
+    Category, Command, Entry, EntryStatus, Event, Store, bot_chat_task_id,
+};
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{AgentId, Event as AnyEvent, ProjectId};
 use mh_runtime::{OneShots, Options, lang_of, transcript};
@@ -23,6 +27,7 @@ use tokio::time::Instant;
 const AT_ONCE: usize = 2;
 const MAIN_CHAT_TASK: &str = "chief";
 const CURSOR_FILE: &str = "main-chat-cursor.json";
+const BOT_CURSORS_DIR: &str = "bot-cursors";
 const MAX_KNOWN_IN_PROMPT: usize = 40;
 
 pub const DEFAULT_CHAT_MESSAGE_THRESHOLD: usize = 12;
@@ -72,6 +77,13 @@ pub struct Service {
     curator: Arc<Curator>,
 }
 
+#[derive(Default)]
+struct BotWatchState {
+    reviewing: bool,
+    last_activity: Option<PendingSig>,
+    idle_deadline: Option<Instant>,
+}
+
 struct Curator {
     ctx: Ctx,
     reviewers: OneShots,
@@ -79,6 +91,7 @@ struct Curator {
     seq: AtomicU64,
     chat: ChatConfig,
     cursor: std::sync::Mutex<CursorState>,
+    bot_cursors: std::sync::Mutex<HashMap<AgentId, CursorState>>,
     bot_sink: Option<BotCommandSink>,
 }
 
@@ -115,6 +128,7 @@ impl Service {
                     idle_timeout: chat.idle_timeout,
                 },
                 cursor: std::sync::Mutex::new(CursorState::default()),
+                bot_cursors: std::sync::Mutex::new(HashMap::new()),
                 bot_sink,
                 ctx,
             }),
@@ -166,6 +180,10 @@ fn finished(agent: &Agent) -> bool {
     matches!(agent.status, Status::Done | Status::Failed)
 }
 
+fn bot_busy(agent: &Agent) -> bool {
+    matches!(agent.status, Status::Planning | Status::Running)
+}
+
 impl Curator {
     fn emit(&self, event: Event) {
         self.ctx.hub.emit(AnyEvent::Learning(event));
@@ -177,13 +195,23 @@ impl Curator {
         let enabled = state.settings.chief.self_learning.enabled;
         for id in state.learning.active_tasks {
             self.emit(Event::ReviewFinished { agent: id.clone() });
-            if enabled && let Some(agent) = state.agents.agents.iter().find(|agent| agent.id == id)
+            if enabled
+                && let Some(agent) = state
+                    .agents
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == id && !agent.is_bot())
             {
                 self.reviewers.spawn(self.clone().review(agent.clone()));
             }
         }
-        let settled = state.agents.agents.iter().filter(|agent| finished(agent));
-        let settled = settled.map(|agent| agent.id.clone()).collect();
+        let settled = state
+            .agents
+            .agents
+            .iter()
+            .filter(|agent| !agent.is_bot() && finished(agent))
+            .map(|agent| agent.id.clone())
+            .collect();
         let chat_busy = state.chat.chief_busy;
         let cursor = self.load_cursor(&state.chat.messages);
         {
@@ -191,59 +219,167 @@ impl Curator {
             guard.cursor = cursor;
             guard.epoch = 0;
         }
+        {
+            let mut guard = self.bot_cursors.lock().unwrap_or_else(|e| e.into_inner());
+            guard.clear();
+            for bot in state.agents.bots() {
+                let loaded = self.load_bot_cursor(&bot.id, &bot.messages);
+                guard.insert(
+                    bot.id.clone(),
+                    CursorState {
+                        cursor: loaded,
+                        epoch: 0,
+                    },
+                );
+            }
+        }
         let this = self.clone();
         let run_chat = move |epoch: u64, messages: Vec<Message>| {
             let curator = this.clone();
             Box::pin(async move { curator.review_chat(epoch, messages).await })
                 as BoxFuture<'static, ChatOutcome>
         };
+        let this_bot = self.clone();
+        let run_bot_chat = move |bot_id: AgentId, epoch: u64, messages: Vec<AgentMessage>| {
+            let curator = this_bot.clone();
+            Box::pin(async move { curator.review_bot_chat(bot_id, epoch, messages).await })
+                as BoxFuture<'static, ChatOutcome>
+        };
         let watch = self
             .clone()
-            .watch(events, settled, enabled, chat_busy, run_chat);
+            .watch(events, settled, enabled, chat_busy, run_chat, run_bot_chat);
         self.reviewers.spawn(watch);
     }
 
-    async fn watch<F>(
+    async fn watch<F, B>(
         self: Arc<Self>,
         mut events: tokio::sync::broadcast::Receiver<Arc<(u64, AnyEvent)>>,
         mut settled: HashSet<AgentId>,
         mut enabled: bool,
         mut chat_busy: bool,
         run_chat: F,
+        run_bot_chat: B,
     ) where
         F: Fn(u64, Vec<Message>) -> BoxFuture<'static, ChatOutcome> + Send + Sync + 'static,
+        B: Fn(AgentId, u64, Vec<AgentMessage>) -> BoxFuture<'static, ChatOutcome>
+            + Send
+            + Sync
+            + 'static,
     {
         let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(u64, ChatOutcome)>();
+        let (bot_done_tx, mut bot_done_rx) =
+            mpsc::unbounded_channel::<(AgentId, u64, ChatOutcome)>();
         let mut chat_reviewing = false;
         let mut last_activity: Option<PendingSig> = None;
         let mut idle_deadline: Option<Instant> = None;
+        let mut bot_trackers: HashMap<AgentId, BotWatchState> = HashMap::new();
+        let initial_agents = self.ctx.hub.snapshot().agents.agents;
+        let mut bot_ids: HashSet<AgentId> = initial_agents
+            .iter()
+            .filter(|a| a.is_bot())
+            .map(|a| a.id.clone())
+            .collect();
+        let mut busy_bots: HashSet<AgentId> = initial_agents
+            .iter()
+            .filter(|a| a.is_bot() && bot_busy(a))
+            .map(|a| a.id.clone())
+            .collect();
 
         loop {
+            let next_deadline = [idle_deadline]
+                .into_iter()
+                .chain(bot_trackers.values().map(|t| t.idle_deadline))
+                .flatten()
+                .min();
             let sleep_fut = async {
-                match idle_deadline {
+                match next_deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
             };
             let mut check_chat = false;
             let mut idle_fired = false;
+            let mut check_bots: HashSet<AgentId> = HashSet::new();
+            let mut idle_fired_bots: HashSet<AgentId> = HashSet::new();
             let mut seen_agents = Vec::new();
+            let mut finished_agent_ids: HashSet<AgentId> = HashSet::new();
 
             tokio::select! {
                 recv = events.recv() => match recv {
                     Ok(event) => match &event.1 {
                         AnyEvent::Agents(AgentEvent::AgentUpserted(agent)) => {
-                            seen_agents.push((**agent).clone());
+                            if agent.is_bot() {
+                                bot_ids.insert(agent.id.clone());
+                                if bot_busy(agent) {
+                                    busy_bots.insert(agent.id.clone());
+                                    if let Some(tracker) = bot_trackers.get_mut(&agent.id) {
+                                        tracker.idle_deadline = None;
+                                    }
+                                } else {
+                                    busy_bots.remove(&agent.id);
+                                    if enabled {
+                                        check_bots.insert(agent.id.clone());
+                                    }
+                                }
+                            } else {
+                                bot_ids.remove(&agent.id);
+                                busy_bots.remove(&agent.id);
+                                seen_agents.push((**agent).clone());
+                            }
+                        }
+                        AnyEvent::Agents(AgentEvent::AgentProgress { id, status, .. }) => {
+                            if bot_ids.contains(id) {
+                                if matches!(status, Status::Planning | Status::Running) {
+                                    busy_bots.insert(id.clone());
+                                    if let Some(tracker) = bot_trackers.get_mut(id) {
+                                        tracker.idle_deadline = None;
+                                    }
+                                } else {
+                                    busy_bots.remove(id);
+                                    if enabled {
+                                        check_bots.insert(id.clone());
+                                    }
+                                }
+                            } else if matches!(status, Status::Planning | Status::Running) {
+                                settled.remove(id);
+                            } else if matches!(status, Status::Done | Status::Failed)
+                                && enabled
+                                && !settled.contains(id)
+                            {
+                                finished_agent_ids.insert(id.clone());
+                            }
+                        }
+                        AnyEvent::Agents(
+                            AgentEvent::AgentMessageUpserted { agent, .. }
+                            | AgentEvent::AgentTextAppended { agent, .. },
+                        ) => {
+                            if enabled && bot_ids.contains(agent) && !busy_bots.contains(agent) {
+                                check_bots.insert(agent.clone());
+                            }
+                        }
+                        AnyEvent::Agents(AgentEvent::AgentRemoved { id }) => {
+                            bot_ids.remove(id);
+                            busy_bots.remove(id);
+                            bot_trackers.remove(id);
+                            self.remove_bot_cursor(id);
                         }
                         AnyEvent::Settings(SettingsEvent::Chief(chief)) => {
                             let next = chief.self_learning.enabled;
                             if next && !enabled {
                                 let state = self.ctx.hub.snapshot();
                                 self.advance_cursor_for_reenable(&state.chat.messages);
+                                self.advance_all_bot_cursors_for_reenable(&state.agents.agents);
                                 last_activity = None;
                                 idle_deadline = None;
+                                for tracker in bot_trackers.values_mut() {
+                                    tracker.last_activity = None;
+                                    tracker.idle_deadline = None;
+                                }
                             } else if !next {
                                 idle_deadline = None;
+                                for tracker in bot_trackers.values_mut() {
+                                    tracker.idle_deadline = None;
+                                }
                             }
                             enabled = next;
                         }
@@ -269,14 +405,36 @@ impl Curator {
                         let next = state.settings.chief.self_learning.enabled;
                         if next && !enabled {
                             self.advance_cursor_for_reenable(&state.chat.messages);
+                            self.advance_all_bot_cursors_for_reenable(&state.agents.agents);
                             last_activity = None;
                             idle_deadline = None;
+                            for tracker in bot_trackers.values_mut() {
+                                tracker.last_activity = None;
+                                tracker.idle_deadline = None;
+                            }
                         } else if !next {
                             idle_deadline = None;
+                            for tracker in bot_trackers.values_mut() {
+                                tracker.idle_deadline = None;
+                            }
                         }
                         enabled = next;
                         chat_busy = state.chat.chief_busy;
-                        seen_agents = state.agents.agents;
+                        bot_ids.clear();
+                        busy_bots.clear();
+                        for agent in state.agents.agents {
+                            if agent.is_bot() {
+                                bot_ids.insert(agent.id.clone());
+                                if bot_busy(&agent) {
+                                    busy_bots.insert(agent.id.clone());
+                                } else if enabled {
+                                    check_bots.insert(agent.id);
+                                }
+                            } else {
+                                seen_agents.push(agent);
+                            }
+                        }
+                        bot_trackers.retain(|id, _| bot_ids.contains(id));
                         check_chat = !chat_busy;
                     }
                     Err(RecvError::Closed) => return,
@@ -290,18 +448,107 @@ impl Curator {
                     last_activity = None;
                     check_chat = true;
                 }
-                () = sleep_fut, if idle_deadline.is_some() => {
-                    idle_deadline = None;
-                    idle_fired = true;
-                    check_chat = true;
+                outcome = bot_done_rx.recv() => {
+                    let Some((bot_id, epoch, outcome)) = outcome else { return };
+                    if !bot_ids.contains(&bot_id) {
+                        continue;
+                    }
+                    if let Some(tracker) = bot_trackers.get_mut(&bot_id) {
+                        tracker.reviewing = false;
+                        tracker.last_activity = None;
+                    }
+                    if let ChatOutcome::Completed(next_cursor) = outcome {
+                        self.commit_bot_cursor(&bot_id, epoch, next_cursor);
+                    }
+                    if enabled && !busy_bots.contains(&bot_id) {
+                        check_bots.insert(bot_id);
+                    }
+                }
+                () = sleep_fut, if next_deadline.is_some() => {
+                    let now = Instant::now();
+                    if idle_deadline.is_some_and(|d| d <= now) {
+                        idle_deadline = None;
+                        idle_fired = true;
+                        check_chat = true;
+                    }
+                    for (bot_id, tracker) in &mut bot_trackers {
+                        if tracker.idle_deadline.is_some_and(|d| d <= now) {
+                            tracker.idle_deadline = None;
+                            idle_fired_bots.insert(bot_id.clone());
+                            check_bots.insert(bot_id.clone());
+                        }
+                    }
+                }
+            }
+
+            if !finished_agent_ids.is_empty() {
+                for agent in self.ctx.hub.snapshot().agents.agents {
+                    if !agent.is_bot() && finished_agent_ids.contains(&agent.id) {
+                        seen_agents.push(agent);
+                    }
                 }
             }
 
             for agent in seen_agents {
+                if agent.is_bot() {
+                    continue;
+                }
                 if !finished(&agent) {
                     settled.remove(&agent.id);
                 } else if settled.insert(agent.id.clone()) && enabled {
                     self.reviewers.spawn(self.clone().review(agent));
+                }
+            }
+
+            if !check_bots.is_empty() {
+                let agents = self.ctx.hub.snapshot().agents.agents;
+                for bot_id in check_bots {
+                    let Some(bot) = agents.iter().find(|a| a.id == bot_id && a.is_bot()) else {
+                        continue;
+                    };
+                    let tracker = bot_trackers.entry(bot.id.clone()).or_default();
+                    if !enabled || bot_busy(bot) || tracker.reviewing {
+                        tracker.idle_deadline = None;
+                        continue;
+                    }
+                    let (epoch, cursor_snapshot) = self.bot_cursor_snapshot(&bot.id);
+                    let pending = pending_bot_messages(&bot.messages, &cursor_snapshot);
+                    if pending.is_empty() {
+                        tracker.idle_deadline = None;
+                        tracker.last_activity = None;
+                        continue;
+                    }
+                    let should_trigger = if pending.len() >= self.chat.message_threshold {
+                        true
+                    } else if idle_fired_bots.contains(&bot.id) {
+                        has_bot_exchange(&pending)
+                    } else {
+                        false
+                    };
+                    if should_trigger {
+                        tracker.idle_deadline = None;
+                        tracker.last_activity = None;
+                        tracker.reviewing = true;
+                        let tx = bot_done_tx.clone();
+                        let bid = bot.id.clone();
+                        let job = run_bot_chat(bid.clone(), epoch, pending);
+                        self.reviewers.spawn(async move {
+                            let outcome = job.await;
+                            let _ = tx.send((bid, epoch, outcome));
+                        });
+                    } else {
+                        let sig = pending_bot_sig(&pending);
+                        if has_bot_exchange(&pending) {
+                            if tracker.last_activity.as_ref() != Some(&sig) {
+                                tracker.last_activity = Some(sig);
+                                tracker.idle_deadline =
+                                    Some(Instant::now() + self.chat.idle_timeout);
+                            }
+                        } else {
+                            tracker.idle_deadline = None;
+                            tracker.last_activity = Some(sig);
+                        }
+                    }
                 }
             }
 
@@ -353,6 +600,66 @@ impl Curator {
                 }
             }
         }
+    }
+
+    async fn review_bot_chat(
+        self: Arc<Self>,
+        bot_id: AgentId,
+        _epoch: u64,
+        messages: Vec<AgentMessage>,
+    ) -> ChatOutcome {
+        let Ok(_slot) = self.slots.acquire().await else {
+            return ChatOutcome::Skipped;
+        };
+        let state = self.ctx.hub.snapshot();
+        let learning = state.settings.chief.self_learning;
+        if !learning.enabled {
+            return ChatOutcome::Skipped;
+        }
+        let Some(bot) = state
+            .agents
+            .agents
+            .iter()
+            .find(|a| a.id == bot_id && a.is_bot())
+            .cloned()
+        else {
+            return ChatOutcome::Skipped;
+        };
+        let next_cursor = cursor_from_bot_messages(&messages);
+        let opened = self
+            .reviewers
+            .open_light(&learning.provider, &learning.model)
+            .await;
+        let mut reviewer = match opened {
+            Ok(reviewer) => reviewer,
+            Err(error) => {
+                tracing::warn!(%error, bot = bot.id, provider = learning.provider, "bot chat segment was not reviewed");
+                return ChatOutcome::Completed(next_cursor);
+            }
+        };
+        let task_id = bot_chat_task_id(&bot.id);
+        self.emit(Event::ReviewStarted {
+            agent: task_id.clone(),
+            provider: learning.provider,
+            model: reviewer.model().to_owned(),
+        });
+        let known = self.known_for_bot(&bot);
+        let lang = self.ctx.hub.lang();
+        let prompt = review::bot_chat_prompt(&bot, &messages, &known, lang);
+        match reviewer.ask(&prompt).await {
+            Ok(reply) => {
+                if let Err(error) = self
+                    .learn_for_bot_source(&bot, None, &task_id, &reply)
+                    .await
+                {
+                    tracing::warn!(%error, bot = bot.id, "bot chat review left no entries");
+                }
+            }
+            Err(error) => tracing::warn!(%error, bot = bot.id, "bot chat review did not finish"),
+        }
+        self.emit(Event::ReviewFinished { agent: task_id });
+        reviewer.close().await;
+        ChatOutcome::Completed(next_cursor)
     }
 
     async fn review_chat(self: Arc<Self>, epoch: u64, messages: Vec<Message>) -> ChatOutcome {
@@ -527,12 +834,126 @@ impl Curator {
         }
     }
 
+    fn bot_cursor_path(&self, bot_id: &str) -> PathBuf {
+        self.ctx
+            .data_dir
+            .join("learning")
+            .join(BOT_CURSORS_DIR)
+            .join(format!("{}.json", safe(bot_id)))
+    }
+
+    fn load_bot_cursor(&self, bot_id: &str, messages: &[AgentMessage]) -> ChatCursor {
+        let path = self.bot_cursor_path(bot_id);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<ChatCursor>(&text) {
+                Ok(cursor) => cursor,
+                Err(error) => {
+                    tracing::warn!(%error, bot = bot_id, path = %path.display(), "cannot parse bot chat learning cursor; reseeding");
+                    let seeded = cursor_from_bot_messages(messages);
+                    self.save_bot_cursor(bot_id, &seeded);
+                    seeded
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let seeded = cursor_from_bot_messages(messages);
+                if seeded.last_id.is_some() {
+                    self.save_bot_cursor(bot_id, &seeded);
+                }
+                seeded
+            }
+            Err(error) => {
+                tracing::warn!(%error, bot = bot_id, path = %path.display(), "cannot read bot chat learning cursor; reseeding");
+                let seeded = cursor_from_bot_messages(messages);
+                self.save_bot_cursor(bot_id, &seeded);
+                seeded
+            }
+        }
+    }
+
+    fn save_bot_cursor(&self, bot_id: &str, cursor: &ChatCursor) {
+        let path = self.bot_cursor_path(bot_id);
+        if let Some(dir) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(dir)
+        {
+            tracing::warn!(%error, bot = bot_id, path = %path.display(), "cannot create bot learning cursor directory");
+            return;
+        }
+        let body = match serde_json::to_string(cursor) {
+            Ok(body) => body,
+            Err(error) => {
+                tracing::warn!(%error, bot = bot_id, "cannot serialize bot chat learning cursor");
+                return;
+            }
+        };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(error) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
+            tracing::warn!(%error, bot = bot_id, path = %path.display(), "cannot persist bot chat learning cursor");
+        }
+    }
+
+    fn bot_cursor_snapshot(&self, bot_id: &str) -> (u64, ChatCursor) {
+        let mut guard = self.bot_cursors.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entry(bot_id.to_owned()).or_insert_with(|| {
+            let loaded = match std::fs::read_to_string(self.bot_cursor_path(bot_id)) {
+                Ok(text) => serde_json::from_str::<ChatCursor>(&text).unwrap_or_default(),
+                Err(_) => ChatCursor::default(),
+            };
+            CursorState {
+                cursor: loaded,
+                epoch: 0,
+            }
+        });
+        (entry.epoch, entry.cursor.clone())
+    }
+
+    fn commit_bot_cursor(&self, bot_id: &str, epoch: u64, next: ChatCursor) {
+        let mut guard = self.bot_cursors.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = guard.get_mut(bot_id) else {
+            return;
+        };
+        if state.epoch != epoch {
+            return;
+        }
+        let merged = merge_cursor(state.cursor.clone(), next);
+        if merged != state.cursor {
+            state.cursor = merged;
+            self.save_bot_cursor(bot_id, &state.cursor);
+        }
+    }
+
+    fn advance_all_bot_cursors_for_reenable(&self, agents: &[Agent]) {
+        let mut guard = self.bot_cursors.lock().unwrap_or_else(|e| e.into_inner());
+        for bot in agents.iter().filter(|a| a.is_bot()) {
+            let next = cursor_from_bot_messages(&bot.messages);
+            if next.last_id.is_some() {
+                let state = guard.entry(bot.id.clone()).or_default();
+                state.cursor = merge_cursor(std::mem::take(&mut state.cursor), next);
+                state.epoch += 1;
+                self.save_bot_cursor(&bot.id, &state.cursor);
+            }
+        }
+    }
+
+    fn remove_bot_cursor(&self, bot_id: &str) {
+        let mut guard = self.bot_cursors.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(bot_id);
+        let path = self.bot_cursor_path(bot_id);
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, bot = bot_id, path = %path.display(), "cannot remove bot chat learning cursor");
+        }
+    }
+
     async fn review(self: Arc<Self>, agent: Agent) {
+        if agent.is_bot() {
+            return;
+        }
         let Ok(_slot) = self.slots.acquire().await else {
             return;
         };
         let snapshot = self.ctx.hub.snapshot();
-        let learning = &snapshot.settings.chief.self_learning;
+        let learning = snapshot.settings.chief.self_learning;
         if !learning.enabled {
             return;
         }
@@ -544,15 +965,7 @@ impl Curator {
                 .find(|a| a.id == pid && a.is_bot())
                 .cloned()
         });
-        let (provider, model) = if let Some(bot) = &parent_bot {
-            if !learning.provider.trim().is_empty() {
-                (learning.provider.clone(), learning.model.clone())
-            } else {
-                (bot.provider.clone(), bot.model.clone().unwrap_or_default())
-            }
-        } else {
-            (learning.provider.clone(), learning.model.clone())
-        };
+        let (provider, model) = (learning.provider, learning.model);
         let lines = match transcript(&self.ctx.data_dir, &agent.id) {
             Ok(lines) if !lines.is_empty() => lines,
             Ok(_) => return,
@@ -618,16 +1031,21 @@ impl Curator {
             });
         }
         for page in &cfg.wiki {
+            let snippet: String = page.content.chars().take(240).collect();
             out.push(Entry {
                 id: page.id.clone(),
                 store: Store::Wiki,
                 folder: bot.folder.clone(),
                 category: Category::Lesson,
-                text: format!("{}: {}", page.title, page.content),
+                text: format!("{}: {snippet}", page.title),
                 agent: page.updated_by.clone(),
                 at: page.updated_at,
                 status: EntryStatus::Saved,
             });
+        }
+        if out.len() > MAX_KNOWN_IN_PROMPT {
+            out.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+            out.truncate(MAX_KNOWN_IN_PROMPT);
         }
         out
     }
@@ -638,20 +1056,43 @@ impl Curator {
         agent: &Agent,
         reply: &str,
     ) -> Result<(), String> {
-        let lessons = review::lessons(reply, &self.known_for_bot(parent_bot))?;
+        self.learn_for_bot_source(parent_bot, Some(&agent.name), &agent.id, reply)
+            .await
+    }
+
+    async fn learn_for_bot_source(
+        &self,
+        parent_bot: &Agent,
+        from_agent: Option<&str>,
+        source_id: &str,
+        reply: &str,
+    ) -> Result<(), String> {
+        let latest = self
+            .ctx
+            .hub
+            .snapshot()
+            .agents
+            .agents
+            .into_iter()
+            .find(|a| a.id == parent_bot.id && a.is_bot());
+        let Some(latest) = latest else {
+            return Ok(());
+        };
+        let lessons = review::lessons(reply, &self.known_for_bot(&latest))?;
         if lessons.is_empty() {
             return Ok(());
         }
+        let wiki_author = from_agent.unwrap_or(&latest.name).to_owned();
         if let Some(sink) = &self.bot_sink {
             for (store, lesson) in lessons {
                 let cmd = match store {
                     Store::Memorias => mh_protocol::agents::Command::UpsertBotMemory {
-                        bot: parent_bot.id.clone(),
+                        bot: latest.id.clone(),
                         id: None,
                         text: lesson.text,
                         source: Some(mh_protocol::agents::MemorySource::Bot),
                         category: Some(lesson.category),
-                        from_agent: Some(agent.name.clone()),
+                        from_agent: from_agent.map(str::to_owned),
                     },
                     Store::Wiki => {
                         let (title, content) = lesson
@@ -659,21 +1100,21 @@ impl Curator {
                             .split_once(':')
                             .map(|(t, c)| (t.trim().to_owned(), c.trim().to_owned()))
                             .filter(|(t, c)| !t.is_empty() && !c.is_empty())
-                            .unwrap_or_else(|| (agent.name.clone(), lesson.text));
+                            .unwrap_or_else(|| (wiki_author.clone(), lesson.text));
                         mh_protocol::agents::Command::UpsertBotWiki {
-                            bot: parent_bot.id.clone(),
+                            bot: latest.id.clone(),
                             id: None,
                             title,
                             content,
-                            updated_by: Some(agent.name.clone()),
+                            updated_by: Some(wiki_author.clone()),
                         }
                     }
                 };
                 if let Err(err) = sink(cmd).await {
                     tracing::warn!(
                         %err,
-                        bot = parent_bot.id,
-                        agent = agent.id,
+                        bot = latest.id,
+                        source = source_id,
                         "failed to persist bot learning entry via runtime"
                     );
                 }
@@ -684,30 +1125,22 @@ impl Curator {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_millis() as i64;
-        let latest = self
-            .ctx
-            .hub
-            .snapshot()
-            .agents
-            .agents
-            .into_iter()
-            .find(|a| a.id == parent_bot.id)
-            .unwrap_or_else(|| parent_bot.clone());
         let mut updated = latest;
         let Some(cfg) = updated.bot.as_mut() else {
             return Ok(());
         };
+        let safe_source = safe(source_id);
         for (number, (store, lesson)) in lessons.into_iter().enumerate() {
             match store {
                 Store::Memorias => {
                     cfg.memories.insert(
                         0,
                         mh_protocol::agents::BotMemory {
-                            id: format!("bm-{}-{at:x}-{number}", agent.id),
+                            id: format!("bm-{safe_source}-{at:x}-{number}"),
                             text: lesson.text,
                             source: mh_protocol::agents::MemorySource::Bot,
                             category: lesson.category,
-                            from_agent: Some(agent.name.clone()),
+                            from_agent: from_agent.map(str::to_owned),
                             created_at: at,
                             updated_at: at,
                         },
@@ -719,14 +1152,14 @@ impl Curator {
                         .split_once(':')
                         .map(|(t, c)| (t.trim().to_owned(), c.trim().to_owned()))
                         .filter(|(t, c)| !t.is_empty() && !c.is_empty())
-                        .unwrap_or_else(|| (agent.name.clone(), lesson.text));
+                        .unwrap_or_else(|| (wiki_author.clone(), lesson.text));
                     cfg.wiki.insert(
                         0,
                         mh_protocol::agents::BotWikiEntry {
-                            id: format!("bw-{}-{at:x}-{number}", agent.id),
+                            id: format!("bw-{safe_source}-{at:x}-{number}"),
                             title,
                             content,
-                            updated_by: Some(agent.name.clone()),
+                            updated_by: Some(wiki_author.clone()),
                             created_at: at,
                             updated_at: at,
                         },
@@ -874,6 +1307,79 @@ fn pending_sig(messages: &[Message]) -> PendingSig {
         count: messages.len(),
         last_id: last.map(|m| m.id.clone()).unwrap_or_default(),
         last_len: last.map(|m| review::message_text(m).len()).unwrap_or(0),
+    }
+}
+
+fn pending_bot_sig(messages: &[AgentMessage]) -> PendingSig {
+    let last = messages.last();
+    PendingSig {
+        count: messages.len(),
+        last_id: last.map(|m| m.id.clone()).unwrap_or_default(),
+        last_len: last.map(|m| review::bot_message_text(m).len()).unwrap_or(0),
+    }
+}
+
+fn has_bot_exchange(messages: &[AgentMessage]) -> bool {
+    let mut incoming = false;
+    let mut reply = false;
+    for message in messages {
+        match message.sender {
+            AgentMessageSender::Owner | AgentMessageSender::Chief => incoming = true,
+            AgentMessageSender::Agent => reply = true,
+        }
+        if incoming && reply {
+            return true;
+        }
+    }
+    false
+}
+
+fn pending_bot_messages(messages: &[AgentMessage], cursor: &ChatCursor) -> Vec<AgentMessage> {
+    let slice = match cursor.last_id.as_deref() {
+        Some(id) => match messages.iter().position(|message| message.id == id) {
+            Some(index) => &messages[index + 1..],
+            None => {
+                return messages
+                    .iter()
+                    .filter(|message| {
+                        message.at > cursor.last_at && !review::bot_message_text(message).is_empty()
+                    })
+                    .cloned()
+                    .collect();
+            }
+        },
+        None if cursor.last_at > 0 => {
+            return messages
+                .iter()
+                .filter(|message| {
+                    message.at > cursor.last_at && !review::bot_message_text(message).is_empty()
+                })
+                .cloned()
+                .collect();
+        }
+        None => messages,
+    };
+    slice
+        .iter()
+        .filter(|message| !review::bot_message_text(message).is_empty())
+        .cloned()
+        .collect()
+}
+
+fn cursor_from_bot_messages(messages: &[AgentMessage]) -> ChatCursor {
+    match messages.last() {
+        Some(last) => {
+            let last_at = messages
+                .iter()
+                .map(|message| message.at)
+                .max()
+                .unwrap_or(last.at);
+            ChatCursor {
+                last_id: Some(last.id.clone()),
+                last_at,
+            }
+        }
+        None => ChatCursor::default(),
     }
 }
 
@@ -1160,7 +1666,7 @@ mod tests {
             .agents
             .agents
             .iter()
-            .filter(|a| finished(a))
+            .filter(|a| !a.is_bot() && finished(a))
             .map(|a| a.id.clone())
             .collect();
         let events = hub.subscribe();
@@ -1175,10 +1681,14 @@ mod tests {
                 ChatOutcome::Completed(next)
             }) as BoxFuture<'static, ChatOutcome>
         };
+        let bot_runner = |_bot_id: AgentId, _epoch: u64, messages: Vec<AgentMessage>| {
+            Box::pin(async move { ChatOutcome::Completed(cursor_from_bot_messages(&messages)) })
+                as BoxFuture<'static, ChatOutcome>
+        };
         let handle = tokio::spawn(
             curator
                 .clone()
-                .watch(events, settled, enabled, chat_busy, runner),
+                .watch(events, settled, enabled, chat_busy, runner, bot_runner),
         );
         (rx, handle)
     }
@@ -1507,12 +2017,17 @@ mod tests {
                 ChatOutcome::Completed(next)
             }) as BoxFuture<'static, ChatOutcome>
         };
+        let bot_runner = |_bot_id: AgentId, _epoch: u64, messages: Vec<AgentMessage>| {
+            Box::pin(async move { ChatOutcome::Completed(cursor_from_bot_messages(&messages)) })
+                as BoxFuture<'static, ChatOutcome>
+        };
         let handle = tokio::spawn(service.curator.clone().watch(
             events,
             HashSet::new(),
             true,
             false,
             runner,
+            bot_runner,
         ));
         settle_tasks().await;
 
@@ -1757,6 +2272,521 @@ mod tests {
         assert!(restart_events.try_recv().is_err());
         restart_service.stop().await;
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_bot(id: &str, name: &str, status: Status, messages: Vec<AgentMessage>) -> Agent {
+        Agent {
+            id: id.into(),
+            name: name.into(),
+            folder: "sonata".into(),
+            provider: "anthropic".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            task: "Growth".into(),
+            status,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages,
+            total_messages: 0,
+            has_more_messages: false,
+            bot: Some(mh_protocol::agents::BotConfig {
+                role: "Growth analyst".into(),
+                self_learning: true,
+                ..mh_protocol::agents::BotConfig::default()
+            }),
+        }
+    }
+
+    fn bot_msg(id: &str, sender: AgentMessageSender, text: &str, at: i64) -> AgentMessage {
+        AgentMessage {
+            id: id.to_owned(),
+            sender,
+            text: text.to_owned(),
+            at,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+        }
+    }
+
+    fn start_watch_with_bots(
+        curator: &Arc<Curator>,
+        hub: &Arc<TestHub>,
+    ) -> (
+        mpsc::UnboundedReceiver<(AgentId, Vec<String>)>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let state = hub.snapshot();
+        {
+            let mut guard = curator
+                .bot_cursors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for bot in state.agents.bots() {
+                let loaded = curator.load_bot_cursor(&bot.id, &bot.messages);
+                guard.insert(
+                    bot.id.clone(),
+                    CursorState {
+                        cursor: loaded,
+                        epoch: 0,
+                    },
+                );
+            }
+        }
+        let settled = state
+            .agents
+            .agents
+            .iter()
+            .filter(|a| !a.is_bot() && finished(a))
+            .map(|a| a.id.clone())
+            .collect();
+        let events = hub.subscribe();
+        let enabled = state.settings.chief.self_learning.enabled;
+        let chat_busy = state.chat.chief_busy;
+        let chat_runner = |_epoch: u64, messages: Vec<Message>| {
+            Box::pin(async move { ChatOutcome::Completed(cursor_from_messages(&messages)) })
+                as BoxFuture<'static, ChatOutcome>
+        };
+        let bot_runner = move |bot_id: AgentId, _epoch: u64, messages: Vec<AgentMessage>| {
+            let tx = tx.clone();
+            Box::pin(async move {
+                let ids = messages.iter().map(|m| m.id.clone()).collect();
+                let next = cursor_from_bot_messages(&messages);
+                let _ = tx.send((bot_id, ids));
+                ChatOutcome::Completed(next)
+            }) as BoxFuture<'static, ChatOutcome>
+        };
+        let handle = tokio::spawn(curator.clone().watch(
+            events,
+            settled,
+            enabled,
+            chat_busy,
+            chat_runner,
+            bot_runner,
+        ));
+        (rx, handle)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bot_chat_triggers_on_message_threshold_and_persists_per_bot_cursor() {
+        let dir = temp_dir("bot-threshold");
+        let mut state = enabled_state();
+        state
+            .agents
+            .agents
+            .push(make_bot("bot-sol", "Sol", Status::Done, Vec::new()));
+        state
+            .agents
+            .agents
+            .push(make_bot("bot-vera", "Vera", Status::Done, Vec::new()));
+        let hub = TestHub::new(state);
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig {
+                message_threshold: 4,
+                idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+            },
+        );
+        let (mut reviews, handle) = start_watch_with_bots(&service.curator, &hub);
+        settle_tasks().await;
+
+        for i in 1..=3 {
+            let sender = if i % 2 == 1 {
+                AgentMessageSender::Owner
+            } else {
+                AgentMessageSender::Agent
+            };
+            hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+                agent: "bot-sol".into(),
+                message: Box::new(bot_msg(
+                    &format!("s{i}"),
+                    sender,
+                    &format!("msg {i}"),
+                    i * 10,
+                )),
+            }));
+            settle_tasks().await;
+        }
+        assert!(reviews.try_recv().is_err());
+
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("s4", AgentMessageSender::Agent, "msg 4", 40)),
+        }));
+        let (bot_id, ids) = reviews.recv().await.unwrap();
+        assert_eq!(bot_id, "bot-sol");
+        assert_eq!(ids, ["s1", "s2", "s3", "s4"]);
+        settle_tasks().await;
+
+        // Per-bot cursor persisted on disk; Vera remains untouched.
+        let saved: ChatCursor = serde_json::from_str(
+            &std::fs::read_to_string(service.curator.bot_cursor_path("bot-sol")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.last_id.as_deref(), Some("s4"));
+        assert!(!service.curator.bot_cursor_path("bot-vera").exists());
+
+        // Subsequent messages only review new segment.
+        for i in 5..=8 {
+            let sender = if i % 2 == 1 {
+                AgentMessageSender::Owner
+            } else {
+                AgentMessageSender::Agent
+            };
+            hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+                agent: "bot-sol".into(),
+                message: Box::new(bot_msg(
+                    &format!("s{i}"),
+                    sender,
+                    &format!("msg {i}"),
+                    i * 10,
+                )),
+            }));
+            settle_tasks().await;
+        }
+        let (bot_id, ids) = reviews.recv().await.unwrap();
+        assert_eq!(bot_id, "bot-sol");
+        assert_eq!(ids, ["s5", "s6", "s7", "s8"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bot_chat_triggers_after_idle_debounce_only_when_bot_is_settled() {
+        let dir = temp_dir("bot-idle");
+        let mut state = enabled_state();
+        state
+            .agents
+            .agents
+            .push(make_bot("bot-sol", "Sol", Status::Done, Vec::new()));
+        let hub = TestHub::new(state);
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig::default(),
+        );
+        let (mut reviews, handle) = start_watch_with_bots(&service.curator, &hub);
+        settle_tasks().await;
+
+        // Owner-only message never triggers idle review.
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("m1", AgentMessageSender::Owner, "hola", 10)),
+        }));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        // While bot is Running, idle timer must NOT fire.
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentProgress {
+            id: "bot-sol".into(),
+            status: Status::Running,
+            progress: None,
+            output: String::new(),
+        }));
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("m2", AgentMessageSender::Agent, "Thinking", 20)),
+        }));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        // Once bot settles (Done), idle countdown begins and fires after timeout.
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentTextAppended {
+            agent: "bot-sol".into(),
+            id: "m2".into(),
+            text: ", done.".into(),
+        }));
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentProgress {
+            id: "bot-sol".into(),
+            status: Status::Done,
+            progress: None,
+            output: String::new(),
+        }));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT - Duration::from_secs(30)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        tokio::time::advance(Duration::from_secs(35)).await;
+        let (bot_id, ids) = reviews.recv().await.unwrap();
+        assert_eq!(bot_id, "bot-sol");
+        assert_eq!(ids, ["m1", "m2"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bot_chat_first_boot_seeds_existing_history_and_toggle_skips_backlog() {
+        let dir = temp_dir("bot-seed-toggle");
+        let mut state = enabled_state();
+        state.agents.agents.push(make_bot(
+            "bot-sol",
+            "Sol",
+            Status::Done,
+            vec![
+                bot_msg("h1", AgentMessageSender::Owner, "old question", 10),
+                bot_msg("h2", AgentMessageSender::Agent, "old answer", 20),
+            ],
+        ));
+        let hub = TestHub::new(state);
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig {
+                message_threshold: 2,
+                idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+            },
+        );
+        let (mut reviews, handle) = start_watch_with_bots(&service.curator, &hub);
+        settle_tasks().await;
+
+        // Seeded history is NOT re-reviewed on startup.
+        assert!(service.curator.bot_cursor_path("bot-sol").is_file());
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        // Disable global learning; new messages arrive while disabled.
+        let mut chief = hub.snapshot().settings.chief;
+        chief.self_learning.enabled = false;
+        hub.emit(AnyEvent::Settings(SettingsEvent::Chief(chief.clone())));
+        settle_tasks().await;
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("off1", AgentMessageSender::Owner, "while off", 30)),
+        }));
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("off2", AgentMessageSender::Agent, "reply off", 40)),
+        }));
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        // Re-enable global learning; backlog while disabled is skipped.
+        chief.self_learning.enabled = true;
+        hub.emit(AnyEvent::Settings(SettingsEvent::Chief(chief)));
+        settle_tasks().await;
+        tokio::time::advance(DEFAULT_CHAT_IDLE_TIMEOUT + Duration::from_secs(60)).await;
+        settle_tasks().await;
+        assert!(reviews.try_recv().is_err());
+
+        // New exchange after re-enable IS reviewed.
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("on1", AgentMessageSender::Owner, "after on", 50)),
+        }));
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("on2", AgentMessageSender::Agent, "noted", 60)),
+        }));
+        let (bot_id, ids) = reviews.recv().await.unwrap();
+        assert_eq!(bot_id, "bot-sol");
+        assert_eq!(ids, ["on1", "on2"]);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bot_chat_conversation_sink_saves_memory_without_from_agent_and_wiki_by_bot() {
+        let dir = temp_dir("bot-chat-sink");
+        let mut state = enabled_state();
+        let bot = make_bot("bot-sol", "Sol", Status::Done, Vec::new());
+        state.agents.agents.push(bot.clone());
+        let hub = TestHub::new(state);
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_sink = captured.clone();
+        let sink: BotCommandSink = Arc::new(move |cmd| {
+            captured_sink.lock().unwrap().push(cmd);
+            Box::pin(async { Ok(()) })
+        });
+        let service = Service::with_bot_sink(
+            Ctx {
+                hub,
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            sink,
+        );
+        let reply = r#"{"memories":[{"category":"decision","text":"Always report retention in cohorts."}],"wiki":[{"category":"lesson","text":"North Star: Weekly active subscribers."}]}"#;
+        service
+            .curator
+            .learn_for_bot_source(&bot, None, &bot_chat_task_id(&bot.id), reply)
+            .await
+            .unwrap();
+        let cmds = captured.lock().unwrap();
+        assert_eq!(cmds.len(), 2);
+        assert!(matches!(
+            &cmds[0],
+            mh_protocol::agents::Command::UpsertBotMemory {
+                bot,
+                text,
+                source: Some(mh_protocol::agents::MemorySource::Bot),
+                from_agent: None,
+                ..
+            } if bot == "bot-sol" && text == "Always report retention in cohorts."
+        ));
+        assert!(matches!(
+            &cmds[1],
+            mh_protocol::agents::Command::UpsertBotWiki {
+                bot,
+                title,
+                content,
+                updated_by,
+                ..
+            } if bot == "bot-sol"
+                && title == "North Star"
+                && content == "Weekly active subscribers."
+                && updated_by.as_deref() == Some("Sol")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn deployed_agent_review_for_bot_is_gated_by_global_learning_setting() {
+        let dir = temp_dir("bot-global-gate");
+        let mut state = enabled_state();
+        state.settings.chief.self_learning.enabled = false;
+        let bot = make_bot("bot-sol", "Sol", Status::Done, Vec::new());
+        let mut child = bot.clone();
+        child.id = "koda".into();
+        child.name = "Koda".into();
+        child.parent = Some("bot-sol".into());
+        child.bot = None;
+        state.agents.agents.push(bot);
+        state.agents.agents.push(child.clone());
+        let hub = TestHub::new(state);
+        let service = Service::new(Ctx {
+            hub: hub.clone(),
+            data_dir: dir.clone(),
+        });
+
+        // With global self_learning disabled, review returns immediately without emitting ReviewStarted.
+        service.curator.clone().review(child).await;
+        assert!(hub.snapshot().learning.active_tasks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn removing_bot_cleans_up_cursor_file_and_ignores_inflight_commit() {
+        let dir = temp_dir("bot-remove-cursor");
+        let mut state = enabled_state();
+        state.agents.agents.push(make_bot(
+            "bot-sol",
+            "Sol",
+            Status::Done,
+            vec![bot_msg("h1", AgentMessageSender::Owner, "old", 10)],
+        ));
+        let hub = TestHub::new(state);
+        let service = Service::with_chat_config(
+            Ctx {
+                hub: hub.clone(),
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            ChatConfig {
+                message_threshold: 2,
+                idle_timeout: DEFAULT_CHAT_IDLE_TIMEOUT,
+            },
+        );
+        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_job = release.clone();
+        {
+            let loaded = service
+                .curator
+                .load_bot_cursor("bot-sol", &hub.snapshot().agents.agents[0].messages);
+            service.curator.bot_cursors.lock().unwrap().insert(
+                "bot-sol".into(),
+                CursorState {
+                    cursor: loaded,
+                    epoch: 0,
+                },
+            );
+        }
+        assert!(service.curator.bot_cursor_path("bot-sol").is_file());
+
+        let events = hub.subscribe();
+        let chat_runner = |_epoch: u64, messages: Vec<Message>| {
+            Box::pin(async move { ChatOutcome::Completed(cursor_from_messages(&messages)) })
+                as BoxFuture<'static, ChatOutcome>
+        };
+        let bot_runner = move |bot_id: AgentId, _epoch: u64, messages: Vec<AgentMessage>| {
+            let started_tx = started_tx.clone();
+            let release_job = release_job.clone();
+            Box::pin(async move {
+                let next = cursor_from_bot_messages(&messages);
+                let _ = started_tx.send(bot_id);
+                release_job.notified().await;
+                ChatOutcome::Completed(next)
+            }) as BoxFuture<'static, ChatOutcome>
+        };
+        let handle = tokio::spawn(service.curator.clone().watch(
+            events,
+            HashSet::new(),
+            true,
+            false,
+            chat_runner,
+            bot_runner,
+        ));
+        settle_tasks().await;
+
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("m1", AgentMessageSender::Owner, "one", 20)),
+        }));
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentMessageUpserted {
+            agent: "bot-sol".into(),
+            message: Box::new(bot_msg("m2", AgentMessageSender::Agent, "two", 30)),
+        }));
+        assert_eq!(started_rx.recv().await.unwrap(), "bot-sol");
+
+        // Remove the bot while review is in-flight; cursor file must be deleted and stay deleted.
+        hub.emit(AnyEvent::Agents(AgentEvent::AgentRemoved {
+            id: "bot-sol".into(),
+        }));
+        settle_tasks().await;
+        assert!(!service.curator.bot_cursor_path("bot-sol").exists());
+
+        release.notify_one();
+        settle_tasks().await;
+        assert!(!service.curator.bot_cursor_path("bot-sol").exists());
+
+        handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

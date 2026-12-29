@@ -85,7 +85,40 @@ public enum Learning {
     }
 }
 
+extension Learning {
+    public static let botChatTaskPrefix = "bot:"
+
+    public static func botChatTaskId(for botId: String) -> String {
+        "\(botChatTaskPrefix)\(botId)"
+    }
+
+    public static func taskBotId(_ task: String, in agents: [Agents.Agent]) -> String? {
+        if task.hasPrefix(botChatTaskPrefix) {
+            let id = String(task.dropFirst(botChatTaskPrefix.count))
+            return id.isEmpty ? nil : id
+        }
+        guard let agent = agents.first(where: { $0.id == task }) else { return nil }
+        if agent.isBot { return agent.id }
+        if let parent = agent.parent, agents.contains(where: { $0.id == parent && $0.isBot }) {
+            return parent
+        }
+        return nil
+    }
+}
+
 extension Learning.State {
+    public func activeTasksCount(forBot botId: String, agents: [Agents.Agent]) -> Int {
+        activeTasks.filter { Learning.taskBotId($0, in: agents) == botId }.count
+    }
+
+    public func isBotLearning(_ botId: String, agents: [Agents.Agent]) -> Bool {
+        activeTasksCount(forBot: botId, agents: agents) > 0
+    }
+
+    public func activeChiefTasksCount(agents: [Agents.Agent]) -> Int {
+        activeTasks.filter { Learning.taskBotId($0, in: agents) == nil }.count
+    }
+
     public mutating func apply(_ event: Learning.Event) {
         switch event {
         case .reviewStarted(let review):

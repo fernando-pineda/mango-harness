@@ -1176,10 +1176,12 @@ fn status_progress_row(
     let subagents = show_pills
         .then(|| progress::build_subagents(t.lang, &agent.id, &s.client.state().agents, now))
         .flatten();
-    if !is_working && model.is_none() && subagents.is_none() {
+    let bot_learning = agent.is_bot() && crate::shell::learning::bot_visible(s, &agent.id);
+    if !is_working && !bot_learning && model.is_none() && subagents.is_none() {
         return None;
     }
     let timer = is_working.then_some(s.shell.working.agent_elapsed.max(0.0));
+    let learning_el = bot_learning.then(|| crate::shell::learning::bot_indicator(s, t, agent, now));
     let left = is_working.then(|| {
         working::agent_activity_row_timed(s, t, &agent.name, agent.activity.as_ref(), false, timer)
     });
@@ -1205,6 +1207,7 @@ fn status_progress_row(
         )
         .on_press(move |s: &mut AppState| {
             s.panel.progress_popover = None;
+            s.panel.bots.learning_popover = None;
             s.panel.subagents_popover = match &s.panel.subagents_popover {
                 Some(SubagentsPopover::Drawer(cur)) if cur == &aid => None,
                 _ => Some(SubagentsPopover::Drawer(aid.clone())),
@@ -1255,6 +1258,7 @@ fn status_progress_row(
         )
         .on_press(move |s: &mut AppState| {
             s.panel.subagents_popover = None;
+            s.panel.bots.learning_popover = None;
             s.panel.progress_popover = match &s.panel.progress_popover {
                 Some(ProgressPopover::Drawer(cur)) if cur == &aid => None,
                 _ => Some(ProgressPopover::Drawer(aid.clone())),
@@ -1306,7 +1310,9 @@ fn status_progress_row(
                 row()
                     .grow(1.0)
                     .min_w(0.0)
+                    .gap(12.0)
                     .center_y()
+                    .children(learning_el)
                     .children(left)
                     .child(spacer()),
             )

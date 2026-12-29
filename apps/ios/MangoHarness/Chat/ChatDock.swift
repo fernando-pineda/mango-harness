@@ -23,7 +23,8 @@ struct ChatDock: View {
                         waiting: client.isReadOnly ? 0 : client.outbox.count { $0.error == nil })
                 } else {
                     HStack(spacing: 8) {
-                        if !client.workspace.learning.activeTasks.isEmpty
+                        if client.workspace.learning.activeChiefTasksCount(
+                            agents: client.workspace.agents.agents) > 0
                             || app.chat.isLearningOpen
                         {
                             LearningLine()
@@ -180,7 +181,7 @@ private struct LearningLine: View {
 
     var body: some View {
         let learning = client.workspace.learning
-        let tasks = learning.activeTasks.count
+        let tasks = learning.activeChiefTasksCount(agents: client.workspace.agents.agents)
         Button {
             app.chat.isLearningOpen.toggle()
             if app.chat.isLearningOpen {
@@ -208,6 +209,173 @@ private struct LearningLine: View {
         .accessibilityLabel(
             "Learning in the background, \(Text("\(tasks) tasks")). Open memories and wiki"
         )
+    }
+}
+
+struct BotLearningLine: View {
+    let bot: Agents.Agent
+    let isLearning: Bool
+    let isOpen: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                ChiefAvatar(
+                    avatar: bot.botAvatar, size: 19,
+                    isAnimated: isLearning)
+                Pulse(color: Theme.blue)
+                Text("\(bot.name) is learning")
+                    .type(13, .semibold)
+                    .foregroundStyle(isOpen ? Theme.text : Theme.text2)
+            }
+            .lineLimit(1)
+            .padding(.leading, 6)
+            .padding(.trailing, 9)
+            .frame(minHeight: 30)
+            .background(isOpen ? Theme.hover : .clear, in: .rect(cornerRadius: 10))
+            .contentShape(.rect.inset(by: -5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(bot.name) is learning in the background. Open memories and wiki"
+        )
+    }
+}
+
+struct BotLearningPanel: View {
+    let bot: Agents.Agent
+    let onOpenAll: ((Learning.Store) -> Void)?
+    let onClose: () -> Void
+    @State private var store: Learning.Store = .memorias
+
+    var body: some View {
+        let memories = (bot.bot?.memories ?? []).sorted { $0.updatedAt > $1.updatedAt }
+        let wiki = (bot.bot?.wiki ?? []).sorted { $0.updatedAt > $1.updatedAt }
+        BoardPopoverSurface(radius: 20, padding: 14, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Memories & wiki")
+                    .boardFont(.headlineMedium)
+                    .foregroundStyle(Board.textPrimary)
+                Spacer(minLength: 0)
+                if let onOpenAll {
+                    Button("Open all") { onOpenAll(store) }
+                        .buttonStyle(.plain)
+                        .type(12.5, .medium)
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 28)
+                }
+                BoardCloseButton(size: .xs, label: "Close learning", action: onClose)
+            }
+            BoardTabList(
+                options: Learning.Store.allCases,
+                selection: store,
+                title: { $0 == .memorias ? "Memories" : "Wiki" }
+            ) { store = $0 }
+            .padding(.top, 4)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if store == .memorias {
+                        if memories.isEmpty {
+                            Text("Nothing learned yet.")
+                                .boardFont(.bodyRegular)
+                                .foregroundStyle(Board.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 18)
+                        }
+                        ForEach(memories.prefix(5)) { mem in
+                            if mem.id != memories.first?.id { BoardHairline() }
+                            BotMemoryPopoverRow(bot: bot, memory: mem)
+                        }
+                    } else {
+                        if wiki.isEmpty {
+                            Text("Nothing learned yet.")
+                                .boardFont(.bodyRegular)
+                                .foregroundStyle(Board.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 18)
+                        }
+                        ForEach(wiki.prefix(5)) { page in
+                            if page.id != wiki.first?.id { BoardHairline() }
+                            BotWikiPopoverRow(bot: bot, page: page)
+                        }
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 260)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .boardPopoverTransition(anchor: .bottom)
+    }
+}
+
+private struct BotMemoryPopoverRow: View {
+    let bot: Agents.Agent
+    let memory: Agents.BotMemory
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(memory.category.label)
+                    .type(12.5, .semibold)
+                    .foregroundStyle(memory.category == .lesson ? Theme.amber : Theme.green)
+                Spacer(minLength: 6)
+                Ticking(every: 60) { now in
+                    let when = Moment.ago(memory.updatedAt, now: now, isShort: true)
+                    if let fromAgent = memory.fromAgent, !fromAgent.isEmpty {
+                        Text("\(fromAgent) · \(when)")
+                    } else if memory.source == .bot {
+                        Text("\(bot.name) · \(when)")
+                    } else {
+                        Text("\(Text("You")) · \(when)")
+                    }
+                }
+            }
+            .type(12.5)
+            .foregroundStyle(Theme.muted)
+            .lineLimit(1)
+            Text(verbatim: memory.text)
+                .type(14.5)
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 9)
+        .padding(.bottom, 10)
+    }
+}
+
+private struct BotWikiPopoverRow: View {
+    let bot: Agents.Agent
+    let page: Agents.BotWikiEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(verbatim: page.title)
+                    .type(12.5, .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Ticking(every: 60) { now in
+                    let when = Moment.ago(page.updatedAt, now: now, isShort: true)
+                    let who = (page.updatedBy?.isEmpty == false ? page.updatedBy : nil) ?? bot.name
+                    Text("\(who) · \(when)")
+                }
+                .type(12.5)
+                .foregroundStyle(Theme.muted)
+            }
+            Text(verbatim: page.content)
+                .type(14)
+                .foregroundStyle(Theme.text2)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 9)
+        .padding(.bottom, 10)
     }
 }
 

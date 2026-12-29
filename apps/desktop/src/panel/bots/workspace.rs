@@ -98,6 +98,7 @@ pub fn open_bot_modal(s: &mut AppState, bot_id: &str, section: BotModalSection) 
     };
     s.panel.bots.joined = Some(JoinedSelection::Bot(bot.id.clone()));
     s.panel.bots.bot_modal = Some(section);
+    s.panel.bots.learning_popover = None;
     s.panel.bots.watcher_editor.close();
     if section == BotModalSection::Rules {
         let rules = bot
@@ -122,6 +123,7 @@ pub fn close_bot_modal(s: &mut AppState) {
     s.panel.bots.editing_memory = None;
     s.panel.bots.editing_wiki_id = None;
     s.panel.bots.confirm_delete_bot = None;
+    s.panel.bots.learning_popover = None;
     chief::reset_creator_interaction(s);
 }
 
@@ -1722,6 +1724,7 @@ fn sidebar_nested_bot_row(
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
             s.panel.bots.joined_source_group = Some(gid.clone());
             s.panel.bots.bot_modal = None;
+            s.panel.bots.learning_popover = None;
         })
 }
 
