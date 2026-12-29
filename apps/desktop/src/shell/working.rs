@@ -103,10 +103,31 @@ pub fn is_bot_working(agents: &mh_protocol::agents::State, bot: &Agent) -> bool 
     is_agent_working(bot) || has_working_subagent(agents, &bot.id)
 }
 
+
+pub fn has_visible_running_watcher(s: &AppState) -> bool {
+    if s.frozen_now.is_some()
+        || !s.visible
+        || !s.ready
+        || s.nav.bots_v2
+        || s.nav.journeys.is_some()
+        || s.nav.settings.is_some()
+        || s.disconnected()
+    {
+        return false;
+    }
+    s.shell.watchers_open && !super::watchers::running_watchers(s).is_empty()
+}
+
+#[cfg(test)]
+pub fn set_watchers_open(s: &mut AppState, open: bool) {
+    s.shell.watchers_open = open;
+}
+
 pub fn has_visible_working_agent(s: &AppState) -> bool {
     if s.frozen_now.is_some()
         || !s.visible
         || !s.ready
+        || s.nav.journeys.is_some()
         || s.nav.settings.is_some()
         || s.disconnected()
     {
@@ -121,20 +142,32 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
     {
         return true;
     }
-    if s.nav.bots_v2
-        && let Some(target) = crate::panel::bots::workspace::active_selection(s)
-    {
-        let parents: &[mh_protocol::AgentId] = match target {
-            crate::panel::bots::workspace::ActiveTarget::Bot(bot) => std::slice::from_ref(&bot.id),
-            crate::panel::bots::workspace::ActiveTarget::Group(group) => &group.members,
-        };
-        if state.agents.agents.iter().any(|a| {
-            a.is_active_in_panel()
-                && !a.is_bot()
-                && is_agent_working(a)
-                && a.parent.as_ref().is_some_and(|pid| parents.contains(pid))
-        }) {
+    if s.nav.bots_v2 {
+        if state.agents.bots().any(is_agent_working) {
             return true;
+        }
+        let has_working_subagent = |bot_id: &str| {
+            state
+                .agents
+                .subagents(bot_id)
+                .any(|a| !a.is_bot() && a.is_active_in_panel() && is_agent_working(a))
+        };
+        match crate::panel::bots::workspace::active_selection(s) {
+            Some(crate::panel::bots::workspace::ActiveTarget::Bot(bot))
+                if has_working_subagent(&bot.id) =>
+            {
+                return true;
+            }
+            Some(crate::panel::bots::workspace::ActiveTarget::Group(group))
+                if state
+                    .agents
+                    .group_member_bots(group)
+                    .into_iter()
+                    .any(|b| has_working_subagent(&b.id)) =>
+            {
+                return true;
+            }
+            _ => {}
         }
     }
     if s.nav.panel_open {

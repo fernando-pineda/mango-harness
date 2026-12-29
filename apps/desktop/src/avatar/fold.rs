@@ -59,19 +59,23 @@ impl FoldShape {
         }
     }
 
-    pub fn from_id(id: &str) -> Self {
-        match id.to_ascii_lowercase().as_str() {
-            "slender" | "bean" => Self::Slender,
-            "pocket" | "squircle" => Self::Pocket,
-            "petal" | "pebble" => Self::Petal,
-            "flower" => Self::Flower,
-            "star" => Self::Star,
-            "heart" => Self::Heart,
-            "cloud" => Self::Cloud,
-            "diamond" | "diamante" => Self::Diamond,
-            "shield" | "escudo" => Self::Shield,
-            _ => Self::Slender,
+    pub fn match_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "slender" | "bean" => Some(Self::Slender),
+            "pocket" | "squircle" => Some(Self::Pocket),
+            "petal" | "pebble" => Some(Self::Petal),
+            "flower" => Some(Self::Flower),
+            "star" => Some(Self::Star),
+            "heart" => Some(Self::Heart),
+            "cloud" => Some(Self::Cloud),
+            "diamond" | "diamante" => Some(Self::Diamond),
+            "shield" | "escudo" => Some(Self::Shield),
+            _ => None,
         }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::match_id(id).unwrap_or(Self::Slender)
     }
 
     pub fn index(self) -> usize {

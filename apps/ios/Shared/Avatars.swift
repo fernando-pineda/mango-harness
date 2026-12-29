@@ -21,7 +21,7 @@ nonisolated enum FoldShape: String, CaseIterable, Identifiable {
         }
     }
 
-    static func parse(_ raw: String) -> Self {
+    static func match(_ raw: String) -> Self? {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch lower {
         case "slender", "bean": return .slender
@@ -32,11 +32,13 @@ nonisolated enum FoldShape: String, CaseIterable, Identifiable {
         case "heart": return .heart
         case "cloud": return .cloud
         case "diamond", "diamante": return .diamond
-        case "escudo": return .escudo
-        default:
-            if lower == "Shield".lowercased() { return .escudo }
-            return .slender
+        case "escudo", "shield": return .escudo
+        default: return nil
         }
+    }
+
+    static func parse(_ raw: String) -> Self {
+        match(raw) ?? .slender
     }
 }
 
@@ -1011,7 +1013,7 @@ struct ChiefAvatar: View {
         let eyes = isSleeping ? .sleepy : FoldEyes.parse(avatar.expression)
         let hex = ChiefArt.resolveHex(avatar.color)
         if !isSleeping && isAnimated && !reduceMotion {
-            TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
                 let pose = FoldPose.at(timeline.date.timeIntervalSinceReferenceDate)
                 Canvas(
                     renderer: Self.makeRenderer(
@@ -1166,9 +1168,22 @@ struct DeployedAvatar: View {
         }
     }
 
-    var body: some View {
+    private var foldAvatar: Settings.Avatar? {
         if let profile {
-            ChiefAvatar(avatar: profile.avatar, size: size, isAnimated: isAnimated)
+            return profile.avatar
+        }
+        if FoldShape.match(agent.avatar.shape) != nil {
+            return Settings.Avatar(
+                expression: "neutral",
+                shape: agent.avatar.shape,
+                color: agent.avatar.color)
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let foldAvatar {
+            ChiefAvatar(avatar: foldAvatar, size: size, isAnimated: isAnimated)
         } else {
             AgentAvatar(shape: agent.avatar.shape, size: size)
         }
