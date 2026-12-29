@@ -230,6 +230,8 @@ pub fn subagents_popover(
     let mut list = col()
         .w_full()
         .max_h(220.0)
+        .shrink()
+        .min_h(0.0)
         .scroll(rune::ScrollSpec::default())
         .gap(3.0);
     for item in spec.items {
@@ -600,6 +602,8 @@ pub fn agent_progress_popover(
     let mut list = col()
         .w_full()
         .max_h(220.0)
+        .shrink()
+        .min_h(0.0)
         .scroll(rune::ScrollSpec::default())
         .gap(3.0);
     for step in steps {
