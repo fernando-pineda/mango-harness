@@ -77,6 +77,26 @@
         }
       }
     },
+    "%@ is learning": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ está aprendiendo"
+          }
+        }
+      }
+    },
+    "%@ is learning in the background. Open memories and wiki": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ está aprendiendo en segundo plano. Abrir memorias y wiki"
+          }
+        }
+      }
+    },
     "%@ is reading %@": {
       "localizations": {
         "es": {
@@ -5355,6 +5375,16 @@
         }
       }
     },
+    "Nothing learned yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin aprendizajes todavía."
+          }
+        }
+      }
+    },
     "Nothing saved yet.": {
       "localizations": {
         "es": {
@@ -5601,6 +5631,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir Ajustes"
+          }
+        }
+      }
+    },
+    "Open all": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver todo"
           }
         }
       }

@@ -5,7 +5,7 @@ mod draft;
 pub mod file_viewer;
 pub mod group_chat;
 pub mod history;
-mod learning;
+pub(crate) mod learning;
 mod look;
 pub mod mentions;
 pub(crate) mod picker;

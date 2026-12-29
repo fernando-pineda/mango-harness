@@ -495,4 +495,46 @@ struct LeniencyTests {
         state.apply(.groupRemoved(id: "grp-product"))
         #expect(!state.unpinnedBotsOrder.contains(.group(id: "grp-product")))
     }
+
+    @Test func botLearningTasksMatchBotChatAndChildDeployedAgents() throws {
+        let agentsJSON = """
+        [
+            {"id":"bot-sol","name":"Sol","folder":"sonata","provider":"google","task":"Growth","status":"done","started_at":1,"bot":{"role":"Growth"}},
+            {"id":"bot-vera","name":"Vera","folder":"sonata","provider":"google","task":"Content","status":"done","started_at":2,"bot":{"role":"Content"}},
+            {"id":"koda","name":"Koda","folder":"sonata","provider":"google","task":"SQL","status":"done","started_at":3,"parent":"bot-sol"}
+        ]
+        """
+        let agents = try Wire.decoder().decode([Agents.Agent].self, from: Data(agentsJSON.utf8))
+        var learning = Learning.State()
+        #expect(!learning.isBotLearning("bot-sol", agents: agents))
+        #expect(!learning.isBotLearning("bot-vera", agents: agents))
+
+        learning.apply(
+            .reviewStarted(
+                .init(
+                    agent: Learning.botChatTaskId(for: "bot-sol"),
+                    provider: "google",
+                    model: "gemini-3-flash")))
+        #expect(learning.activeTasksCount(forBot: "bot-sol", agents: agents) == 1)
+        #expect(learning.isBotLearning("bot-sol", agents: agents))
+        #expect(!learning.isBotLearning("bot-vera", agents: agents))
+        #expect(learning.activeChiefTasksCount(agents: agents) == 0)
+
+        learning.apply(
+            .reviewStarted(.init(agent: "koda", provider: "google", model: "gemini-3-flash")))
+        #expect(learning.activeTasksCount(forBot: "bot-sol", agents: agents) == 2)
+        #expect(learning.activeTasksCount(forBot: "bot-vera", agents: agents) == 0)
+        #expect(learning.activeChiefTasksCount(agents: agents) == 0)
+
+        learning.apply(
+            .reviewStarted(.init(agent: "chief", provider: "google", model: "gemini-3-flash")))
+        #expect(learning.activeChiefTasksCount(agents: agents) == 1)
+        learning.apply(.reviewFinished(agent: "chief"))
+        #expect(learning.activeChiefTasksCount(agents: agents) == 0)
+
+        learning.apply(.reviewFinished(agent: Learning.botChatTaskId(for: "bot-sol")))
+        #expect(learning.activeTasksCount(forBot: "bot-sol", agents: agents) == 1)
+        learning.apply(.reviewFinished(agent: "koda"))
+        #expect(!learning.isBotLearning("bot-sol", agents: agents))
+    }
 }

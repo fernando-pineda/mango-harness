@@ -1234,6 +1234,8 @@ struct BotDetailView: View {
     let id: String
 
     @State private var isOptionsOpen = false
+    @State private var optionsInitialSection: BotOptionsSheet.Section = .overview
+    @State private var optionsInitialLearningSubTab = 0
     @State private var botEditor: BotEditorPresentation?
     @State private var taskEditor: TaskEditorPresentation?
     @State private var taskHistory: TaskHistoryPresentation?
@@ -1263,6 +1265,7 @@ struct BotDetailView: View {
                             }
                             .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
                             Button("Bot options") {
+                                optionsInitialSection = .overview
                                 isOptionsOpen = true
                             }
                             .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
@@ -1296,6 +1299,8 @@ struct BotDetailView: View {
             .sheet(isPresented: $isOptionsOpen) {
                 BotOptionsSheet(
                     botId: bot.id,
+                    initialSection: optionsInitialSection,
+                    initialLearningSubTab: optionsInitialLearningSubTab,
                     onEditIdentity: {
                         isOptionsOpen = false
                         botEditor = BotEditorPresentation(bot: bot)
@@ -1375,6 +1380,7 @@ struct BotDetailView: View {
             HStack(spacing: 8) {
                 DeployedAgentsPill(parentBotIds: [bot.id])
                 Button {
+                    optionsInitialSection = .overview
                     isOptionsOpen = true
                 } label: {
                     Image(systemName: "sidebar.right")
@@ -1382,9 +1388,6 @@ struct BotDetailView: View {
                         .foregroundStyle(Theme.text2)
                         .frame(width: 34, height: 34)
                         .contentShape(.rect.inset(by: -5))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Bot options")
             }
         }
         .padding(.horizontal, 14)
@@ -1398,7 +1401,12 @@ struct BotDetailView: View {
             showProviderPicker: true,
             showTaskFallback: false,
             showStatusPills: false,
-            nextTask: nextTask
+            nextTask: nextTask,
+            onOpenBotLearning: { store in
+                optionsInitialSection = .learning
+                optionsInitialLearningSubTab = store == .wiki ? 1 : 0
+                isOptionsOpen = true
+            }
         )
         .id(bot.id)
     }
@@ -1414,12 +1422,32 @@ private struct BotOptionsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let botId: String
+    let initialSection: Section
+    let initialLearningSubTab: Int
     let onEditIdentity: () -> Void
     let onNewTask: () -> Void
     let onOpenTaskHistory: (String) -> Void
 
-    @State private var section: Section = .overview
-    @State private var learningSubTab = 0
+    @State private var section: Section
+    @State private var learningSubTab: Int
+
+    init(
+        botId: String,
+        initialSection: Section = .overview,
+        initialLearningSubTab: Int = 0,
+        onEditIdentity: @escaping () -> Void,
+        onNewTask: @escaping () -> Void,
+        onOpenTaskHistory: @escaping (String) -> Void
+    ) {
+        self.botId = botId
+        self.initialSection = initialSection
+        self.initialLearningSubTab = initialLearningSubTab
+        self.onEditIdentity = onEditIdentity
+        self.onNewTask = onNewTask
+        self.onOpenTaskHistory = onOpenTaskHistory
+        _section = State(initialValue: initialSection)
+        _learningSubTab = State(initialValue: initialLearningSubTab)
+    }
     @State private var memoryDraft = ""
     @State private var editingMemoryId: String?
     @State private var editingMemoryText = ""

@@ -2575,3 +2575,138 @@ fn floating_agents_gate_stopped_failed_singular_spanish_and_drawer_isolation() {
         &rt_anim.state
     ));
 }
+
+#[test]
+fn per_bot_learning_indicator_uses_bot_avatar_copy_hides_model_and_opens_memories() {
+    use mh_protocol::learning::{Event as LearningEvent, bot_chat_task_id};
+
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                w.learning.model = "secret-learning-model-xyz".into();
+            });
+        });
+
+        // Hidden when Sol is not actively learning.
+        assert!(!shows(&rt, "bot-learning-indicator"), "{lang:?}");
+
+        // Trigger learning via Sol's persistent conversation task id (`bot:bot-sol`).
+        rt.update(|s, _| {
+            s.edit_offline(|w| {
+                w.learning.apply(&LearningEvent::ReviewStarted {
+                    agent: bot_chat_task_id("bot-sol"),
+                    provider: "google".into(),
+                    model: "secret-learning-model-xyz".into(),
+                });
+            });
+        });
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-learning-indicator"), "{lang:?}");
+        assert!(
+            !crate::shell::learning::visible(&rt.state),
+            "bot learning task must not leak into Chief learning indicator ({lang:?})"
+        );
+
+        let expected_copy = match lang {
+            Lang::En => "Sol is learning",
+            Lang::Es => "Sol está aprendiendo",
+        };
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(expected_copy)),
+            "missing '{expected_copy}' in {lang:?}"
+        );
+
+        // Model name must never appear in text, label, or help.
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                assert!(
+                    !s.contains("secret-learning-model-xyz"),
+                    "model leaked in {lang:?}: {s}"
+                );
+                assert!(
+                    !s.to_lowercase().contains("acp"),
+                    "protocol name leaked in {lang:?}: {s}"
+                );
+            }
+        }
+
+        // Switching to Vera hides Sol's learning indicator (strict per-bot scoping).
+        rt.click("bots-v2-pin-bot-vera");
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bot-learning-indicator"), "{lang:?}");
+
+        // Switch back to Sol, stop bot chat review, and trigger via Sol's deployed child agent.
+        rt.click("bots-v2-pin-bot-sol");
+        rt.frame(1.0);
+        let child_id = rt
+            .state
+            .client
+            .state()
+            .agents
+            .agents
+            .iter()
+            .find(|a| !a.is_bot() && a.parent.as_deref() == Some("bot-sol"))
+            .expect("demo fixture has a child deployed agent for Sol")
+            .id
+            .clone();
+        rt.update(|s, _| {
+            s.edit_offline(|w| {
+                w.learning.apply(&LearningEvent::ReviewFinished {
+                    agent: bot_chat_task_id("bot-sol"),
+                });
+                w.learning.apply(&LearningEvent::ReviewStarted {
+                    agent: child_id.clone(),
+                    provider: "google".into(),
+                    model: "secret-learning-model-xyz".into(),
+                });
+            });
+        });
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-learning-indicator"), "{lang:?}");
+        assert!(
+            !crate::shell::learning::visible(&rt.state),
+            "bot learning task must not leak into Chief learning indicator ({lang:?})"
+        );
+
+        // Clicking indicator opens the per-bot Memories & wiki popover.
+        rt.click("bot-learning-indicator");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-learning-popover"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Switching popover tabs works.
+        rt.click("bot-learning-wiki");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-learning-popover"), "{lang:?}");
+
+        // Indicator stays visible while popover is open even after ReviewFinished.
+        rt.update(|s, _| {
+            s.edit_offline(|w| {
+                w.learning.apply(&LearningEvent::ReviewFinished {
+                    agent: child_id.clone(),
+                });
+            });
+        });
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-learning-indicator"), "{lang:?}");
+        assert!(
+            !crate::shell::learning::visible(&rt.state),
+            "bot learning task must not leak into Chief learning indicator ({lang:?})"
+        );
+        assert!(shows(&rt, "bot-learning-popover"), "{lang:?}");
+
+        // Clicking "Open all" closes popover and opens Sol's Memories & wiki modal.
+        rt.click("bot-learning-open-all");
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bot-learning-popover"), "{lang:?}");
+        assert!(!shows(&rt, "bot-learning-indicator"), "{lang:?}");
+        assert_eq!(
+            rt.state.panel.bots.bot_modal,
+            Some(BotModalSection::Learning)
+        );
+        assert!(shows(&rt, "bot-modal-learning-page"), "{lang:?}");
+    }
+}

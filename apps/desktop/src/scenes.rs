@@ -163,6 +163,26 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
     });
 }
 
+fn bots_v2_learning(s: &mut AppState) {
+    bots_v2_home(s);
+    s.edit_offline(|state| {
+        let provider = state.settings.chief.self_learning.provider.clone();
+        let model = state.settings.chief.self_learning.model.clone();
+        state
+            .learning
+            .apply(&mh_protocol::learning::Event::ReviewStarted {
+                agent: mh_protocol::learning::bot_chat_task_id("bot-sol"),
+                provider,
+                model,
+            });
+    });
+}
+
+fn bots_v2_learning_popover(s: &mut AppState) {
+    bots_v2_learning(s);
+    s.panel.bots.learning_popover = Some("bot-sol".into());
+}
+
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
     "chat-file-links" => shell::scenes::chat_file_links,
@@ -249,6 +269,8 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-context-menu" => bots_v2_context_menu,
     "bots-v2-delete-bot" => bots_v2_delete_bot,
     "bots-v2-sidebar-previews" => bots_v2_sidebar_previews,
+    "bots-v2-learning" => bots_v2_learning,
+    "bots-v2-learning-popover" => bots_v2_learning_popover,
     "settings-provider-registry" => settings_provider_registry,
     "task-identity-agents" => panel::scenes::task_identity_agents,
     "task-identity-floating" => panel::scenes::task_identity_floating,

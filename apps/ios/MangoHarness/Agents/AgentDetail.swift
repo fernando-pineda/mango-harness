@@ -84,6 +84,7 @@ struct AgentChatBody: View {
     let showTaskFallback: Bool
     var showStatusPills: Bool = true
     let nextTask: Agents.ScheduledTask?
+    var onOpenBotLearning: ((Learning.Store) -> Void)? = nil
 
     @State private var draft = ""
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
@@ -93,6 +94,7 @@ struct AgentChatBody: View {
     @State private var isProviderPickerOpen = false
     @State private var isProgressOpen = false
     @State private var isSubagentsOpen = false
+    @State private var isBotLearningOpen = false
     @State private var isLoadingOlder = false
     @State private var isPickerOpen = false
     @State private var pickerKind: ComposerPicker.Kind = .project
@@ -358,6 +360,10 @@ struct AgentChatBody: View {
     private func agentComposerDock(_ agent: Agents.Agent) -> some View {
         let isWorking = agent.isActive
         let showPills = showStatusPills && !agent.isBot
+        let isBotLearning =
+            agent.isBot
+            && client.workspace.learning.isBotLearning(
+                agent.id, agents: client.workspace.agents.agents)
         let progressModel = showPills ? AgentProgressModel.build(for: agent) : nil
         let subagentsModel =
             showPills ? SubagentsModel.build(for: agent.id, in: client.workspace.agents) : nil
@@ -409,8 +415,25 @@ struct AgentChatBody: View {
                 .padding(.bottom, 2)
             }
 
-            if isWorking || progressModel != nil || subagentsModel != nil {
+            if isBotLearning || isBotLearningOpen || isWorking || progressModel != nil
+                || subagentsModel != nil
+            {
                 HStack(spacing: 6) {
+                    if agent.isBot && (isBotLearning || isBotLearningOpen) {
+                        BotLearningLine(
+                            bot: agent,
+                            isLearning: isBotLearning,
+                            isOpen: isBotLearningOpen
+                        ) {
+                            isBotLearningOpen.toggle()
+                            if isBotLearningOpen {
+                                isProgressOpen = false
+                                isSubagentsOpen = false
+                                isPickerOpen = false
+                            }
+                        }
+                        .layoutPriority(0.5)
+                    }
                     if isWorking {
                         AgentWorkingLine(name: agent.name, activity: agent.activity)
                     }
@@ -420,18 +443,24 @@ struct AgentChatBody: View {
                             isSubagentsOpen.toggle()
                             if isSubagentsOpen {
                                 isProgressOpen = false
+                                isBotLearningOpen = false
                                 isPickerOpen = false
                             }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                     }
                     if let progressModel {
                         AgentProgressPill(model: progressModel, isOpen: isProgressOpen) {
                             isProgressOpen.toggle()
                             if isProgressOpen {
                                 isSubagentsOpen = false
+                                isBotLearningOpen = false
                                 isPickerOpen = false
                             }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                     }
                 }
                 .padding(.horizontal, 4)
@@ -560,6 +589,17 @@ struct AgentChatBody: View {
                             isPickerOpen = false
                             focus = .message
                         })
+                } else if isBotLearningOpen && agent.isBot {
+                    BotLearningPanel(
+                        bot: agent,
+                        onOpenAll: onOpenBotLearning.map { open in
+                            { store in
+                                isBotLearningOpen = false
+                                open(store)
+                            }
+                        },
+                        onClose: { isBotLearningOpen = false }
+                    )
                 } else if isSubagentsOpen, let subagentsModel {
                     SubagentsPopover(model: subagentsModel) { isSubagentsOpen = false }
                 } else if isProgressOpen, let progressModel {
@@ -571,6 +611,7 @@ struct AgentChatBody: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
         .animation(.easeOut(duration: 0.16), value: isPickerOpen)
+        .animation(.easeOut(duration: 0.16), value: isBotLearningOpen)
         .animation(.easeOut(duration: 0.16), value: isProgressOpen)
         .animation(.easeOut(duration: 0.16), value: isSubagentsOpen)
     }
@@ -653,6 +694,7 @@ struct AgentChatBody: View {
             isPickerOpen = true
             isProgressOpen = false
             isSubagentsOpen = false
+            isBotLearningOpen = false
         }
     }
 

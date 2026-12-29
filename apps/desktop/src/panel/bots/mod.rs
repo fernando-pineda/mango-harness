@@ -412,6 +412,8 @@ pub struct BotsState {
     pub floating_agents_hovered: Option<AgentId>,
     pub floating_agents_focused: Option<AgentId>,
     pub bot_modal: Option<BotModalSection>,
+    pub learning_popover: Option<AgentId>,
+    pub learning_popover_tab: LearningViewTab,
     pub learning_tab: LearningViewTab,
     pub memory_category: Category,
     pub memory_input: TextEdit,
@@ -450,6 +452,7 @@ impl BotsState {
         self.floating_agents_hovered = None;
         self.floating_agents_focused = None;
         self.add_menu_open = false;
+        self.learning_popover = None;
         self.editing_memory = None;
         self.editing_wiki_id = None;
         self.confirm_delete_bot = None;
@@ -470,6 +473,7 @@ impl BotsState {
         self.floating_agents_hovered = None;
         self.floating_agents_focused = None;
         self.add_menu_open = false;
+        self.learning_popover = None;
         self.editing_memory = None;
         self.editing_wiki_id = None;
         self.confirm_delete_bot = None;
@@ -482,6 +486,7 @@ impl BotsState {
         self.group_tab = BotGroupViewTab::Chat;
         self.header_more_open = false;
         self.add_menu_open = false;
+        self.learning_popover = None;
     }
 }
 

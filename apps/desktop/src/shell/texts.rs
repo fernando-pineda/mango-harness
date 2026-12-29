@@ -164,7 +164,8 @@ pub const LEARNING_ABOUT: Text = Text::new("See what it is learning", "Ver qué 
 pub const CLOSE_LEARNING: Text = Text::new("Close learning", "Cerrar aprendizajes");
 pub const MEMORIES: Text = Text::new("Memories", "Memorias");
 pub const WIKI: Text = Text::new("Wiki", "Wiki");
-pub const MEMORIES_AND_WIKI: Text = Text::new("Memories and wiki", "Memorias y wiki");
+pub const MEMORIES_AND_WIKI: Text = Text::new("Memories & wiki", "Memorias y wiki");
+pub const OPEN_ALL_MEMORIES: Text = Text::new("Open all", "Ver todo");
 pub const NOTHING_LEARNED: Text = Text::new("Nothing learned yet.", "Sin aprendizajes todavía.");
 pub const REVIEWING: Text = Text::new("in review", "en revisión");
 pub const LOAD_OLDER_MESSAGES: Text =
@@ -371,6 +372,20 @@ pub fn open_learning(lang: Lang, tasks: usize) -> String {
     match lang {
         En => format!("Learning in the background{tasks} · open memories and wiki"),
         Es => format!("Aprendiendo en segundo plano{tasks} · abrir memorias y wiki"),
+    }
+}
+
+pub fn bot_learning(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("{name} is learning"),
+        Es => format!("{name} está aprendiendo"),
+    }
+}
+
+pub fn open_bot_learning(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("{name} is learning in the background · open memories and wiki"),
+        Es => format!("{name} está aprendiendo en segundo plano · abrir memorias y wiki"),
     }
 }
 

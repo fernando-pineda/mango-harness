@@ -953,6 +953,11 @@ fn bot_plan(
                 } else {
                     ""
                 };
+                let learning_tag = if state.learning.is_bot_learning(&b.id, &state.agents.agents) {
+                    " [learning]"
+                } else {
+                    ""
+                };
                 let next_str = state
                     .agents
                     .next_task_for_bot(&b.id)
@@ -966,10 +971,11 @@ fn bot_plan(
                 let tasks = state.agents.tasks_for_bot(&b.id).count();
                 let mems = cfg.map_or(0, |c| c.memories.len());
                 format!(
-                    "{indent}{}  {}{}  #{}  {}  {}  [{}]  {} tasks  {} memories{}",
+                    "{indent}{}  {}{}{}  #{}  {}  {}  [{}]  {} tasks  {} memories{}",
                     b.id,
                     b.name,
                     pin_tag,
+                    learning_tag,
                     b.folder,
                     b.provider,
                     b.model.as_deref().unwrap_or("-"),
@@ -1478,12 +1484,17 @@ fn bot_plan(
         BotVerb::Learning { bot, state: raw } => {
             let found = find_bot_cli(state, &bot)?;
             let cfg = found.bot.as_ref();
-            let Some(_raw) = raw else {
-                let on = state.settings.chief.self_learning.enabled;
+            let Some(raw) = raw else {
+                let global_on = state.settings.chief.self_learning.enabled;
+                let provider = &state.settings.chief.self_learning.provider;
+                let model = &state.settings.chief.self_learning.model;
+                let active = state
+                    .learning
+                    .active_tasks_for_bot(&found.id, &state.agents.agents);
                 let mems = cfg.map_or(0, |c| c.memories.len());
                 let wiki = cfg.map_or(0, |c| c.wiki.len());
                 return Ok(Plan::Print(format!(
-                    "{}: self_learning={on} (global), memories={mems}, wiki={wiki}",
+                    "{}: learning={global_on}, active_reviews={active}, provider={provider}, model={model}, memories={mems}, wiki={wiki}",
                     found.name
                 )));
             };
@@ -7702,6 +7713,46 @@ mod tests {
         ));
 
         assert!(run_connector(&state, Some("chief"), &["learning", "maybe"], &[], "").is_err());
+
+        // Inspecting per-bot learning shows global toggle, provider/model, and active reviews.
+        state.settings.chief.self_learning.enabled = true;
+        state.settings.chief.self_learning.provider = "google".into();
+        state.settings.chief.self_learning.model = "gemini-3-flash".into();
+        state
+            .learning
+            .active_tasks
+            .push(learning::bot_chat_task_id("bot-sol"));
+        let Plan::Print(bot_learn_status) =
+            run_connector(&state, Some("chief"), &["bot", "learning", "Sol"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh bot learning Sol");
+        };
+        assert!(
+            bot_learn_status.contains("learning=true"),
+            "{bot_learn_status}"
+        );
+        assert!(
+            bot_learn_status.contains("active_reviews=1"),
+            "{bot_learn_status}"
+        );
+        assert!(
+            bot_learn_status.contains("provider=google"),
+            "{bot_learn_status}"
+        );
+        assert!(
+            bot_learn_status.contains("model=gemini-3-flash"),
+            "{bot_learn_status}"
+        );
+
+        let Plan::Print(bot_list_learning) =
+            run_connector(&state, Some("chief"), &["bot", "list"], &[], "").unwrap()
+        else {
+            panic!("expected Print for mh bot list");
+        };
+        assert!(
+            bot_list_learning.contains("[learning]"),
+            "{bot_list_learning}"
+        );
 
         let Plan::Send { command, .. } = run_connector(
             &state,
