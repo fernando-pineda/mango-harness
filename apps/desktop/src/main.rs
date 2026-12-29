@@ -75,8 +75,8 @@ fn main() {
     };
     app(init)
         .titlebar(
-            Titlebar::new(theme::TOPBAR_H)
-                .traffic_lights(20.0, 20.0)
+            Titlebar::new(theme::CHROME_H)
+                .traffic_lights(18.0, 12.0)
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
         )

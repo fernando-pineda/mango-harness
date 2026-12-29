@@ -2933,3 +2933,124 @@ fn group_right_sidebar_handles_member_status_states_and_empty_states() {
     assert!(shows(&empty_group, "group-tasks-modal"));
     assert!(empty_group.duplicate_keys().is_empty());
 }
+
+#[test]
+fn logo_and_controls_live_in_left_sidebar_with_boardui_card_surfaces() {
+    use crate::keep_awake::{Controller, KeepAwakeIssue, KeepAwakeStatus};
+
+    let mut rt = v2_runtime(|s| {
+        s.demo_fullscreen = Some(false);
+        s.panel.bots.right_sidebar_open = true;
+    });
+    let find = |rt: &Runtime<AppState>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("{key} not found"))
+    };
+
+    // Logo sits inside the left sidebar header, immediately to the left of "Bots".
+    let logo = find(&rt, "topbar-app-icon");
+    let title = find(&rt, "bots-v2-title");
+    assert!(logo.path.contains("/bots-v2-sidebar/"), "{}", logo.path);
+    assert!(!logo.path.contains("/topbar/"), "{}", logo.path);
+    assert!(
+        logo.rect[0] + logo.rect[2] <= title.rect[0] + 0.5,
+        "logo {:?} should be left of title {:?}",
+        logo.rect,
+        title.rect
+    );
+    assert!(
+        (logo.rect[1] + logo.rect[3] * 0.5 - (title.rect[1] + title.rect[3] * 0.5)).abs() <= 2.0
+    );
+
+    // Topbar holds no old action buttons or panel toggle in bots-v2.
+    assert!(!shows(&rt, "topbar-panel"));
+    for key in [
+        "usage-halos",
+        "topbar-keep-awake",
+        "topbar-journeys",
+        "topbar-settings",
+    ] {
+        let el = find(&rt, key);
+        assert!(
+            el.path.contains("/bots-v2-sidebar-footer/"),
+            "{key} path: {}",
+            el.path
+        );
+        assert!(!el.path.contains("/topbar/"), "{key} path: {}", el.path);
+    }
+
+    // Three distinct BoardUI cards with outer margins and inter-card gaps (no flush dividers).
+    let left = find(&rt, "bots-v2-sidebar").rect;
+    let main = find(&rt, "bots-v2-main").rect;
+    let right = find(&rt, "bots-v2-right-sidebar").rect;
+    assert!((left[0] - 12.0).abs() <= 1.0, "left card x: {left:?}");
+    assert!(
+        (main[0] - (left[0] + left[2]) - 12.0).abs() <= 1.0,
+        "gap left->main: {left:?} -> {main:?}"
+    );
+    assert!(
+        (right[0] - (main[0] + main[2]) - 12.0).abs() <= 1.0,
+        "gap main->right: {main:?} -> {right:?}"
+    );
+    assert!(
+        ((right[0] + right[2]) - (WINDOW.0 - 12.0)).abs() <= 1.0,
+        "right margin: {right:?}"
+    );
+    assert!((left[1] - main[1]).abs() <= 0.5 && (main[1] - right[1]).abs() <= 0.5);
+
+    // Usage popover opens cleanly beside the left sidebar without overlapping Keep awake.
+    rt.click("usage-anthropic");
+    rt.frame(1.0);
+    let pop = find(&rt, "usage-popover").rect;
+    assert!(
+        pop[0] >= left[0] + left[2],
+        "popover {pop:?} overlaps sidebar {left:?}"
+    );
+    assert!(pop[1] >= 0.0 && pop[0] + pop[2] <= WINDOW.0 && pop[1] + pop[3] <= WINDOW.1);
+    rt.click("usage-anthropic");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "usage-popover"));
+
+    // Keep awake hides when unsupported and shows localized error tooltips when supported.
+    rt.update(|s, _| {
+        s.keep_awake = Controller::for_test(KeepAwakeStatus {
+            supported: false,
+            active: false,
+            issue: None,
+        });
+    });
+    rt.frame(1.0);
+    assert!(!shows(&rt, "topbar-keep-awake"));
+
+    rt.update(|s, _| {
+        s.edit_offline(|w| w.settings.general.language = Lang::Es.code().into());
+        s.keep_awake = Controller::for_test(KeepAwakeStatus {
+            supported: true,
+            active: true,
+            issue: Some(KeepAwakeIssue::Cancelled),
+        });
+    });
+    rt.frame(1.0);
+    let awake = find(&rt, "topbar-keep-awake");
+    assert_eq!(
+        awake.help.as_deref(),
+        Some("Mantener despierto (autorización cancelada)")
+    );
+    assert!(shows(&rt, "keep-awake-on"));
+
+    // Journeys opens from sidebar and closes cleanly via back button.
+    rt.click("topbar-journeys");
+    rt.frame(1.0);
+    assert!(rt.state.nav.journeys.is_some());
+    assert!(shows(&rt, "journeys-close"));
+    rt.click("journeys-close");
+    rt.frame(1.0);
+    assert!(rt.state.nav.journeys.is_none());
+
+    // Settings opens from sidebar.
+    rt.click("topbar-settings");
+    rt.frame(1.0);
+    assert!(rt.state.nav.settings.is_some());
+}

@@ -269,6 +269,7 @@ public enum BoardPalette {
     public static let yellow500 = BoardShade.oklch(0.795, 0.184, 86.047)
     public static let yellow800 = BoardShade.oklch(0.476, 0.114, 61.907)
     public static let yellow950 = BoardShade.oklch(0.286, 0.066, 53.813)
+    public static let zinc800 = BoardShade.srgb(0x27272a)
 
     public static let white = BoardRGBA(hex: 0xffffff)
     public static let black = BoardRGBA(hex: 0x000000)
@@ -330,6 +331,7 @@ public struct BoardTokens: Equatable, Sendable {
     public let borderButtonDefault: BoardRGBA
     public let borderButtonHover: BoardRGBA
     public let borderButtonActive: BoardRGBA
+    public let borderButtonWhite: BoardRGBA
     public let borderCheckboxDefault: BoardRGBA
     public let borderCheckboxHover: BoardRGBA
     public let separatorBorder: BoardRGBA
@@ -402,6 +404,8 @@ public struct BoardTokens: Equatable, Sendable {
 
     public let shadow2xs: [BoardShadowLayer]
     public let shadowXs: [BoardShadowLayer]
+    public let shadowCard: [BoardShadowLayer]
+    public let shadowSidebar: [BoardShadowLayer]
     public let shadowDropdown: [BoardShadowLayer]
     public let shadowCheckboxSelected: [BoardShadowLayer]
 
@@ -482,6 +486,7 @@ public struct BoardTokens: Equatable, Sendable {
         borderButtonDefault = pick(BoardPalette.neutral200, BoardPalette.neutral700)
         borderButtonHover = pick(BoardPalette.neutral300, BoardPalette.neutral500)
         borderButtonActive = pick(BoardPalette.neutral400, BoardPalette.neutral600)
+        borderButtonWhite = pick(BoardPalette.white, BoardPalette.zinc800.rgba)
         borderCheckboxDefault = pick(BoardPalette.neutral300, BoardPalette.neutral700)
         borderCheckboxHover = pick(BoardPalette.neutral400, BoardPalette.neutral500)
         separatorBorder = pick(BoardPalette.neutral200, BoardPalette.neutral800)
@@ -615,6 +620,12 @@ public struct BoardTokens: Equatable, Sendable {
 
         shadow2xs = [BoardShadowLayer(y: 1.0, blur: 0.0, color: black(0.05, 0.16))]
         shadowXs = [BoardShadowLayer(y: 1.0, blur: 2.0, color: black(0.05, 0.18))]
+        shadowCard = [BoardShadowLayer(y: 1.0, blur: 1.0, color: black(0.05, 0.14))]
+        shadowSidebar = [
+            BoardShadowLayer(y: 1.0, blur: 0.0, color: black(0.0196, 0.10)),
+            BoardShadowLayer(y: 1.0, blur: 12.0, color: black(0.0588, 0.16)),
+            BoardShadowLayer(y: 0.0, blur: 1.0, color: black(0.3216, 0.42)),
+        ]
         shadowDropdown = [
             BoardShadowLayer(y: 1.0, blur: 1.0, color: black(0.04, 0.14)),
             BoardShadowLayer(y: 4.0, blur: 4.0, color: black(0.02, 0.1)),

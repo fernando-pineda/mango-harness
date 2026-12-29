@@ -70,6 +70,31 @@ fn bots_v2_group_tasks(s: &mut AppState) {
     }
 }
 
+fn bots_v2_usage_popover(s: &mut AppState) {
+    bots_v2_sidebar(s);
+    shell::scenes::usage_popover(s);
+}
+
+fn bots_v2_keep_awake(s: &mut AppState) {
+    bots_v2_sidebar(s);
+    s.keep_awake.set_demo_active(true);
+}
+
+fn bots_v2_fullscreen(s: &mut AppState) {
+    bots_v2_sidebar(s);
+    s.demo_fullscreen = Some(true);
+}
+
+fn bots_v2_settings(s: &mut AppState) {
+    bots_v2_sidebar(s);
+    settings::scenes::settings_general(s);
+}
+
+fn bots_v2_journeys(s: &mut AppState) {
+    bots_v2_home(s);
+    journeys::scenes::journeys_list(s);
+}
+
 fn bots_v2_modal(s: &mut AppState, section: panel::bots::BotModalSection) {
     bots_v2_sidebar(s);
     let first_id = s.client.state().agents.bots().next().map(|b| b.id.clone());
@@ -289,6 +314,11 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-group-chat" => bots_v2_group_chat,
     "bots-v2-group-sidebar" => bots_v2_group_sidebar,
     "bots-v2-group-tasks" => bots_v2_group_tasks,
+    "bots-v2-usage-popover" => bots_v2_usage_popover,
+    "bots-v2-keep-awake" => bots_v2_keep_awake,
+    "bots-v2-fullscreen" => bots_v2_fullscreen,
+    "bots-v2-settings" => bots_v2_settings,
+    "bots-v2-journeys" => bots_v2_journeys,
     "bots-v2-modal-tasks" => bots_v2_modal_tasks,
     "bots-v2-modal-watchers" => bots_v2_modal_watchers,
     "bots-v2-modal-learning" => bots_v2_modal_learning,

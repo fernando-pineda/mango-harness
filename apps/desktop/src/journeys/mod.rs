@@ -17,8 +17,7 @@ use mh_protocol::journeys::{Command as JourneyCommand, Journey, JourneyStatus, S
 use rune::{Cx, El, TextEdit, TxHandler, col, el};
 
 use self::camera::Camera;
-use crate::app::{AppState, JourneysView};
-use crate::theme::TOPBAR_H;
+use crate::app::{self, AppState, JourneysView};
 use crate::ui::DotTone;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,12 +122,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Some(journey) => viewer::view(s, journey, cx),
         None => list::view(s, cx),
     };
+    let top_h = app::top_inset(s, cx);
     col()
         .key("journeys")
         .role("main")
         .label(texts::JOURNEYS.get(s.lang()))
-        .pin(Some(0.0), Some(TOPBAR_H), Some(0.0), Some(0.0))
-        .fill(s.tokens().canvas)
+        .pin(Some(0.0), Some(top_h), Some(0.0), Some(0.0))
+        .fill(if s.nav.bots_v2 {
+            s.tokens().board.background_full
+        } else {
+            s.tokens().canvas
+        })
         .on_press(TxHandler::any(|tx| tx.live_only()))
         .focusable(false)
         .on_escape(actions::escape)

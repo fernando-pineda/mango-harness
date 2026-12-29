@@ -78,6 +78,7 @@ impl Tokens {
 }
 
 pub const TOPBAR_H: f32 = 52.0;
+pub const CHROME_H: f32 = 36.0;
 pub const ROW_H: f32 = 72.0;
 
 fn rgb(hex: u32) -> Color {

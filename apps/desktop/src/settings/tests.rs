@@ -124,6 +124,15 @@ fn closes_with_its_button_escape_and_the_scrim() {
     assert_eq!(rt.state.nav.settings, None);
 }
 
+fn at_legacy(section: SettingsSection) -> Runtime<AppState> {
+    let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
+    open(&mut state, section);
+    let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
 #[test]
 fn one_click_on_journeys_closes_settings_and_opens_them() {
     let mut rt = at(SettingsSection::Projects);
@@ -134,7 +143,7 @@ fn one_click_on_journeys_closes_settings_and_opens_them() {
 
 #[test]
 fn journeys_under_settings_come_back_with_their_button() {
-    let mut rt = at(SettingsSection::General);
+    let mut rt = at_legacy(SettingsSection::General);
     rt.state.nav.journeys = Some(JourneysView::List);
     rt.invalidate();
     rt.frame(STEP.into());
@@ -199,7 +208,11 @@ fn tab_stays_in_settings_and_escape_closes_a_menu_first() {
 fn what_settings_covers_stays_out_of_reach() {
     let rt = at(SettingsSection::General);
     let names = rt.accessibility_json().to_string();
-    assert!(names.contains("topbar-journeys") && !names.contains("chat-messages"));
+    assert!(names.contains("settings") && !names.contains("bots-v2-sidebar"));
+
+    let legacy = at_legacy(SettingsSection::General);
+    let legacy_names = legacy.accessibility_json().to_string();
+    assert!(legacy_names.contains("topbar-journeys") && !legacy_names.contains("chat-messages"));
 }
 
 #[test]
@@ -572,6 +585,16 @@ fn leaving_from_the_topbar_saves_the_typed_name() {
         };
         assert!(project.name.contains("Nova"), "{button}: {}", project.name);
     }
+
+    let mut rt = at(SettingsSection::Chief);
+    click(&mut rt, "chief-name");
+    press(&mut rt, Key::Text("Nova".into()));
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.settings, None);
+    let [Command::Settings(settings::Command::SetChief(chief))] = sent(&rt) else {
+        panic!("escape: {:?}", sent(&rt));
+    };
+    assert!(chief.name.contains("Nova"), "escape: {}", chief.name);
 }
 
 #[test]

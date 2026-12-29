@@ -5095,6 +5095,16 @@
         }
       }
     },
+    "Open Bots": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir Bots"
+          }
+        }
+      }
+    },
     "Open Deployed agents": {
       "localizations": {
         "es": {

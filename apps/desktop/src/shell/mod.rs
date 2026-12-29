@@ -11,8 +11,8 @@ pub mod mentions;
 pub(crate) mod picker;
 pub mod recording;
 pub mod texts;
-pub(crate) mod time;
-mod topbar;
+pub mod time;
+pub(crate) mod topbar;
 mod watchers;
 pub mod working;
 

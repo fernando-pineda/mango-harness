@@ -444,15 +444,12 @@ struct AgentsPeek: View {
         }
         .buttonStyle(.plain)
         .background(alignment: .top) {
-            UnevenRoundedRectangle(topLeadingRadius: 20, topTrailingRadius: 20)
-                .fill(Theme.panel)
-                .strokeBorder(Theme.line)
-                .padding(.horizontal, -1)
-                .padding(.bottom, -1)
+            UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous)
+                .fill(Board.backgroundSecondaryDefault)
                 .ignoresSafeArea()
         }
         .overlay(alignment: .top) {
-            Capsule().fill(Theme.lineStrong).frame(width: 36, height: 4).padding(.top, 6)
+            Capsule().fill(Board.separatorBorderStrong).frame(width: 36, height: 4).padding(.top, 6)
         }
         .gesture(
             DragGesture(minimumDistance: 12).onEnded { if $0.translation.height < -20 { open() } }
