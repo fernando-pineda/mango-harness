@@ -1122,6 +1122,7 @@ fn a_route_chip_opens_its_agent() {
                 avatar: AgentAvatar {
                     shape: "brisa".into(),
                     color: String::new(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,

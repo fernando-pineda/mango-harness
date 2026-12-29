@@ -564,6 +564,7 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "sun".into(),
                 color: "#f2a18f".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,

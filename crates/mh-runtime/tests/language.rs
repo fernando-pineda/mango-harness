@@ -21,6 +21,8 @@ fn empty_task() -> Command {
         model: None,
         effort: None,
         agent_profile: None,
+        name: None,
+        avatar: None,
         parent: None,
     }
 }

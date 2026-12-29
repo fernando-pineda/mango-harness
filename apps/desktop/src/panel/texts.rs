@@ -313,6 +313,12 @@ pub const DEMO_SEARCH_Q2: Text = Text::new(
 );
 pub const DEMO_SEARCH_R1: Text = Text::new("4 results", "4 resultados");
 pub const DEMO_SEARCH_R2: Text = Text::new("3 results", "3 resultados");
+pub const DEMO_TASK_NAME_RLS: Text = Text::new("Audit RLS Policies", "Auditoría RLS");
+pub const DEMO_TASK_NAME_CHECKOUT: Text =
+    Text::new("Fix Checkout Retry Crash", "Corregir Crash Checkout");
+pub const DEMO_TASK_NAME_MOBILE: Text = Text::new("Polish Mobile Checkout", "Pulir Checkout Móvil");
+pub const DEMO_TASK_NAME_LATENCY: Text =
+    Text::new("Investigate Latency Spike", "Investigar Latencia");
 
 pub fn message_agent_placeholder(lang: Lang, name: &str) -> String {
     match lang {

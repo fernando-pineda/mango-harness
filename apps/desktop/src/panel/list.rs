@@ -547,21 +547,22 @@ fn agent_row(
             row()
                 .gap(5.0)
                 .center_y()
-                .shrink()
+                .grow(1.0)
                 .min_w(0.0)
                 .child(
                     text(agent.name.clone())
                         .font(sans(11.5, 500.0, 16.0, -0.002))
                         .color(t.text_2)
-                        .shrink(),
+                        .min_w(0.0)
+                        .truncate(),
                 )
-                .child(separator(t, 11.0, 0.65))
-                .child(ui::provider_icon(t, &agent.provider, 11.5))
+                .child(separator(t, 11.0, 0.65).shrink())
+                .child(ui::provider_icon(t, &agent.provider, 11.5).shrink())
                 .child(
                     text(ui::provider_label(&agent.provider))
                         .font(sans(11.5, 400.0, 16.0, 0.0))
                         .color(t.text_3)
-                        .truncate(),
+                        .shrink(),
                 ),
         )
         .children(progress_pill);

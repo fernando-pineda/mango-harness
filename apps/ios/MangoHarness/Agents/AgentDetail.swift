@@ -49,8 +49,10 @@ struct AgentDetail: View {
                     isAnimated: isWorking && frozenNow == nil)
                 Text(agent.name).type(17, .bold).foregroundStyle(Theme.text)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .accessibilityAddTraits(.isHeader)
                 FolderChip(folder: agent.folder)
+                    .layoutPriority(1)
             }
             Spacer(minLength: 4)
             if let agent, agent.hasLiveBrowser(in: client.workspace.browser) {

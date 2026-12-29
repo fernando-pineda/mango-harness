@@ -296,6 +296,8 @@ async fn the_owner_comments_on_the_phone_and_the_agent_answers_there() {
         model: None,
         effort: None,
         agent_profile: None,
+        name: None,
+        avatar: None,
         parent: None,
     }));
     phone.wait_until("the journey arrives and the agent ends", |c| {

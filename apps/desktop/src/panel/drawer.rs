@@ -239,6 +239,8 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
         .justify_between()
         .child(
             row()
+                .grow(1.0)
+                .min_w(0.0)
                 .gap(10.0)
                 .center_y()
                 .child(avatar::deployed_live(
@@ -251,15 +253,22 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
                 .child(
                     text(agent.name.clone())
                         .font(body_medium())
-                        .color(t.board.text_primary),
+                        .color(t.board.text_primary)
+                        .min_w(0.0)
+                        .truncate(),
                 )
                 .child(list::folder(t, &agent.folder, 10.0)),
         )
         .child(
-            row().gap(8.0).center_y().children(browser_pill).child(
-                ui::close_button(t, CLOSE_KEY, texts::CLOSE_CHAT.get(t.lang), CloseSize::Sm)
-                    .on_press(actions::close_drawer),
-            ),
+            row()
+                .shrink()
+                .gap(8.0)
+                .center_y()
+                .children(browser_pill)
+                .child(
+                    ui::close_button(t, CLOSE_KEY, texts::CLOSE_CHAT.get(t.lang), CloseSize::Sm)
+                        .on_press(actions::close_drawer),
+                ),
         )
 }
 
@@ -747,6 +756,7 @@ fn row_hash(
         agent.profile_id.hash(&mut h);
         agent.avatar.shape.hash(&mut h);
         agent.avatar.color.hash(&mut h);
+        agent.avatar.expression.hash(&mut h);
         if let Some(bot) = &agent.bot {
             bot.expression.hash(&mut h);
         }

@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use mh_protocol::agents::{
-    Agent, BotInput, BotListItem, Command, EvidenceRequest, GateFact, GateRequest, Inspector,
-    MemorySource, RunStatus, SchedulePreset, ScheduledTaskInput, ShotFile, Status, TaskSchedule,
-    TaskTarget, find_project,
+    AGENT_SHAPES, Agent, AgentAvatar, BotInput, BotListItem, Command, EvidenceRequest, FOLD_SHAPES,
+    GateFact, GateRequest, Inspector, MemorySource, RunStatus, SchedulePreset, ScheduledTaskInput,
+    ShotFile, Status, TaskSchedule, TaskTarget, find_project,
 };
 use mh_protocol::connectors::{
     self, Credentials, Secret, Server, Transport, Watcher, WatcherConfig, WatcherRouting,
@@ -211,8 +211,24 @@ fn plan_with_io(
             model,
             effort,
             agent,
+            name,
+            avatar,
         } => {
             let task = resolve_dispatch_task(task, read_stdin)?;
+            let name = match name {
+                Some(raw) => {
+                    let trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if trimmed.is_empty() {
+                        bail!("--name cannot be empty");
+                    }
+                    Some(trimmed)
+                }
+                None => None,
+            };
+            let avatar = match avatar {
+                Some(raw) => Some(Box::new(parse_dispatch_avatar(&raw)?)),
+                None => None,
+            };
             Plan::Dispatch {
                 task: task.clone(),
                 command: AnyCommand::Agents(Command::Dispatch {
@@ -222,6 +238,8 @@ fn plan_with_io(
                     model,
                     effort,
                     agent_profile: agent,
+                    name,
+                    avatar,
                     parent: me.map(str::to_owned),
                 }),
             }
@@ -1912,6 +1930,61 @@ fn resolve_dispatch_task(
         bail!("task from stdin cannot be empty");
     }
     Ok(body)
+}
+
+fn parse_dispatch_avatar(raw: &str) -> anyhow::Result<AgentAvatar> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!(
+            "--avatar cannot be empty (use shape[:color[:expression]], e.g. shield:#8fb3f5:focused)"
+        );
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() > 3 {
+        bail!(
+            "invalid --avatar '{trimmed}': expected shape[:color[:expression]], e.g. shield:#8fb3f5:focused"
+        );
+    }
+    let raw_shape = parts[0].trim();
+    let lower_shape = raw_shape.to_ascii_lowercase();
+    let shape = if let Some(canonical) = AgentAvatar::canonical_fold_shape(&lower_shape) {
+        canonical.to_owned()
+    } else if AGENT_SHAPES.contains(&lower_shape.as_str()) {
+        lower_shape
+    } else {
+        bail!(
+            "unknown avatar shape '{raw_shape}' (valid shapes: {})",
+            FOLD_SHAPES.join(", ")
+        );
+    };
+
+    let color = match parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(raw_color) => AgentAvatar::normalize_color(raw_color).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown avatar color '{raw_color}' (use #rrggbb or blue, teal, violet, pink, red, orange, cyan, lime, green)"
+            )
+        })?,
+        None => String::new(),
+    };
+
+    let expression = match parts.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(raw_expr) => Some(
+            AgentAvatar::normalize_expression(raw_expr)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown avatar expression '{raw_expr}' (use neutral, focused, curious, thinking, happy, calm, excited, wink, skeptical, worried, sad, angry, shook, sleepy, shy, confused)"
+                    )
+                })?
+                .to_owned(),
+        ),
+        None => None,
+    };
+
+    Ok(AgentAvatar {
+        shape,
+        color,
+        expression,
+    })
 }
 
 fn read_stdin_secret() -> anyhow::Result<String> {
@@ -4061,6 +4134,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "bean".to_owned(),
                 color: "menta".to_owned(),
+                expression: None,
             },
             inspector: Some(Inspector::Gate(Gate {
                 id: "g-7".to_owned(),
@@ -4133,9 +4207,102 @@ mod tests {
                 model: None,
                 effort: None,
                 agent_profile: None,
+                name: None,
+                avatar: None,
                 parent: Some("chief".to_owned()),
             }
         );
+    }
+
+    #[test]
+    fn a_dispatch_parses_optional_name_and_avatar_overrides() {
+        let full = run(
+            Some("chief"),
+            &[
+                "dispatch",
+                "#shield",
+                "Audit RLS policies",
+                "--name",
+                "  RLS   Audit ",
+                "--avatar",
+                "shield:teal:focused",
+            ],
+        );
+        assert_eq!(
+            agents_command(full.unwrap()),
+            Command::Dispatch {
+                project: "shield".to_owned(),
+                task: "Audit RLS policies".to_owned(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                name: Some("RLS Audit".to_owned()),
+                avatar: Some(Box::new(AgentAvatar {
+                    shape: "shield".to_owned(),
+                    color: "#a3e0df".to_owned(),
+                    expression: Some("focused".to_owned()),
+                })),
+                parent: Some("chief".to_owned()),
+            }
+        );
+
+        let shape_only = run(
+            Some("chief"),
+            &["dispatch", "#shield", "Polish footer", "--avatar", "flower"],
+        );
+        assert_eq!(
+            agents_command(shape_only.unwrap()),
+            Command::Dispatch {
+                project: "shield".to_owned(),
+                task: "Polish footer".to_owned(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                name: None,
+                avatar: Some(Box::new(AgentAvatar {
+                    shape: "flower".to_owned(),
+                    color: String::new(),
+                    expression: None,
+                })),
+                parent: Some("chief".to_owned()),
+            }
+        );
+
+        let bad_shape = run(
+            Some("chief"),
+            &["dispatch", "#shield", "Test", "--avatar", "unknown-shape"],
+        )
+        .unwrap_err();
+        assert!(bad_shape.to_string().contains("unknown avatar shape"));
+
+        let bad_color = run(
+            Some("chief"),
+            &["dispatch", "#shield", "Test", "--avatar", "shield:magenta"],
+        )
+        .unwrap_err();
+        assert!(bad_color.to_string().contains("unknown avatar color"));
+
+        let bad_expr = run(
+            Some("chief"),
+            &[
+                "dispatch",
+                "#shield",
+                "Test",
+                "--avatar",
+                "shield:#8fb3f5:laser",
+            ],
+        )
+        .unwrap_err();
+        assert!(bad_expr.to_string().contains("unknown avatar expression"));
+
+        let empty_name = run(
+            Some("chief"),
+            &["dispatch", "#shield", "Test", "--name", "   "],
+        )
+        .unwrap_err();
+        assert!(empty_name.to_string().contains("--name cannot be empty"));
     }
 
     #[test]
@@ -4160,6 +4327,8 @@ mod tests {
                 model: None,
                 effort: None,
                 agent_profile: None,
+                name: None,
+                avatar: None,
                 parent: Some("chief".to_owned()),
             }
         );
@@ -5929,6 +6098,7 @@ mod tests {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "brisa".into(),
                     color: "#a3e0df".into(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,
@@ -5961,6 +6131,7 @@ mod tests {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "tito".into(),
                     color: "#a3e0df".into(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,
@@ -6302,6 +6473,7 @@ mod tests {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "flower".into(),
                     color: "#b494f0".into(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,
@@ -7032,6 +7204,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "bean".into(),
                 color: "menta".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -7068,6 +7241,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "flower".into(),
                 color: "#f59e0b".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -7106,6 +7280,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "flower".into(),
                 color: "#38bdf8".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -7246,6 +7421,7 @@ mod tests {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "flower".into(),
                     color: "#b494f0".into(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,

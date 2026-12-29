@@ -151,27 +151,16 @@ fn targets_version(state: &WorkspaceState) -> u64 {
         agent.profile_id.hash(&mut hasher);
         agent.avatar.shape.hash(&mut hasher);
         agent.avatar.color.hash(&mut hasher);
+        agent.avatar.expression.hash(&mut hasher);
     }
     hasher.finish()
 }
 
 fn deployed_avatar(agent: &Agent, state: &WorkspaceState) -> MentionAvatar {
-    if let Some(profile_id) = &agent.profile_id
-        && let Some(profile) = state.settings.agents.iter().find(|p| &p.id == profile_id)
-    {
-        return MentionAvatar::Chief(profile.avatar.clone());
+    match avatar::deployed_avatar(agent, &state.settings) {
+        Some(fold) => MentionAvatar::Chief(fold),
+        None => MentionAvatar::Agent(agent.avatar.clone()),
     }
-    if avatar::FoldShape::ALL
-        .iter()
-        .any(|shape| shape.id() == agent.avatar.shape)
-    {
-        return MentionAvatar::Chief(Avatar {
-            expression: "neutral".into(),
-            shape: agent.avatar.shape.clone(),
-            color: agent.avatar.color.clone(),
-        });
-    }
-    MentionAvatar::Agent(agent.avatar.clone())
 }
 
 pub fn targets(state: &WorkspaceState) -> Vec<MentionTarget> {
@@ -727,5 +716,13 @@ mod tests {
         assert!(!Rc::ptr_eq(&first.items, &rebuilt.items));
         assert_eq!(app.mentions.target_builds(), target_builds + 1);
         assert_eq!(app.mentions.split_builds(), split_builds + 1);
+
+        app.edit_offline(|state| {
+            state.agents.agents[1].avatar.expression = Some("focused".into());
+        });
+        let _ = render_prose(&app, &t, text, false, 632.0);
+        let expr_rebuilt = app.mentions.targets(app.client.state());
+        assert!(!Rc::ptr_eq(&rebuilt.items, &expr_rebuilt.items));
+        assert_eq!(app.mentions.target_builds(), target_builds + 2);
     }
 }

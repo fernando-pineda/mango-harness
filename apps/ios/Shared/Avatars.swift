@@ -1157,33 +1157,29 @@ struct DeployedAvatar: View {
     let size: CGFloat
     var isAnimated: Bool = false
 
-    private var profile: Settings.AgentProfile? {
+    private var resolvedFoldAvatar: Settings.Avatar? {
+        if agent.avatar.expression != nil, let fold = agent.avatar.foldAvatar {
+            return fold
+        }
         if let profileId = agent.profileId,
             let found = profiles.first(where: { $0.id == profileId })
         {
-            return found
+            return found.avatar
         }
-        return profiles.first {
+        if let fold = agent.avatar.foldAvatar {
+            return fold
+        }
+        if let found = profiles.first(where: {
             $0.name.compare(agent.name, options: .caseInsensitive) == .orderedSame
-        }
-    }
-
-    private var foldAvatar: Settings.Avatar? {
-        if let profile {
-            return profile.avatar
-        }
-        if FoldShape.match(agent.avatar.shape) != nil {
-            return Settings.Avatar(
-                expression: "neutral",
-                shape: agent.avatar.shape,
-                color: agent.avatar.color)
+        }) {
+            return found.avatar
         }
         return nil
     }
 
     var body: some View {
-        if let foldAvatar {
-            ChiefAvatar(avatar: foldAvatar, size: size, isAnimated: isAnimated)
+        if let fold = resolvedFoldAvatar {
+            ChiefAvatar(avatar: fold, size: size, isAnimated: isAnimated)
         } else {
             AgentAvatar(shape: agent.avatar.shape, size: size)
         }

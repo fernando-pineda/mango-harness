@@ -470,6 +470,7 @@ async fn large_chats_and_pr_diffs_send_bounded_snapshots_and_paginate_over_http(
             avatar: AgentAvatar {
                 shape: "flower".into(),
                 color: "#b494f0".into(),
+                expression: None,
             },
             inspector: Some(Inspector::Pr(PullRequest {
                 number: 159,

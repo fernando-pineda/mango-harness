@@ -427,10 +427,12 @@ fn group_message_hash(
             folder.hash(&mut h);
             av.shape.hash(&mut h);
             av.color.hash(&mut h);
+            av.expression.hash(&mut h);
             if let Some(a) = state.agents.agents.iter().find(|a| a.id == *id) {
                 a.profile_id.hash(&mut h);
                 a.avatar.shape.hash(&mut h);
                 a.avatar.color.hash(&mut h);
+                a.avatar.expression.hash(&mut h);
                 if let Some(bot) = &a.bot {
                     bot.expression.hash(&mut h);
                 }
@@ -641,15 +643,18 @@ fn build_group_row(
                     Some(a) => {
                         avatar::deployed_live(a, &state.settings, 20.0, &s.avatar_live, animated)
                     }
-                    None if group.is_bot_group => avatar::chief(
-                        &mh_protocol::settings::Avatar {
-                            expression: "neutral".into(),
-                            shape: av.shape.clone(),
-                            color: av.color.clone(),
-                        },
-                        20.0,
-                    ),
-                    None => avatar::agent(av, 20.0),
+                    None => match av.fold_avatar() {
+                        Some(fold) => avatar::chief(&fold, 20.0),
+                        None if group.is_bot_group => avatar::chief(
+                            &mh_protocol::settings::Avatar {
+                                expression: "neutral".into(),
+                                shape: av.shape.clone(),
+                                color: av.color.clone(),
+                            },
+                            20.0,
+                        ),
+                        None => avatar::agent(av, 20.0),
+                    },
                 };
                 let media = (!msg.attachments.is_empty())
                     .then(|| attachments::chat_media(s, t, &msg.attachments, false).mb(6.0));

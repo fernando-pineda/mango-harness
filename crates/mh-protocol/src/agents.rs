@@ -33,10 +33,109 @@ pub const AGENT_SHAPES: [&str; 13] = [
     "rolo", "vera",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub const FOLD_SHAPES: [&str; 9] = [
+    "slender", "pocket", "petal", "flower", "star", "heart", "cloud", "diamond", "shield",
+];
+
+// Exact BoardUI paper palette matching desktop and iOS avatar renderers.
+pub const FOLD_PALETTE: [&str; 9] = [
+    "#8fb3f5", // blue
+    "#a3e0df", // teal
+    "#b494f0", // violet
+    "#f094d0", // pink
+    "#f29191", // red
+    "#f8c48d", // orange
+    "#91dcf2", // cyan
+    "#d4ed95", // lime
+    "#a2e2bc", // green
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAvatar {
     pub shape: String,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+}
+
+impl AgentAvatar {
+    pub fn canonical_fold_shape(shape: &str) -> Option<&'static str> {
+        match shape.trim().to_ascii_lowercase().as_str() {
+            "slender" | "bean" => Some("slender"),
+            "pocket" | "squircle" => Some("pocket"),
+            "petal" | "pebble" => Some("petal"),
+            "flower" => Some("flower"),
+            "star" => Some("star"),
+            "heart" => Some("heart"),
+            "cloud" => Some("cloud"),
+            "diamond" | "diamante" => Some("diamond"),
+            "shield" | "escudo" => Some("shield"),
+            _ => None,
+        }
+    }
+
+    pub fn normalize_color(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        let bytes = trimmed.as_bytes();
+        if bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit) {
+            return Some(trimmed.to_ascii_lowercase());
+        }
+        let hex = match trimmed.to_ascii_lowercase().as_str() {
+            "azul" | "blue" => FOLD_PALETTE[0],
+            "menta" | "teal" => FOLD_PALETTE[1],
+            "lavanda" | "violet" => FOLD_PALETTE[2],
+            "rosa" | "pink" => FOLD_PALETTE[3],
+            "coral" | "red" => FOLD_PALETTE[4],
+            "durazno" | "orange" => FOLD_PALETTE[5],
+            "celeste" | "cyan" => FOLD_PALETTE[6],
+            "lima" | "lime" => FOLD_PALETTE[7],
+            "salvia" | "green" => FOLD_PALETTE[8],
+            _ => return None,
+        };
+        Some(hex.to_owned())
+    }
+
+    pub fn normalize_expression(raw: &str) -> Option<&'static str> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "neutral" => Some("neutral"),
+            "happy" | "feliz" => Some("happy"),
+            "angry" | "enojado" => Some("angry"),
+            "thinking" | "dudoso" => Some("thinking"),
+            "shook" | "sorprendido" => Some("shook"),
+            "curious" | "curioso" => Some("curious"),
+            "wink" | "guino" => Some("wink"),
+            "sleepy" => Some("sleepy"),
+            "sad" | "triste" => Some("sad"),
+            "worried" | "preocupado" => Some("worried"),
+            "skeptical" | "esceptico" | "sospecha" => Some("skeptical"),
+            "focused" | "serio" => Some("focused"),
+            "excited" => Some("excited"),
+            "calm" | "calma" => Some("calm"),
+            "shy" | "inclinado" => Some("shy"),
+            "confused" | "confundido" => Some("confused"),
+            _ => None,
+        }
+    }
+
+    pub fn is_known_shape(shape: &str) -> bool {
+        AGENT_SHAPES.contains(&shape) || FOLD_SHAPES.contains(&shape)
+    }
+
+    pub fn fold_avatar(&self) -> Option<crate::settings::Avatar> {
+        let shape = Self::canonical_fold_shape(&self.shape)?;
+        let expression = self
+            .expression
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .unwrap_or("neutral")
+            .to_owned();
+        Some(crate::settings::Avatar {
+            expression,
+            shape: shape.to_owned(),
+            color: self.color.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1475,6 +1574,10 @@ pub enum Command {
         effort: Option<String>,
         #[serde(default)]
         agent_profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar: Option<Box<AgentAvatar>>,
         parent: Option<AgentId>,
     },
     SetEffort {
@@ -1733,6 +1836,7 @@ mod tests {
             avatar: AgentAvatar {
                 shape: "bean".to_owned(),
                 color: "mint".to_owned(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -2585,5 +2689,46 @@ mod tests {
             .map(|b| b.id.as_str())
             .collect();
         assert_eq!(working, ["bot-sol", "bot-vera"]);
+    }
+
+    #[test]
+    fn agent_avatar_and_dispatch_command_keep_legacy_wire_compatibility() {
+        let legacy_avatar: AgentAvatar =
+            serde_json::from_str(r#"{"shape":"nori","color":"menta"}"#).unwrap();
+        assert_eq!(legacy_avatar.expression, None);
+        assert!(legacy_avatar.fold_avatar().is_none());
+        let encoded = serde_json::to_string(&legacy_avatar).unwrap();
+        assert!(!encoded.contains("expression"), "{encoded}");
+
+        let task_avatar: AgentAvatar = serde_json::from_str(
+            r##"{"shape":"shield","color":"#a3e0df","expression":"focused"}"##,
+        )
+        .unwrap();
+        let fold = task_avatar.fold_avatar().unwrap();
+        assert_eq!(fold.shape, "shield");
+        assert_eq!(fold.color, "#a3e0df");
+        assert_eq!(fold.expression, "focused");
+        assert!(AgentAvatar::is_known_shape("shield"));
+        assert!(AgentAvatar::is_known_shape("nori"));
+        assert!(!AgentAvatar::is_known_shape("bean"));
+
+        let legacy_dispatch: Command = serde_json::from_str(
+            r#"{"type":"dispatch","data":{"project":"shield","task":"Fix RLS","provider":null,"parent":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_dispatch,
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Fix RLS".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                name: None,
+                avatar: None,
+                parent: None,
+            }
+        );
     }
 }

@@ -1084,6 +1084,7 @@ fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
                 avatar: AgentAvatar {
                     shape: "duna".into(),
                     color: "#7dd3fc".into(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,

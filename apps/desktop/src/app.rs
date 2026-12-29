@@ -953,6 +953,7 @@ mod tests {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "star".into(),
                     color: "#b494f0".into(),
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: Some("architect".into()),

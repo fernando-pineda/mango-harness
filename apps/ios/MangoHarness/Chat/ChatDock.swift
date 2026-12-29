@@ -443,6 +443,8 @@ struct ComposerPickerOverlay: View {
                                 Text(verbatim: "@\(candidate.name)")
                                     .type(14.5, .medium)
                                     .foregroundStyle(isOn ? Theme.text : Theme.text2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                                 Spacer(minLength: 0)
                                 Text(verbatim: candidate.detail)
                                     .mono(11.5)

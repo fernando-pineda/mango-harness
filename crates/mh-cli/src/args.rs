@@ -80,6 +80,12 @@ pub enum Verb {
         /// Saved reusable agent id or name from Settings > Agents
         #[arg(long)]
         agent: Option<String>,
+        /// Optional short display name for the deployed agent (derived from the task when omitted)
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional avatar override as shape[:color[:expression]] (e.g. shield:#8fb3f5:focused)
+        #[arg(long)]
+        avatar: Option<String>,
     },
     /// Send a live message or note to a working or idle agent
     Send { agent: String, text: String },

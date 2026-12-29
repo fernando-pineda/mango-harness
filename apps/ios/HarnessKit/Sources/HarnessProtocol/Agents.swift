@@ -6,8 +6,37 @@ public enum Agents {
     public struct Avatar: Model, DefaultValue {
         @Default public var shape: String
         @Default public var color: String
+        public var expression: String?
 
         public static let defaultValue = Avatar()
+
+        public init(shape: String = "", color: String = "", expression: String? = nil) {
+            self._shape = Default(wrappedValue: shape)
+            self._color = Default(wrappedValue: color)
+            self.expression = expression
+        }
+
+        public static func canonicalFoldShape(_ raw: String) -> String? {
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "slender", "bean": return "slender"
+            case "pocket", "squircle": return "pocket"
+            case "petal", "pebble": return "petal"
+            case "flower": return "flower"
+            case "star": return "star"
+            case "heart": return "heart"
+            case "cloud": return "cloud"
+            case "diamond", "diamante": return "diamond"
+            case "shield", "escudo": return "shield"
+            default: return nil
+            }
+        }
+
+        public var foldAvatar: Settings.Avatar? {
+            guard let canonical = Self.canonicalFoldShape(shape) else { return nil }
+            let trimmed = expression?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expr = (trimmed?.isEmpty == false) ? trimmed! : "neutral"
+            return Settings.Avatar(expression: expr, shape: canonical, color: color)
+        }
     }
 
     public enum LineKind: String, Model {

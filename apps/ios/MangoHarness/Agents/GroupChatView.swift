@@ -685,6 +685,8 @@ private struct GroupMessageRow: View {
                         AnyView(ChiefAvatar(avatar: live.botAvatar, size: 22))
                     } else if let live {
                         AnyView(DeployedAvatar(agent: live, profiles: profiles, size: 22))
+                    } else if let fold = avatar.foldAvatar {
+                        AnyView(ChiefAvatar(avatar: fold, size: 22))
                     } else if group.isBotGroup {
                         AnyView(
                             ChiefAvatar(

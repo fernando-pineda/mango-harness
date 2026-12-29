@@ -250,6 +250,8 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-delete-bot" => bots_v2_delete_bot,
     "bots-v2-sidebar-previews" => bots_v2_sidebar_previews,
     "settings-provider-registry" => settings_provider_registry,
+    "task-identity-agents" => panel::scenes::task_identity_agents,
+    "task-identity-floating" => panel::scenes::task_identity_floating,
 };
 
 #[cfg(test)]

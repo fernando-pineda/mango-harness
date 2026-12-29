@@ -175,6 +175,7 @@ fn message_hash(s: &AppState, t: &Tokens, message: &Message, meta: RowMeta<'_>) 
                 agent.profile_id.hash(&mut h);
                 agent.avatar.shape.hash(&mut h);
                 agent.avatar.color.hash(&mut h);
+                agent.avatar.expression.hash(&mut h);
             }
         }
     }
@@ -777,6 +778,8 @@ fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El
                 text(agent.name.clone())
                     .font(ui::caption_1_medium())
                     .color(t.board.text_primary)
+                    .max_w(180.0)
+                    .truncate()
                     .a11y_hidden(),
             )
             .child(
