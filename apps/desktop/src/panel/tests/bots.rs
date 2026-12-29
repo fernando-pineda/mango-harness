@@ -1104,9 +1104,14 @@ fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
         s.panel.bots.tab = PanelTab::Bots;
     });
 
-    // Group row in sidebar shows working activity line with Supervisor label
+    // Group row in sidebar shows working activity line with Supervisor label and status dot (no ring)
     assert!(ui.shows("bot-group-working-bot-group-growth"));
-    assert!(ui.shows("bot-status-ring-bot-sol"));
+    assert!(!ui.shows("bot-status-ring-bot-sol"));
+    assert!(ui.0.elements().iter().any(|e| {
+        e.role == "status"
+            && e.label.as_deref() == Some("Bot working")
+            && e.fill == ui.state().tokens().orange_spinner
+    }));
     let all_text: String =
         ui.0.elements()
             .iter()

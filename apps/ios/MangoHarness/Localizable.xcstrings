@@ -1785,12 +1785,32 @@
         }
       }
     },
+    "Bot active": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot activo"
+          }
+        }
+      }
+    },
     "Bot groups": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Grupos de bots"
+          }
+        }
+      }
+    },
+    "Bot inactive": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot inactivo"
           }
         }
       }
@@ -1821,6 +1841,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bot guardado"
+          }
+        }
+      }
+    },
+    "Bot working": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot trabajando"
           }
         }
       }

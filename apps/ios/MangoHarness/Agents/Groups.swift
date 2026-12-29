@@ -48,7 +48,11 @@ struct GroupStack: View {
             ordered.append(member)
         }
         // Surface currently working members (Group Chief first) in the visible 3-avatar stack.
-        let workingOrder = state.groupWorkingBots(group).map(\.id)
+        let workingMembers = state.groupMemberBots(group).filter { state.isBotWorking($0) }
+        let workingOrder =
+            (workingMembers.filter { group.matchesChief($0) }
+                + workingMembers.filter { !group.matchesChief($0) })
+            .map(\.id)
         for id in workingOrder.reversed() {
             if let idx = ordered.firstIndex(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) {
                 ordered.remove(at: idx)
@@ -68,22 +72,12 @@ struct GroupStack: View {
                 $0.id == member || $0.profileId == member
                     || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
             }) {
-                let isWorking = agent.isActive
+                let isWorking = agent.isBot ? state.isBotWorking(agent) : agent.isActive
                 let view: AnyView =
                     if agent.isBot {
-                        if isWorking {
-                            AnyView(
-                                ZStack {
-                                    Circle().fill(Theme.panel)
-                                    OrangeSpinnerGlyph(size: size, lineWidth: 1.6)
-                                    ChiefAvatar(
-                                        avatar: agent.botAvatar, size: max(12, size * 0.72),
-                                        isAnimated: true)
-                                }
-                                .frame(width: size, height: size))
-                        } else {
-                            AnyView(ChiefAvatar(avatar: agent.botAvatar, size: size))
-                        }
+                        AnyView(
+                            ChiefAvatar(
+                                avatar: agent.botAvatar, size: size, isAnimated: isWorking))
                     } else {
                         AnyView(
                             DeployedAvatar(
