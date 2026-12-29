@@ -150,7 +150,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(left_sidebar(s, &t, target.as_ref()))
+        .child(left_sidebar(s, &t, target.as_ref(), now))
         .child(main_pane(s, &t, target.as_ref(), main_w, now))
         .children(right_sidebar)
 }
@@ -178,7 +178,7 @@ fn group_matches_query(group: &Group, query: &str) -> bool {
             .is_some_and(|p| p.to_lowercase().contains(query))
 }
 
-fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> El {
+fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now: UnixMs) -> El {
     let agents = &s.client.state().agents;
     let query = s.panel.bots.sidebar_search.text.trim().to_lowercase();
     let searching = s.panel.bots.sidebar_search_open && !query.is_empty();
@@ -415,7 +415,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
                     continue;
                 }
                 let selected = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
-                list_col = list_col.child(sidebar_bot_row(s, t, bot, selected));
+                list_col = list_col.child(sidebar_bot_row(s, t, bot, selected, now));
             }
             BotListItem::Group { id } => {
                 let Some(group) = agents.bot_groups().find(|g| g.id == *id) else {
@@ -487,22 +487,667 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>) -> 
         .child(list_col)
 }
 
-fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El {
+const MAX_PREVIEW_CHARS: usize = 240;
+const MAX_LOOKAHEAD_BYTES: usize = 1024;
+const MAX_INLINE_STEPS: usize = 4096;
+const PREVIEW_CACHE_LIMIT: usize = 256;
+const PREVIEW_CACHE_MAX_INPUT: usize = 4096;
+
+thread_local! {
+    static PREVIEW_CACHE: std::cell::RefCell<std::collections::HashMap<(String, String), String>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn push_preview_char(out: &mut String, out_chars: &mut usize, pending_space: &mut bool, ch: char) {
+    if ch.is_whitespace() {
+        if !out.is_empty() {
+            *pending_space = true;
+        }
+        return;
+    }
+    if *out_chars >= MAX_PREVIEW_CHARS {
+        return;
+    }
+    if *pending_space {
+        if *out_chars + 1 >= MAX_PREVIEW_CHARS {
+            return;
+        }
+        out.push(' ');
+        *out_chars += 1;
+        *pending_space = false;
+    }
+    out.push(ch);
+    *out_chars += 1;
+}
+
+fn push_preview_str(out: &mut String, out_chars: &mut usize, pending_space: &mut bool, s: &str) {
+    for ch in s.chars() {
+        if *out_chars >= MAX_PREVIEW_CHARS {
+            break;
+        }
+        push_preview_char(out, out_chars, pending_space, ch);
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_lossy(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn file_url_basename(url: &str) -> String {
+    let rest = &url[7..];
+    let rest = if rest
+        .as_bytes()
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"localhost/"))
+    {
+        &rest[9..]
+    } else {
+        rest
+    };
+    let path = rest.split_once('#').map_or(rest, |(p, _)| p);
+    let path = path.split_once('?').map_or(path, |(p, _)| p);
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let raw_base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(if trimmed.is_empty() { "/" } else { trimmed });
+    let decoded = percent_decode_lossy(raw_base);
+    let decoded_trimmed = decoded.trim_end_matches(['/', '\\']);
+    decoded_trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(if decoded_trimmed.is_empty() {
+            "/"
+        } else {
+            decoded_trimmed
+        })
+        .to_owned()
+}
+
+fn scan_file_url_end(s: &str) -> usize {
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '`') {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    while end > 7 {
+        let last = s[..end].chars().next_back().unwrap_or('\0');
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn push_plain_with_file_urls(
+    s: &str,
+    out: &mut String,
+    out_chars: &mut usize,
+    pending_space: &mut bool,
+) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut steps = 0usize;
+    while i < bytes.len() && *out_chars < MAX_PREVIEW_CHARS && steps < MAX_INLINE_STEPS {
+        steps += 1;
+        let rest = &s[i..];
+        let prev_alnum = s[..i]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+        if !prev_alnum
+            && rest
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))
+        {
+            let url_end = scan_file_url_end(rest);
+            if url_end > 7 {
+                let base = file_url_basename(&rest[..url_end]);
+                push_preview_str(out, out_chars, pending_space, &base);
+                i += url_end;
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap_or('\0');
+        push_preview_char(out, out_chars, pending_space, ch);
+        i += ch.len_utf8();
+    }
+}
+
+fn parse_bracket_link(s: &str) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'[') {
+        return None;
+    }
+    let limit = bytes.len().min(MAX_LOOKAHEAD_BYTES);
+    let mut i = 1;
+    let mut bracket_depth = 1usize;
+    let mut close_bracket = None;
+    while i < limit {
+        match bytes[i] {
+            b'\\' if i + 1 < limit => i += 2,
+            b'`' => {
+                let n = bytes[i..limit].iter().take_while(|&&b| b == b'`').count();
+                i += n;
+                if let Some(close) = find_closing_backticks(&bytes[..limit], i, n) {
+                    i = close + n;
+                }
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                bracket_depth -= 1;
+                if bracket_depth == 0 {
+                    close_bracket = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let close_bracket = close_bracket?;
+    if bytes.get(close_bracket + 1) != Some(&b'(') {
+        return None;
+    }
+    let paren_limit = bytes.len().min(close_bracket + 2 + MAX_LOOKAHEAD_BYTES);
+    let mut j = close_bracket + 2;
+    let mut paren_depth = 1usize;
+    while j < paren_limit {
+        match bytes[j] {
+            b'\\' if j + 1 < paren_limit => j += 2,
+            b'(' => {
+                paren_depth += 1;
+                j += 1;
+            }
+            b')' => {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    return Some((&s[1..close_bracket], j + 1));
+                }
+                j += 1;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn find_closing_backticks(bytes: &[u8], start: usize, count: usize) -> Option<usize> {
+    let limit = bytes.len().min(start + MAX_LOOKAHEAD_BYTES);
+    let mut i = start;
+    while i < limit {
+        if bytes[i] == b'`' {
+            let run = bytes[i..limit].iter().take_while(|&&b| b == b'`').count();
+            if run == count {
+                return Some(i);
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn is_thematic_break(line: &str) -> bool {
+    let mut marker: Option<u8> = None;
+    let mut count = 0usize;
+    for b in line.bytes() {
+        match b {
+            b' ' | b'\t' => {}
+            b'-' | b'*' | b'_' => {
+                if let Some(m) = marker {
+                    if m != b {
+                        return false;
+                    }
+                } else {
+                    marker = Some(b);
+                }
+                count += 1;
+            }
+            _ => return false,
+        }
+    }
+    count >= 3
+}
+
+fn is_table_separator(line: &str) -> bool {
+    let mut has_pipe = false;
+    let mut has_dash = false;
+    for b in line.bytes() {
+        match b {
+            b'|' => has_pipe = true,
+            b'-' => has_dash = true,
+            b':' | b' ' | b'\t' => {}
+            _ => return false,
+        }
+    }
+    has_pipe && has_dash
+}
+
+fn strip_closing_atx_hashes(line: &str) -> &str {
+    let trimmed = line.trim_end_matches([' ', '\t']);
+    let without_hashes = trimmed.trim_end_matches('#');
+    if without_hashes.len() < trimmed.len()
+        && (without_hashes.is_empty() || without_hashes.ends_with([' ', '\t']))
+    {
+        without_hashes.trim_end_matches([' ', '\t'])
+    } else {
+        trimmed
+    }
+}
+
+fn strip_list_marker(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    if bytes.len() >= 2
+        && matches!(bytes[0], b'-' | b'*' | b'+')
+        && matches!(bytes[1], b' ' | b'\t')
+    {
+        return Some(line[2..].trim_start_matches([' ', '\t']));
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0
+        && digits <= 9
+        && bytes.get(digits).is_some_and(|&b| b == b'.' || b == b')')
+        && bytes
+            .get(digits + 1)
+            .is_some_and(|&b| b == b' ' || b == b'\t')
+    {
+        return Some(line[digits + 2..].trim_start_matches([' ', '\t']));
+    }
+    None
+}
+
+fn strip_task_checkbox(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'['
+        && matches!(bytes[1], b' ' | b'x' | b'X')
+        && bytes[2] == b']'
+    {
+        let rest = &line[3..];
+        if rest.is_empty() || rest.starts_with([' ', '\t']) {
+            return Some(rest.trim_start_matches([' ', '\t']));
+        }
+    }
+    None
+}
+
+fn format_inline_into(
+    s: &str,
+    attachment_hint: &str,
+    out: &mut String,
+    out_chars: &mut usize,
+    pending_space: &mut bool,
+    depth: u8,
+) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut steps = 0usize;
+    while i < bytes.len() && *out_chars < MAX_PREVIEW_CHARS && steps < MAX_INLINE_STEPS {
+        steps += 1;
+        let rest = &s[i..];
+        match bytes[i] {
+            b'\\'
+                if i + 1 < bytes.len()
+                    && matches!(
+                        bytes[i + 1],
+                        b'\\'
+                            | b'*'
+                            | b'_'
+                            | b'`'
+                            | b'['
+                            | b']'
+                            | b'('
+                            | b')'
+                            | b'#'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'!'
+                            | b'>'
+                            | b'~'
+                            | b'|'
+                    ) =>
+            {
+                push_preview_char(out, out_chars, pending_space, bytes[i + 1] as char);
+                i += 2;
+            }
+            b'`' => {
+                let n = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                if let Some(close) = find_closing_backticks(bytes, i + n, n) {
+                    let mut inner = &s[i + n..close];
+                    if inner.len() >= 2
+                        && inner.starts_with(' ')
+                        && inner.ends_with(' ')
+                        && !inner.bytes().all(|b| b == b' ')
+                    {
+                        inner = &inner[1..inner.len() - 1];
+                    }
+                    push_plain_with_file_urls(inner, out, out_chars, pending_space);
+                    i = close + n;
+                } else {
+                    i += n;
+                }
+            }
+            b'!' if i + 1 < bytes.len() && bytes[i + 1] == b'[' => {
+                if let Some((alt, consumed)) = parse_bracket_link(&s[i + 1..]) {
+                    let mut alt_clean = String::new();
+                    let mut alt_chars = 0usize;
+                    let mut alt_space = false;
+                    if depth < 4 {
+                        format_inline_into(
+                            alt,
+                            attachment_hint,
+                            &mut alt_clean,
+                            &mut alt_chars,
+                            &mut alt_space,
+                            depth + 1,
+                        );
+                    } else {
+                        push_plain_with_file_urls(
+                            alt,
+                            &mut alt_clean,
+                            &mut alt_chars,
+                            &mut alt_space,
+                        );
+                    }
+                    if alt_clean.is_empty() {
+                        push_preview_str(out, out_chars, pending_space, attachment_hint);
+                    } else {
+                        push_preview_str(out, out_chars, pending_space, &alt_clean);
+                    }
+                    i += 1 + consumed;
+                } else {
+                    push_preview_char(out, out_chars, pending_space, '!');
+                    i += 1;
+                }
+            }
+            b'[' => {
+                if let Some((label, consumed)) = parse_bracket_link(rest) {
+                    if depth < 4 {
+                        format_inline_into(
+                            label,
+                            attachment_hint,
+                            out,
+                            out_chars,
+                            pending_space,
+                            depth + 1,
+                        );
+                    } else {
+                        push_plain_with_file_urls(label, out, out_chars, pending_space);
+                    }
+                    i += consumed;
+                } else {
+                    push_preview_char(out, out_chars, pending_space, '[');
+                    i += 1;
+                }
+            }
+            b'~' if bytes.get(i + 1) == Some(&b'~') => {
+                let run = bytes[i..].iter().take_while(|&&b| b == b'~').count();
+                i += run;
+            }
+            b'*' => {
+                let run = bytes[i..].iter().take_while(|&&b| b == b'*').count();
+                if run == 1 {
+                    let prev_ws = s[..i].chars().next_back().is_none_or(char::is_whitespace);
+                    let next_ws = s[i + 1..].chars().next().is_none_or(char::is_whitespace);
+                    if prev_ws && next_ws {
+                        push_preview_char(out, out_chars, pending_space, '*');
+                    }
+                }
+                i += run;
+            }
+            b'_' => {
+                let run = bytes[i..].iter().take_while(|&&b| b == b'_').count();
+                let prev = s[..i].chars().next_back();
+                let next = s[i + run..].chars().next();
+                let intraword = prev.is_some_and(char::is_alphanumeric)
+                    && next.is_some_and(char::is_alphanumeric);
+                let isolated = run == 1
+                    && prev.is_none_or(char::is_whitespace)
+                    && next.is_none_or(char::is_whitespace);
+                if intraword || isolated {
+                    for _ in 0..run {
+                        push_preview_char(out, out_chars, pending_space, '_');
+                    }
+                }
+                i += run;
+            }
+            b'f' | b'F'
+                if rest
+                    .as_bytes()
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))
+                    && !s[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_alphanumeric) =>
+            {
+                let url_end = scan_file_url_end(rest);
+                if url_end > 7 {
+                    let base = file_url_basename(&rest[..url_end]);
+                    push_preview_str(out, out_chars, pending_space, &base);
+                    i += url_end;
+                } else {
+                    let ch = rest.chars().next().unwrap_or('f');
+                    push_preview_char(out, out_chars, pending_space, ch);
+                    i += ch.len_utf8();
+                }
+            }
+            _ => {
+                let ch = rest.chars().next().unwrap_or('\0');
+                push_preview_char(out, out_chars, pending_space, ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+}
+
+// Format a raw Markdown message into a clean single-line plain preview.
+pub(crate) fn format_message_preview(raw: &str, attachment_hint: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let cacheable = raw.len() <= PREVIEW_CACHE_MAX_INPUT;
+    if cacheable
+        && let Some(hit) = PREVIEW_CACHE.with(|cache| {
+            cache
+                .borrow()
+                .get(&(attachment_hint.to_owned(), raw.to_owned()))
+                .cloned()
+        })
+    {
+        return hit;
+    }
+    let mut out = String::with_capacity(raw.len().min(MAX_PREVIEW_CHARS));
+    let mut out_chars = 0usize;
+    let mut pending_space = false;
+    let mut fence: Option<(u8, usize)> = None;
+
+    for raw_line in raw.lines() {
+        if out_chars >= MAX_PREVIEW_CHARS {
+            break;
+        }
+        let trimmed_start = raw_line.trim_start_matches([' ', '\t']);
+
+        if let Some((fence_ch, fence_len)) = fence {
+            let run = trimmed_start.bytes().take_while(|&b| b == fence_ch).count();
+            if run >= fence_len
+                && trimmed_start[run..]
+                    .bytes()
+                    .all(|b| b == b' ' || b == b'\t')
+            {
+                fence = None;
+                continue;
+            }
+            if !trimmed_start.is_empty() {
+                push_plain_with_file_urls(
+                    trimmed_start,
+                    &mut out,
+                    &mut out_chars,
+                    &mut pending_space,
+                );
+                if !out.is_empty() {
+                    pending_space = true;
+                }
+            }
+            continue;
+        }
+
+        if let Some(&first) = trimmed_start.as_bytes().first()
+            && (first == b'`' || first == b'~')
+        {
+            let run = trimmed_start.bytes().take_while(|&b| b == first).count();
+            let rest = &trimmed_start[run..];
+            if run >= 3 && (first == b'~' || !rest.as_bytes().contains(&b'`')) {
+                fence = Some((first, run));
+                continue;
+            }
+        }
+
+        if trimmed_start.is_empty() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+
+        let mut line = trimmed_start;
+        while let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start_matches([' ', '\t']);
+        }
+        if line.is_empty() || is_thematic_break(line) || is_table_separator(line) {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            let after = &line[hashes..];
+            if after.is_empty() || after.starts_with([' ', '\t']) {
+                line = strip_closing_atx_hashes(after.trim_start_matches([' ', '\t']));
+            }
+        } else if let Some(after_list) = strip_list_marker(line) {
+            line = after_list;
+            if let Some(after_cb) = strip_task_checkbox(line) {
+                line = after_cb;
+            }
+            let inner_hashes = line.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&inner_hashes) {
+                let after = &line[inner_hashes..];
+                if after.is_empty() || after.starts_with([' ', '\t']) {
+                    line = strip_closing_atx_hashes(after.trim_start_matches([' ', '\t']));
+                }
+            }
+        }
+
+        if !line.is_empty() {
+            format_inline_into(
+                line,
+                attachment_hint,
+                &mut out,
+                &mut out_chars,
+                &mut pending_space,
+                0,
+            );
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        }
+    }
+
+    if cacheable {
+        PREVIEW_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if map.len() >= PREVIEW_CACHE_LIMIT {
+                map.clear();
+            }
+            map.insert((attachment_hint.to_owned(), raw.to_owned()), out.clone());
+        });
+    }
+
+    out
+}
+
+pub(crate) fn bot_sidebar_preview(bot: &Agent, lang: mh_i18n::Lang) -> String {
+    let attachment_hint = shell_texts::ATTACHMENT_FALLBACK.get(lang);
+    for msg in bot.messages.iter().rev() {
+        let formatted = format_message_preview(&msg.text, attachment_hint);
+        if !formatted.is_empty() {
+            return formatted;
+        }
+        if let Some(att) = msg.attachments.first() {
+            let name = att.name.trim();
+            return if name.is_empty() {
+                attachment_hint.to_owned()
+            } else {
+                name.to_owned()
+            };
+        }
+    }
+    if let Some(role) = bot
+        .bot
+        .as_ref()
+        .map(|c| c.role.trim())
+        .filter(|r| !r.is_empty())
+    {
+        return role.to_owned();
+    }
+    bot.folder.clone()
+}
+
+fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, now: UnixMs) -> El {
     let bid = bot.id.clone();
     let ctx_bid = bot.id.clone();
-    let preview = bot
-        .messages
-        .last()
-        .map(|m| m.text.trim())
-        .filter(|m| !m.is_empty())
-        .or_else(|| {
-            bot.bot
-                .as_ref()
-                .map(|c| c.role.as_str())
-                .filter(|r| !r.is_empty())
-        })
-        .unwrap_or(&bot.folder);
+    let preview = bot_sidebar_preview(bot, t.lang);
+    let next_task = s
+        .client
+        .state()
+        .agents
+        .next_task_for_bot(&bot.id)
+        .map(|task| texts::format_next_task_compact(t.lang, task, now));
     let paused = bot.is_bot_paused();
+    let label = match next_task.as_deref() {
+        Some(next) => format!("{}, {next}", bot.name),
+        None => bot.name.clone(),
+    };
 
     let ring_bg = if selected {
         blend_over(t.selected, t.rail)
@@ -513,7 +1158,7 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
     row()
         .key(format!("bots-v2-row-{}", bot.id))
         .role("button")
-        .label(bot.name.clone())
+        .label(label)
         .checked(selected)
         .w_full()
         .px(10.0)
@@ -558,14 +1203,36 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool) -> El 
                             text(texts::PAUSED.get(t.lang))
                                 .font(sans(10.5, 400.0, 14.0, 0.0))
                                 .color(t.text_3)
+                                .shrink()
                         })),
                 )
-                .child(
-                    text(preview.to_owned())
+                .children((!preview.is_empty()).then(|| {
+                    text(preview)
+                        .key(format!("bots-v2-row-preview-{}", bot.id))
                         .font(sans(11.5, 400.0, 15.0, 0.0))
-                        .color(t.text_3)
-                        .truncate(),
-                ),
+                        .color(t.text_2)
+                        .truncate()
+                }))
+                .children(next_task.map(|next| {
+                    row()
+                        .key(format!("bots-v2-row-next-task-{}", bot.id))
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            icon(&icons::CLOCK, 11.0)
+                                .color(t.text_3)
+                                .shrink()
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text(next)
+                                .font(sans(11.0, 400.0, 15.0, 0.0))
+                                .color(t.text_3)
+                                .truncate(),
+                        )
+                })),
         )
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));

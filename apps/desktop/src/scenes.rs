@@ -102,6 +102,67 @@ fn bots_v2_delete_bot(s: &mut AppState) {
     s.panel.bots.pending_delete_bot = Some("bot-kira".into());
 }
 
+fn bots_v2_sidebar_previews(s: &mut AppState) {
+    use mh_protocol::agents::{AgentMessage, AgentMessageSender};
+    bots_v2_home(s);
+    let es = s.lang() == mh_i18n::Lang::Es;
+    s.edit_offline(|state| {
+        for a in &mut state.agents.agents {
+            if let Some(cfg) = &mut a.bot {
+                cfg.pinned = false;
+            }
+        }
+        if let Some(sol) = state.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+            sol.messages.push(AgentMessage {
+                id: "sol-preview-md".into(),
+                sender: AgentMessageSender::Agent,
+                text: if es {
+                    "## Resumen semanal\n- Gasto **$217.87 MXN** en [Meta Ads](https://ads.example.com)\n- Archivo: file:///tmp/reporte_cpa.csv#L12"
+                } else {
+                    "## Weekly Summary\n- Spent **$217.87 MXN** on [Meta Ads](https://ads.example.com)\n- File: file:///tmp/cpa_report.csv#L12"
+                }
+                .into(),
+                at: 100,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+            });
+        }
+        if let Some(vera) = state.agents.agents.iter_mut().find(|a| a.id == "bot-vera") {
+            vera.messages.push(AgentMessage {
+                id: "vera-preview-md".into(),
+                sender: AgentMessageSender::Agent,
+                text: if es {
+                    "> Revisa ![](https://cdn.example.com/cpa.png) y ejecuta `SELECT * FROM ads`"
+                } else {
+                    "> Check ![](https://cdn.example.com/cpa.png) and run `SELECT * FROM ads`"
+                }
+                .into(),
+                at: 101,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+            });
+        }
+        if let Some(mateo) = state.agents.agents.iter_mut().find(|a| a.id == "bot-mateo") {
+            mateo.messages.push(AgentMessage {
+                id: "mateo-preview-md".into(),
+                sender: AgentMessageSender::Agent,
+                text: if es {
+                    "![Tendencia de hooks](https://cdn.example.com/hooks.png)\n```txt\n3 hooks listos para probar hoy\n```"
+                } else {
+                    "![Hook trend](https://cdn.example.com/hooks.png)\n```txt\n3 hooks ready to test today\n```"
+                }
+                .into(),
+                at: 102,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+            });
+        }
+    });
+}
+
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
     "chat-file-links" => shell::scenes::chat_file_links,
@@ -187,6 +248,7 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-paused" => bots_v2_paused,
     "bots-v2-context-menu" => bots_v2_context_menu,
     "bots-v2-delete-bot" => bots_v2_delete_bot,
+    "bots-v2-sidebar-previews" => bots_v2_sidebar_previews,
     "settings-provider-registry" => settings_provider_registry,
 };
 
