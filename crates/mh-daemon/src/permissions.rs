@@ -140,7 +140,31 @@ mod tests {
                 id: None,
                 text: "Remember funnel".into(),
                 source: None,
+                category: None,
+                from_agent: None,
             }),
+            to_agents(agents::Command::UpsertBotWiki {
+                bot: "bot-sol".into(),
+                id: None,
+                title: "Playbook".into(),
+                content: "Verify metrics".into(),
+                updated_by: None,
+            }),
+            to_agents(agents::Command::SetBotRules {
+                id: "bot-sol".into(),
+                rules: "Stay concise.".into(),
+                override_local_setup: Some(true),
+            }),
+            to_agents(agents::Command::SetBotSelfLearning {
+                id: "bot-sol".into(),
+                enabled: true,
+            }),
+            to_agents(agents::Command::SendBotHandoff {
+                from_bot: "bot-sol".into(),
+                to_bot: "bot-vera".into(),
+                text: "Audit copy".into(),
+            }),
+            Command::Providers(providers::Command::SyncRegistry),
             to_agents(agents::Command::Report {
                 agent: target(),
                 progress: Some(50),

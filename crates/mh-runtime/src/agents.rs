@@ -1178,6 +1178,8 @@ impl Runtime {
                 id,
                 text,
                 source,
+                category,
+                from_agent,
             } => {
                 let text = text.trim().to_owned();
                 if text.is_empty() {
@@ -1189,11 +1191,21 @@ impl Runtime {
                     Sender::Agent(_) => MemorySource::Bot,
                     Sender::Owner => source.unwrap_or(MemorySource::Owner),
                 };
+                let resolved_category = category.unwrap_or_default();
+                let resolved_from = from_agent
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
                 let apply_mem = |cfg: &mut BotConfig| {
                     if let Some(existing_id) = id.as_deref()
                         && let Some(item) = cfg.memories.iter_mut().find(|m| m.id == existing_id)
                     {
                         item.text = text.clone();
+                        if category.is_some() {
+                            item.category = resolved_category;
+                        }
+                        if resolved_from.is_some() {
+                            item.from_agent = resolved_from.clone();
+                        }
                         item.updated_at = now;
                         return;
                     }
@@ -1206,6 +1218,8 @@ impl Runtime {
                                 .unwrap_or_else(|| unique("bm")),
                             text: text.clone(),
                             source: resolved_source,
+                            category: resolved_category,
+                            from_agent: resolved_from.clone(),
                             created_at: now,
                             updated_at: now,
                         },
@@ -1240,6 +1254,141 @@ impl Runtime {
                     self.emit_agent(Event::AgentUpserted(Box::new(agent)));
                 }
                 Ok(())
+            }
+            Command::UpsertBotWiki {
+                bot,
+                id,
+                title,
+                content,
+                updated_by,
+            } => {
+                let title = title.trim().to_owned();
+                let content = content.trim().to_owned();
+                if title.is_empty() || content.is_empty() {
+                    return Err(Refusal::EmptyMemory);
+                }
+                let mut agent = self.find_bot(&bot)?;
+                let now = now_ms();
+                let author = updated_by
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let apply_wiki = |cfg: &mut BotConfig| {
+                    if let Some(existing_id) = id.as_deref()
+                        && let Some(item) = cfg.wiki.iter_mut().find(|w| w.id == existing_id)
+                    {
+                        item.title = title.clone();
+                        item.content = content.clone();
+                        if author.is_some() {
+                            item.updated_by = author.clone();
+                        }
+                        item.updated_at = now;
+                        return;
+                    }
+                    cfg.wiki.insert(
+                        0,
+                        mh_protocol::agents::BotWikiEntry {
+                            id: id
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| unique("bw")),
+                            title: title.clone(),
+                            content: content.clone(),
+                            updated_by: author.clone(),
+                            created_at: now,
+                            updated_at: now,
+                        },
+                    );
+                };
+                if let Some(handle) = lock(&self.agents.live).get(&agent.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            apply_wiki(cfg);
+                        }
+                    });
+                } else {
+                    if let Some(cfg) = agent.bot.as_mut() {
+                        apply_wiki(cfg);
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+                }
+                Ok(())
+            }
+            Command::RemoveBotWiki { bot, id } => {
+                let mut agent = self.find_bot(&bot)?;
+                if let Some(handle) = lock(&self.agents.live).get(&agent.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.wiki.retain(|w| w.id != id);
+                        }
+                    });
+                } else {
+                    if let Some(cfg) = agent.bot.as_mut() {
+                        cfg.wiki.retain(|w| w.id != id);
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+                }
+                Ok(())
+            }
+            Command::SetBotRules {
+                id,
+                rules,
+                override_local_setup,
+            } => {
+                let mut agent = self.find_bot(&id)?;
+                let rules = rules.trim().to_owned();
+                let apply_rules = |cfg: &mut BotConfig| {
+                    cfg.rules = rules.clone();
+                    if let Some(override_local) = override_local_setup {
+                        cfg.override_local_setup = override_local;
+                    }
+                };
+                if let Some(handle) = lock(&self.agents.live).get(&agent.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            apply_rules(cfg);
+                        }
+                    });
+                } else {
+                    if let Some(cfg) = agent.bot.as_mut() {
+                        apply_rules(cfg);
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+                }
+                Ok(())
+            }
+            Command::SetBotSelfLearning { id, enabled } => {
+                let mut agent = self.find_bot(&id)?;
+                if let Some(handle) = lock(&self.agents.live).get(&agent.id).cloned() {
+                    self.update(&handle.desk, |desk| {
+                        if let Some(cfg) = desk.agent.bot.as_mut() {
+                            cfg.self_learning = enabled;
+                        }
+                    });
+                } else {
+                    if let Some(cfg) = agent.bot.as_mut() {
+                        cfg.self_learning = enabled;
+                    }
+                    self.emit_agent(Event::AgentUpserted(Box::new(agent)));
+                }
+                Ok(())
+            }
+            Command::SendBotHandoff {
+                from_bot,
+                to_bot,
+                text,
+            } => {
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    return Err(Refusal::EmptyTask);
+                }
+                let source = self.find_bot(&from_bot)?;
+                let target = self.find_bot(&to_bot)?;
+                if target.is_bot_paused() {
+                    return Err(Refusal::BotPaused);
+                }
+                let note = format!("[Handoff from @{}] {text}", source.name);
+                let handle = self.handle(&target.id)?;
+                self.deliver_live_note(&handle, &Sender::Agent(source.id), note, Vec::new(), None)
             }
             Command::UpsertScheduledTask(input) => self.upsert_scheduled_task(*input),
             Command::RemoveScheduledTask { id } => {
@@ -1501,6 +1650,15 @@ impl Runtime {
         let file = papers_file(&self.host.ctx.data_dir, &agent.id);
         let papers = std::fs::read(&file).map_err(|_| Refusal::Nested)?;
         serde_json::from_slice(&papers).map_err(failed)
+    }
+
+    pub(crate) fn notify_bot_watcher(
+        self: &Arc<Self>,
+        bot: &str,
+        text: String,
+    ) -> Result<(), Refusal> {
+        let handle = self.handle(bot)?;
+        self.deliver_live_note(&handle, &Sender::Owner, text, Vec::new(), None)
     }
 
     fn handle(self: &Arc<Self>, wanted: &str) -> Result<Handle, Refusal> {
@@ -2420,6 +2578,7 @@ impl Worker {
             bot_system(
                 agent,
                 bot_cfg,
+                &settings.rules.text,
                 project,
                 &snapshot.learning,
                 group.map(|g| g.name.as_str()),
@@ -3266,11 +3425,20 @@ impl Runtime {
                 role,
                 soul,
                 instructions: instructions.clone(),
+                rules: input
+                    .rules
+                    .map(|r| r.trim().to_owned())
+                    .unwrap_or(prev.rules),
                 expression,
                 notifications: input.notifications,
                 paused: input.paused.unwrap_or(prev.paused),
-                pinned: prev.pinned,
+                pinned: input.pinned.unwrap_or(prev.pinned),
+                self_learning: input.self_learning.unwrap_or(prev.self_learning),
+                override_local_setup: input
+                    .override_local_setup
+                    .unwrap_or(prev.override_local_setup),
                 memories: prev.memories,
+                wiki: prev.wiki,
             };
             bot.name = name;
             bot.folder = folder_id;
@@ -3319,11 +3487,15 @@ impl Runtime {
             role: role.clone(),
             soul,
             instructions: instructions.clone(),
+            rules: input.rules.map(|r| r.trim().to_owned()).unwrap_or_default(),
             expression,
             notifications: input.notifications,
             paused: input.paused.unwrap_or(false),
-            pinned: false,
+            pinned: input.pinned.unwrap_or(false),
+            self_learning: input.self_learning.unwrap_or(true),
+            override_local_setup: input.override_local_setup.unwrap_or(true),
             memories: Vec::new(),
+            wiki: Vec::new(),
         };
         let bot = Agent {
             id: id.clone(),
@@ -3426,11 +3598,16 @@ impl Runtime {
             .enabled
             .then(|| compute_next_run_at(&schedule, now))
             .flatten();
+        let agent_profile = input
+            .agent_profile
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         let task = match existing {
             Some(mut prev) => {
                 prev.name = name;
                 prev.prompt = prompt;
                 prev.target = input.target;
+                prev.agent_profile = agent_profile;
                 prev.schedule = schedule;
                 prev.enabled = input.enabled;
                 prev.notify = input.notify;
@@ -3446,6 +3623,7 @@ impl Runtime {
                 name,
                 prompt,
                 target: input.target,
+                agent_profile,
                 schedule,
                 enabled: input.enabled,
                 notify: input.notify,
@@ -3751,6 +3929,33 @@ impl Runtime {
         );
     }
 
+    fn scheduled_task_prompt(&self, task: &ScheduledTask, header: &str) -> String {
+        let profile_note = task
+            .agent_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|wanted| {
+                let settings = self.host.ctx.hub.snapshot().settings;
+                if let Some(profile) = settings
+                    .agents
+                    .iter()
+                    .find(|p| p.id == wanted || p.name.eq_ignore_ascii_case(wanted))
+                {
+                    let inst = profile.instructions.trim();
+                    if inst.is_empty() {
+                        format!("[Agent profile: {}]\n", profile.name)
+                    } else {
+                        format!("[Agent profile: {}]\n{inst}\n\n", profile.name)
+                    }
+                } else {
+                    format!("[Agent profile: {wanted}]\n")
+                }
+            })
+            .unwrap_or_default();
+        format!("{header}\n{profile_note}{}", task.prompt)
+    }
+
     fn execute_scheduled_task(
         self: &Arc<Self>,
         task_id: &str,
@@ -3840,7 +4045,8 @@ impl Runtime {
                     notice_id,
                     group_id: None,
                 };
-                let prompt = format!("[Scheduled task: {}]\n{}", task.name, task.prompt);
+                let header = format!("[Scheduled task: {}]", task.name);
+                let prompt = self.scheduled_task_prompt(&task, &header);
                 if let Err(err) = self.deliver_note_with_meta(
                     &handle,
                     &Sender::Owner,
@@ -3935,10 +4141,11 @@ impl Runtime {
                     group: group.id.clone(),
                     message: Box::new(notice_msg),
                 });
-                let prompt = format!(
-                    "[Group scheduled task: {} · Group: {}]\n{}",
-                    task.name, group.name, task.prompt
+                let header = format!(
+                    "[Group scheduled task: {} · Group: {}]",
+                    task.name, group.name
                 );
+                let prompt = self.scheduled_task_prompt(&task, &header);
                 for bot in active {
                     let ctx = TaskRunContext {
                         task_id: task.id.clone(),

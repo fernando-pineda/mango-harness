@@ -181,8 +181,9 @@ mod tests {
     use super::*;
 
     fn drafting(folder: &Path) -> Runtime<AppState> {
-        let mut rt = crate::app_with(AppState::demo())
-            .headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        let mut state = AppState::demo();
+        state.nav.bots_v2 = false;
+        let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.update(|s, tx| open(s, folder, tx));
         rt.frame(0.0);

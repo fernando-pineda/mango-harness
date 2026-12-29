@@ -117,8 +117,18 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                 18.0,
                 32.0,
             )
-            .checked(s.nav.panel_open)
-            .on_press(|s: &mut AppState| s.nav.panel_open = !s.nav.panel_open),
+            .checked(if s.nav.bots_v2 {
+                s.panel.bots.right_sidebar_open
+            } else {
+                s.nav.panel_open
+            })
+            .on_press(|s: &mut AppState| {
+                if s.nav.bots_v2 {
+                    s.panel.bots.right_sidebar_open = !s.panel.bots.right_sidebar_open;
+                } else {
+                    s.nav.panel_open = !s.nav.panel_open;
+                }
+            }),
         );
     let controls_slot = el()
         .key("topbar-controls-slot")
@@ -195,7 +205,7 @@ fn keep_awake(s: &AppState, t: &Tokens) -> Option<El> {
     let b = t.board;
     let status = s.keep_awake.status();
     let pending = s.keep_awake.pending();
-    let (key, glyph, color) = if status.active {
+    let (key, glyph, base_color) = if status.active {
         ("keep-awake-on", &icons::CUP_FILL, t.text)
     } else {
         (
@@ -204,9 +214,10 @@ fn keep_awake(s: &AppState, t: &Tokens) -> Option<El> {
             b.foreground_icon_secondary,
         )
     };
-    let dot = match &status.issue {
-        Some(_) => Some(t.red),
-        None => status.active.then_some(t.green),
+    let color = if status.issue.is_some() {
+        t.red
+    } else {
+        base_color
     };
     let button = el()
         .key(KEEP_AWAKE)
@@ -234,15 +245,13 @@ fn keep_awake(s: &AppState, t: &Tokens) -> Option<El> {
             icon(glyph, 18.0)
                 .key(key)
                 .color(color)
-                .group_color(b.foreground_icon_primary)
+                .group_color(if status.issue.is_some() {
+                    t.red
+                } else {
+                    b.foreground_icon_primary
+                })
                 .a11y_hidden(),
         )
-        .children(dot.map(|color| {
-            ui::dot(color, 7.0)
-                .key("keep-awake-dot")
-                .outline(2.0, 0.0, t.canvas)
-                .pin(None, Some(6.0), Some(4.0), None)
-        }))
         .on_press(|s: &mut AppState| s.keep_awake.toggle());
     status.supported.then_some(button)
 }

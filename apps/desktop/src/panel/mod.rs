@@ -155,7 +155,7 @@ pub fn joined_surface(s: &AppState, cx: &mut Cx<AppState>) -> El {
 pub fn overlays(s: &AppState, cx: &mut Cx<AppState>) -> El {
     images::release_undrawn(s);
     let t = s.tokens();
-    let drawer_overlay = if s.nav.panel_open {
+    let drawer_overlay = if s.nav.panel_open && !s.nav.bots_v2 {
         None
     } else {
         Some(drawer::view(s, cx))

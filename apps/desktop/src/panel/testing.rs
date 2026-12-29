@@ -10,6 +10,7 @@ pub struct Harness(pub Runtime<AppState>);
 impl Harness {
     pub fn new(prepare: impl FnOnce(&mut AppState)) -> Self {
         let mut state = AppState::demo();
+        state.nav.bots_v2 = false;
         state.nav.panel_open = true;
         prepare(&mut state);
         let mut rt = Runtime::new(state, app::view, WINDOW, Env::new(true, 1.0));

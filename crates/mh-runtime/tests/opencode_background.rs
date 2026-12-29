@@ -362,6 +362,7 @@ async fn opencode_automation_self_initiated_turns_appear_in_order_after_idle_sto
             soul: String::new(),
             notifications: true,
             paused: Some(false),
+            ..Default::default()
         })))
         .await
         .unwrap();

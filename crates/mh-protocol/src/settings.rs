@@ -70,7 +70,11 @@ pub struct Project {
     pub instructions: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rules {
     pub text: String,
@@ -78,6 +82,24 @@ pub struct Rules {
     pub skill_enabled: bool,
     pub auto_compact: bool,
     pub compact_threshold_pct: u8,
+    #[serde(default = "default_true")]
+    pub override_local_setup: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_providers: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            skill_path: String::new(),
+            skill_enabled: false,
+            auto_compact: false,
+            compact_threshold_pct: 0,
+            override_local_setup: true,
+            auto_update_providers: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

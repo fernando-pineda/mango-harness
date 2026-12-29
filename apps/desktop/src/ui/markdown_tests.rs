@@ -11,6 +11,7 @@ const ID: &str = "m6";
 
 fn chat(source: &str, writing: bool) -> Runtime<AppState> {
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.edit_offline(|w| {
         let message = w.chat.messages.iter_mut().find(|m| m.id == ID).unwrap();
         message.text = source.into();
@@ -315,6 +316,7 @@ fn file_links_render_only_label_hide_raw_url_and_open_viewer() {
     assert!(drawn(&rt).iter().all(|e| e.role != "link"));
 
     let mut owner_state = AppState::demo();
+    owner_state.nav.bots_v2 = false;
     owner_state.edit_offline(|w| {
         let owner = w.chat.messages.iter_mut().find(|m| m.role == Role::Owner);
         owner.unwrap().text = "mira [tree.rs](file:///home/fernando/tree.rs)".into();
@@ -745,6 +747,7 @@ fn a_screen_reader_and_a_quote_get_the_text_without_marks() {
 #[test]
 fn the_owner_reads_the_own_message_as_written() {
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.edit_offline(|w| {
         let owner = w.chat.messages.iter_mut().find(|m| m.role == Role::Owner);
         owner.unwrap().text = "usa **dos** `marcas`".into();

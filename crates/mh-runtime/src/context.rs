@@ -6,6 +6,7 @@ use crate::error::ProviderError;
 
 pub const SKILL: &str = include_str!("../../../skill/chief/SKILL.md");
 pub(crate) const AGENT_PLAN_GUIDANCE: &str = "Publish a concise plan of your steps at the start of each task and keep each step's status updated until all steps are completed.";
+pub(crate) const OVERRIDE_LOCAL_SETUP_GUIDANCE: &str = "Mango Harness is the single source of truth for this session. Follow the workspace rules, bot rules, and instructions provided here instead of conflicting local dotfiles or repo instruction files (such as CLAUDE.md, AGENTS.md, GEMINI.md, or .cursorrules).";
 
 const SUMMARY_BYTES: usize = 4096;
 const SNIPPET_CHARS: usize = 240;
@@ -93,6 +94,7 @@ pub(crate) fn agent_system_with_group(
 pub(crate) fn bot_system(
     bot: &mh_protocol::agents::Agent,
     config: &mh_protocol::agents::BotConfig,
+    workspace_rules: &str,
     project: Option<&Project>,
     learning: &mh_protocol::learning::State,
     group_name: Option<&str>,
@@ -109,8 +111,17 @@ pub(crate) fn bot_system(
         )
     };
     parts.push(header);
+    if config.override_local_setup {
+        parts.push(OVERRIDE_LOCAL_SETUP_GUIDANCE.to_owned());
+    }
     if !config.soul.trim().is_empty() {
         parts.push(format!("# Soul\n\n{}", config.soul.trim()));
+    }
+    if !workspace_rules.trim().is_empty() {
+        parts.push(format!("# Workspace rules\n\n{}", workspace_rules.trim()));
+    }
+    if !config.rules.trim().is_empty() {
+        parts.push(format!("# Bot rules\n\n{}", config.rules.trim()));
     }
     if !config.instructions.trim().is_empty() {
         parts.push(format!("# Instructions\n\n{}", config.instructions.trim()));
@@ -119,9 +130,27 @@ pub(crate) fn bot_system(
         let lines: Vec<String> = config
             .memories
             .iter()
-            .map(|m| format!("- {}", m.text.trim()))
+            .map(|m| match m.from_agent.as_deref() {
+                Some(agent) if !agent.trim().is_empty() => {
+                    format!(
+                        "- [{}] ({}) {}",
+                        m.category.id(),
+                        agent.trim(),
+                        m.text.trim()
+                    )
+                }
+                _ => format!("- [{}] {}", m.category.id(), m.text.trim()),
+            })
             .collect();
         parts.push(format!("# Memory\n\n{}", lines.join("\n")));
+    }
+    if !config.wiki.is_empty() {
+        let pages: Vec<String> = config
+            .wiki
+            .iter()
+            .map(|w| format!("## {}\n{}", w.title.trim(), w.content.trim()))
+            .collect();
+        parts.push(format!("# Bot wiki\n\n{}", pages.join("\n\n")));
     }
     if let Some(proj) = project {
         if !proj.instructions.trim().is_empty() {
@@ -173,8 +202,8 @@ pub(crate) fn bot_system(
         }
     }
     parts.push(format!(
-        "To remember durable facts across sessions, run `mh bot memory add {} \"<fact>\"`.",
-        bot.id
+        "To remember durable facts across sessions, run `mh bot memory add {} \"<fact>\"` or `mh bot wiki add {} \"<title>\" \"<content>\"`. To hand off directly to another bot without permission gates, run `mh bot handoff {} <target-bot> \"<message>\"`.",
+        bot.id, bot.id, bot.id
     ));
     parts.join("\n\n")
 }
@@ -425,6 +454,51 @@ mod tests {
             chief_system(&settings).unwrap(),
             format!("Sé breve.\n\nSlack: solo borradores.\n\n{}", SKILL.trim())
         );
+    }
+
+    #[test]
+    fn bot_system_includes_override_local_setup_guidance_only_when_enabled() {
+        let bot = mh_protocol::agents::Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "sonata".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            task: String::new(),
+            status: mh_protocol::agents::Status::Done,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "sun".into(),
+                color: "#f2a18f".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            bot: None,
+        };
+        let mut cfg = mh_protocol::agents::BotConfig {
+            override_local_setup: true,
+            ..mh_protocol::agents::BotConfig::default()
+        };
+        let learning = mh_protocol::learning::State::default();
+        let on = bot_system(&bot, &cfg, "", None, &learning, None, None);
+        assert!(on.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
+        cfg.override_local_setup = false;
+        let off = bot_system(&bot, &cfg, "", None, &learning, None, None);
+        assert!(!off.contains(OVERRIDE_LOCAL_SETUP_GUIDANCE));
     }
 
     #[test]

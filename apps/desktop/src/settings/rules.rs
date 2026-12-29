@@ -32,6 +32,7 @@ pub fn view(s: &AppState, t: &Tokens) -> El {
     let side = col()
         .w(350.0)
         .gap(24.0)
+        .child(override_local(t, rules))
         .child(skill(s, t, rules))
         .child(compaction(t, rules))
         .child(context);
@@ -69,7 +70,7 @@ fn work_rules(s: &AppState, t: &Tokens) -> El {
             "rules-text",
             texts::WORK_RULES.get(t.lang),
             code(),
-            310.0,
+            344.0,
         ))
         .child(help(texts::WORK_RULES_ABOUT.get(t.lang), t))
 }
@@ -110,6 +111,25 @@ fn skill(s: &AppState, t: &Tokens, rules: &Rules) -> El {
             ),
         ))
         .child(help(texts::skill_note(t.lang, state), t))
+}
+
+fn override_local(t: &Tokens, rules: &Rules) -> El {
+    let control = toggle(
+        t,
+        "rules-override-local-toggle",
+        texts::OVERRIDE_LOCAL_SETUP.get(t.lang),
+        rules.override_local_setup,
+        |s| {
+            update(s, |rules| {
+                rules.override_local_setup = !rules.override_local_setup
+            })
+        },
+    );
+    group(
+        field_label(t, texts::OVERRIDE_LOCAL_SETUP.get(t.lang)),
+        control,
+    )
+    .child(help(texts::OVERRIDE_LOCAL_SETUP_ABOUT.get(t.lang), t))
 }
 
 fn compaction(t: &Tokens, rules: &Rules) -> El {

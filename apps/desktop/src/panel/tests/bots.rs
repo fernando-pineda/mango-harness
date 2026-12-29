@@ -544,6 +544,7 @@ fn monthly_task_editor_selects_multiple_days_including_30_31_and_matches_schedul
             target: TaskTarget::Bot {
                 bot_id: "bot-sol".into(),
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Monthly,
                 days: vec![30, 15, 30],

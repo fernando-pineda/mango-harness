@@ -19,10 +19,10 @@ use mh_protocol::settings::{self, AgentProfile, Avatar, Project, ProviderConfig}
 use mh_protocol::{Command as AnyCommand, WorkspaceState};
 
 use crate::args::{
-    AddConnectorArgs, AgentVerb, BotMemoryVerb, BotVerb, ConnectConnectorArgs, ConnectorVerb,
-    CredentialArgs, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, MediaVerb, ProjectVerb,
-    ProviderVerb, SaveBotArgs, SaveTaskArgs, SaveWatcherArgs, SetProviderArgs, TaskVerb, Verb,
-    WatcherVerb,
+    AddConnectorArgs, AgentVerb, BotMemoryVerb, BotVerb, BotWikiVerb, ConnectConnectorArgs,
+    ConnectorVerb, CredentialArgs, EvidenceArgs, GateArgs, GroupVerb, JourneyVerb, MediaVerb,
+    ProjectVerb, ProviderRegistryVerb, ProviderVerb, SaveBotArgs, SaveTaskArgs, SaveWatcherArgs,
+    SetProviderArgs, TaskVerb, Verb, WatcherVerb,
 };
 use crate::journey::comments;
 
@@ -924,8 +924,12 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                 expression,
                 soul,
                 instructions,
+                rules,
                 notifications,
                 paused,
+                pinned,
+                self_learning,
+                override_local_setup,
             } = *args;
             let folder = find_project(&state.settings.projects, &folder_raw)
                 .map(|p| p.id.clone())
@@ -960,10 +964,14 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                     instructions: instructions
                         .or_else(|| prev_cfg.map(|c| c.instructions.clone()))
                         .unwrap_or_default(),
+                    rules,
                     notifications: notifications
                         .or_else(|| prev_cfg.map(|c| c.notifications))
                         .unwrap_or(true),
                     paused,
+                    pinned,
+                    self_learning,
+                    override_local_setup,
                 })),
                 format!("Bot {name} saved."),
             ))
@@ -1194,11 +1202,30 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                     .join("\n");
                 Ok(Plan::Print(out))
             }
-            BotMemoryVerb::Add { bot, text, id } => {
+            BotMemoryVerb::Add {
+                bot,
+                text,
+                id,
+                category,
+                from_agent,
+            } => {
                 let found = find_bot_cli(state, &bot)?;
                 let source = match me {
                     Some(caller) if caller != "chief" => Some(MemorySource::Bot),
                     _ => Some(MemorySource::Owner),
+                };
+                let parsed_cat = match category {
+                    Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                        "lesson" => Some(mh_protocol::learning::Category::Lesson),
+                        "decision" => Some(mh_protocol::learning::Category::Decision),
+                        "avoided_mistake" | "mistake" => {
+                            Some(mh_protocol::learning::Category::AvoidedMistake)
+                        }
+                        other => bail!(
+                            "unknown memory category '{other}' (expected lesson, decision, or avoided_mistake)"
+                        ),
+                    },
+                    None => None,
                 };
                 Ok(send(
                     Command::UpsertBotMemory {
@@ -1206,6 +1233,8 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                         id,
                         text,
                         source,
+                        category: parsed_cat,
+                        from_agent,
                     },
                     format!("Memory saved for {}.", found.name),
                 ))
@@ -1221,6 +1250,124 @@ fn bot_plan(verb: BotVerb, state: &WorkspaceState, me: Option<&str>) -> anyhow::
                 ))
             }
         },
+        BotVerb::Wiki(wiki_verb) => match wiki_verb {
+            BotWikiVerb::List { bot } => {
+                let found = find_bot_cli(state, &bot)?;
+                let pages = found.bot.as_ref().map(|c| c.wiki.as_slice()).unwrap_or(&[]);
+                if pages.is_empty() {
+                    return Ok(Plan::Print(format!(
+                        "No wiki pages saved for {}.",
+                        found.name
+                    )));
+                }
+                let out = pages
+                    .iter()
+                    .map(|w| format!("{}  {}  —  {}", w.id, w.title, w.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(Plan::Print(out))
+            }
+            BotWikiVerb::Add {
+                bot,
+                title,
+                content,
+                id,
+                updated_by,
+            } => {
+                let found = find_bot_cli(state, &bot)?;
+                Ok(send(
+                    Command::UpsertBotWiki {
+                        bot: found.id.clone(),
+                        id,
+                        title,
+                        content,
+                        updated_by,
+                    },
+                    format!("Wiki page saved for {}.", found.name),
+                ))
+            }
+            BotWikiVerb::Remove { bot, id } => {
+                let found = find_bot_cli(state, &bot)?;
+                Ok(send(
+                    Command::RemoveBotWiki {
+                        bot: found.id.clone(),
+                        id,
+                    },
+                    format!("Wiki page removed from {}.", found.name),
+                ))
+            }
+        },
+        BotVerb::Rules {
+            bot,
+            set,
+            override_local,
+        } => {
+            let found = find_bot_cli(state, &bot)?;
+            let cfg = found.bot.as_ref();
+            if set.is_none() && override_local.is_none() {
+                let rules = cfg.map(|c| c.rules.as_str()).unwrap_or("");
+                let ov = cfg.is_none_or(|c| c.override_local_setup);
+                return Ok(Plan::Print(format!(
+                    "override_local_setup: {ov}\n{}",
+                    if rules.is_empty() {
+                        "(no bot-specific rules)"
+                    } else {
+                        rules
+                    }
+                )));
+            }
+            let next_rules =
+                set.unwrap_or_else(|| cfg.map(|c| c.rules.clone()).unwrap_or_default());
+            Ok(send(
+                Command::SetBotRules {
+                    id: found.id.clone(),
+                    rules: next_rules,
+                    override_local_setup: override_local,
+                },
+                format!("Rules updated for {}.", found.name),
+            ))
+        }
+        BotVerb::Learning { bot, state: raw } => {
+            let found = find_bot_cli(state, &bot)?;
+            let cfg = found.bot.as_ref();
+            let Some(raw) = raw else {
+                let on = cfg.is_none_or(|c| c.self_learning);
+                let mems = cfg.map_or(0, |c| c.memories.len());
+                let wiki = cfg.map_or(0, |c| c.wiki.len());
+                return Ok(Plan::Print(format!(
+                    "{}: self_learning={on}, memories={mems}, wiki={wiki}",
+                    found.name
+                )));
+            };
+            let enabled = parse_toggle_state(&raw)?;
+            Ok(send(
+                Command::SetBotSelfLearning {
+                    id: found.id.clone(),
+                    enabled,
+                },
+                format!(
+                    "Per-bot self-learning for {} {}.",
+                    found.name,
+                    if enabled { "enabled" } else { "disabled" }
+                ),
+            ))
+        }
+        BotVerb::Handoff {
+            from_bot,
+            to_bot,
+            text,
+        } => {
+            let from = find_bot_cli(state, &from_bot)?;
+            let to = find_bot_cli(state, &to_bot)?;
+            Ok(send(
+                Command::SendBotHandoff {
+                    from_bot: from.id.clone(),
+                    to_bot: to.id.clone(),
+                    text,
+                },
+                format!("Handoff sent from {} to {}.", from.name, to.name),
+            ))
+        }
         BotVerb::Remove { bot } => {
             let found = find_bot_cli(state, &bot)?;
             Ok(send(
@@ -1298,6 +1445,7 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 prompt,
                 bot,
                 group,
+                agent_profile,
                 assignees,
                 preset,
                 days,
@@ -1347,6 +1495,11 @@ fn task_plan(verb: TaskVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                     name: name.clone(),
                     prompt,
                     target,
+                    agent_profile: match agent_profile {
+                        Some(raw) if raw.trim().is_empty() => None,
+                        Some(raw) => Some(raw.trim().to_owned()),
+                        None => prev_task.and_then(|t| t.agent_profile.clone()),
+                    },
                     schedule: TaskSchedule {
                         preset,
                         days,
@@ -1478,6 +1631,53 @@ fn provider_plan(verb: ProviderVerb, state: &WorkspaceState) -> anyhow::Result<P
             command: AnyCommand::Providers(providers::Command::RefreshUsage),
             done: "Provider refresh requested.".into(),
         }),
+        ProviderVerb::Registry(reg_verb) => match reg_verb {
+            ProviderRegistryVerb::List => {
+                if state.providers.registry.is_empty() {
+                    return Ok(Plan::Print(
+                        "No provider registry entries synced yet. Run `mh provider registry sync`."
+                            .into(),
+                    ));
+                }
+                let out = state
+                    .providers
+                    .registry
+                    .iter()
+                    .map(|e| {
+                        let st = if e.installed {
+                            e.update_available
+                                .as_deref()
+                                .map(|v| format!("update {v}"))
+                                .unwrap_or_else(|| "installed".into())
+                        } else {
+                            "available".into()
+                        };
+                        format!(
+                            "{}  {}  v{}  [{}]  {}",
+                            e.id, e.name, e.version, st, e.description
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(Plan::Print(out))
+            }
+            ProviderRegistryVerb::Sync => Ok(Plan::Send {
+                command: AnyCommand::Providers(providers::Command::SyncRegistry),
+                done: "Provider registry synced.".into(),
+            }),
+            ProviderRegistryVerb::Install { id } => Ok(Plan::Send {
+                command: AnyCommand::Providers(providers::Command::InstallRegistryProvider {
+                    id: id.clone(),
+                }),
+                done: format!("Installed provider {id}."),
+            }),
+            ProviderRegistryVerb::Update { id } => Ok(Plan::Send {
+                command: AnyCommand::Providers(providers::Command::UpdateRegistryProvider {
+                    id: id.clone(),
+                }),
+                done: format!("Updated provider {id}."),
+            }),
+        },
         ProviderVerb::Set(SetProviderArgs {
             id,
             enabled,
@@ -2031,7 +2231,21 @@ fn watcher_plan(
     read_stdin: impl FnOnce() -> anyhow::Result<String>,
 ) -> anyhow::Result<Plan> {
     match verb {
-        WatcherVerb::List => Ok(Plan::Print(format_watchers(&state.connectors.watchers))),
+        WatcherVerb::List { bot } => {
+            if let Some(bot_ref) = bot {
+                let found = find_bot_cli(state, &bot_ref)?;
+                let filtered: Vec<_> = state
+                    .connectors
+                    .watchers
+                    .iter()
+                    .filter(|w| w.bot_id.as_deref() == Some(found.id.as_str()))
+                    .cloned()
+                    .collect();
+                Ok(Plan::Print(format_watchers(&filtered)))
+            } else {
+                Ok(Plan::Print(format_watchers(&state.connectors.watchers)))
+            }
+        }
         WatcherVerb::Show { id } => {
             let found = find_watcher(state, &id)?;
             Ok(Plan::Print(format_watcher_detail(state, found)))
@@ -2175,6 +2389,32 @@ fn save_watcher_plan(
         None
     };
 
+    let bot_id = match args.bot {
+        Some(raw) if raw.trim().is_empty() => Some(String::new()),
+        Some(raw) => Some(find_bot_cli(state, &raw)?.id.clone()),
+        None => None,
+    };
+    let evaluator_agent = match args.evaluator_agent {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Some(String::new())
+            } else if let Some(found) = state
+                .settings
+                .agents
+                .iter()
+                .find(|a| a.id == trimmed || a.name.eq_ignore_ascii_case(trimmed))
+            {
+                Some(found.id.clone())
+            } else if state.settings.agents.is_empty() {
+                Some(trimmed.to_owned())
+            } else {
+                bail!("unknown evaluator agent profile '{trimmed}'")
+            }
+        }
+        None => None,
+    };
+
     Ok(Plan::Send {
         command: AnyCommand::Connectors(connectors::Command::UpsertWatcher(Box::new(
             WatcherConfig {
@@ -2194,6 +2434,9 @@ fn save_watcher_plan(
                 routing,
                 update_active_agents: args.update_active_agents,
                 target_project,
+                bot_id,
+                evaluator_agent,
+                summarize: args.summarize,
                 instructions,
                 secret,
             },
@@ -2418,8 +2661,9 @@ fn parse_watcher_routing(raw: &str) -> anyhow::Result<WatcherRouting> {
         }
         "always_notify_chief" | "always" => Ok(WatcherRouting::AlwaysNotifyChief),
         "dispatch_to_project" | "dispatch" => Ok(WatcherRouting::DispatchToProject),
+        "notify_bot" | "bot" => Ok(WatcherRouting::NotifyBot),
         other => bail!(
-            "unknown watcher route {other:?}; use notify_chief_if_actionable, always_notify_chief or dispatch_to_project"
+            "unknown watcher route {other:?}; use notify_bot, notify_chief_if_actionable, always_notify_chief or dispatch_to_project"
         ),
     }
 }
@@ -2470,6 +2714,7 @@ fn watcher_routing_name(routing: WatcherRouting) -> &'static str {
         WatcherRouting::NotifyChiefIfActionable => "notify_chief_if_actionable",
         WatcherRouting::AlwaysNotifyChief => "always_notify_chief",
         WatcherRouting::DispatchToProject => "dispatch_to_project",
+        WatcherRouting::NotifyBot => "notify_bot",
     }
 }
 
@@ -5901,6 +6146,7 @@ mod tests {
                 target: mh_protocol::agents::TaskTarget::Bot {
                     bot_id: "bot-sol".into(),
                 },
+                agent_profile: None,
                 schedule: mh_protocol::agents::TaskSchedule::default(),
                 enabled: true,
                 notify: true,
@@ -6164,6 +6410,7 @@ mod tests {
                 target: mh_protocol::agents::TaskTarget::Bot {
                     bot_id: "bot-sol".into(),
                 },
+                agent_profile: None,
                 schedule: TaskSchedule {
                     preset: SchedulePreset::Monthly,
                     days: vec![15, 30],
@@ -6795,5 +7042,222 @@ mod tests {
             panic!("expected Print for mh bot list");
         };
         assert!(bot_list.contains("working"), "{bot_list}");
+    }
+
+    #[test]
+    fn bots_v2_cli_commands_plan_wiki_rules_learning_handoff_watchers_and_registry() {
+        let mut state = WorkspaceState::default();
+        for (id, name) in [("bot-sol", "Sol"), ("bot-vera", "Vera")] {
+            state.agents.agents.push(mh_protocol::agents::Agent {
+                id: id.into(),
+                name: name.into(),
+                folder: "sonata".into(),
+                provider: "anthropic".into(),
+                model: Some("claude-sonnet-4.5".into()),
+                effort: Some("high".into()),
+                task: String::new(),
+                status: mh_protocol::agents::Status::Done,
+                started_at: 1,
+                finished_at: Some(2),
+                progress: None,
+                output: String::new(),
+                answer: String::new(),
+                approved: false,
+                parent: None,
+                avatar: mh_protocol::agents::AgentAvatar {
+                    shape: "flower".into(),
+                    color: "#b494f0".into(),
+                },
+                inspector: None,
+                profile_id: None,
+                group: None,
+                activity: None,
+                plan: Vec::new(),
+                archived: false,
+                recovered: false,
+                messages: Vec::new(),
+                tool_calls: Vec::new(),
+                bot: Some(mh_protocol::agents::BotConfig {
+                    role: "Growth".into(),
+                    wiki: if id == "bot-sol" {
+                        vec![mh_protocol::agents::BotWikiEntry {
+                            id: "bw-1".into(),
+                            title: "Activation funnel".into(),
+                            content: "Track signups daily.".into(),
+                            updated_by: Some("analyst".into()),
+                            created_at: 1,
+                            updated_at: 2,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                }),
+            });
+        }
+        state
+            .connectors
+            .watchers
+            .push(mh_protocol::connectors::Watcher {
+                id: "w-sol".into(),
+                name: "Stripe Alerts".into(),
+                enabled: true,
+                bot_id: Some("bot-sol".into()),
+                ..Default::default()
+            });
+        state
+            .providers
+            .registry
+            .push(mh_protocol::providers::RegistryEntry {
+                id: "claude-code".into(),
+                name: "Claude Code".into(),
+                version: "1.4.2".into(),
+                description: "Anthropic coding provider".into(),
+                command: "claude".into(),
+                installed: true,
+                update_available: None,
+            });
+
+        let Plan::Print(wiki_list) = run_connector(
+            &state,
+            Some("chief"),
+            &["bot", "wiki", "list", "Sol"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected wiki list");
+        };
+        assert!(wiki_list.contains("Activation funnel"), "{wiki_list}");
+
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "bot",
+                "wiki",
+                "add",
+                "Sol",
+                "Runbook",
+                "Check cohorts daily",
+            ],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected UpsertBotWiki");
+        };
+        assert!(matches!(
+            command,
+            mh_protocol::Command::Agents(mh_protocol::agents::Command::UpsertBotWiki {
+                bot,
+                title,
+                ..
+            }) if bot == "bot-sol" && title == "Runbook"
+        ));
+
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &[
+                "bot",
+                "rules",
+                "Sol",
+                "--set",
+                "Always verify numbers",
+                "--override-local",
+                "true",
+            ],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected SetBotRules");
+        };
+        assert!(matches!(
+            command,
+            mh_protocol::Command::Agents(mh_protocol::agents::Command::SetBotRules {
+                id,
+                override_local_setup: Some(true),
+                ..
+            }) if id == "bot-sol"
+        ));
+
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &["bot", "learning", "Sol", "off"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected SetBotSelfLearning");
+        };
+        assert!(matches!(
+            command,
+            mh_protocol::Command::Agents(mh_protocol::agents::Command::SetBotSelfLearning {
+                id,
+                enabled: false
+            }) if id == "bot-sol"
+        ));
+
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &["bot", "handoff", "Sol", "Vera", "Audit landing copy"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected SendBotHandoff");
+        };
+        assert!(matches!(
+            command,
+            mh_protocol::Command::Agents(mh_protocol::agents::Command::SendBotHandoff {
+                from_bot,
+                to_bot,
+                ..
+            }) if from_bot == "bot-sol" && to_bot == "bot-vera"
+        ));
+
+        let Plan::Print(watcher_list) = run_connector(
+            &state,
+            Some("chief"),
+            &["watcher", "list", "--bot", "Sol"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected watcher list");
+        };
+        assert!(watcher_list.contains("Stripe Alerts"), "{watcher_list}");
+
+        let Plan::Print(reg_list) = run_connector(
+            &state,
+            Some("chief"),
+            &["provider", "registry", "list"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected registry list");
+        };
+        assert!(reg_list.contains("Claude Code"), "{reg_list}");
+        assert!(!reg_list.to_lowercase().contains("acp"), "{reg_list}");
+
+        let Plan::Send { command, .. } = run_connector(
+            &state,
+            Some("chief"),
+            &["provider", "registry", "sync"],
+            &[],
+            "",
+        )
+        .unwrap() else {
+            panic!("expected SyncRegistry");
+        };
+        assert!(matches!(
+            command,
+            mh_protocol::Command::Providers(mh_protocol::providers::Command::SyncRegistry)
+        ));
     }
 }

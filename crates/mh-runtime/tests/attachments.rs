@@ -154,6 +154,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
             instructions: String::new(),
             notifications: true,
             paused: Some(false),
+            ..Default::default()
         })))
         .await
         .unwrap();

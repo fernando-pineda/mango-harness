@@ -253,6 +253,7 @@ fn routing_label(lang: Lang, routing: WatcherRouting) -> &'static str {
         WatcherRouting::NotifyChiefIfActionable => texts::WATCHER_ROUTE_IF_ACTIONABLE.get(lang),
         WatcherRouting::AlwaysNotifyChief => texts::WATCHER_ROUTE_ALWAYS.get(lang),
         WatcherRouting::DispatchToProject => texts::WATCHER_ROUTE_DISPATCH.get(lang),
+        WatcherRouting::NotifyBot => texts::WATCHER_ROUTE_BOT.get(lang),
     }
 }
 
@@ -755,6 +756,7 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
         WatcherRouting::NotifyChiefIfActionable => "notify_chief_if_actionable",
         WatcherRouting::AlwaysNotifyChief => "always_notify_chief",
         WatcherRouting::DispatchToProject => "dispatch_to_project",
+        WatcherRouting::NotifyBot => "notify_bot",
     };
     let routing_key = format!("watcher-routing-{id}");
     let rk = routing_key.clone();
@@ -768,6 +770,7 @@ fn expanded_editor(s: &AppState, t: &Tokens, w: &Watcher) -> El {
             s.settings.watchers.draft_routing = match chosen {
                 "always_notify_chief" => WatcherRouting::AlwaysNotifyChief,
                 "dispatch_to_project" => WatcherRouting::DispatchToProject,
+                "notify_bot" => WatcherRouting::NotifyBot,
                 _ => WatcherRouting::NotifyChiefIfActionable,
             };
             s.settings.watchers.open_select = None;
@@ -1207,6 +1210,9 @@ fn save_watcher(s: &mut AppState, tx: &mut Tx, existing_id: Option<String>, enab
         model: ui_state.draft_model.clone(),
         effort: ui_state.draft_effort.clone(),
         routing: ui_state.draft_routing,
+        bot_id: None,
+        evaluator_agent: None,
+        summarize: None,
         update_active_agents: Some(ui_state.draft_update_active_agents),
         target_project,
         instructions: Some(ui_state.draft_instructions.text.trim().to_owned()),

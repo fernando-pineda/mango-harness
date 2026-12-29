@@ -162,6 +162,22 @@ pub struct BotMemory {
     pub id: String,
     pub text: String,
     pub source: MemorySource,
+    #[serde(default)]
+    pub category: crate::learning::Category,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_agent: Option<String>,
+    pub created_at: UnixMs,
+    pub updated_at: UnixMs,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotWikiEntry {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,
 }
@@ -172,13 +188,21 @@ pub struct BotConfig {
     pub role: String,
     pub soul: String,
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
     pub expression: String,
     pub notifications: bool,
     pub paused: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub pinned: bool,
+    #[serde(default = "default_true")]
+    pub self_learning: bool,
+    #[serde(default = "default_true")]
+    pub override_local_setup: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<BotMemory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wiki: Vec<BotWikiEntry>,
 }
 
 impl Default for BotConfig {
@@ -187,11 +211,15 @@ impl Default for BotConfig {
             role: String::new(),
             soul: String::new(),
             instructions: String::new(),
+            rules: String::new(),
             expression: "neutral".to_owned(),
             notifications: true,
             paused: false,
             pinned: false,
+            self_learning: true,
+            override_local_setup: true,
             memories: Vec::new(),
+            wiki: Vec::new(),
         }
     }
 }
@@ -517,6 +545,8 @@ pub struct ScheduledTask {
     pub name: String,
     pub prompt: String,
     pub target: TaskTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
     #[serde(default)]
     pub schedule: TaskSchedule,
     #[serde(default = "default_true")]
@@ -553,10 +583,18 @@ pub struct BotInput {
     pub expression: String,
     pub soul: String,
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
     #[serde(default = "default_true")]
     pub notifications: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_learning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_local_setup: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,6 +604,8 @@ pub struct ScheduledTaskInput {
     pub name: String,
     pub prompt: String,
     pub target: TaskTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
     #[serde(default)]
     pub schedule: TaskSchedule,
     #[serde(default = "default_true")]
@@ -1465,10 +1505,42 @@ pub enum Command {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<MemorySource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<crate::learning::Category>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_agent: Option<String>,
     },
     RemoveBotMemory {
         bot: AgentId,
         id: String,
+    },
+    UpsertBotWiki {
+        bot: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        title: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        updated_by: Option<String>,
+    },
+    RemoveBotWiki {
+        bot: AgentId,
+        id: String,
+    },
+    SetBotRules {
+        id: AgentId,
+        rules: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_local_setup: Option<bool>,
+    },
+    SetBotSelfLearning {
+        id: AgentId,
+        enabled: bool,
+    },
+    SendBotHandoff {
+        from_bot: AgentId,
+        to_bot: AgentId,
+        text: String,
     },
     UpsertScheduledTask(Box<ScheduledTaskInput>),
     RemoveScheduledTask {
@@ -1861,7 +1933,9 @@ mod tests {
                 source: MemorySource::Bot,
                 created_at: 100,
                 updated_at: 100,
+                ..BotMemory::default()
             }],
+            ..BotConfig::default()
         });
         state.apply(&Event::AgentUpserted(Box::new(bot)));
         assert_eq!(state.bots().count(), 1);
@@ -1874,6 +1948,7 @@ mod tests {
             target: TaskTarget::Bot {
                 bot_id: "sol".into(),
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekdays,
                 days: vec![0, 1, 2, 3, 4],
@@ -2049,6 +2124,7 @@ mod tests {
                 name: name.into(),
                 prompt: "Run".into(),
                 target,
+                agent_profile: None,
                 schedule: TaskSchedule::default(),
                 enabled,
                 notify: true,

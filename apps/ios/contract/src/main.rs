@@ -350,14 +350,27 @@ fn agent_events() -> Vec<Event> {
                 role: s("Growth analyst"),
                 soul: s("Direct and concise."),
                 instructions: String::new(),
+                rules: s("Never edit production without approval."),
                 expression: s("neutral"),
                 notifications: true,
                 paused: false,
                 pinned: true,
+                self_learning: true,
+                override_local_setup: true,
                 memories: vec![agents::BotMemory {
                     id: s("bm-1"),
                     text: s("Sonata lives at sonata.bynougat.com"),
                     source: agents::MemorySource::Bot,
+                    category: learning::Category::Lesson,
+                    from_agent: Some(s("builder")),
+                    created_at: 1_798_360_800_000,
+                    updated_at: 1_798_360_800_000,
+                }],
+                wiki: vec![agents::BotWikiEntry {
+                    id: s("bw-1"),
+                    title: s("Funnel metrics"),
+                    content: s("Track activation daily."),
+                    updated_by: Some(s("analyst")),
                     created_at: 1_798_360_800_000,
                     updated_at: 1_798_360_800_000,
                 }],
@@ -371,6 +384,7 @@ fn agent_events() -> Vec<Event> {
                 target: agents::TaskTarget::Bot {
                     bot_id: s("bot-sol"),
                 },
+                agent_profile: Some(s("analyst")),
                 schedule: agents::TaskSchedule {
                     preset: agents::SchedulePreset::Weekdays,
                     days: vec![0, 1, 2, 3, 4],
@@ -435,6 +449,7 @@ fn agent_events() -> Vec<Event> {
                     group_id: s("bot-group-growth"),
                     assignees: vec![s("bot-sol")],
                 },
+                agent_profile: None,
                 schedule: agents::TaskSchedule::default(),
                 enabled: true,
                 notify: true,
@@ -530,6 +545,19 @@ fn provider_events() -> Vec<Event> {
         provider("anthropic", usage(68, Some(1_798_372_920_000))),
         provider("google", None),
         provider("anthropic", usage(69, None)),
+        Event::Providers(providers::Event::RegistrySynced {
+            entries: vec![providers::RegistryEntry {
+                id: s("claude-code"),
+                name: s("Claude Code"),
+                version: s("1.4.2"),
+                description: s("Anthropic coding agent"),
+                command: s("claude"),
+                installed: true,
+                update_available: None,
+            }],
+            version: Some(s("v1")),
+            synced_at: 1_798_360_920_000,
+        }),
     ]
 }
 
@@ -643,13 +671,25 @@ fn connector_events() -> Vec<Event> {
             provider: s("anthropic"),
             model: s("claude-haiku-4.5"),
             effort: s("low"),
-            routing: connectors::WatcherRouting::NotifyChiefIfActionable,
+            routing: connectors::WatcherRouting::NotifyBot,
+            bot_id: Some(s("bot-sol")),
+            evaluator_agent: Some(s("triager")),
+            summarize: true,
             update_active_agents: true,
             target_project: None,
             instructions: s("Leave a Slack draft if no fix needs delegation."),
             has_secret: true,
             status: connectors::WatcherStatus::Evaluating,
             grouped_events: 4,
+            passed_count: 2,
+            filtered_count: 5,
+            recent_decisions: vec![connectors::WatcherDecision {
+                id: s("wd-1"),
+                source: s("sentry"),
+                passed: true,
+                summary: s("Elevated 500 error spike"),
+                at: 1_798_360_910_000,
+            }],
             last_summary: Some(s("Triaging production errors")),
             escalated_to: None,
             routed_agent: None,
@@ -734,6 +774,8 @@ fn rules() -> settings::Rules {
         skill_enabled: true,
         auto_compact: true,
         compact_threshold_pct: 80,
+        override_local_setup: true,
+        auto_update_providers: true,
     }
 }
 
@@ -975,8 +1017,12 @@ fn commands() -> Vec<Command> {
                 expression: s("neutral"),
                 soul: s("Direct and concise."),
                 instructions: String::new(),
+                rules: Some(s("Stay concise.")),
                 notifications: true,
                 paused: None,
+                pinned: Some(true),
+                self_learning: Some(true),
+                override_local_setup: Some(true),
             })),
             agents::Command::SetBotPaused {
                 id: s("bot-sol"),
@@ -1024,10 +1070,37 @@ fn commands() -> Vec<Command> {
                 id: None,
                 text: s("Remember Sonata funnel"),
                 source: Some(agents::MemorySource::Owner),
+                category: Some(learning::Category::Decision),
+                from_agent: Some(s("analyst")),
             },
             agents::Command::RemoveBotMemory {
                 bot: s("bot-sol"),
                 id: s("bm-1"),
+            },
+            agents::Command::UpsertBotWiki {
+                bot: s("bot-sol"),
+                id: None,
+                title: s("Funnel"),
+                content: s("Activation target is 35%."),
+                updated_by: Some(s("analyst")),
+            },
+            agents::Command::RemoveBotWiki {
+                bot: s("bot-sol"),
+                id: s("bw-1"),
+            },
+            agents::Command::SetBotRules {
+                id: s("bot-sol"),
+                rules: s("Always validate data."),
+                override_local_setup: Some(true),
+            },
+            agents::Command::SetBotSelfLearning {
+                id: s("bot-sol"),
+                enabled: true,
+            },
+            agents::Command::SendBotHandoff {
+                from_bot: s("bot-sol"),
+                to_bot: s("bot-vera"),
+                text: s("Please review Q2 copy."),
             },
             agents::Command::UpsertScheduledTask(Box::new(agents::ScheduledTaskInput {
                 id: None,
@@ -1036,6 +1109,7 @@ fn commands() -> Vec<Command> {
                 target: agents::TaskTarget::Bot {
                     bot_id: s("bot-sol"),
                 },
+                agent_profile: Some(s("analyst")),
                 schedule: agents::TaskSchedule {
                     preset: agents::SchedulePreset::Weekdays,
                     days: vec![0, 1, 2, 3, 4],
@@ -1077,6 +1151,7 @@ fn commands() -> Vec<Command> {
                     group_id: s("bot-group-growth"),
                     assignees: vec![s("bot-sol")],
                 },
+                agent_profile: None,
                 schedule: agents::TaskSchedule {
                     preset: agents::SchedulePreset::Weekdays,
                     days: vec![0, 1, 2, 3, 4],
@@ -1095,6 +1170,17 @@ fn commands() -> Vec<Command> {
         .map(Command::Agents),
     );
     all.push(Command::Providers(providers::Command::RefreshUsage));
+    all.push(Command::Providers(providers::Command::SyncRegistry));
+    all.push(Command::Providers(
+        providers::Command::InstallRegistryProvider {
+            id: s("claude-code"),
+        },
+    ));
+    all.push(Command::Providers(
+        providers::Command::UpdateRegistryProvider {
+            id: s("claude-code"),
+        },
+    ));
     all.push(Command::Learning(learning::Command::Add {
         store: learning::Store::Memorias,
         folder: s("shield"),
@@ -1163,7 +1249,10 @@ fn commands() -> Vec<Command> {
                 provider: s("anthropic"),
                 model: s("claude-haiku-4.5"),
                 effort: s("low"),
-                routing: connectors::WatcherRouting::NotifyChiefIfActionable,
+                routing: connectors::WatcherRouting::NotifyBot,
+                bot_id: Some(s("bot-sol")),
+                evaluator_agent: Some(s("triager")),
+                summarize: Some(true),
                 update_active_agents: Some(true),
                 target_project: None,
                 instructions: Some(s("Leave a Slack draft if no fix needs delegation.")),

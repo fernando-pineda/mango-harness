@@ -579,6 +579,7 @@ fn leaving_a_new_project_leaves_nothing_behind() {
 #[test]
 fn the_first_screen_still_says_how_to_start_after_leaving_a_new_project() {
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.client = Client::offline(mh_fixtures::first_start());
     let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);

@@ -2,12 +2,15 @@ pub(crate) mod modals;
 pub(crate) mod pane;
 pub(crate) mod panel;
 pub(crate) mod texts;
+pub(crate) mod workspace;
 
 use std::collections::HashSet;
 
 use mh_protocol::agents::{
     Agent, BotListItem, Group, SchedulePreset, ScheduledTask, TaskSchedule, TaskTarget,
 };
+use mh_protocol::connectors::WatcherSource;
+use mh_protocol::learning::Category;
 use mh_protocol::settings::Avatar;
 use mh_protocol::{AgentId, GroupId};
 use rune::TextEdit;
@@ -335,14 +338,88 @@ pub struct PendingLeaveGroup {
     pub target_position: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BotModalSection {
+    #[default]
+    Tasks,
+    Watchers,
+    Learning,
+    Rules,
+    Identity,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LearningViewTab {
+    #[default]
+    Memories,
+    Wiki,
+}
+
+#[derive(Default)]
+pub struct BotWatcherEditorState {
+    pub open: bool,
+    pub editing_id: Option<String>,
+    pub name: TextEdit,
+    pub source: WatcherSource,
+    pub connector: TextEdit,
+    pub evaluator_agent: TextEdit,
+    pub instructions: TextEdit,
+    pub summarize: bool,
+    pub enabled: bool,
+}
+
+impl BotWatcherEditorState {
+    pub fn open_new(&mut self) {
+        self.open = true;
+        self.editing_id = None;
+        self.name = TextEdit::default();
+        self.source = WatcherSource::Slack;
+        self.connector = TextEdit::default();
+        self.evaluator_agent = TextEdit::new("triager");
+        self.instructions = TextEdit::default();
+        self.summarize = true;
+        self.enabled = true;
+    }
+
+    pub fn open_edit(&mut self, w: &mh_protocol::connectors::Watcher) {
+        self.open = true;
+        self.editing_id = Some(w.id.clone());
+        self.name = TextEdit::new(w.name.clone());
+        self.source = w.source;
+        self.connector = TextEdit::new(w.connector.clone());
+        self.evaluator_agent = TextEdit::new(w.evaluator_agent.clone().unwrap_or_default());
+        self.instructions = TextEdit::new(w.instructions.clone());
+        self.summarize = w.summarize;
+        self.enabled = w.enabled;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.editing_id = None;
+    }
+}
+
 #[derive(Default)]
 pub struct BotsState {
     pub tab: PanelTab,
     pub joined: Option<JoinedSelection>,
     pub bot_tab: BotViewTab,
     pub group_tab: BotGroupViewTab,
+    pub sidebar_search_open: bool,
+    pub sidebar_search: TextEdit,
+    pub right_sidebar_open: bool,
+    pub floating_agents_open: bool,
+    pub bot_modal: Option<BotModalSection>,
+    pub learning_tab: LearningViewTab,
+    pub memory_category: Category,
     pub memory_input: TextEdit,
+    pub wiki_title_input: TextEdit,
+    pub wiki_content_input: TextEdit,
+    pub bot_rules_draft: Option<(AgentId, TextEdit)>,
+    pub watcher_editor: BotWatcherEditorState,
     pub editing_memory: Option<(String, TextEdit)>,
+    pub editing_wiki_id: Option<String>,
+    pub confirm_delete_bot: Option<AgentId>,
     pub header_provider_open: bool,
     pub header_model_query: TextEdit,
     pub header_more_open: bool,
@@ -368,6 +445,8 @@ impl BotsState {
         self.header_more_open = false;
         self.add_menu_open = false;
         self.editing_memory = None;
+        self.editing_wiki_id = None;
+        self.confirm_delete_bot = None;
     }
 
     pub fn open_bot(&mut self, id: AgentId) {
@@ -383,6 +462,8 @@ impl BotsState {
         self.header_more_open = false;
         self.add_menu_open = false;
         self.editing_memory = None;
+        self.editing_wiki_id = None;
+        self.confirm_delete_bot = None;
     }
 
     pub fn open_group(&mut self, id: GroupId) {

@@ -93,6 +93,8 @@ public enum Settings {
         @Default public var skillEnabled: Bool
         @Default public var autoCompact: Bool
         @Default public var compactThresholdPct: Int
+        @DefaultTrue public var overrideLocalSetup: Bool
+        @DefaultTrue public var autoUpdateProviders: Bool
 
         public static let defaultValue = Rules()
     }

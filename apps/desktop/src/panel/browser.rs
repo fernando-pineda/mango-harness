@@ -42,6 +42,13 @@ pub fn thumbnail(t: &Tokens, s: &AppState, agent: &Agent, cx: &mut Cx<AppState>)
         .child(viewport(s, &agent.id, poster, width, height, cx))
 }
 
+pub fn preview(s: &AppState, agent: &str, width: f32, height: f32, cx: &mut Cx<AppState>) -> El {
+    let poster = session(s, agent)
+        .filter(|session| demo::capture(&session.stream_path).is_some())
+        .map(|session| images::image(s, &session.stream_path, width, height));
+    viewport(s, agent, poster, width, height, cx)
+}
+
 fn viewport(
     s: &AppState,
     agent: &str,

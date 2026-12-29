@@ -1381,6 +1381,30 @@ fn watcher_system(
     if !watcher_instructions.is_empty() {
         sections.push(format!("Watcher instructions:\n{watcher_instructions}"));
     }
+    if let Some(eval_name) = watcher
+        .evaluator_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(profile) = settings
+            .agents
+            .iter()
+            .find(|p| p.id == eval_name || p.name.eq_ignore_ascii_case(eval_name))
+    {
+        let inst = profile.instructions.trim();
+        if !inst.is_empty() {
+            sections.push(format!(
+                "Evaluator agent profile ({}):\n{inst}",
+                profile.name
+            ));
+        }
+    }
+    if !watcher.summarize {
+        sections.push(
+            "Output preference: preserve concrete raw event details (IDs, titles, messages) in your summary instead of over-summarizing."
+                .to_owned(),
+        );
+    }
     sections.join("\n\n")
 }
 
@@ -1603,6 +1627,29 @@ impl Runtime {
         let update_active_agents = config
             .update_active_agents
             .unwrap_or_else(|| existing.is_none_or(|r| r.watcher.update_active_agents));
+        let bot_id = match config.bot_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            None => existing.and_then(|r| r.watcher.bot_id.clone()),
+        };
+        let evaluator_agent = match config.evaluator_agent {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            None => existing.and_then(|r| r.watcher.evaluator_agent.clone()),
+        };
+        let summarize = config
+            .summarize
+            .unwrap_or_else(|| existing.is_none_or(|r| r.watcher.summarize));
+        let routing =
+            if bot_id.is_some() && config.routing == WatcherRouting::NotifyChiefIfActionable {
+                WatcherRouting::NotifyBot
+            } else {
+                config.routing
+            };
         let watcher = Watcher {
             id: id.clone(),
             name,
@@ -1617,13 +1664,21 @@ impl Runtime {
             provider: config.provider.trim().to_owned(),
             model: config.model.trim().to_owned(),
             effort: config.effort.trim().to_owned(),
-            routing: config.routing,
+            routing,
             update_active_agents,
             target_project,
+            bot_id,
+            evaluator_agent,
+            summarize,
             instructions,
             has_secret: secret.as_ref().is_some_and(|s| !s.is_empty()),
             status: existing.map_or(WatcherStatus::Idle, |r| r.watcher.status),
             grouped_events: existing.map_or(0, |r| r.watcher.grouped_events),
+            passed_count: existing.map_or(0, |r| r.watcher.passed_count),
+            filtered_count: existing.map_or(0, |r| r.watcher.filtered_count),
+            recent_decisions: existing
+                .map(|r| r.watcher.recent_decisions.clone())
+                .unwrap_or_default(),
             last_summary: existing.and_then(|r| r.watcher.last_summary.clone()),
             escalated_to: existing.and_then(|r| r.watcher.escalated_to.clone()),
             routed_agent: existing.and_then(|r| r.watcher.routed_agent.clone()),
@@ -1838,16 +1893,45 @@ impl Runtime {
         events: &[Value],
         candidates: &[ActiveAgentCandidate],
     ) -> Result<TriageDecision, String> {
-        let provider = if watcher.provider.is_empty() {
-            self.host.default_provider()
-        } else {
-            watcher.provider.clone()
-        };
         let settings = self.host.ctx.hub.snapshot().settings;
+        let eval_profile = watcher
+            .evaluator_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|wanted| {
+                settings
+                    .agents
+                    .iter()
+                    .find(|p| p.id == wanted || p.name.eq_ignore_ascii_case(wanted))
+            });
+        let provider = if !watcher.provider.is_empty() {
+            watcher.provider.clone()
+        } else if let Some(p) = eval_profile.filter(|p| !p.provider.trim().is_empty()) {
+            p.provider.clone()
+        } else {
+            self.host.default_provider()
+        };
+        let model = if !watcher.model.is_empty() {
+            watcher.model.clone()
+        } else if let Some(p) =
+            eval_profile.filter(|p| p.provider.trim().is_empty() || p.provider == provider)
+        {
+            p.model.clone()
+        } else {
+            String::new()
+        };
+        let effort = if !watcher.effort.is_empty() {
+            watcher.effort.clone()
+        } else if let Some(p) = eval_profile {
+            p.effort.clone()
+        } else {
+            String::new()
+        };
         let system = watcher_system(&settings, watcher, !candidates.is_empty());
         let cwd = watcher_cwd(&self.host.ctx.data_dir, &settings, watcher)?;
         let mut shot = OneShots::on(self.host.clone())
-            .open_watcher(&provider, &watcher.model, &watcher.effort, &system, cwd)
+            .open_watcher(&provider, &model, &effort, &system, cwd)
             .await
             .map_err(|err| format!("triage unavailable: {err}"))?;
         let prompt = triage_prompt(watcher, events, candidates);
@@ -1924,8 +2008,48 @@ impl Runtime {
             }
         }
 
+        // Attempt bot delivery outside the watcher records lock so a refused delivery
+        // (e.g., paused or missing bot) marks the watcher as Error instead of counting as Passed.
+        let mut bot_delivery_outcome: Option<(String, Result<String, crate::error::Refusal>)> =
+            None;
+        if delivered_to.is_none()
+            && let Ok(decision) = &result
+            && let Some(target_bot) = watcher_snapshot.bot_id.clone()
+        {
+            let wants_update = matches!(decision.route, Some(TriageRoute::UpdateAgent));
+            let should_escalate = decision.actionable
+                || wants_update
+                || matches!(
+                    watcher_snapshot.routing,
+                    WatcherRouting::AlwaysNotifyChief | WatcherRouting::DispatchToProject
+                );
+            if should_escalate {
+                let summary = clamp_summary(&decision.summary);
+                let source_hint = format_event_source_context(batch)
+                    .map(|ctx| format!(" [{ctx}]"))
+                    .unwrap_or_default();
+                let raw_tail = if !watcher_snapshot.summarize {
+                    batch
+                        .first()
+                        .and_then(|v| serde_json::to_string(v).ok())
+                        .map(|raw| format!("\n{}", crate::context::truncate(&raw, 360)))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let msg = format!(
+                    "[Watcher · {}] ({count} events) {summary}{source_hint}{raw_tail}",
+                    watcher_snapshot.name,
+                );
+                let delivery = self
+                    .notify_bot_watcher(&target_bot, msg.clone())
+                    .map(|()| msg);
+                bot_delivery_outcome = Some((target_bot, delivery));
+            }
+        }
+
         let now = now_ms();
-        let (updated, chief_alert) = {
+        let (updated, chief_alert, delivered_bot_msg) = {
             let mut records = lock(&self.watchers.records);
             let record = records.get_mut(id)?;
             if !record.watcher.enabled {
@@ -1933,28 +2057,83 @@ impl Runtime {
             }
             record.watcher.last_evaluated_at = Some(now);
             record.watcher.grouped_events = count;
-            let alert = match result {
+            let (alert, bot_msg) = match result {
                 Ok(decision) => {
                     let summary = clamp_summary(&decision.summary);
                     record.watcher.last_summary = Some(summary.clone());
+                    let push_decision = |w: &mut Watcher, passed: bool, text: String| {
+                        if passed {
+                            w.passed_count = w.passed_count.saturating_add(1);
+                        } else {
+                            w.filtered_count = w.filtered_count.saturating_add(1);
+                        }
+                        w.recent_decisions.insert(
+                            0,
+                            mh_protocol::connectors::WatcherDecision {
+                                id: unique("wd"),
+                                source: w.name.clone(),
+                                passed,
+                                summary: text,
+                                at: now,
+                            },
+                        );
+                        w.recent_decisions
+                            .truncate(mh_protocol::connectors::MAX_WATCHER_DECISIONS);
+                    };
                     if let Some((agent_id, agent_name, agent_folder)) = delivered_to {
                         record.watcher.status = WatcherStatus::Escalated;
                         record.watcher.escalated_to = Some(agent_folder.clone());
                         record.watcher.routed_agent = Some(agent_id);
-                        if record.watcher.routing == WatcherRouting::AlwaysNotifyChief {
+                        push_decision(&mut record.watcher, true, summary.clone());
+                        let chief_msg = if record.watcher.routing
+                            == WatcherRouting::AlwaysNotifyChief
+                        {
                             Some(format!(
                                 "[Watcher · {}] ({count} events) {summary} Live update delivered to active agent {agent_name} (#{agent_folder}); no new dispatch needed.",
                                 record.watcher.name,
                             ))
                         } else {
                             None
+                        };
+                        (chief_msg, None)
+                    } else if let Some((target_bot, outcome)) = bot_delivery_outcome {
+                        match outcome {
+                            Ok(msg) => {
+                                record.watcher.status = WatcherStatus::Escalated;
+                                record.watcher.escalated_to = Some(target_bot.clone());
+                                record.watcher.routed_agent = Some(target_bot);
+                                push_decision(&mut record.watcher, true, summary);
+                                (None, Some(msg))
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    ?err,
+                                    watcher = %id,
+                                    bot = %target_bot,
+                                    "failed to deliver watcher digest to bot"
+                                );
+                                record.watcher.status = WatcherStatus::Error;
+                                record.watcher.last_summary =
+                                    Some(clamp_summary(&format!("bot delivery failed: {err:?}")));
+                                record.watcher.escalated_to = None;
+                                record.watcher.routed_agent = None;
+                                (None, None)
+                            }
                         }
                     } else {
                         let wants_update = matches!(decision.route, Some(TriageRoute::UpdateAgent));
                         let should_escalate = decision.actionable
                             || wants_update
-                            || record.watcher.routing != WatcherRouting::NotifyChiefIfActionable;
+                            || matches!(
+                                record.watcher.routing,
+                                WatcherRouting::AlwaysNotifyChief
+                                    | WatcherRouting::DispatchToProject
+                            );
                         if should_escalate {
+                            push_decision(&mut record.watcher, true, summary.clone());
+                            let source_hint = format_event_source_context(batch)
+                                .map(|ctx| format!(" [{ctx}]"))
+                                .unwrap_or_default();
                             let dest = record
                                 .watcher
                                 .target_project
@@ -1977,18 +2156,17 @@ impl Runtime {
                             } else {
                                 String::new()
                             };
-                            let source_hint = format_event_source_context(batch)
-                                .map(|ctx| format!(" [{ctx}]"))
-                                .unwrap_or_default();
-                            Some(format!(
+                            let msg = format!(
                                 "[Watcher · {}] ({count} events) {summary}{source_hint}{project_hint}{directive}",
                                 record.watcher.name,
-                            ))
+                            );
+                            (Some(msg), None)
                         } else {
                             record.watcher.status = WatcherStatus::Dismissed;
                             record.watcher.escalated_to = None;
                             record.watcher.routed_agent = None;
-                            None
+                            push_decision(&mut record.watcher, false, summary);
+                            (None, None)
                         }
                     }
                 }
@@ -1997,14 +2175,17 @@ impl Runtime {
                     record.watcher.last_summary = Some(clamp_summary(&reason));
                     record.watcher.escalated_to = None;
                     record.watcher.routed_agent = None;
-                    None
+                    (None, None)
                 }
             };
             let snapshot = record.watcher.clone();
             let _ = self.persist_watchers(&records);
-            (snapshot, alert)
+            (snapshot, alert, bot_msg)
         };
         self.emit_connector(Event::WatcherUpserted(Box::new(updated.clone())));
+        if let Some(msg) = delivered_bot_msg {
+            return Some((updated, Some(msg)));
+        }
         if let Some(alert) = &chief_alert
             && let Err(err) = self.tell_chief(alert.clone())
         {
@@ -2624,5 +2805,57 @@ mod tests {
             ),
             Err(ActiveAgentSkipReason::ProjectMismatch)
         );
+    }
+
+    #[test]
+    fn watcher_system_includes_evaluator_profile_and_raw_preference() {
+        let mut settings = mh_protocol::settings::State::default();
+        settings.agents.push(mh_protocol::settings::AgentProfile {
+            id: "triager".into(),
+            name: "Triager".into(),
+            provider: "anthropic".into(),
+            model: "claude-haiku-4-5".into(),
+            effort: "low".into(),
+            instructions: "Drop bot noise immediately.".into(),
+            default_project: None,
+            avatar: mh_protocol::settings::Avatar::default(),
+        });
+        let watcher = Watcher {
+            id: "w-1".into(),
+            name: "Sentry".into(),
+            enabled: true,
+            source: WatcherSource::Sentry,
+            connector: "sentry".into(),
+            filter: String::new(),
+            events: Vec::new(),
+            channels: Vec::new(),
+            debounce_secs: 30,
+            poll_secs: 30,
+            provider: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            routing: WatcherRouting::NotifyBot,
+            bot_id: Some("bot-sol".into()),
+            evaluator_agent: Some("triager".into()),
+            summarize: false,
+            update_active_agents: true,
+            target_project: None,
+            instructions: "Escalate 5xx spikes.".into(),
+            has_secret: false,
+            status: WatcherStatus::Idle,
+            grouped_events: 0,
+            passed_count: 0,
+            filtered_count: 0,
+            recent_decisions: Vec::new(),
+            last_summary: None,
+            escalated_to: None,
+            routed_agent: None,
+            last_event_at: None,
+            last_evaluated_at: None,
+        };
+        let sys = watcher_system(&settings, &watcher, false);
+        assert!(sys.contains("Evaluator agent profile (Triager):"));
+        assert!(sys.contains("Drop bot noise immediately."));
+        assert!(sys.contains("preserve concrete raw event details"));
     }
 }

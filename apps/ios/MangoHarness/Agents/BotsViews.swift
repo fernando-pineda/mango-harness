@@ -138,8 +138,51 @@ struct BotsPanelList: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
+                let pinnedBots = q.isEmpty ? Array(state.bots.filter(\.isBotPinned).prefix(3)) : []
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if !pinnedBots.isEmpty {
+                            HStack(alignment: .top, spacing: 8) {
+                                ForEach(pinnedBots) { bot in
+                                    Button {
+                                        app.agentPath = [.bot(bot.id)]
+                                    } label: {
+                                        VStack(spacing: 5) {
+                                            ChiefAvatar(
+                                                avatar: bot.botAvatar,
+                                                size: 52,
+                                                isAnimated: bot.isActive
+                                            )
+                                            Text(verbatim: bot.name)
+                                                .type(12.5, .medium)
+                                                .foregroundStyle(Theme.text)
+                                                .lineLimit(1)
+                                            Group {
+                                                if bot.isBotPaused {
+                                                    Text("Paused")
+                                                } else {
+                                                    Text(
+                                                        verbatim: bot.bot?.role.split(
+                                                            separator: " "
+                                                        ).first.map(String.init) ?? bot.folder
+                                                    )
+                                                }
+                                            }
+                                            .type(11)
+                                            .foregroundStyle(Theme.text3)
+                                            .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .padding(.horizontal, 4)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 6)
+                            Hairline().padding(.horizontal, 16).padding(.bottom, 6)
+                        }
                         sectionRows(pinnedItems, pinned: true, state: state)
                         if !pinnedItems.isEmpty && !unpinnedItems.isEmpty {
                             Hairline().padding(.horizontal, 16).padding(.vertical, 6)
@@ -927,34 +970,20 @@ private struct BotAvatarBadge: View {
             }
             .frame(width: size, height: size)
         } else {
-            let dotSize: CGFloat = size >= 30 ? 9 : 7.5
-            let dotColor: Color = bot.isBotPaused ? Theme.text3 : Theme.green
-            ZStack(alignment: .bottomTrailing) {
-                ChiefAvatar(avatar: bot.botAvatar, size: size)
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: dotSize, height: dotSize)
-                    .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
-            }
-            .frame(width: size, height: size)
+            ChiefAvatar(avatar: bot.botAvatar, size: size)
+                .frame(width: size, height: size)
         }
     }
 }
 
-// MARK: - Bot Detail View (Chat / Scheduled / Memory)
+// MARK: - Bot Detail View (Minimal Header + Floating Agents + Options Sheet)
 
 struct BotDetailView: View {
-    enum Tab: Hashable { case chat, scheduled, memory }
-
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     let id: String
 
-    @State private var tab: Tab = .chat
-    @State private var memoryDraft = ""
-    @State private var editingMemoryId: String?
-    @State private var editingMemoryText = ""
-    @State private var isProviderOpen = false
+    @State private var isOptionsOpen = false
     @State private var botEditor: BotEditorPresentation?
     @State private var taskEditor: TaskEditorPresentation?
     @State private var taskHistory: TaskHistoryPresentation?
@@ -962,69 +991,105 @@ struct BotDetailView: View {
     var body: some View {
         let state = client.workspace.agents
         if let bot = state.bots.first(where: { $0.id == id }) {
-            let tasks = state.tasksForBot(bot.id)
-            let memories = bot.bot?.memories ?? []
+            let activeDeployed = state.agents.filter {
+                $0.isActiveInPanel && !$0.isBot && $0.isActive && $0.parent == bot.id
+            }
             VStack(spacing: 0) {
                 botHeader(bot)
-                BoardTabList(
-                    options: [Tab.chat, Tab.scheduled, Tab.memory],
-                    selection: tab,
-                    title: { item in
-                        switch item {
-                        case .chat: "Chat"
-                        case .scheduled: "Scheduled"
-                        case .memory: "Memory"
+                if !activeDeployed.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(activeDeployed.prefix(4)) { deployed in
+                                Button {
+                                    app.agentPath = [.agent(deployed.id)]
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        AgentAvatar(
+                                            shape: deployed.avatar.shape,
+                                            size: 18
+                                        )
+                                        Text(verbatim: deployed.name)
+                                            .type(12, .medium)
+                                            .foregroundStyle(Theme.text)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Theme.panel, in: .rect(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                    },
-                    onSelect: { tab = $0 }
-                )
-                .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                    }
+                    .scrollIndicators(.hidden)
+                }
 
-                switch tab {
-                case .chat:
+                if bot.isBotPaused && bot.messages.isEmpty {
+                    VStack(spacing: 12) {
+                        ChiefAvatar(avatar: bot.botAvatar, size: 64)
+                        Text(verbatim: bot.name)
+                            .type(20, .semibold)
+                            .foregroundStyle(Theme.text)
+                        Text("This bot is paused. Scheduled tasks and watchers wait until you resume it.")
+                            .type(14)
+                            .foregroundStyle(Theme.text3)
+                            .multilineTextAlignment(.center)
+                        HStack(spacing: 10) {
+                            Button("Resume bot") {
+                                app.perform(.agents(.setBotPaused(id: bot.id, paused: false)))
+                            }
+                            .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                            Button("Bot options") {
+                                isOptionsOpen = true
+                            }
+                            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    if bot.isBotPaused {
+                        HStack(spacing: 10) {
+                            Text("This bot is paused. Scheduled tasks and watchers wait until you resume it.")
+                                .type(12.5)
+                                .foregroundStyle(Theme.text2)
+                                .lineLimit(2)
+                            Spacer(minLength: 8)
+                            Button("Resume bot") {
+                                app.perform(.agents(.setBotPaused(id: bot.id, paused: false)))
+                            }
+                            .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        Hairline()
+                    }
                     botChatTab(bot, nextTask: state.nextTaskForBot(bot.id))
-                case .scheduled:
-                    botTasksTab(bot, tasks: tasks)
-                case .memory:
-                    botMemoryTab(bot, memories: memories)
                 }
             }
             .background(Theme.canvas)
             .toolbarVisibility(.hidden, for: .navigationBar)
-            .sheet(isPresented: $isProviderOpen) {
-                ProviderPickerSheet(
-                    providers: client.workspace.providers.deduplicated,
-                    selectedProvider: bot.provider,
-                    selectedModel: bot.model ?? "",
-                    selectedEffort: bot.effort ?? "",
-                    onSelectProvider: { provider in
-                        let defaultModel = client.workspace.settings.providers
-                            .first { Providers.canonicalId($0.id) == provider }?.defaultModel
-                        app.perform(
-                            .agents(
-                                .setBotProvider(
-                                    id: bot.id,
-                                    provider: provider,
-                                    model: defaultModel?.isEmpty == false ? defaultModel : nil,
-                                    effort: nil)))
+            .sheet(isPresented: $isOptionsOpen) {
+                BotOptionsSheet(
+                    botId: bot.id,
+                    onEditIdentity: {
+                        isOptionsOpen = false
+                        botEditor = BotEditorPresentation(bot: bot)
                     },
-                    onSelectModel: { provider, model in
-                        app.perform(
-                            .agents(
-                                .setBotProvider(
-                                    id: bot.id,
-                                    provider: provider,
-                                    model: model.isEmpty ? nil : model,
-                                    effort: bot.effort)))
+                    onNewTask: {
+                        isOptionsOpen = false
+                        taskEditor = TaskEditorPresentation(
+                            target: .bot(botId: bot.id), task: nil)
                     },
-                    onSelectEffort: { effort in
-                        app.perform(
-                            .agents(
-                                .setBotProvider(
-                                    id: bot.id,
-                                    provider: Providers.canonicalId(bot.provider),
-                                    model: bot.model,
-                                    effort: effort.isEmpty ? nil : effort)))
+                    onOpenTaskHistory: { taskId in
+                        isOptionsOpen = false
+                        taskHistory = TaskHistoryPresentation(id: taskId)
                     }
                 )
                 .preferredColorScheme(client.colorScheme)
@@ -1056,259 +1121,695 @@ struct BotDetailView: View {
     }
 
     private func botHeader(_ bot: Agents.Agent) -> some View {
-        let providerId = Providers.canonicalId(bot.provider)
-        let modelName =
-            client.workspace.providers.providers
-            .first { Providers.canonicalId($0.id) == providerId }
-            .map { $0.displayName(for: bot.model ?? "") } ?? (bot.model ?? "")
-        let notifOn = bot.bot?.notifications ?? true
-        return VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    app.agentPath = []
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.text2)
-                        .frame(width: 34, height: 34)
-                        .contentShape(.rect.inset(by: -5))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back to Bots")
-
-                BotAvatarBadge(bot: bot, size: 32)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(bot.name)
-                            .type(16, .semibold)
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                        if let tag = BotFormatting.folderTag(bot.folder) {
-                            FolderChip(folder: tag)
-                                .fixedSize()
-                        }
-                    }
-                    if let role = bot.bot?.role, !role.isEmpty {
-                        Text(role)
-                            .type(12)
-                            .foregroundStyle(Theme.text3)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 4)
-                Button {
-                    app.perform(
-                        .agents(.setBotNotifications(id: bot.id, notifications: !notifOn)))
-                } label: {
-                    Image(systemName: notifOn ? "bell.fill" : "bell.slash")
-                        .font(.system(size: 14))
-                        .foregroundStyle(notifOn ? Theme.text2 : Theme.text3)
-                        .frame(width: 34, height: 34)
-                        .background(notifOn ? Theme.hover : .clear, in: .rect(cornerRadius: 8))
-                        .contentShape(.rect.inset(by: -5))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Notifications")
-
-                Menu {
-                    Button(bot.isBotPinned ? "Unpin" : "Pin") {
-                        app.perform(
-                            .agents(.setBotPinned(id: bot.id, pinned: !bot.isBotPinned)))
-                    }
-                    Button("Edit bot") { botEditor = BotEditorPresentation(bot: bot) }
-                    Button(bot.isBotPaused ? "Resume" : "Pause") {
-                        app.perform(
-                            .agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
-                    }
-                    Button("Delete bot", role: .destructive) {
-                        app.perform(.agents(.removeBot(id: bot.id)))
-                        app.agentPath = []
-                    }
-                } label: {
-                    Icon("more", 16)
-                        .foregroundStyle(Theme.text3)
-                        .frame(width: 34, height: 34)
-                        .contentShape(.rect.inset(by: -5))
-                }
-                .accessibilityLabel("More options")
+        HStack(spacing: 10) {
+            Button {
+                app.agentPath = []
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.text2)
+                    .frame(width: 34, height: 34)
+                    .contentShape(.rect.inset(by: -5))
             }
-            HStack {
-                ProviderTriggerButton(
-                    providerId: providerId,
-                    modelName: modelName,
-                    effort: bot.effort ?? "",
-                    style: .compact,
-                    isOpen: isProviderOpen
-                ) {
-                    isProviderOpen = true
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back to Bots")
+
+            Spacer(minLength: 4)
+
+            Button {
+                botEditor = BotEditorPresentation(bot: bot)
+            } label: {
+                HStack(spacing: 8) {
+                    BotAvatarBadge(bot: bot, size: 24)
+                    Text(verbatim: bot.name)
+                        .type(15, .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
                 }
-                Spacer()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.hover.opacity(0.6), in: .capsule)
             }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            Button {
+                isOptionsOpen = true
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Theme.text2)
+                    .frame(width: 34, height: 34)
+                    .contentShape(.rect.inset(by: -5))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Bot options")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 6)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
     }
 
     private func botChatTab(_ bot: Agents.Agent, nextTask: Agents.ScheduledTask?) -> some View {
         AgentChatBody(
             agent: bot,
-            showProviderPicker: false,
+            showProviderPicker: true,
             showTaskFallback: false,
             nextTask: nextTask
         )
         .id(bot.id)
     }
+}
 
-    private func botTasksTab(_ bot: Agents.Agent, tasks: [Agents.ScheduledTask]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Recurring tasks")
-                            .type(16, .semibold)
-                            .foregroundStyle(Theme.text)
-                        Text("Scheduled runs delivered into this chat.")
-                            .type(12.5)
-                            .foregroundStyle(Theme.text3)
-                    }
-                    Spacer()
-                    Button("New task") {
-                        taskEditor = TaskEditorPresentation(
-                            target: .bot(botId: bot.id), task: nil)
-                    }
-                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+private struct BotOptionsSheet: View {
+    enum Section: String, CaseIterable {
+        case overview, tasks, watchers, learning, rules
+    }
 
-                if tasks.isEmpty {
-                    Text("No recurring tasks yet.")
-                        .type(14)
-                        .foregroundStyle(Theme.text3)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                } else {
-                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
-                        if idx > 0 { Hairline().padding(.horizontal, 16) }
-                        ScheduledTaskRow(task: task, onOpenHistory: {
-                            taskHistory = TaskHistoryPresentation(id: task.id)
-                        })
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+
+    let botId: String
+    let onEditIdentity: () -> Void
+    let onNewTask: () -> Void
+    let onOpenTaskHistory: (String) -> Void
+
+    @State private var section: Section = .overview
+    @State private var learningSubTab = 0
+    @State private var memoryDraft = ""
+    @State private var editingMemoryId: String?
+    @State private var editingMemoryText = ""
+    @State private var memoryCategory: Learning.Category = .lesson
+    @State private var editingWikiId: String?
+    @State private var wikiTitle = ""
+    @State private var wikiContent = ""
+    @State private var rulesDraft: String?
+    @State private var addingWatcher = false
+    @State private var editingWatcherId: String?
+    @State private var watcherName = ""
+    @State private var watcherSource: Connectors.WatcherSource = .slack
+    @State private var watcherEvaluator = "triager"
+    @State private var watcherInstructions = ""
+    @State private var watcherSummarize = true
+
+    private var bot: Agents.Agent? {
+        client.workspace.agents.bots.first { $0.id == botId }
+    }
+
+    private var browserSession: Browser.Session? {
+        if let direct = client.workspace.browser.sessions.first(where: { $0.agent == botId }) {
+            return direct
+        }
+        let childIds = Set(
+            client.workspace.agents.agents
+                .filter { $0.parent == botId }
+                .map(\.id)
+        )
+        return client.workspace.browser.sessions.first { childIds.contains($0.agent) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let bot {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if section == .overview {
+                                overviewContent(bot)
+                            } else if section == .tasks {
+                                tasksContent(bot)
+                            } else if section == .watchers {
+                                watchersContent(bot)
+                            } else if section == .learning {
+                                learningContent(bot)
+                            } else if section == .rules {
+                                rulesContent(bot)
+                            }
+                        }
+                        .padding(16)
                     }
                 }
             }
+            .background(Theme.canvas)
+            .navigationTitle(sectionTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if section != .overview {
+                        Button("Back") { section = .overview }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
-        .scrollIndicators(.hidden)
     }
 
-    private func botMemoryTab(_ bot: Agents.Agent, memories: [Agents.BotMemory]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Persistent memory for \(bot.name)")
-                    .type(15, .semibold)
-                    .foregroundStyle(Theme.text)
-                    .padding(.top, 14)
+    private var sectionTitle: LocalizedStringKey {
+        switch section {
+        case .overview: "Bot options"
+        case .tasks: "Scheduled tasks"
+        case .watchers: "Watchers"
+        case .learning: "Learning"
+        case .rules: "Rules & source of truth"
+        }
+    }
 
-                HStack(spacing: 8) {
-                    TextField("Add something to remember...", text: $memoryDraft)
-                        .type(14)
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 38)
-                        .modifier(BoardFieldBox(radius: 10, isFocused: false))
-                    Button("Add") {
-                        let trimmed = memoryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        memoryDraft = ""
-                        app.perform(
-                            .agents(
-                                .upsertBotMemory(
-                                    bot: bot.id, id: nil, text: trimmed, source: .owner)))
+    @ViewBuilder
+    private func overviewContent(_ bot: Agents.Agent) -> some View {
+        let tasksCount = client.workspace.agents.tasksForBot(bot.id).count
+        let watchersCount = client.workspace.connectors.watchers.filter {
+            $0.botId == bot.id
+        }.count
+        let learningCount = (bot.bot?.memories.count ?? 0) + (bot.bot?.wiki.count ?? 0)
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text("BROWSER")
+                .type(11, .semibold)
+                .foregroundStyle(Theme.text3)
+            if let sess = browserSession {
+                Text(verbatim: sess.url.isEmpty ? "about:blank" : sess.url)
+                    .mono(12)
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                HStack(spacing: 10) {
+                    Button("Open browser") {
+                        dismiss()
+                        app.browser = sess.agent
                     }
-                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                    .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+                    Button(sess.controller == .owner ? "Release control" : "Take control") {
+                        app.perform(
+                            sess.controller == .owner
+                                ? .browser(.releaseControl(agent: sess.agent))
+                                : .browser(.takeControl(agent: sess.agent))
+                        )
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
                 }
+            } else {
+                Text("Browser preview appears here when the bot navigates.")
+                    .type(13)
+                    .foregroundStyle(Theme.text3)
+            }
+        }
 
-                if memories.isEmpty {
-                    Text("No memories yet.")
-                        .type(14)
-                        .foregroundStyle(Theme.text3)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+        Hairline()
+
+        VStack(alignment: .leading, spacing: 4) {
+            Text("BOT OPTIONS")
+                .type(11, .semibold)
+                .foregroundStyle(Theme.text3)
+                .padding(.bottom, 4)
+
+            optionButton("Scheduled tasks", meta: "\(tasksCount)") { section = .tasks }
+            Hairline()
+            optionButton("Watchers", meta: "\(watchersCount)") { section = .watchers }
+            Hairline()
+            optionButton("Learning", meta: "\(learningCount)") { section = .learning }
+            Hairline()
+            optionButton(
+                "Rules & source of truth",
+                meta: (bot.bot?.overrideLocalSetup ?? true) ? "On" : "Off"
+            ) {
+                rulesDraft = bot.bot?.rules ?? ""
+                section = .rules
+            }
+            Hairline()
+            optionButton("Identity & model", meta: bot.model ?? Providers.displayLabel(for: bot.provider)) {
+                onEditIdentity()
+            }
+        }
+
+        Hairline()
+
+        HStack(spacing: 10) {
+            Button(bot.isBotPaused ? "Resume bot" : "Pause bot") {
+                app.perform(.agents(.setBotPaused(id: bot.id, paused: !bot.isBotPaused)))
+            }
+            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+            Button(bot.isBotPinned ? "Unpin" : "Pin to top 3") {
+                app.perform(.agents(.setBotPinned(id: bot.id, pinned: !bot.isBotPinned)))
+            }
+            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+        }
+    }
+
+    private func optionButton(
+        _ title: LocalizedStringKey, meta: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .type(15, .medium)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                Text(verbatim: meta)
+                    .mono(12)
+                    .foregroundStyle(Theme.text3)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.text3)
+            }
+            .padding(.vertical, 10)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func tasksContent(_ bot: Agents.Agent) -> some View {
+        let tasks = client.workspace.agents.tasksForBot(bot.id)
+        HStack {
+            Text("Scheduled runs delivered into this chat.")
+                .type(13)
+                .foregroundStyle(Theme.text3)
+            Spacer()
+            Button("New task", action: onNewTask)
+                .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+        }
+        if tasks.isEmpty {
+            Text("No recurring tasks yet.")
+                .type(14)
+                .foregroundStyle(Theme.text3)
+                .padding(.vertical, 24)
+        } else {
+            ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
+                if idx > 0 { Hairline() }
+                ScheduledTaskRow(task: task, onOpenHistory: { onOpenTaskHistory(task.id) })
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func watchersContent(_ bot: Agents.Agent) -> some View {
+        let watchers = client.workspace.connectors.watchers.filter { $0.botId == bot.id }
+        HStack {
+            Text("Watchers scoped to this bot filter incoming events and deliver only actionable summaries.")
+                .type(13)
+                .foregroundStyle(Theme.text3)
+            Spacer()
+            Button(addingWatcher ? "Cancel" : "Add watcher") {
+                if addingWatcher {
+                    addingWatcher = false
+                    editingWatcherId = nil
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(memories.enumerated()), id: \.element.id) { idx, item in
-                            if idx > 0 { Hairline() }
-                            HStack(alignment: .top, spacing: 10) {
-                                Dot(color: Theme.text3, size: 5).padding(.top, 7)
-                                if editingMemoryId == item.id {
-                                    HStack(spacing: 8) {
-                                        TextField("Memory", text: $editingMemoryText)
-                                            .type(14)
-                                            .foregroundStyle(Theme.text)
-                                            .padding(.horizontal, 10)
-                                            .frame(minHeight: 34)
-                                            .modifier(BoardFieldBox(radius: 8, isFocused: true))
-                                        Button("Save changes") {
-                                            let trimmed = editingMemoryText
-                                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                                            editingMemoryId = nil
-                                            guard !trimmed.isEmpty else { return }
-                                            app.perform(
-                                                .agents(
-                                                    .upsertBotMemory(
-                                                        bot: bot.id, id: item.id, text: trimmed,
-                                                        source: nil)))
-                                        }
-                                        .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
-                                    }
-                                } else {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.text)
-                                            .type(14)
-                                            .foregroundStyle(Theme.text)
-                                        Text(
-                                            item.source == .owner
-                                                ? LocalizedStringKey("Added by you")
-                                                : LocalizedStringKey("Saved by \(bot.name)")
-                                        )
-                                        .type(12)
-                                        .foregroundStyle(Theme.text3)
-                                    }
-                                    Spacer(minLength: 8)
-                                    Button {
-                                        editingMemoryId = item.id
-                                        editingMemoryText = item.text
-                                    } label: {
-                                        Image(systemName: "pencil")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Theme.text3)
-                                            .frame(width: 28, height: 28)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Edit")
-                                    Button {
-                                        app.perform(
-                                            .agents(.removeBotMemory(bot: bot.id, id: item.id)))
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Theme.text3)
-                                            .frame(width: 28, height: 28)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Delete")
+                    editingWatcherId = nil
+                    watcherName = ""
+                    watcherSource = .slack
+                    watcherEvaluator = "triager"
+                    watcherInstructions = ""
+                    watcherSummarize = true
+                    addingWatcher = true
+                }
+            }
+            .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+        }
+
+        if addingWatcher {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Name", text: $watcherName)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
+                    .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                BoardSegmentedControl(
+                    label: "Source",
+                    options: [
+                        Connectors.WatcherSource.slack, .github, .sentry, .webhook,
+                    ],
+                    selection: watcherSource,
+                    title: { Text($0.label) }
+                ) { watcherSource = $0 }
+                TextField("Evaluator agent", text: $watcherEvaluator)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
+                    .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                TextField("Evaluation criteria", text: $watcherInstructions, axis: .vertical)
+                    .lineLimit(3...6)
+                    .padding(10)
+                    .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                ToggleRow(title: "Summarize digest", isOn: $watcherSummarize)
+                Button("Save watcher") {
+                    let trimmed = watcherName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    let existing = editingWatcherId.flatMap { wid in
+                        client.workspace.connectors.watchers.first { $0.id == wid }
+                    }
+                    let cfg = Connectors.WatcherConfig(
+                        id: editingWatcherId ?? "",
+                        name: trimmed,
+                        enabled: existing?.enabled ?? true,
+                        source: watcherSource,
+                        connector: existing?.connector ?? "",
+                        filter: existing?.filter ?? "",
+                        events: existing?.events,
+                        channels: existing?.channels,
+                        debounceSecs: existing?.debounceSecs ?? 30,
+                        pollSecs: existing?.pollSecs,
+                        provider: existing?.provider ?? bot.provider,
+                        model: existing?.model ?? (bot.model ?? ""),
+                        effort: existing?.effort ?? "low",
+                        routing: existing?.routing ?? .notifyBot,
+                        botId: bot.id,
+                        evaluatorAgent: watcherEvaluator.trimmingCharacters(
+                            in: .whitespacesAndNewlines
+                        ),
+                        summarize: watcherSummarize,
+                        updateActiveAgents: existing?.updateActiveAgents ?? true,
+                        targetProject: existing?.targetProject ?? bot.folder,
+                        instructions: watcherInstructions
+                    )
+                    app.perform(.connectors(.upsertWatcher(cfg)))
+                    editingWatcherId = nil
+                    watcherName = ""
+                    watcherInstructions = ""
+                    addingWatcher = false
+                }
+                .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+            }
+            Hairline()
+        }
+
+        if watchers.isEmpty {
+            Text("No watchers assigned to this bot yet.")
+                .type(14)
+                .foregroundStyle(Theme.text3)
+                .padding(.vertical, 20)
+        } else {
+            ForEach(Array(watchers.enumerated()), id: \.element.id) { idx, w in
+                if idx > 0 { Hairline() }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: w.name)
+                                .type(15, .semibold)
+                                .foregroundStyle(Theme.text)
+                            Text("\(Int(w.passedCount)) passed · \(Int(w.filteredCount)) filtered")
+                                .mono(11.5)
+                                .foregroundStyle(Theme.text3)
+                        }
+                        Spacer()
+                        Button {
+                            editingWatcherId = w.id
+                            watcherName = w.name
+                            watcherSource = w.source
+                            watcherEvaluator = w.evaluatorAgent ?? "triager"
+                            watcherInstructions = w.instructions
+                            watcherSummarize = w.summarize
+                            addingWatcher = true
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.text3)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Configure")
+                        Button {
+                            app.perform(.connectors(.removeWatcher(id: w.id)))
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.text3)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Delete")
+                        BoardSwitch(
+                            label: w.name,
+                            isOn: Binding(
+                                get: { w.enabled },
+                                set: { next in
+                                    app.perform(
+                                        .connectors(.setWatcherEnabled(id: w.id, enabled: next)))
                                 }
-                            }
-                            .padding(.vertical, 12)
+                            )
+                        )
+                    }
+                    ForEach(w.recentDecisions.prefix(3)) { dec in
+                        HStack(spacing: 8) {
+                            Text(dec.passed ? "Passed" : "Filtered")
+                                .mono(11)
+                                .foregroundStyle(dec.passed ? Theme.green : Theme.text3)
+                            Text(verbatim: dec.summary)
+                                .type(12.5)
+                                .foregroundStyle(Theme.text2)
+                                .lineLimit(1)
                         }
                     }
                 }
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder
+    private func learningContent(_ bot: Agents.Agent) -> some View {
+        let selfLearning = bot.bot?.selfLearning ?? true
+        let memories = bot.bot?.memories ?? []
+        let wiki = bot.bot?.wiki ?? []
+
+        ToggleRow(
+            title: "Per-bot self-learning",
+            isOn: Binding(
+                get: { selfLearning },
+                set: { next in
+                    app.perform(.agents(.setBotSelfLearning(id: bot.id, enabled: next)))
+                }
+            )
+        )
+        Text("Automatically distill memories and wiki pages from the agents this bot deploys.")
+            .type(12.5)
+            .foregroundStyle(Theme.text3)
+
+        BoardSegmentedControl(
+            label: "Learning",
+            options: [0, 1],
+            selection: learningSubTab,
+            title: { idx in
+                if idx == 0 {
+                    Text("Memories (\(memories.count))")
+                } else {
+                    Text("Wiki (\(wiki.count))")
+                }
+            }
+        ) { learningSubTab = $0 }
+
+        if learningSubTab == 0 {
+            BoardSegmentedControl(
+                label: "Category",
+                options: [Learning.Category.lesson, .decision, .avoidedMistake],
+                selection: memoryCategory,
+                title: { cat in
+                    switch cat {
+                    case .lesson: Text("Lesson")
+                    case .decision: Text("Decision")
+                    case .avoidedMistake: Text("Avoided mistake")
+                    }
+                }
+            ) { memoryCategory = $0 }
+
+            HStack(spacing: 8) {
+                TextField("Add something to remember...", text: $memoryDraft)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
+                    .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                Button("Add") {
+                    let trimmed = memoryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    memoryDraft = ""
+                    app.perform(
+                        .agents(
+                            .upsertBotMemory(
+                                bot: bot.id, id: nil, text: trimmed, source: .owner,
+                                category: memoryCategory, fromAgent: nil)))
+                }
+                .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+            }
+
+            ForEach(Array(memories.enumerated()), id: \.element.id) { idx, item in
+                if idx > 0 { Hairline() }
+                if editingMemoryId == item.id {
+                    HStack(spacing: 8) {
+                        TextField("Add something to remember...", text: $editingMemoryText)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 38)
+                            .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                        Button("Save") {
+                            let trimmed = editingMemoryText.trimmingCharacters(
+                                in: .whitespacesAndNewlines
+                            )
+                            guard !trimmed.isEmpty else { return }
+                            editingMemoryId = nil
+                            editingMemoryText = ""
+                            app.perform(
+                                .agents(
+                                    .upsertBotMemory(
+                                        bot: bot.id, id: item.id, text: trimmed,
+                                        source: item.source, category: item.category,
+                                        fromAgent: item.fromAgent)))
+                        }
+                        .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                        Button("Cancel") {
+                            editingMemoryId = nil
+                            editingMemoryText = ""
+                        }
+                        .buttonStyle(BoardButtonStyle(kind: .ghost, size: .small))
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: item.text)
+                                .type(14)
+                                .foregroundStyle(Theme.text)
+                            Group {
+                                if let from = item.fromAgent {
+                                    Text("Learned from \(from)")
+                                } else if item.source == .owner {
+                                    Text("Owner")
+                                } else {
+                                    Text(verbatim: bot.name)
+                                }
+                            }
+                            .type(12)
+                            .foregroundStyle(Theme.text3)
+                        }
+                        Spacer()
+                        Button {
+                            editingMemoryId = item.id
+                            editingMemoryText = item.text
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.text3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit")
+                        Button {
+                            app.perform(.agents(.removeBotMemory(bot: bot.id, id: item.id)))
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.text3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Delete")
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Wiki page title...", text: $wikiTitle)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
+                    .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                TextField("Document durable context...", text: $wikiContent, axis: .vertical)
+                    .lineLimit(3...6)
+                    .padding(10)
+                    .modifier(BoardFieldBox(radius: 10, isFocused: false))
+                HStack(spacing: 8) {
+                    Button(editingWikiId != nil ? "Save wiki page" : "Add wiki page") {
+                        let t = wikiTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let c = wikiContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty, !c.isEmpty else { return }
+                        let wid = editingWikiId
+                        editingWikiId = nil
+                        wikiTitle = ""
+                        wikiContent = ""
+                        app.perform(
+                            .agents(
+                                .upsertBotWiki(
+                                    bot: bot.id, id: wid, title: t, content: c, updatedBy: nil)))
+                    }
+                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                    if editingWikiId != nil {
+                        Button("Cancel") {
+                            editingWikiId = nil
+                            wikiTitle = ""
+                            wikiContent = ""
+                        }
+                        .buttonStyle(BoardButtonStyle(kind: .ghost, size: .small))
+                    }
+                }
+            }
+
+            ForEach(Array(wiki.enumerated()), id: \.element.id) { idx, page in
+                if idx > 0 { Hairline() }
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: page.title)
+                            .type(14.5, .semibold)
+                            .foregroundStyle(Theme.text)
+                        Text(verbatim: page.content)
+                            .type(13)
+                            .foregroundStyle(Theme.text2)
+                    }
+                    Spacer()
+                    Button {
+                        editingWikiId = page.id
+                        wikiTitle = page.title
+                        wikiContent = page.content
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.text3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit")
+                    Button {
+                        app.perform(.agents(.removeBotWiki(bot: bot.id, id: page.id)))
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.text3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete")
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rulesContent(_ bot: Agents.Agent) -> some View {
+        let overrideLocal = bot.bot?.overrideLocalSetup ?? true
+        let binding = Binding(
+            get: { rulesDraft ?? bot.bot?.rules ?? "" },
+            set: { rulesDraft = $0 }
+        )
+
+        ToggleRow(
+            title: "Override local setup",
+            isOn: Binding(
+                get: { overrideLocal },
+                set: { next in
+                    app.perform(
+                        .agents(
+                            .setBotRules(
+                                id: bot.id,
+                                rules: binding.wrappedValue,
+                                overrideLocalSetup: next)))
+                }
+            )
+        )
+        Text("Ignore local dotfiles and repo instruction files when launching providers.")
+            .type(12.5)
+            .foregroundStyle(Theme.text3)
+
+        AreaField(label: "Bot rules", text: binding, isCode: true)
+
+        Button("Save changes") {
+            app.perform(
+                .agents(
+                    .setBotRules(id: bot.id, rules: binding.wrappedValue, overrideLocalSetup: nil)))
+        }
+        .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
     }
 }
 
@@ -1684,6 +2185,7 @@ private struct ScheduledTaskRow: View {
                 }
                 .padding(.top, 2)
             }
+            .opacity(task.enabled ? 1 : 0.65)
             Spacer(minLength: 4)
             BoardSwitch(
                 label: "Scheduled task",
@@ -1696,7 +2198,6 @@ private struct ScheduledTaskRow: View {
                 )
             )
         }
-        .opacity(task.enabled ? 1 : 0.65)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contentShape(.rect)

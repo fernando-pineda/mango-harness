@@ -62,6 +62,12 @@ enum ChatOutcome {
     Skipped,
 }
 
+pub type BotCommandSink = Arc<
+    dyn Fn(mh_protocol::agents::Command) -> BoxFuture<'static, Result<(), DomainError>>
+        + Send
+        + Sync,
+>;
+
 pub struct Service {
     curator: Arc<Curator>,
 }
@@ -73,6 +79,7 @@ struct Curator {
     seq: AtomicU64,
     chat: ChatConfig,
     cursor: std::sync::Mutex<CursorState>,
+    bot_sink: Option<BotCommandSink>,
 }
 
 impl Service {
@@ -84,7 +91,20 @@ impl Service {
         Self::with_chat_config(ctx, options, ChatConfig::default())
     }
 
+    pub fn with_bot_sink(ctx: Ctx, options: Options, bot_sink: BotCommandSink) -> Self {
+        Self::build(ctx, options, ChatConfig::default(), Some(bot_sink))
+    }
+
     pub fn with_chat_config(ctx: Ctx, options: Options, chat: ChatConfig) -> Self {
+        Self::build(ctx, options, chat, None)
+    }
+
+    fn build(
+        ctx: Ctx,
+        options: Options,
+        chat: ChatConfig,
+        bot_sink: Option<BotCommandSink>,
+    ) -> Self {
         Self {
             curator: Arc::new(Curator {
                 reviewers: OneShots::new(ctx.clone(), options),
@@ -95,6 +115,7 @@ impl Service {
                     idle_timeout: chat.idle_timeout,
                 },
                 cursor: std::sync::Mutex::new(CursorState::default()),
+                bot_sink,
                 ctx,
             }),
         }
@@ -278,8 +299,21 @@ impl Curator {
             for agent in seen_agents {
                 if !finished(&agent) {
                     settled.remove(&agent.id);
-                } else if settled.insert(agent.id.clone()) && enabled {
-                    self.reviewers.spawn(self.clone().review(agent));
+                } else if settled.insert(agent.id.clone()) {
+                    let bot_learns = agent.parent.as_deref().is_some_and(|pid| {
+                        self.ctx
+                            .hub
+                            .snapshot()
+                            .agents
+                            .agents
+                            .iter()
+                            .find(|a| a.id == pid && a.is_bot())
+                            .and_then(|b| b.bot.as_ref())
+                            .is_some_and(|cfg| cfg.self_learning)
+                    });
+                    if enabled || bot_learns {
+                        self.reviewers.spawn(self.clone().review(agent));
+                    }
                 }
             }
 
@@ -509,10 +543,35 @@ impl Curator {
         let Ok(_slot) = self.slots.acquire().await else {
             return;
         };
-        let learning = self.ctx.hub.snapshot().settings.chief.self_learning;
-        if !learning.enabled {
-            return;
-        }
+        let snapshot = self.ctx.hub.snapshot();
+        let parent_bot = agent.parent.as_deref().and_then(|pid| {
+            snapshot
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.id == pid && a.is_bot())
+                .cloned()
+        });
+        let (provider, model) = if let Some(bot) = &parent_bot {
+            let Some(cfg) = &bot.bot else {
+                return;
+            };
+            if !cfg.self_learning {
+                return;
+            }
+            let learning = &snapshot.settings.chief.self_learning;
+            if !learning.provider.trim().is_empty() {
+                (learning.provider.clone(), learning.model.clone())
+            } else {
+                (bot.provider.clone(), bot.model.clone().unwrap_or_default())
+            }
+        } else {
+            let learning = snapshot.settings.chief.self_learning;
+            if !learning.enabled {
+                return;
+            }
+            (learning.provider, learning.model)
+        };
         let lines = match transcript(&self.ctx.data_dir, &agent.id) {
             Ok(lines) if !lines.is_empty() => lines,
             Ok(_) => return,
@@ -521,30 +580,36 @@ impl Curator {
                 return;
             }
         };
-        let opened = self
-            .reviewers
-            .open_light(&learning.provider, &learning.model)
-            .await;
+        let opened = self.reviewers.open_light(&provider, &model).await;
         let mut reviewer = match opened {
             Ok(reviewer) => reviewer,
             Err(error) => {
-                tracing::warn!(%error, provider = learning.provider, "a task was not reviewed");
+                tracing::warn!(%error, provider, "a task was not reviewed");
                 return;
             }
         };
         self.emit(Event::ReviewStarted {
             agent: agent.id.clone(),
-            provider: learning.provider,
+            provider,
             model: reviewer.model().to_owned(),
         });
-        let known = self.known(&agent.folder);
+        let known = if let Some(bot) = &parent_bot {
+            self.known_for_bot(bot)
+        } else {
+            self.known(&agent.folder)
+        };
         let lang = self.ctx.hub.lang();
         match reviewer
             .ask(&review::prompt(&agent, &lines, &known, lang))
             .await
         {
             Ok(reply) => {
-                if let Err(error) = self.learn(&agent, &reply) {
+                let res = if let Some(bot) = &parent_bot {
+                    self.learn_for_bot(bot, &agent, &reply).await
+                } else {
+                    self.learn(&agent, &reply)
+                };
+                if let Err(error) = res {
                     tracing::warn!(%error, agent = agent.id, "a review left no entries");
                 }
             }
@@ -552,6 +617,148 @@ impl Curator {
         }
         self.emit(Event::ReviewFinished { agent: agent.id });
         reviewer.close().await;
+    }
+
+    fn known_for_bot(&self, bot: &Agent) -> Vec<Entry> {
+        let Some(cfg) = &bot.bot else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for mem in &cfg.memories {
+            out.push(Entry {
+                id: mem.id.clone(),
+                store: Store::Memorias,
+                folder: bot.folder.clone(),
+                category: mem.category,
+                text: mem.text.clone(),
+                agent: mem.from_agent.clone(),
+                at: mem.updated_at,
+                status: EntryStatus::Saved,
+            });
+        }
+        for page in &cfg.wiki {
+            out.push(Entry {
+                id: page.id.clone(),
+                store: Store::Wiki,
+                folder: bot.folder.clone(),
+                category: Category::Lesson,
+                text: format!("{}: {}", page.title, page.content),
+                agent: page.updated_by.clone(),
+                at: page.updated_at,
+                status: EntryStatus::Saved,
+            });
+        }
+        out
+    }
+
+    async fn learn_for_bot(
+        &self,
+        parent_bot: &Agent,
+        agent: &Agent,
+        reply: &str,
+    ) -> Result<(), String> {
+        let lessons = review::lessons(reply, &self.known_for_bot(parent_bot))?;
+        if lessons.is_empty() {
+            return Ok(());
+        }
+        if let Some(sink) = &self.bot_sink {
+            for (store, lesson) in lessons {
+                let cmd = match store {
+                    Store::Memorias => mh_protocol::agents::Command::UpsertBotMemory {
+                        bot: parent_bot.id.clone(),
+                        id: None,
+                        text: lesson.text,
+                        source: Some(mh_protocol::agents::MemorySource::Bot),
+                        category: Some(lesson.category),
+                        from_agent: Some(agent.name.clone()),
+                    },
+                    Store::Wiki => {
+                        let (title, content) = lesson
+                            .text
+                            .split_once(':')
+                            .map(|(t, c)| (t.trim().to_owned(), c.trim().to_owned()))
+                            .filter(|(t, c)| !t.is_empty() && !c.is_empty())
+                            .unwrap_or_else(|| (agent.name.clone(), lesson.text));
+                        mh_protocol::agents::Command::UpsertBotWiki {
+                            bot: parent_bot.id.clone(),
+                            id: None,
+                            title,
+                            content,
+                            updated_by: Some(agent.name.clone()),
+                        }
+                    }
+                };
+                if let Err(err) = sink(cmd).await {
+                    tracing::warn!(
+                        %err,
+                        bot = parent_bot.id,
+                        agent = agent.id,
+                        "failed to persist bot learning entry via runtime"
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_millis() as i64;
+        let latest = self
+            .ctx
+            .hub
+            .snapshot()
+            .agents
+            .agents
+            .into_iter()
+            .find(|a| a.id == parent_bot.id)
+            .unwrap_or_else(|| parent_bot.clone());
+        let mut updated = latest;
+        let Some(cfg) = updated.bot.as_mut() else {
+            return Ok(());
+        };
+        for (number, (store, lesson)) in lessons.into_iter().enumerate() {
+            match store {
+                Store::Memorias => {
+                    cfg.memories.insert(
+                        0,
+                        mh_protocol::agents::BotMemory {
+                            id: format!("bm-{}-{at:x}-{number}", agent.id),
+                            text: lesson.text,
+                            source: mh_protocol::agents::MemorySource::Bot,
+                            category: lesson.category,
+                            from_agent: Some(agent.name.clone()),
+                            created_at: at,
+                            updated_at: at,
+                        },
+                    );
+                }
+                Store::Wiki => {
+                    let (title, content) = lesson
+                        .text
+                        .split_once(':')
+                        .map(|(t, c)| (t.trim().to_owned(), c.trim().to_owned()))
+                        .filter(|(t, c)| !t.is_empty() && !c.is_empty())
+                        .unwrap_or_else(|| (agent.name.clone(), lesson.text));
+                    cfg.wiki.insert(
+                        0,
+                        mh_protocol::agents::BotWikiEntry {
+                            id: format!("bw-{}-{at:x}-{number}", agent.id),
+                            title,
+                            content,
+                            updated_by: Some(agent.name.clone()),
+                            created_at: at,
+                            updated_at: at,
+                        },
+                    );
+                }
+            }
+        }
+        self.ctx
+            .hub
+            .emit(AnyEvent::Agents(AgentEvent::AgentUpserted(Box::new(
+                updated,
+            ))));
+        Ok(())
     }
 
     fn known(&self, folder: &str) -> Vec<Entry> {
@@ -1366,6 +1573,104 @@ mod tests {
         assert_eq!(saved.last_id.as_deref(), Some("m3"));
 
         handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bot_sink_receives_per_bot_memory_and_wiki_entries() {
+        let dir = temp_dir("bot-sink");
+        let mut state = enabled_state();
+        state.settings.chief.self_learning.enabled = false;
+        let bot = Agent {
+            id: "bot-sol".into(),
+            name: "Sol".into(),
+            folder: "sonata".into(),
+            provider: "anthropic".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            task: "Growth".into(),
+            status: Status::Done,
+            started_at: 0,
+            finished_at: None,
+            progress: None,
+            output: String::new(),
+            answer: String::new(),
+            approved: false,
+            parent: None,
+            avatar: mh_protocol::agents::AgentAvatar {
+                shape: "tito".into(),
+                color: "#f2a18f".into(),
+            },
+            inspector: None,
+            profile_id: None,
+            group: None,
+            activity: None,
+            plan: Vec::new(),
+            archived: false,
+            recovered: false,
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            bot: Some(mh_protocol::agents::BotConfig {
+                self_learning: true,
+                ..mh_protocol::agents::BotConfig::default()
+            }),
+        };
+        let child = Agent {
+            id: "koda".into(),
+            name: "Koda".into(),
+            parent: Some("bot-sol".into()),
+            bot: None,
+            ..bot.clone()
+        };
+        state.agents.agents.push(bot.clone());
+        state.agents.agents.push(child.clone());
+        let hub = TestHub::new(state);
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_sink = captured.clone();
+        let sink: BotCommandSink = Arc::new(move |cmd| {
+            captured_sink.lock().unwrap().push(cmd);
+            Box::pin(async { Ok(()) })
+        });
+        let service = Service::with_bot_sink(
+            Ctx {
+                hub,
+                data_dir: dir.clone(),
+            },
+            Options::default(),
+            sink,
+        );
+        let reply = r#"{"memories":[{"category":"decision","text":"Use 7d rolling CPA window."}],"wiki":[{"category":"lesson","text":"Cohort SQL: Always filter refunded trials first."}]}"#;
+        service
+            .curator
+            .learn_for_bot(&bot, &child, reply)
+            .await
+            .unwrap();
+        let cmds = captured.lock().unwrap();
+        assert_eq!(cmds.len(), 2);
+        assert!(matches!(
+            &cmds[0],
+            mh_protocol::agents::Command::UpsertBotMemory {
+                bot,
+                text,
+                from_agent,
+                ..
+            } if bot == "bot-sol"
+                && text == "Use 7d rolling CPA window."
+                && from_agent.as_deref() == Some("Koda")
+        ));
+        assert!(matches!(
+            &cmds[1],
+            mh_protocol::agents::Command::UpsertBotWiki {
+                bot,
+                title,
+                content,
+                updated_by,
+                ..
+            } if bot == "bot-sol"
+                && title == "Cohort SQL"
+                && content == "Always filter refunded trials first."
+                && updated_by.as_deref() == Some("Koda")
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

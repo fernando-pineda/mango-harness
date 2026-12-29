@@ -245,12 +245,24 @@ pub struct SaveBotArgs {
     /// Extra instructions for this bot
     #[arg(long)]
     pub instructions: Option<String>,
+    /// Bot-specific rules injected into this bot and its deployed agents
+    #[arg(long)]
+    pub rules: Option<String>,
     /// Notify owner when tasks finish or bot replies in groups
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub notifications: Option<bool>,
     /// Whether the bot is paused
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub paused: Option<bool>,
+    /// Pin this bot to the top 3 mascot grid
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub pinned: Option<bool>,
+    /// Enable per-bot self-learning from its own deployed agents
+    #[arg(long = "self-learning", value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub self_learning: Option<bool>,
+    /// Override local CLI configuration via Mango Harness single source of truth
+    #[arg(long = "override-local", value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub override_local_setup: Option<bool>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -263,8 +275,32 @@ pub enum BotMemoryVerb {
         text: String,
         #[arg(long)]
         id: Option<String>,
+        /// Category: decision, avoided_mistake, or lesson
+        #[arg(long)]
+        category: Option<String>,
+        /// Optional name of the deployed agent that distilled this memory
+        #[arg(long = "from-agent")]
+        from_agent: Option<String>,
     },
     /// Remove a memory from a bot
+    Remove { bot: String, id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotWikiVerb {
+    /// List a bot's private wiki pages
+    List { bot: String },
+    /// Add or update a private wiki page for a bot
+    Add {
+        bot: String,
+        title: String,
+        content: String,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long = "updated-by")]
+        updated_by: Option<String>,
+    },
+    /// Remove a wiki page from a bot
     Remove { bot: String, id: String },
 }
 
@@ -320,6 +356,31 @@ pub enum BotVerb {
     /// Manage a bot's persistent memory entries
     #[command(subcommand)]
     Memory(BotMemoryVerb),
+    /// Manage a bot's private wiki pages
+    #[command(subcommand)]
+    Wiki(BotWikiVerb),
+    /// Inspect or update a bot's rules and local-setup override
+    Rules {
+        bot: String,
+        /// Replace the bot's rules text
+        #[arg(long)]
+        set: Option<String>,
+        /// Override local CLI configuration via Mango Harness
+        #[arg(long = "override-local", value_name = "BOOL", action = clap::ArgAction::Set)]
+        override_local: Option<bool>,
+    },
+    /// Inspect or toggle a bot's per-bot self-learning
+    Learning {
+        bot: String,
+        /// on / off / true / false (omit to inspect)
+        state: Option<String>,
+    },
+    /// Direct unrestricted handoff from one bot to another
+    Handoff {
+        from_bot: String,
+        to_bot: String,
+        text: String,
+    },
     /// Remove a persistent bot
     Remove { bot: String },
 }
@@ -340,6 +401,9 @@ pub struct SaveTaskArgs {
     /// Target bot group id or name
     #[arg(long, conflicts_with = "bot")]
     pub group: Option<String>,
+    /// Optional reusable agent profile id or name from Settings > Agents
+    #[arg(long = "agent-profile")]
+    pub agent_profile: Option<String>,
     /// Assignee bot ids or names for a group task (empty means everyone)
     #[arg(long = "assignee")]
     pub assignees: Vec<String>,
@@ -625,6 +689,15 @@ pub struct SaveWatcherArgs {
     /// Target project folder (e.g. '#mango-harness')
     #[arg(long, value_name = "PROJECT")]
     pub project: Option<String>,
+    /// Scope this watcher to a specific bot id or name
+    #[arg(long, value_name = "BOT")]
+    pub bot: Option<String>,
+    /// Optional reusable evaluator agent profile id or name
+    #[arg(long = "evaluator-agent", value_name = "AGENT")]
+    pub evaluator_agent: Option<String>,
+    /// Summarize passed events into a concise digest before delivering (defaults to true)
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub summarize: Option<bool>,
     /// Custom triage/action instructions for this watcher (pass empty string to clear)
     #[arg(long, value_name = "TEXT", conflicts_with = "instructions_stdin")]
     pub instructions: Option<String>,
@@ -659,7 +732,11 @@ pub struct SaveWatcherArgs {
 #[derive(Debug, Subcommand)]
 pub enum WatcherVerb {
     /// List configured event watchers (no secrets shown)
-    List,
+    List {
+        /// Filter watchers scoped to a specific bot id or name
+        #[arg(long)]
+        bot: Option<String>,
+    },
     /// Inspect full details and active-agent routing candidates of a watcher
     #[command(alias = "inspect")]
     Show {
@@ -711,6 +788,18 @@ pub struct SetProviderArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum ProviderRegistryVerb {
+    /// List entries from the synced provider registry catalog
+    List,
+    /// Sync catalog entries from the remote registry
+    Sync,
+    /// Install a provider from the registry
+    Install { id: String },
+    /// Update an installed registry provider
+    Update { id: String },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ProviderVerb {
     /// List configured and detected providers
     List,
@@ -718,6 +807,9 @@ pub enum ProviderVerb {
     Refresh,
     /// Update provider settings (enabled, command, default model/effort)
     Set(SetProviderArgs),
+    /// Inspect, sync, install, or update providers from the registry catalog
+    #[command(subcommand)]
+    Registry(ProviderRegistryVerb),
 }
 
 #[derive(Debug, Subcommand)]

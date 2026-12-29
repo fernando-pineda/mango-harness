@@ -222,6 +222,34 @@ pub fn demo(lang: Lang) -> State {
                 ),
                 ..agent("nico", "Nico", "#c4dd85", "kinal-web", "opencode", 62)
             },
+            Agent {
+                task: "Audit 7-day CPA cohort SQL".into(),
+                parent: Some("bot-sol".into()),
+                progress: Some(65),
+                output: "65%".into(),
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Reading,
+                    target: Some("sql/cpa_cohorts.sql".into()),
+                }),
+                inspector: note(
+                    "Koda está validando los cohortes de CPA a 7 días para Sol.",
+                ),
+                ..agent("sol-koda", "Koda", "#86c6e8", "sonata", "anthropic", 52)
+            },
+            Agent {
+                task: "Compare creative CTR hooks".into(),
+                parent: Some("bot-sol".into()),
+                progress: Some(40),
+                output: "40%".into(),
+                activity: Some(ChiefActivity {
+                    kind: ActivityKind::Running,
+                    target: Some("meta-ads-metrics".into()),
+                }),
+                inspector: note(
+                    "Rina está comparando CTR y frecuencia por variante creativa para Sol.",
+                ),
+                ..agent("sol-rina", "Rina", "#b4a0e2", "sonata", "google", 31)
+            },
         ];
     let mut groups: Vec<Group> = Vec::new();
     agents.extend(demo_bots(lang));
@@ -511,6 +539,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-1".into(),
                 text: "Sonata es la app de canciones personalizadas de Nougat; el sitio vive en sonata.bynougat.com.".into(),
                 source: MemorySource::Bot,
+                category: mh_protocol::learning::Category::Lesson,
+                from_agent: Some("Investigador".into()),
                 created_at: NOW_MS - 2 * 86_400_000,
                 updated_at: NOW_MS - 2 * 86_400_000,
             },
@@ -518,6 +548,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-2".into(),
                 text: "La cuenta activa de Meta Ads es act_1852365662292955 (MXN, America/Merida); la otra cuenta está vacía.".into(),
                 source: MemorySource::Bot,
+                category: mh_protocol::learning::Category::Decision,
+                from_agent: Some("Analista Ads".into()),
                 created_at: NOW_MS - 3 * 86_400_000,
                 updated_at: NOW_MS - 3 * 86_400_000,
             },
@@ -525,6 +557,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-3".into(),
                 text: "El embudo de Sonata cobra en /s/credits; los packs son $149, $349 y $799 MXN.".into(),
                 source: MemorySource::Bot,
+                category: mh_protocol::learning::Category::Lesson,
+                from_agent: None,
                 created_at: NOW_MS - 4 * 86_400_000,
                 updated_at: NOW_MS - 4 * 86_400_000,
             },
@@ -532,13 +566,17 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-4".into(),
                 text: "El owner prefiere respuestas cortas, en español, sin jerga y con tablas cuando ayudan.".into(),
                 source: MemorySource::Owner,
+                category: mh_protocol::learning::Category::Decision,
+                from_agent: None,
                 created_at: NOW_MS - 6 * 86_400_000,
                 updated_at: NOW_MS - 6 * 86_400_000,
             },
             BotMemory {
                 id: "sol-mem-5".into(),
-                text: "Los lunes a las 9:00 prepara el reporte semanal y déjalo como borrador si hay algo que enviar.".into(),
+                text: "No pausar ad sets sin validar CPA en ventana móvil de 7 días.".into(),
                 source: MemorySource::Owner,
+                category: mh_protocol::learning::Category::AvoidedMistake,
+                from_agent: Some("Analista Ads".into()),
                 created_at: NOW_MS - 7 * 86_400_000,
                 updated_at: NOW_MS - 7 * 86_400_000,
             },
@@ -549,6 +587,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-1".into(),
                 text: "Sonata is Nougat's personalized song app; the site lives at sonata.bynougat.com.".into(),
                 source: MemorySource::Bot,
+                category: mh_protocol::learning::Category::Lesson,
+                from_agent: Some("Researcher".into()),
                 created_at: NOW_MS - 2 * 86_400_000,
                 updated_at: NOW_MS - 2 * 86_400_000,
             },
@@ -556,6 +596,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-2".into(),
                 text: "The active Meta Ads account is act_1852365662292955 (MXN, America/Merida); the other account is empty.".into(),
                 source: MemorySource::Bot,
+                category: mh_protocol::learning::Category::Decision,
+                from_agent: Some("Paid Ads Analyst".into()),
                 created_at: NOW_MS - 3 * 86_400_000,
                 updated_at: NOW_MS - 3 * 86_400_000,
             },
@@ -563,25 +605,69 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 id: "sol-mem-3".into(),
                 text: "Sonata's funnel charges in /s/credits; packs are $149, $349 and $799 MXN.".into(),
                 source: MemorySource::Bot,
+                category: mh_protocol::learning::Category::Lesson,
+                from_agent: None,
                 created_at: NOW_MS - 4 * 86_400_000,
                 updated_at: NOW_MS - 4 * 86_400_000,
             },
             BotMemory {
                 id: "sol-mem-4".into(),
-                text: "The owner prefers short answers, in Spanish, without jargon and with tables when they help.".into(),
+                text: "The owner prefers short answers, without jargon and with tables when they help.".into(),
                 source: MemorySource::Owner,
+                category: mh_protocol::learning::Category::Decision,
+                from_agent: None,
                 created_at: NOW_MS - 6 * 86_400_000,
                 updated_at: NOW_MS - 6 * 86_400_000,
             },
             BotMemory {
                 id: "sol-mem-5".into(),
-                text: "On Mondays at 9:00 prepare the weekly report and leave it as a draft if anything needs sending.".into(),
+                text: "Never pause ad sets without checking CPA over a 7-day rolling window.".into(),
                 source: MemorySource::Owner,
+                category: mh_protocol::learning::Category::AvoidedMistake,
+                from_agent: Some("Paid Ads Analyst".into()),
                 created_at: NOW_MS - 7 * 86_400_000,
                 updated_at: NOW_MS - 7 * 86_400_000,
             },
         ]
     };
+    let sol_wiki = vec![
+        mh_protocol::agents::BotWikiEntry {
+            id: "sol-wiki-1".into(),
+            title: if es {
+                "Playbook de crecimiento · #sonata"
+            } else {
+                "Growth Playbook · #sonata"
+            }
+            .into(),
+            content: if es {
+                "Reglas de CPA objetivo ($50 MXN), revisión de embudo diario y cadencia semanal de hooks."
+            } else {
+                "CPA guardrails ($50 MXN target), daily funnel review, and weekly hook cadence."
+            }
+            .into(),
+            updated_by: Some(if es { "Analista Ads" } else { "Paid Ads Analyst" }.into()),
+            created_at: NOW_MS - 5 * 86_400_000,
+            updated_at: NOW_MS - 2_520_000,
+        },
+        mh_protocol::agents::BotWikiEntry {
+            id: "sol-wiki-2".into(),
+            title: if es {
+                "Mensajes y pruebas verificadas"
+            } else {
+                "Verified Messaging & Proof Points"
+            }
+            .into(),
+            content: if es {
+                "Packs de créditos vigentes ($149 / $349 / $799 MXN), lista de activos y citas aprobadas."
+            } else {
+                "Current credit packs ($149 / $349 / $799 MXN), asset checklist, and approved quotes."
+            }
+            .into(),
+            updated_by: Some("Builder".into()),
+            created_at: NOW_MS - 4 * 86_400_000,
+            updated_at: NOW_MS - 7_200_000,
+        },
+    ];
 
     vec![
         Agent {
@@ -680,11 +766,20 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 }
                 .into(),
                 instructions: String::new(),
+                rules: if es {
+                    "1. Valida el CPA en ventana móvil de 7 días antes de recomendar recortes.\n2. Coordina directo con @Vera y @Mateo cuando falten datos o creativos."
+                } else {
+                    "1. Always verify paid ad CPA across a 7-day rolling window before recommending budget cuts.\n2. Coordinate directly with @Vera and @Mateo whenever data or creative validation is needed."
+                }
+                .into(),
                 expression: "neutral".into(),
                 notifications: true,
                 paused: false,
                 pinned: true,
+                self_learning: true,
+                override_local_setup: true,
                 memories: sol_memories,
+                wiki: sol_wiki,
             }),
         },
         Agent {
@@ -728,8 +823,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 expression: "focused".into(),
                 notifications: true,
                 paused: false,
-                pinned: false,
-                memories: Vec::new(),
+                pinned: true,
+                ..BotConfig::default()
             }),
         },
         Agent {
@@ -786,8 +881,8 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 expression: "happy".into(),
                 notifications: true,
                 paused: false,
-                pinned: false,
-                memories: Vec::new(),
+                pinned: true,
+                ..BotConfig::default()
             }),
         },
         Agent {
@@ -827,7 +922,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 notifications: true,
                 paused: false,
                 pinned: false,
-                memories: Vec::new(),
+                ..BotConfig::default()
             }),
         },
         Agent {
@@ -877,7 +972,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                 notifications: false,
                 paused: true,
                 pinned: false,
-                memories: Vec::new(),
+                ..BotConfig::default()
             }),
         },
     ]
@@ -1042,6 +1137,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
             target: TaskTarget::Bot {
                 bot_id: "bot-sol".into(),
             },
+            agent_profile: Some("builder".into()),
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekdays,
                 days: vec![0, 1, 2, 3, 4],
@@ -1143,6 +1239,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
             target: TaskTarget::Bot {
                 bot_id: "bot-sol".into(),
             },
+            agent_profile: Some("builder".into()),
             schedule: TaskSchedule {
                 preset: SchedulePreset::Custom,
                 days: vec![0, 1, 2, 3, 4, 5, 6],
@@ -1186,6 +1283,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
             target: TaskTarget::Bot {
                 bot_id: "bot-sol".into(),
             },
+            agent_profile: Some("builder".into()),
             schedule: TaskSchedule {
                 preset: SchedulePreset::Daily,
                 days: vec![0, 1, 2, 3, 4, 5, 6],
@@ -1221,6 +1319,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
             target: TaskTarget::Bot {
                 bot_id: "bot-sol".into(),
             },
+            agent_profile: Some("builder".into()),
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekly,
                 days: vec![4],
@@ -1256,6 +1355,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
             target: TaskTarget::Bot {
                 bot_id: "bot-vera".into(),
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Daily,
                 days: vec![0, 1, 2, 3, 4, 5, 6],
@@ -1286,6 +1386,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
             target: TaskTarget::Bot {
                 bot_id: "bot-mateo".into(),
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekly,
                 days: vec![1],
@@ -1317,6 +1418,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
                 group_id: "bot-group-growth".into(),
                 assignees: vec!["bot-sol".into()],
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekdays,
                 days: vec![0, 1, 2, 3, 4],
@@ -1361,6 +1463,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
                 group_id: "bot-group-growth".into(),
                 assignees: vec![],
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekly,
                 days: vec![0],
@@ -1410,6 +1513,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
                 group_id: "bot-group-growth".into(),
                 assignees: vec!["bot-mateo".into(), "bot-vera".into()],
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekly,
                 days: vec![2],
@@ -1446,6 +1550,7 @@ fn demo_scheduled_tasks(lang: Lang) -> Vec<ScheduledTask> {
                 group_id: "bot-group-product".into(),
                 assignees: vec![],
             },
+            agent_profile: None,
             schedule: TaskSchedule {
                 preset: SchedulePreset::Weekly,
                 days: vec![4],

@@ -66,6 +66,8 @@ pub fn settings() -> State {
             skill_enabled: true,
             auto_compact: true,
             compact_threshold_pct: 80,
+            override_local_setup: true,
+            auto_update_providers: true,
         },
         providers: PROVIDERS
             .map(|id| ProviderConfig {

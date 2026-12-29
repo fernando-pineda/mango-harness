@@ -72,6 +72,16 @@ impl ChatOptions {
             top_notice,
         }
     }
+
+    pub fn bot_v2(top_notice: Option<El>) -> Self {
+        Self {
+            show_provider_picker: true,
+            show_cards: false,
+            show_task_fallback: false,
+            padding_x: 36.0,
+            top_notice,
+        }
+    }
 }
 
 pub(crate) fn embedded_chat(
@@ -1087,7 +1097,14 @@ fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
             (!chief.is_empty()).then_some(chief.as_str())
         })
         .unwrap_or("high");
+    let is_bot = agent.is_bot();
+    let aid_prov = agent.id.clone();
+    let aid_model = agent.id.clone();
     let aid_effort = agent.id.clone();
+    let cur_provider_for_model = provider_id.to_owned();
+    let cur_provider_for_effort = provider_id.to_owned();
+    let cur_model_for_effort = selected_model.to_owned();
+    let cur_effort_for_model = selected_effort.to_owned();
     provider_picker::build(PickerSpec {
         state,
         t,
@@ -1124,13 +1141,59 @@ fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
         }),
         query_mut: Rc::new(|s: &mut AppState| &mut s.panel.model_query),
         on_clear_query: Rc::new(|s: &mut AppState| s.panel.model_query = TextEdit::default()),
-        on_provider: Rc::new(|s: &mut AppState, _| s.panel.provider_open = false),
-        on_model: Rc::new(|s: &mut AppState, _| s.panel.provider_open = false),
+        on_provider: Rc::new(move |s: &mut AppState, next_prov: String| {
+            if is_bot {
+                s.panel.model_query = TextEdit::default();
+                let default_model = s
+                    .client
+                    .state()
+                    .settings
+                    .providers
+                    .iter()
+                    .find(|p| ui::canonical_provider_id(&p.id) == next_prov)
+                    .map(|p| p.default_model.clone())
+                    .filter(|m| !m.is_empty());
+                s.client
+                    .send(Workspace::Agents(AgentCommand::SetBotProvider {
+                        id: aid_prov.clone(),
+                        provider: next_prov,
+                        model: default_model,
+                        effort: None,
+                    }));
+            } else {
+                s.panel.provider_open = false;
+            }
+        }),
+        on_model: Rc::new(move |s: &mut AppState, next_model: String| {
+            if is_bot {
+                s.client
+                    .send(Workspace::Agents(AgentCommand::SetBotProvider {
+                        id: aid_model.clone(),
+                        provider: cur_provider_for_model.clone(),
+                        model: (!next_model.is_empty()).then_some(next_model),
+                        effort: (!cur_effort_for_model.is_empty())
+                            .then_some(cur_effort_for_model.clone()),
+                    }));
+            } else {
+                s.panel.provider_open = false;
+            }
+        }),
         on_effort: Rc::new(move |s: &mut AppState, effort: String| {
-            s.client.send(Workspace::Agents(AgentCommand::SetEffort {
-                agent: aid_effort.clone(),
-                effort,
-            }));
+            if is_bot {
+                s.client
+                    .send(Workspace::Agents(AgentCommand::SetBotProvider {
+                        id: aid_effort.clone(),
+                        provider: cur_provider_for_effort.clone(),
+                        model: (!cur_model_for_effort.is_empty())
+                            .then_some(cur_model_for_effort.clone()),
+                        effort: (!effort.is_empty()).then_some(effort),
+                    }));
+            } else {
+                s.client.send(Workspace::Agents(AgentCommand::SetEffort {
+                    agent: aid_effort.clone(),
+                    effort,
+                }));
+            }
         }),
     })
 }

@@ -28,6 +28,7 @@ const FRAME: f64 = 1.0 / 60.0;
 
 fn demo(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.edit_offline(|w| {
         w.settings.projects = ["kinal-app", "kinal-web", "mango", "shield"]
             .map(|id| Project {
@@ -37,6 +38,7 @@ fn demo(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
             .into();
     });
     prepare(&mut state);
+    state.nav.bots_v2 = false;
     let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -45,7 +47,7 @@ fn demo(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
 fn without_daemon(outbox: &Path) -> Runtime<AppState> {
     thread_local!(static OUTBOX: RefCell<PathBuf> = RefCell::default());
     OUTBOX.set(outbox.into());
-    let state = AppState::loading(|| {
+    let mut state = AppState::loading(|| {
         let endpoint = Endpoint {
             url: "http://127.0.0.1:1".into(),
             token: String::new(),
@@ -55,6 +57,7 @@ fn without_daemon(outbox: &Path) -> Runtime<AppState> {
             ..Config::new(endpoint, ClientKind::Desktop)
         })
     });
+    state.nav.bots_v2 = false;
     let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -211,6 +214,7 @@ fn the_reader_keeps_the_place_when_the_chief_changes_place() {
 #[test]
 fn the_chief_is_whole_in_the_first_frame_of_the_smallest_window() {
     let mut state = AppState::demo();
+    state.nav.bots_v2 = false;
     state.nav.panel_open = true;
     let mut rt = crate::app_with(state).headless_runtime((980.0, 640.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -625,6 +629,7 @@ fn the_picker_works_where_the_caret_is() {
 #[test]
 fn starting_never_shows_the_empty_state() {
     let mut state = AppState::with(mh_fixtures::empty());
+    state.nav.bots_v2 = false;
     state.ready = false;
     let mut rt = crate::app_with(state).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -984,7 +989,7 @@ fn keep_awake_waits_for_the_system_before_it_changes() {
         assert_eq!(element(rt, "topbar-keep-awake").help.as_deref(), Some(help));
         assert_eq!(shown(rt, "keep-awake-on"), active);
         assert_eq!(shown(rt, "keep-awake-off"), !active);
-        assert_eq!(shown(rt, "keep-awake-dot"), active);
+        assert!(!shown(rt, "keep-awake-dot"));
     };
     shows(&rt, false);
 
@@ -1005,7 +1010,7 @@ fn keep_awake_waits_for_the_system_before_it_changes() {
     let button = element(&rt, "topbar-keep-awake");
     assert!(!button.disabled && !button.busy);
     assert_eq!(button.fill, rt.state.tokens().selected);
-    assert_eq!(element(&rt, "keep-awake-dot").fill, rt.state.tokens().green);
+    assert!(!shown(&rt, "keep-awake-dot"));
 
     rt.click("topbar-keep-awake");
     wakes.recv().unwrap();
@@ -1061,7 +1066,7 @@ fn keep_awake_says_why_it_did_not_change() {
             assert!(rt.find_by_role("button", name).is_ok(), "{lang:?}");
             let button = element(&rt, "topbar-keep-awake");
             assert_eq!(button.help.as_deref(), Some(help));
-            assert_eq!(element(&rt, "keep-awake-dot").fill, rt.state.tokens().red);
+            assert!(!shown(&rt, "keep-awake-dot"));
             assert_eq!(shown(&rt, "keep-awake-on"), active);
         }
     }

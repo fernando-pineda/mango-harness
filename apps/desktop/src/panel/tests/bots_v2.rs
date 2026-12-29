@@ -1,0 +1,303 @@
+use mh_i18n::Lang;
+use mh_protocol::Command;
+use mh_protocol::agents::Command as AgentCommand;
+use mh_protocol::connectors::{Command as ConnectorCommand, WatcherRouting};
+use mh_protocol::providers::Command as ProviderCommand;
+use mh_protocol::settings::Command as SettingsCommand;
+use rune::{Env, Runtime, TextEdit};
+
+use crate::app::{self, AppState, SettingsSection};
+use crate::panel::bots::BotModalSection;
+use crate::settings;
+
+const WINDOW: (f32, f32) = (1440.0, 900.0);
+
+fn v2_runtime(prepare: impl FnOnce(&mut AppState)) -> Runtime<AppState> {
+    let mut state = AppState::demo();
+    prepare(&mut state);
+    let mut rt = Runtime::new(state, app::view, WINDOW, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn shows(rt: &Runtime<AppState>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+#[test]
+fn bots_v2_is_default_layout_with_pinned_grid_minimal_header_and_native_chat() {
+    let mut rt = v2_runtime(|_| ());
+    assert!(rt.state.nav.bots_v2);
+    assert!(shows(&rt, "bots-v2-workspace"));
+    assert!(shows(&rt, "bots-v2-sidebar"));
+    assert!(shows(&rt, "bots-v2-pinned-grid"));
+    assert!(shows(&rt, "bots-v2-pin-bot-sol"));
+    assert!(shows(&rt, "bots-v2-pin-bot-vera"));
+    assert!(shows(&rt, "bots-v2-pin-bot-mateo"));
+    assert!(shows(&rt, "bots-v2-header"));
+    assert!(shows(&rt, "bots-v2-head-pill"));
+    assert!(shows(&rt, "bots-v2-sidebar-toggle"));
+    assert!(shows(&rt, "agent-chat-composer"));
+    assert!(shows(&rt, "agent-composer-provider"));
+    assert!(!shows(&rt, "bots-v2-right-sidebar"));
+    assert!(!shows(&rt, "keep-awake-dot"));
+    assert!(rt.duplicate_keys().is_empty());
+
+    // Search filters bots in sidebar
+    rt.click("bots-v2-search-btn");
+    rt.frame(1.0);
+    assert!(shows(&rt, "bots-v2-search-input"));
+    rt.update(|s, _| s.panel.bots.sidebar_search = TextEdit::new("Kira"));
+    rt.frame(1.0);
+    assert!(shows(&rt, "bots-v2-row-bot-kira"));
+    assert!(!shows(&rt, "bots-v2-pinned-grid"));
+}
+
+#[test]
+fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| w.settings.general.language = lang.code().into());
+        });
+
+        // Toggle collapsible right sidebar
+        rt.click("bots-v2-sidebar-toggle");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-right-sidebar"));
+        assert!(shows(&rt, "bots-v2-browser-section"));
+        assert!(shows(&rt, "bots-v2-opt-tasks"));
+        assert!(shows(&rt, "bots-v2-opt-watchers"));
+        assert!(shows(&rt, "bots-v2-opt-learning"));
+        assert!(shows(&rt, "bots-v2-opt-rules"));
+        assert!(shows(&rt, "bots-v2-opt-identity"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Ensure zero "Live" labels or "ACP" text anywhere
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                assert_ne!(s.trim(), "Live", "unexpected Live badge in {lang:?}");
+                assert!(
+                    !s.to_lowercase().contains("acp"),
+                    "protocol name leaked in {lang:?}: {s}"
+                );
+            }
+        }
+
+        // Open Scheduled tasks modal
+        rt.click("bots-v2-opt-tasks");
+        rt.frame(1.0);
+        assert_eq!(rt.state.panel.bots.bot_modal, Some(BotModalSection::Tasks));
+        assert!(shows(&rt, "bot-modal-tasks-page"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Switch to Watchers and configure a bot-scoped watcher
+        rt.click("bot-modal-nav-watchers");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-modal-watchers-page"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Switch to Learning (Memories + Wiki + Self-learning toggle)
+        rt.click("bot-modal-nav-learning");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-modal-learning-page"));
+        rt.click("bot-modal-tab-wiki");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-modal-wiki-title"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Switch to Rules & source of truth
+        rt.click("bot-modal-nav-rules");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-modal-rules-page"));
+        assert!(shows(&rt, "bot-modal-override-local"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Switch to Identity & model
+        rt.click("bot-modal-nav-identity");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bot-modal-identity-page"));
+        assert!(shows(&rt, "bot-modal-id-pin"));
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Close modal
+        rt.click("bot-modal-close");
+        rt.frame(1.0);
+        assert_eq!(rt.state.panel.bots.bot_modal, None);
+    }
+}
+
+#[test]
+fn bot_modal_actions_dispatch_v2_protocol_commands() {
+    let mut rt = v2_runtime(|s| {
+        s.panel.bots.right_sidebar_open = true;
+    });
+
+    // Save bot-scoped watcher
+    rt.click("bots-v2-opt-watchers");
+    rt.frame(1.0);
+    rt.click("bot-modal-add-watcher");
+    rt.frame(1.0);
+    rt.update(|s, _| {
+        s.panel.bots.watcher_editor.name = TextEdit::new("Stripe Alerts");
+        s.panel.bots.watcher_editor.instructions = TextEdit::new("Escalate failed renewals");
+    });
+    rt.frame(1.0);
+    rt.click("bot-watcher-save");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Connectors(ConnectorCommand::UpsertWatcher(cfg))
+            if cfg.name == "Stripe Alerts"
+                && cfg.bot_id.as_deref() == Some("bot-sol")
+                && cfg.routing == WatcherRouting::NotifyBot
+    )));
+
+    // Add bot wiki entry & toggle self-learning
+    rt.click("bot-modal-nav-learning");
+    rt.frame(1.0);
+    rt.click("bot-modal-self-learning");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotSelfLearning { id, enabled: false }) if id == "bot-sol"
+    )));
+    rt.click("bot-modal-tab-wiki");
+    rt.frame(1.0);
+    rt.update(|s, _| {
+        s.panel.bots.wiki_title_input = TextEdit::new("Playbook");
+        s.panel.bots.wiki_content_input = TextEdit::new("Verify cohorts weekly.");
+    });
+    rt.frame(1.0);
+    rt.click("bot-modal-wiki-add");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::UpsertBotWiki { bot, title, .. })
+            if bot == "bot-sol" && title == "Playbook"
+    )));
+
+    // Save bot rules
+    rt.click("bot-modal-nav-rules");
+    rt.frame(1.0);
+    rt.update(|s, _| {
+        s.panel.bots.bot_rules_draft = Some(("bot-sol".into(), TextEdit::new("Use real SQL.")));
+    });
+    rt.frame(1.0);
+    rt.click("bot-modal-rules-save");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotRules { id, rules, .. })
+            if id == "bot-sol" && rules == "Use real SQL."
+    )));
+}
+
+#[test]
+fn paused_empty_bot_and_empty_workspace_states_render_cleanly() {
+    let mut rt = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            for a in &mut w.agents.agents {
+                if !a.is_bot() {
+                    a.archived = true;
+                }
+            }
+            if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                if let Some(cfg) = &mut sol.bot {
+                    cfg.paused = true;
+                }
+                sol.messages.clear();
+            }
+        });
+    });
+    assert!(shows(&rt, "bots-v2-paused-empty"));
+    assert!(!shows(&rt, "bots-v2-floating-agents"));
+    rt.click("bots-v2-resume-btn");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotPaused { id, paused: false }) if id == "bot-sol"
+    )));
+
+    let empty = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            w.agents.agents.clear();
+            w.agents.groups.clear();
+        });
+    });
+    assert!(shows(&empty, "bots-v2-empty"));
+    assert!(shows(&empty, "bots-v2-empty-new"));
+}
+
+#[test]
+fn settings_provider_registry_and_override_local_setup_emit_commands() {
+    let mut rt = v2_runtime(|s| settings::open(s, SettingsSection::Providers));
+    assert!(shows(&rt, "providers-tab-installed"));
+    assert!(shows(&rt, "providers-tab-registry"));
+    rt.click("providers-tab-registry");
+    rt.frame(1.0);
+    assert!(shows(&rt, "registry-sync"));
+    assert!(shows(&rt, "registry-auto-update"));
+    rt.click("registry-sync");
+    rt.frame(1.0);
+    assert!(
+        rt.state
+            .client
+            .sent()
+            .contains(&Command::Providers(ProviderCommand::SyncRegistry))
+    );
+    rt.click("registry-auto-update");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Settings(SettingsCommand::SetRules(r)) if !r.auto_update_providers
+    )));
+
+    rt.click("settings-nav-rules");
+    rt.frame(1.0);
+    assert!(shows(&rt, "rules-override-local-toggle"));
+    rt.click("rules-override-local-toggle");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Settings(SettingsCommand::SetRules(r)) if !r.override_local_setup
+    )));
+}
+
+#[test]
+fn per_bot_scoping_and_v2_ux_safeguards_work() {
+    let mut rt = v2_runtime(|s| {
+        s.panel.bots.right_sidebar_open = true;
+    });
+    // Sol owns its own browser session and child deployed agents.
+    assert!(shows(&rt, "bots-v2-floating-agents"));
+    assert!(shows(&rt, "bots-v2-browser-viewport"));
+
+    // Switching to Vera must NOT leak Sol's browser or Sol's deployed agents.
+    rt.click("bots-v2-pin-bot-vera");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bots-v2-floating-agents"));
+    assert!(shows(&rt, "bots-v2-browser-idle"));
+    assert!(!shows(&rt, "bots-v2-browser-viewport"));
+
+    // Delete bot in Identity modal requires two-step confirmation.
+    rt.click("bots-v2-opt-identity");
+    rt.frame(1.0);
+    rt.click("bot-modal-id-delete");
+    rt.frame(1.0);
+    assert!(shows(&rt, "bot-modal-id-delete-confirm"));
+    assert!(
+        !rt.state
+            .client
+            .sent()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Agents(AgentCommand::RemoveBot { .. })))
+    );
+    rt.click("bot-modal-id-delete-confirm");
+    rt.frame(1.0);
+    assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::RemoveBot { id }) if id == "bot-vera"
+    )));
+}

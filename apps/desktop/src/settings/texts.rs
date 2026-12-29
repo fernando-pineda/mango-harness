@@ -2,8 +2,8 @@ use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
 use mh_protocol::connectors::Credential;
 
-pub const SETTINGS: Text = Text::new("Settings", "Settings");
-pub const CLOSE: Text = Text::new("Close Settings", "Cerrar Settings");
+pub const SETTINGS: Text = Text::new("Settings", "Configuración");
+pub const CLOSE: Text = Text::new("Close Settings", "Cerrar Configuración");
 pub const OFFLINE: Text = Text::new(
     "No connection to the daemon.",
     "Sin conexión con el daemon.",
@@ -711,7 +711,43 @@ pub const WATCHER_ROUTE_DISPATCH: Text = Text::new(
     "Dispatch to #folder project",
     "Despachar al proyecto #folder",
 );
+pub const WATCHER_ROUTE_BOT: Text = Text::new("Notify bot directly", "Avisar directo al bot");
 pub const WATCHER_SECRET_SET: Text = Text::new("Secret configured", "Secreto configurado");
+
+pub const PROVIDERS_TAB_INSTALLED: Text = Text::new("Installed", "Instalados");
+pub const PROVIDER_REGISTRY: Text = Text::new("Provider Registry", "Registro de proveedores");
+pub const PROVIDER_REGISTRY_ABOUT: Text = Text::new(
+    "Install, launch and update providers from the remote catalog automatically.",
+    "Instala, inicia y actualiza proveedores desde el catálogo remoto automáticamente.",
+);
+pub const REGISTRY_SYNC: Text = Text::new("Sync catalog", "Sincronizar catálogo");
+pub const REGISTRY_SYNCED: Text = Text::new("Catalog sync requested", "Sincronización solicitada");
+pub const REGISTRY_AUTO_UPDATE: Text = Text::new(
+    "Auto-update providers",
+    "Actualizar proveedores automáticamente",
+);
+pub const REGISTRY_AUTO_UPDATE_ABOUT: Text = Text::new(
+    "Keep installed registry providers up to date automatically.",
+    "Mantiene actualizados automáticamente los proveedores instalados del registro.",
+);
+pub const REGISTRY_SEARCH: Text = Text::new("Search providers...", "Buscar proveedores...");
+pub const REGISTRY_EMPTY: Text = Text::new(
+    "No registry providers match your search.",
+    "Ningún proveedor del registro coincide con tu búsqueda.",
+);
+pub const REGISTRY_INSTALL: Text = Text::new("Install", "Instalar");
+pub const REGISTRY_UPDATE: Text = Text::new("Update", "Actualizar");
+pub const REGISTRY_INSTALLED: Text = Text::new("Installed", "Instalado");
+pub const REGISTRY_INSTALLING: Text =
+    Text::new("Installing provider...", "Instalando proveedor...");
+pub const REGISTRY_UPDATING: Text = Text::new("Updating provider...", "Actualizando proveedor...");
+
+pub const OVERRIDE_LOCAL_SETUP: Text =
+    Text::new("Override local setup", "Sobrescribir configuración local");
+pub const OVERRIDE_LOCAL_SETUP_ABOUT: Text = Text::new(
+    "Mango Harness is the single source of truth: ignore local dotfiles, CLAUDE.md and AGENTS.md when launching providers.",
+    "Mango Harness es la única fuente de verdad: ignora dotfiles locales, CLAUDE.md y AGENTS.md al iniciar proveedores.",
+);
 
 pub fn watcher_toggle(lang: Lang, name: &str) -> String {
     match lang {
@@ -748,4 +784,19 @@ pub fn delete_agent_description(lang: Lang, name: &str) -> String {
         En => format!("Are you sure you want to delete {name}? This action cannot be undone."),
         Es => format!("¿Seguro que quieres eliminar a {name}? Esta acción no se puede deshacer."),
     }
+}
+
+pub fn registry_description(lang: Lang, id: &str, fallback: &str) -> String {
+    if lang == Es {
+        match id {
+            "claude" => return "Asistente de código Claude de Anthropic".into(),
+            "codex" => return "Asistente de código de OpenAI".into(),
+            "gemini" => return "CLI oficial de Google para Gemini".into(),
+            "antigravity" => return "Agente de código con IA de Google".into(),
+            "cursor" => return "Agente de código de Cursor".into(),
+            "amp" => return "Agente de código Amp".into(),
+            _ => {}
+        }
+    }
+    fallback.to_owned()
 }
