@@ -156,7 +156,17 @@ fn right_sidebar_and_settings_style_bot_modals_work_in_en_and_es() {
         rt.click("bot-modal-nav-identity");
         rt.frame(1.0);
         assert!(shows(&rt, "bot-modal-identity-page"));
-        assert!(shows(&rt, "bot-modal-id-pin"));
+        assert!(!shows(&rt, "bot-modal-id-pin"));
+        assert!(shows(&rt, "bot-modal-id-save"));
+        assert!(shows(&rt, "bot-modal-id-delete"));
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                assert!(
+                    !s.contains("Pin to top 3") && !s.contains("Fijar en el top 3"),
+                    "unexpected pin-to-top-3 copy in {lang:?}: {s}"
+                );
+            }
+        }
         assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
 
         // Close modal and toggle right sidebar closed via the chat header button
