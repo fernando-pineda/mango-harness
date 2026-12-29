@@ -29,11 +29,45 @@ fn bots_v2_home(s: &mut AppState) {
     s.nav.bots_v2 = true;
     s.panel.bots.right_sidebar_open = false;
     s.panel.bots.bot_modal = None;
+    s.panel.bots.group_tasks_modal = false;
 }
 
 fn bots_v2_sidebar(s: &mut AppState) {
     bots_v2_home(s);
     s.panel.bots.right_sidebar_open = true;
+}
+
+fn bots_v2_group_chat(s: &mut AppState) {
+    bots_v2_home(s);
+    let gid = s
+        .client
+        .state()
+        .agents
+        .bot_groups()
+        .next()
+        .map(|g| g.id.clone());
+    if let Some(gid) = gid {
+        s.panel.bots.joined = Some(panel::bots::JoinedSelection::BotGroup(gid));
+    }
+}
+
+fn bots_v2_group_sidebar(s: &mut AppState) {
+    bots_v2_group_chat(s);
+    s.panel.bots.right_sidebar_open = true;
+}
+
+fn bots_v2_group_tasks(s: &mut AppState) {
+    bots_v2_group_sidebar(s);
+    let gid = s
+        .client
+        .state()
+        .agents
+        .bot_groups()
+        .next()
+        .map(|g| g.id.clone());
+    if let Some(gid) = gid {
+        panel::bots::workspace::open_group_tasks_modal(s, &gid);
+    }
 }
 
 fn bots_v2_modal(s: &mut AppState, section: panel::bots::BotModalSection) {
@@ -258,6 +292,9 @@ pub const SCENES: &[Scene] = scenes! {
     "chief-subagents" => shell::scenes::chief_subagents,
     "bots-v2-home" => bots_v2_home,
     "bots-v2-sidebar" => bots_v2_sidebar,
+    "bots-v2-group-chat" => bots_v2_group_chat,
+    "bots-v2-group-sidebar" => bots_v2_group_sidebar,
+    "bots-v2-group-tasks" => bots_v2_group_tasks,
     "bots-v2-modal-tasks" => bots_v2_modal_tasks,
     "bots-v2-modal-watchers" => bots_v2_modal_watchers,
     "bots-v2-modal-learning" => bots_v2_modal_learning,

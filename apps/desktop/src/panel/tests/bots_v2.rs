@@ -1,6 +1,6 @@
 use mh_i18n::Lang;
 use mh_protocol::Command;
-use mh_protocol::agents::{Command as AgentCommand, Group, Status};
+use mh_protocol::agents::{Command as AgentCommand, Group, Status, TaskTarget};
 use mh_protocol::connectors::{Command as ConnectorCommand, WatcherRouting};
 use mh_protocol::providers::Command as ProviderCommand;
 use mh_protocol::settings::Command as SettingsCommand;
@@ -2709,4 +2709,225 @@ fn per_bot_learning_indicator_uses_bot_avatar_copy_hides_model_and_opens_memorie
         );
         assert!(shows(&rt, "bot-modal-learning-page"), "{lang:?}");
     }
+}
+
+#[test]
+fn group_chat_header_has_sidebar_toggle_and_collapsible_right_sidebar_in_en_and_es() {
+    for lang in Lang::ALL {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| w.settings.general.language = lang.code().into());
+        });
+
+        // Select a bot group from the left sidebar
+        rt.click("bots-v2-group-bot-group-growth");
+        rt.frame(1.0);
+
+        // Old loose Tasks / Edit group header buttons must be removed
+        assert!(!shows(&rt, "bots-v2-group-tasks-btn"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-group-edit-btn"), "{lang:?}");
+
+        // Header shows group pill + collapsible sidebar toggle
+        assert!(shows(&rt, "bots-v2-header"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-head-pill"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-sidebar-toggle"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-right-sidebar"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Open collapsible right group sidebar
+        rt.click("bots-v2-sidebar-toggle");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-right-sidebar"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-options"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-opt-tasks"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-opt-edit"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-members"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-members-edit"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-member-bot-sol"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-member-bot-vera"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-group-member-bot-mateo"), "{lang:?}");
+        assert!(!shows(&rt, "bots-v2-sidebar-pause"), "{lang:?}");
+        assert!(!shows(&rt, "bot-status-ring-bot-sol"), "{lang:?}");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Supervisor")),
+            "expected Supervisor badge in {lang:?}"
+        );
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Ensure zero "Live" labels or "ACP" text anywhere
+        for el in rt.elements() {
+            for s in [el.text, el.label, el.help].into_iter().flatten() {
+                assert_ne!(s.trim(), "Live", "unexpected Live badge in {lang:?}");
+                assert!(
+                    !s.to_lowercase().contains("acp"),
+                    "protocol name leaked in {lang:?}: {s}"
+                );
+            }
+        }
+
+        // Open Settings-style group tasks modal from sidebar
+        rt.click("bots-v2-group-opt-tasks");
+        rt.frame(1.0);
+        assert!(rt.state.panel.bots.group_tasks_modal, "{lang:?}");
+        assert!(shows(&rt, "group-tasks-modal"), "{lang:?}");
+        assert!(shows(&rt, "group-modal-tasks-page"), "{lang:?}");
+        assert!(shows(&rt, "group-modal-new-task"), "{lang:?}");
+        assert!(shows(&rt, "task-row-task-grp-pulse"), "{lang:?}");
+        assert!(shows(&rt, "task-run-task-grp-pulse"), "{lang:?}");
+        assert!(shows(&rt, "task-edit-task-grp-pulse"), "{lang:?}");
+        assert!(shows(&rt, "task-switch-task-grp-pulse"), "{lang:?}");
+        assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
+
+        // Run now, pause, edit, history, and new task actions all work
+        rt.click("task-run-task-grp-pulse");
+        rt.frame(1.0);
+        assert_eq!(rt.state.panel.bots.task_history, None);
+        assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+            cmd,
+            Command::Agents(AgentCommand::RunScheduledTaskNow { id }) if id == "task-grp-pulse"
+        )));
+
+        rt.click("task-switch-task-grp-pulse");
+        rt.frame(1.0);
+        assert_eq!(rt.state.panel.bots.task_history, None);
+        assert!(rt.state.client.sent().iter().any(|cmd| matches!(
+            cmd,
+            Command::Agents(AgentCommand::SetScheduledTaskEnabled { id, enabled: false })
+                if id == "task-grp-pulse"
+        )));
+
+        rt.click("task-edit-task-grp-pulse");
+        rt.frame(1.0);
+        assert_eq!(rt.state.panel.bots.task_history, None);
+        assert!(rt.state.panel.bots.task_editor.open);
+        assert_eq!(
+            rt.state.panel.bots.task_editor.editing_id.as_deref(),
+            Some("task-grp-pulse")
+        );
+        rt.update(|s, _| {
+            s.panel.bots.task_editor.close();
+        });
+        rt.frame(1.0);
+
+        rt.click("task-row-task-grp-pulse");
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.panel.bots.task_history.as_deref(),
+            Some("task-grp-pulse")
+        );
+        rt.update(|s, _| {
+            s.panel.bots.task_history = None;
+        });
+        rt.frame(1.0);
+
+        rt.click("group-modal-new-task");
+        rt.frame(1.0);
+        assert!(rt.state.panel.bots.task_editor.open);
+        assert_eq!(rt.state.panel.bots.task_editor.editing_id, None);
+        assert!(matches!(
+            rt.state.panel.bots.task_editor.target,
+            Some(TaskTarget::Group { ref group_id, .. }) if group_id == "bot-group-growth"
+        ));
+        rt.update(|s, _| {
+            s.panel.bots.task_editor.close();
+        });
+        rt.frame(1.0);
+
+        // Close group tasks modal and dismiss transient run toast
+        rt.click("group-modal-close");
+        rt.update(|s, _| {
+            s.toasts = Default::default();
+        });
+        rt.frame(1.0);
+        assert!(!rt.state.panel.bots.group_tasks_modal);
+        assert!(!shows(&rt, "group-tasks-modal"));
+
+        // Open Edit group modal from sidebar option and from Members edit icon
+        rt.click("bots-v2-group-opt-edit");
+        rt.frame(1.0);
+        assert!(rt.state.panel.bots.group_editor.open);
+        assert_eq!(
+            rt.state.panel.bots.group_editor.editing_id.as_deref(),
+            Some("bot-group-growth")
+        );
+        rt.update(|s, _| {
+            s.panel.bots.group_editor.close();
+        });
+        rt.frame(1.0);
+
+        rt.click("bots-v2-group-members-edit");
+        rt.frame(1.0);
+        assert!(rt.state.panel.bots.group_editor.open);
+        rt.update(|s, _| {
+            s.panel.bots.group_editor.close();
+        });
+        rt.frame(1.0);
+
+        // Clicking a member jumps directly to that bot
+        rt.click("bots-v2-group-member-bot-vera");
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.panel.bots.joined,
+            Some(JoinedSelection::Bot("bot-vera".into()))
+        );
+        assert!(shows(&rt, "bots-v2-browser-section"));
+
+        // Return to group and collapse right sidebar
+        rt.click("bots-v2-group-bot-group-growth");
+        rt.frame(1.0);
+        assert!(shows(&rt, "bots-v2-group-options"));
+        rt.click("bots-v2-sidebar-toggle");
+        rt.frame(1.0);
+        assert!(!shows(&rt, "bots-v2-right-sidebar"));
+    }
+}
+
+#[test]
+fn group_right_sidebar_handles_member_status_states_and_empty_states() {
+    // Exercise working, paused, failed, and idle members simultaneously
+    let rt = v2_runtime(|s| {
+        s.panel.bots.joined = Some(JoinedSelection::BotGroup("bot-group-growth".into()));
+        s.panel.bots.right_sidebar_open = true;
+        s.edit_offline(|w| {
+            for a in &mut w.agents.agents {
+                if a.id == "bot-sol" {
+                    a.status = Status::Running;
+                } else if a.id == "bot-vera" {
+                    if let Some(cfg) = &mut a.bot {
+                        cfg.paused = true;
+                    }
+                } else if a.id == "bot-mateo" {
+                    a.status = Status::Failed;
+                }
+            }
+        });
+    });
+    assert!(shows(&rt, "bots-v2-right-sidebar"));
+    assert!(shows(&rt, "bots-v2-group-member-bot-sol"));
+    assert!(shows(&rt, "bots-v2-group-member-bot-vera"));
+    assert!(shows(&rt, "bots-v2-group-member-bot-mateo"));
+    assert!(rt.duplicate_keys().is_empty());
+
+    // Empty members and zero scheduled tasks
+    let empty_group = v2_runtime(|s| {
+        s.panel.bots.joined = Some(JoinedSelection::BotGroup("bot-group-growth".into()));
+        s.panel.bots.right_sidebar_open = true;
+        s.panel.bots.group_tasks_modal = true;
+        s.edit_offline(|w| {
+            if let Some(g) = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-growth")
+            {
+                g.members.clear();
+                g.chief = None;
+            }
+            w.agents.scheduled_tasks.clear();
+        });
+    });
+    assert!(shows(&empty_group, "bots-v2-right-sidebar"));
+    assert!(shows(&empty_group, "group-tasks-modal"));
+    assert!(empty_group.duplicate_keys().is_empty());
 }

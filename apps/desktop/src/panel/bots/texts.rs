@@ -756,6 +756,11 @@ pub fn leave_group_move_impact(lang: Lang, bot_name: &str, dest_group: &str) -> 
 pub const SEARCH_BOTS: Text = Text::new("Search bots...", "Buscar bots...");
 pub const SEARCH_BOTS_BTN: Text = Text::new("Search bots", "Buscar bots");
 pub const OPEN_BOT_SIDEBAR: Text = Text::new("Bot sidebar", "Panel del bot");
+pub const OPEN_GROUP_SIDEBAR: Text = Text::new("Group sidebar", "Panel del grupo");
+pub const GROUP_OPTIONS_HEAD: Text = Text::new("GROUP OPTIONS", "OPCIONES DEL GRUPO");
+pub const GROUP_MEMBERS_HEAD: Text = Text::new("MEMBERS", "MIEMBROS");
+pub const GROUP_SETTINGS: Text = Text::new("Group settings", "Ajustes del grupo");
+pub const NO_GROUP_MEMBERS: Text = Text::new("No members yet", "Aún no hay miembros");
 pub const BROWSER_HEAD: Text = Text::new("BROWSER", "NAVEGADOR");
 pub const BROWSER_IDLE: Text = Text::new(
     "Browser preview appears here when the bot navigates.",
@@ -822,7 +827,6 @@ pub const DELETE_BOT_CONFIRM_SUB: Text = Text::new(
     "Esto elimina permanentemente el bot, su historial de chat, memorias y tareas programadas.",
 );
 pub const EDIT_GROUP_SHORT: Text = Text::new("Edit group", "Editar grupo");
-pub const GROUP_TASKS_SHORT: Text = Text::new("Tasks", "Tareas");
 pub const NO_WIKI: Text = Text::new(
     "No wiki pages yet. Add a page above or let self-learning build them.",
     "Aún no hay páginas wiki. Agrega una arriba o deja que el autoaprendizaje las genere.",

@@ -2041,7 +2041,7 @@ private struct BotOptionsSheet: View {
     }
 }
 
-// MARK: - Bot Group Detail View (Chat / Scheduled / Rules)
+// MARK: - Bot Group Detail View (Minimal Header + Floating Agents + Options Sheet)
 
 private struct DeployedAgentsStrip: View {
     @Environment(AppModel.self) private var app
@@ -2087,15 +2087,11 @@ private struct DeployedAgentsStrip: View {
 }
 
 struct BotGroupDetailView: View {
-    enum Tab: Hashable { case chat, scheduled, rules }
-
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     let id: String
 
-    @State private var tab: Tab = .chat
-    @State private var rulesDraft = ""
-    @State private var rulesLoadedFor: String?
+    @State private var isOptionsOpen = false
     @State private var groupEditor: BotGroupEditorPresentation?
     @State private var taskEditor: TaskEditorPresentation?
     @State private var taskHistory: TaskHistoryPresentation?
@@ -2103,7 +2099,6 @@ struct BotGroupDetailView: View {
     var body: some View {
         let state = client.workspace.agents
         if let group = state.botGroups.first(where: { $0.id == id }) {
-            let tasks = state.tasksForGroup(group.id)
             let memberIDs = Set(state.groupMemberBots(group).map(\.id))
             let activeDeployed = state.agents.filter {
                 $0.isActiveInPanel && !$0.isBot && $0.isActive
@@ -2115,31 +2110,35 @@ struct BotGroupDetailView: View {
                 if !activeDeployed.isEmpty {
                     DeployedAgentsStrip(agents: activeDeployed)
                 }
-                BoardTabList(
-                    options: [Tab.chat, Tab.scheduled, Tab.rules],
-                    selection: tab,
-                    title: { item in
-                        switch item {
-                        case .chat: "Chat"
-                        case .scheduled: "Scheduled"
-                        case .rules: "Rules"
-                        }
-                    },
-                    onSelect: { tab = $0 }
-                )
-                .padding(.horizontal, 12)
 
-                switch tab {
-                case .chat:
-                    groupChatTab(group)
-                case .scheduled:
-                    groupTasksTab(group, tasks: tasks)
-                case .rules:
-                    groupRulesTab(group)
-                }
+                GroupChatBody(group: group, showEmptyWelcome: false, showStatusPills: false)
+                    .id(group.id)
             }
             .background(Theme.canvas)
             .toolbarVisibility(.hidden, for: .navigationBar)
+            .sheet(isPresented: $isOptionsOpen) {
+                BotGroupOptionsSheet(
+                    groupId: group.id,
+                    onEditGroup: {
+                        isOptionsOpen = false
+                        groupEditor = BotGroupEditorPresentation(group: group)
+                    },
+                    onNewTask: {
+                        isOptionsOpen = false
+                        taskEditor = TaskEditorPresentation(
+                            target: .group(groupId: group.id, assignees: []), task: nil)
+                    },
+                    onEditTask: { task in
+                        isOptionsOpen = false
+                        taskEditor = TaskEditorPresentation(target: task.target, task: task)
+                    },
+                    onOpenTaskHistory: { taskId in
+                        isOptionsOpen = false
+                        taskHistory = TaskHistoryPresentation(id: taskId)
+                    }
+                )
+                .preferredColorScheme(client.colorScheme)
+            }
             .sheet(item: $groupEditor) { item in
                 BotGroupEditorSheet(group: item.group)
                     .preferredColorScheme(client.colorScheme)
@@ -2180,152 +2179,305 @@ struct BotGroupDetailView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Back to Bots")
 
-            GroupStack(group: group, size: 24, overlapRatio: 0.44)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(group.name)
-                        .type(16, .semibold)
+            Spacer(minLength: 4)
+
+            Button {
+                groupEditor = BotGroupEditorPresentation(group: group)
+            } label: {
+                HStack(spacing: 8) {
+                    GroupStack(group: group, size: 22, overlapRatio: 0.44)
+                    Text(verbatim: group.name)
+                        .type(15, .semibold)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                    if let project = group.project, let tag = BotFormatting.folderTag(project) {
-                        FolderChip(folder: tag)
-                            .fixedSize()
-                    }
                 }
-                let workingBots = client.workspace.agents.groupWorkingBots(group)
-                if let lead = workingBots.first {
-                    CompactBotWorkingLine(
-                        bot: lead,
-                        isSupervisor: group.matchesChief(lead),
-                        extraCount: max(0, workingBots.count - 1))
-                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.hover.opacity(0.6), in: .capsule)
             }
+            .buttonStyle(.plain)
+
             Spacer(minLength: 4)
             DeployedAgentsPill(parentBotIds: group.members)
             Button {
-                app.perform(
-                    .agents(
-                        .upsertGroup(
-                            id: group.id, name: group.name, rules: group.rules,
-                            project: group.project, members: group.members, chief: group.chief,
-                            isBotGroup: true, notifications: !group.notifications)))
+                isOptionsOpen = true
             } label: {
-                Image(systemName: group.notifications ? "bell.fill" : "bell.slash")
-                    .font(.system(size: 14))
-                    .foregroundStyle(group.notifications ? Theme.text2 : Theme.text3)
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Theme.text2)
                     .frame(width: 34, height: 34)
-                    .background(group.notifications ? Theme.hover : .clear, in: .rect(cornerRadius: 8))
                     .contentShape(.rect.inset(by: -5))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Notifications")
-
-            Menu {
-                Button(group.pinned ? "Unpin" : "Pin") {
-                    app.perform(
-                        .agents(.setGroupPinned(id: group.id, pinned: !group.pinned)))
-                }
-                Button("Edit bot group") {
-                    groupEditor = BotGroupEditorPresentation(group: group)
-                }
-                Button("Delete group", role: .destructive) {
-                    app.perform(.agents(.removeGroup(id: group.id)))
-                    app.agentPath = []
-                }
-            } label: {
-                Icon("more", 16)
-                    .foregroundStyle(Theme.text3)
-                    .frame(width: 34, height: 34)
-                    .contentShape(.rect.inset(by: -5))
-            }
-            .accessibilityLabel("More options")
+            .accessibilityLabel("Group options")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 6)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+}
+
+private struct MemberAvatarStatusDot: View {
+    let bot: Agents.Agent
+    let size: CGFloat
+
+    private var dotColor: Color {
+        if bot.isBotPaused { return Board.backgroundQuaternaryHover }
+        if bot.status == .failed { return Board.statusDotRed }
+        if bot.isActive { return Board.statusDotYellow }
+        return Board.statusDotGreen
     }
 
-    private func groupChatTab(_ group: Agents.Group) -> some View {
-        GroupChatBody(group: group, showEmptyWelcome: false, showStatusPills: false)
-            .id(group.id)
+    var body: some View {
+        ChiefAvatar(
+            avatar: bot.botAvatar,
+            size: size,
+            isAnimated: !bot.isBotPaused && bot.isActive
+        )
+        .frame(width: size, height: size)
+        .overlay(alignment: .bottomTrailing) {
+            ZStack {
+                Circle()
+                    .fill(Theme.canvas)
+                    .frame(width: 11, height: 11)
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 8, height: 8)
+            }
+            .offset(x: 1, y: 1)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct BotGroupOptionsSheet: View {
+    enum Section: String, CaseIterable {
+        case overview, tasks
     }
 
-    private func groupTasksTab(_ group: Agents.Group, tasks: [Agents.ScheduledTask]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Group recurring tasks")
-                            .type(16, .semibold)
-                            .foregroundStyle(Theme.text)
-                        Text("Run on schedule for assigned bots or everyone.")
-                            .type(12.5)
-                            .foregroundStyle(Theme.text3)
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.dismiss) private var dismiss
+
+    let groupId: String
+    let onEditGroup: () -> Void
+    let onNewTask: () -> Void
+    let onEditTask: (Agents.ScheduledTask) -> Void
+    let onOpenTaskHistory: (String) -> Void
+
+    @State private var section: Section = .overview
+
+    private var group: Agents.Group? {
+        client.workspace.agents.botGroups.first { $0.id == groupId }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let group {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if section == .overview {
+                                overviewContent(group)
+                            } else {
+                                tasksContent(group)
+                            }
+                        }
+                        .padding(16)
                     }
-                    Spacer()
-                    Button("New task") {
-                        taskEditor = TaskEditorPresentation(
-                            target: .group(groupId: group.id, assignees: []), task: nil)
-                    }
-                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+                    .scrollIndicators(.hidden)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+            }
+            .background(Theme.canvas)
+            .navigationTitle(sectionTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if section != .overview {
+                        Button("Back") { section = .overview }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
 
-                if tasks.isEmpty {
-                    Text("No recurring tasks yet.")
-                        .type(14)
+    private var sectionTitle: LocalizedStringKey {
+        switch section {
+        case .overview: "Group options"
+        case .tasks: "Scheduled tasks"
+        }
+    }
+
+    @ViewBuilder
+    private func overviewContent(_ group: Agents.Group) -> some View {
+        let state = client.workspace.agents
+        let tasksCount = state.tasksForGroup(group.id).count
+        let bots = state.groupMemberBots(group)
+        let members = bots.filter { group.matchesChief($0) } + bots.filter { !group.matchesChief($0) }
+        let projectMeta = group.project
+            .flatMap(BotFormatting.folderTag)
+            .map { "#\($0)" } ?? ""
+
+        VStack(alignment: .leading, spacing: 4) {
+            Text("GROUP OPTIONS")
+                .type(11, .semibold)
+                .foregroundStyle(Theme.text3)
+                .padding(.bottom, 4)
+
+            optionButton("Scheduled tasks", meta: "\(tasksCount)") { section = .tasks }
+            Hairline()
+            optionButton("Group settings", meta: projectMeta, action: onEditGroup)
+        }
+
+        Hairline()
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                HStack(spacing: 6) {
+                    Text("MEMBERS")
+                        .type(11, .semibold)
                         .foregroundStyle(Theme.text3)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                } else {
-                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
-                        if idx > 0 { Hairline().padding(.horizontal, 16) }
-                        ScheduledTaskRow(task: task, onOpenHistory: {
-                            taskHistory = TaskHistoryPresentation(id: task.id)
-                        })
+                    Text(verbatim: "\(members.count)")
+                        .type(11, .regular)
+                        .foregroundStyle(Theme.text3)
+                }
+                Spacer()
+                Button("Edit", action: onEditGroup)
+                    .type(12.5, .medium)
+                    .foregroundStyle(Theme.text2)
+                    .buttonStyle(.plain)
+            }
+            .padding(.bottom, 2)
+
+            if members.isEmpty {
+                Text("No members yet")
+                    .type(13.5)
+                    .foregroundStyle(Theme.text3)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(Array(members.enumerated()), id: \.element.id) { idx, member in
+                    if idx > 0 { Hairline() }
+                    Button {
+                        dismiss()
+                        app.show(bot: member.id)
+                    } label: {
+                        HStack(spacing: 10) {
+                            MemberAvatarStatusDot(bot: member, size: 30)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(verbatim: member.name)
+                                        .type(15, .medium)
+                                        .foregroundStyle(Theme.text)
+                                        .lineLimit(1)
+                                    if group.matchesChief(member) {
+                                        Text("Supervisor")
+                                            .type(10.5, .medium)
+                                            .foregroundStyle(Theme.blue)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Theme.chip, in: .rect(cornerRadius: 5))
+                                            .fixedSize()
+                                    }
+                                }
+                                if member.isBotPaused {
+                                    Text("Paused")
+                                        .type(12.5)
+                                        .foregroundStyle(Theme.text3)
+                                        .lineLimit(1)
+                                } else {
+                                    let role = member.bot?.role.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                    let sub = role.isEmpty ? "#\(member.folder)" : role
+                                    Text(verbatim: sub)
+                                        .type(12.5)
+                                        .foregroundStyle(Theme.text3)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.text3)
+                        }
+                        .padding(.vertical, 8)
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .scrollIndicators(.hidden)
+
+        Hairline()
+
+        HStack(spacing: 10) {
+            Button(group.pinned ? "Unpin" : "Pin") {
+                app.perform(.agents(.setGroupPinned(id: group.id, pinned: !group.pinned)))
+            }
+            .buttonStyle(BoardButtonStyle(kind: .secondary, size: .small))
+            Spacer(minLength: 0)
+            Button("Delete group") {
+                dismiss()
+                app.perform(.agents(.removeGroup(id: group.id)))
+                app.agentPath = []
+            }
+            .buttonStyle(BoardButtonStyle(kind: .danger, size: .small))
+        }
     }
 
-    private func groupRulesTab(_ group: Agents.Group) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                AreaField(label: "Group rules", text: $rulesDraft)
-                Text("Only mentioned bots reply. Supervisor wakes once after everyone finishes.")
-                    .type(12.5)
-                    .foregroundStyle(Theme.text3)
-                HStack {
-                    Spacer()
-                    Button("Save changes") {
-                        app.perform(
-                            .agents(
-                                .upsertGroup(
-                                    id: group.id, name: group.name,
-                                    rules: rulesDraft.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    project: group.project, members: group.members,
-                                    chief: group.chief, isBotGroup: true,
-                                    notifications: group.notifications)),
-                            done: "Rules saved")
-                    }
-                    .buttonStyle(BoardButtonStyle(kind: .primary, size: .medium))
+    private func optionButton(
+        _ title: LocalizedStringKey, meta: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .type(15, .medium)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if !meta.isEmpty {
+                    Text(verbatim: meta)
+                        .type(13)
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(1)
                 }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.text3)
             }
-            .padding(16)
+            .padding(.vertical, 10)
+            .contentShape(.rect)
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .onAppear {
-            if rulesLoadedFor != group.id {
-                rulesDraft = group.rules
-                rulesLoadedFor = group.id
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func tasksContent(_ group: Agents.Group) -> some View {
+        let tasks = client.workspace.agents.tasksForGroup(group.id)
+        HStack(alignment: .top, spacing: 10) {
+            Text("Each task runs in the group chat and can be assigned to one bot or everyone.")
+                .type(13)
+                .foregroundStyle(Theme.text3)
+            Spacer()
+            Button("New task", action: onNewTask)
+                .buttonStyle(BoardButtonStyle(kind: .primary, size: .small))
+        }
+        if tasks.isEmpty {
+            Text("No recurring tasks yet.")
+                .type(14)
+                .foregroundStyle(Theme.text3)
+                .padding(.vertical, 24)
+        } else {
+            ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
+                if idx > 0 { Hairline() }
+                ScheduledTaskRow(
+                    task: task,
+                    onOpenHistory: { onOpenTaskHistory(task.id) },
+                    onEdit: { onEditTask(task) }
+                )
+                .padding(.horizontal, -16)
             }
-        }
-        .onChange(of: group.rules) { _, next in
-            rulesDraft = next
         }
     }
 }
@@ -2537,6 +2689,7 @@ private struct ScheduledTaskRow: View {
     @Environment(\.frozenNow) private var frozenNow
     let task: Agents.ScheduledTask
     let onOpenHistory: () -> Void
+    var onEdit: (() -> Void)? = nil
 
     private var lang: String {
         let synced = client.workspace.settings.general.language
@@ -2577,6 +2730,18 @@ private struct ScheduledTaskRow: View {
                             .background(Theme.hover, in: .rect(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
+
+                    if let onEdit {
+                        Button(action: onEdit) {
+                            Label("Edit", systemImage: "pencil")
+                                .type(12, .medium)
+                                .foregroundStyle(Theme.text2)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Theme.hover, in: .rect(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     if task.enabled {
                         let nowMs = frozenNow ?? Int(Date().timeIntervalSince1970 * 1000)

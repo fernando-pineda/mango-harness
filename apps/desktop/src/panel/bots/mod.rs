@@ -414,6 +414,7 @@ pub struct BotsState {
     pub bot_modal: Option<BotModalSection>,
     pub learning_popover: Option<AgentId>,
     pub learning_popover_tab: LearningViewTab,
+    pub group_tasks_modal: bool,
     pub learning_tab: LearningViewTab,
     pub memory_category: Category,
     pub memory_input: TextEdit,
@@ -456,6 +457,7 @@ impl BotsState {
         self.editing_memory = None;
         self.editing_wiki_id = None;
         self.confirm_delete_bot = None;
+        self.group_tasks_modal = false;
     }
 
     pub fn open_bot(&mut self, id: AgentId) {
@@ -477,6 +479,7 @@ impl BotsState {
         self.editing_memory = None;
         self.editing_wiki_id = None;
         self.confirm_delete_bot = None;
+        self.group_tasks_modal = false;
     }
 
     pub fn open_group(&mut self, id: GroupId) {
@@ -487,6 +490,7 @@ impl BotsState {
         self.header_more_open = false;
         self.add_menu_open = false;
         self.learning_popover = None;
+        self.group_tasks_modal = false;
     }
 }
 

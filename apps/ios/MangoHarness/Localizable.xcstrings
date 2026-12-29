@@ -3115,6 +3115,16 @@
         }
       }
     },
+    "Each task runs in the group chat and can be assigned to one bot or everyone.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cada tarea se ejecuta en el chat del grupo y puede asignarse a un bot o a todos."
+          }
+        }
+      }
+    },
     "Edit": {
       "localizations": {
         "es": {
@@ -3545,6 +3555,16 @@
         }
       }
     },
+    "GROUP OPTIONS": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPCIONES DEL GRUPO"
+          }
+        }
+      }
+    },
     "Gate": {
       "localizations": {
         "es": {
@@ -3675,6 +3695,16 @@
         }
       }
     },
+    "Group options": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opciones del grupo"
+          }
+        }
+      }
+    },
     "Group recurring tasks": {
       "localizations": {
         "es": {
@@ -3711,6 +3741,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Grupo guardado"
+          }
+        }
+      }
+    },
+    "Group settings": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes del grupo"
           }
         }
       }
@@ -4171,6 +4211,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bajo"
+          }
+        }
+      }
+    },
+    "MEMBERS": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIEMBROS"
           }
         }
       }
@@ -4801,6 +4851,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin modelos coincidentes"
+          }
+        }
+      }
+    },
+    "No members yet": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no hay miembros"
           }
         }
       }
