@@ -59,6 +59,8 @@ pub use composer::{
 pub use context_menu::{ContextEntry, ContextMenuState};
 pub use date_calendar::{DateCalendar, shift_month};
 use drawer::drawer_shape;
+#[cfg(test)]
+pub use drawer::{DRAWER_FLOATS, DRAWER_RADIUS};
 pub use drawer::{DRAWER_INSET, drawer, drawer_backdrop};
 pub use effort::{effort_label, effort_levels, effort_slider};
 pub use field::{

@@ -276,6 +276,16 @@ fn bots_v2_learning_popover(s: &mut AppState) {
     s.panel.bots.learning_popover = Some("bot-sol".into());
 }
 
+fn bots_v2_agent_drawer(s: &mut AppState) {
+    panel::scenes::deployed_agent_activity(s);
+    s.nav.bots_v2 = true;
+    s.nav.panel_open = false;
+    s.demo_fullscreen = None;
+    s.panel.bots.right_sidebar_open = false;
+    s.panel.bots.bot_modal = None;
+    s.panel.bots.group_tasks_modal = false;
+}
+
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
     "chat-file-links" => shell::scenes::chat_file_links,
@@ -370,6 +380,7 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-learning" => bots_v2_learning,
     "bots-v2-learning-popover" => bots_v2_learning_popover,
     "bots-v2-model-picker" => bots_v2_model_picker,
+    "bots-v2-agent-drawer" => bots_v2_agent_drawer,
     "settings-provider-registry" => settings_provider_registry,
     "task-identity-agents" => panel::scenes::task_identity_agents,
     "task-identity-floating" => panel::scenes::task_identity_floating,

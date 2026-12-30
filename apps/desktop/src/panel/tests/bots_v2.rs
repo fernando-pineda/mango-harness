@@ -3335,3 +3335,229 @@ fn group_chat_column_padding_and_centering_match_bot_chat_exactly() {
         }
     }
 }
+
+#[test]
+fn deployed_agent_drawer_renders_as_rounded_floating_card_matching_home_panels() {
+    use mh_protocol::agents::{AgentMessage, AgentMessageSender};
+    use mh_protocol::settings::Theme;
+
+    const { assert!(crate::ui::DRAWER_FLOATS) };
+    assert_eq!(crate::ui::DRAWER_INSET, 12.0);
+    assert_eq!(crate::ui::DRAWER_RADIUS, 24.0);
+
+    let find = |rt: &Runtime<AppState>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("{key} not found"))
+    };
+    let click_at = |rt: &mut Runtime<AppState>, x: f32, y: f32| {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0);
+    };
+
+    // 1. Windowed dark & light: rounded 24px floating card inset 12px from topbar/right/bottom
+    //    with home-card BoardUI surface fill and full-workspace scrim starting at CHROME_H.
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut rt = v2_runtime(|s| {
+            s.edit_offline(|w| {
+                w.settings.general.theme = theme;
+                if let Some(milo) = w.agents.agents.iter_mut().find(|a| a.id == "milo") {
+                    milo.messages = (0..20)
+                        .map(|i| AgentMessage {
+                            id: format!("dm-{i}"),
+                            sender: if i % 2 == 0 {
+                                AgentMessageSender::Owner
+                            } else {
+                                AgentMessageSender::Agent
+                            },
+                            text: format!("Message {i} with enough detail to scroll cleanly."),
+                            at: mh_fixtures::NOW_MS - (20 - i) * 1000,
+                            attachments: Vec::new(),
+                            error: None,
+                            scheduled_run: None,
+                            agent_completion: None,
+                        })
+                        .collect();
+                }
+            });
+            s.nav.drawer = Some(crate::app::Drawer::Inspector("milo".into()));
+        });
+        rt.frame(1.0);
+
+        let layer = find(&rt, "drawer-layer");
+        let drawer = find(&rt, "drawer");
+        let scrim = find(&rt, "drawer-scrim");
+        let tokens = rt.state.tokens();
+
+        assert!(
+            (layer.rect[1] - crate::theme::CHROME_H).abs() <= 0.5,
+            "{theme:?}: drawer-layer must start at CHROME_H, got {:?}",
+            layer.rect
+        );
+        assert!(
+            (scrim.rect[1] - crate::theme::CHROME_H).abs() <= 0.5,
+            "{theme:?}: drawer-scrim must start at CHROME_H, got {:?}",
+            scrim.rect
+        );
+        assert_eq!(drawer.radius, crate::ui::DRAWER_RADIUS, "{theme:?}");
+        assert_eq!(
+            drawer.effective_fill,
+            Some(tokens.board.background_secondary_default),
+            "{theme:?}: drawer fill must match home card surface"
+        );
+        assert!(
+            (drawer.rect[1] - (crate::theme::CHROME_H + crate::ui::DRAWER_INSET)).abs() <= 0.5,
+            "{theme:?}: drawer top inset {:?}",
+            drawer.rect
+        );
+        assert!(
+            ((drawer.rect[0] + drawer.rect[2]) - (WINDOW.0 - crate::ui::DRAWER_INSET)).abs() <= 0.5,
+            "{theme:?}: drawer right inset {:?}",
+            drawer.rect
+        );
+        assert!(
+            ((drawer.rect[1] + drawer.rect[3]) - (WINDOW.1 - crate::ui::DRAWER_INSET)).abs() <= 0.5,
+            "{theme:?}: drawer bottom inset {:?}",
+            drawer.rect
+        );
+
+        // Composer sits inside the drawer, and scrolling inside the drawer works without closing it.
+        let find_in_drawer = |rt: &Runtime<AppState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| {
+                    e.key.as_deref() == Some(key) && !e.exiting && e.path.contains("/drawer/")
+                })
+                .unwrap_or_else(|| panic!("{key} inside drawer not found"))
+        };
+        let composer = find_in_drawer(&rt, "drawer-composer");
+        assert!(
+            composer.rect[0] >= drawer.rect[0] - 0.5
+                && composer.rect[1] + composer.rect[3] <= drawer.rect[1] + drawer.rect[3] + 1.0,
+            "{theme:?}: composer {:?} must stay inside drawer {:?}",
+            composer.rect,
+            drawer.rect
+        );
+        let body_rect = find_in_drawer(&rt, "drawer-body").rect;
+        let mid_before = find_in_drawer(&rt, "agent-msg-dm-14").rect[1];
+        let (bx, by) = (
+            body_rect[0] + body_rect[2] * 0.5,
+            body_rect[1] + body_rect[3] * 0.5,
+        );
+        rt.pointer_move(bx, by);
+        rt.frame(1.0 / 60.0);
+        rt.wheel(bx, by, 150.0);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mid_after = find_in_drawer(&rt, "agent-msg-dm-14").rect[1];
+        assert!(
+            mid_after > mid_before + 10.0,
+            "{theme:?}: drawer-body should scroll messages down on wheel up (before={mid_before}, after={mid_after})"
+        );
+        assert_eq!(
+            rt.state.nav.drawer,
+            Some(crate::app::Drawer::Inspector("milo".into()))
+        );
+
+        // Clicking empty space inside the drawer keeps it open; typing in composer works.
+        click_at(
+            &mut rt,
+            drawer.rect[0] + drawer.rect[2] * 0.5,
+            drawer.rect[1] + 24.0,
+        );
+        assert_eq!(
+            rt.state.nav.drawer,
+            Some(crate::app::Drawer::Inspector("milo".into()))
+        );
+        let input_rect = find_in_drawer(&rt, crate::panel::drawer::COMPOSER_KEY).rect;
+        click_at(
+            &mut rt,
+            input_rect[0] + input_rect[2] * 0.5,
+            input_rect[1] + input_rect[3] * 0.5,
+        );
+        rt.key(rune::Key::Text("Check rounded panel".into()).into());
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.panel.agent_composer("milo").text,
+            "Check rounded panel"
+        );
+
+        // Clicking the scrim closes the drawer.
+        click_at(&mut rt, 40.0, crate::theme::CHROME_H + 80.0);
+        assert_eq!(rt.state.nav.drawer, None);
+
+        // Reopen, Escape closes it; reopen again, close button closes it.
+        rt.update(|s, _| s.nav.drawer = Some(crate::app::Drawer::Inspector("milo".into())));
+        rt.frame(1.0);
+        assert!(shows(&rt, "drawer"));
+        rt.key(rune::Key::Escape.into());
+        rt.frame(1.0);
+        assert_eq!(rt.state.nav.drawer, None);
+
+        rt.update(|s, _| s.nav.drawer = Some(crate::app::Drawer::Inspector("milo".into())));
+        rt.frame(1.0);
+        rt.click(crate::panel::drawer::CLOSE_KEY);
+        rt.frame(1.0);
+        assert_eq!(rt.state.nav.drawer, None);
+    }
+
+    // 2. Fullscreen mode: drawer aligns on top, right, and bottom with home cards (12px inset).
+    let mut fs_rt = v2_runtime(|s| {
+        s.demo_fullscreen = Some(true);
+        s.nav.panel_open = true; // stale legacy flag must not shift drawer in bots_v2
+        s.nav.drawer = Some(crate::app::Drawer::Inspector("milo".into()));
+    });
+    fs_rt.frame(1.0);
+    let fs_layer = find(&fs_rt, "drawer-layer");
+    let fs_drawer = find(&fs_rt, "drawer");
+    let fs_main = find(&fs_rt, "bots-v2-main");
+    assert!(
+        fs_layer.rect[1].abs() <= 0.5,
+        "fullscreen layer top {:?}",
+        fs_layer.rect
+    );
+    assert_eq!(fs_drawer.radius, crate::ui::DRAWER_RADIUS);
+    assert!(
+        (fs_drawer.rect[1] - fs_main.rect[1]).abs() <= 0.5,
+        "fullscreen drawer top {:?} should match home card top {:?}",
+        fs_drawer.rect,
+        fs_main.rect
+    );
+    assert!(
+        ((fs_drawer.rect[0] + fs_drawer.rect[2]) - (fs_main.rect[0] + fs_main.rect[2])).abs()
+            <= 0.5,
+        "fullscreen drawer right {:?} should match home card right {:?}",
+        fs_drawer.rect,
+        fs_main.rect
+    );
+    assert!(
+        ((fs_drawer.rect[1] + fs_drawer.rect[3]) - (fs_main.rect[1] + fs_main.rect[3])).abs()
+            <= 0.5,
+        "fullscreen drawer bottom {:?} should match home card bottom {:?}",
+        fs_drawer.rect,
+        fs_main.rect
+    );
+
+    // 3. Narrow window: drawer width clamps to room with 12px inset on both left and right.
+    let mut narrow_state = AppState::demo();
+    narrow_state.nav.bots_v2 = true;
+    narrow_state.nav.drawer = Some(crate::app::Drawer::Inspector("milo".into()));
+    let mut narrow_rt = Runtime::new(narrow_state, app::view, (600.0, 700.0), Env::new(true, 1.0));
+    narrow_rt.frame(0.0);
+    narrow_rt.frame(1.0);
+    let narrow_drawer = find(&narrow_rt, "drawer");
+    assert_eq!(narrow_drawer.radius, crate::ui::DRAWER_RADIUS);
+    assert!(
+        (narrow_drawer.rect[0] - 12.0).abs() <= 0.5,
+        "{:?}",
+        narrow_drawer.rect
+    );
+    assert!(
+        (narrow_drawer.rect[2] - (600.0 - 24.0)).abs() <= 0.5,
+        "{:?}",
+        narrow_drawer.rect
+    );
+}

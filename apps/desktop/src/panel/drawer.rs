@@ -21,7 +21,7 @@ use crate::shell::{
     recording::{self, RecordingTarget},
     texts as words, working,
 };
-use crate::theme::{TOPBAR_H, Tokens};
+use crate::theme::Tokens;
 use crate::ui::provider_picker::{self, PickerLabels, PickerSpec, TriggerStyle};
 use crate::ui::{
     self, ButtonSize, CloseSize, ContextEntry, LinkButton, LinkKind, MenuItem, body_medium,
@@ -149,11 +149,16 @@ pub fn agent(s: &AppState) -> Option<&Agent> {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let beside = list::width(s, cx);
-    let room = cx.window_width() - beside - 2.0 * ui::DRAWER_INSET;
+    let beside = if s.nav.bots_v2 {
+        0.0
+    } else {
+        list::width(s, cx)
+    };
+    let top_h = crate::app::top_inset(s, cx);
+    let room = (cx.window_width() - beside - 2.0 * ui::DRAWER_INSET).max(0.0);
     let layer = el()
         .key("drawer-layer")
-        .pin(Some(0.0), Some(TOPBAR_H), Some(beside), Some(0.0))
+        .pin(Some(0.0), Some(top_h), Some(beside), Some(0.0))
         .clip_rounded(0.0);
     let Some(agent) = agent(s) else {
         return layer;
